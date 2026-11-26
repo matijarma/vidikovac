@@ -1,9 +1,9 @@
 import { DurableObject } from 'cloudflare:workers';
 import type { Env } from '../env';
-import { CITY_PREFIX, importReference, MANIFEST_KEY, readManifest } from '../city/catalogue';
+import { CITY_PREFIX, importReference, MANIFEST_KEY, readStoredManifest } from '../city/catalogue';
 import { contentHash } from '../city/normalize';
-import { REFERENCE_SOURCES } from '../city/sources';
 import type {ReferenceSource} from '../city/sources';
+import { loadTransitRelease, refreshableSources, releaseChunkHashes, type TransitReleaseState } from '../city/transit-release';
 import type {CatalogueEntry} from '../../shared/city/types';
 export class CatalogueDO extends DurableObject<Env> {
   private running = false;
@@ -12,6 +12,10 @@ export class CatalogueDO extends DurableObject<Env> {
   }
   private importSource(source:ReferenceSource,now:number,previous?:CatalogueEntry){
     return importReference(source,now,undefined,previous);
+  }
+  /** The deployed transit release (a seam, as importSource is, for the tests). */
+  private transitRelease():Promise<TransitReleaseState>{
+    return loadTransitRelease(this.env);
   }
   async ensureRunning(): Promise<void> {
     if (await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(Date.now() + 1000);
@@ -24,12 +28,16 @@ export class CatalogueDO extends DurableObject<Env> {
       if (!this.env.MAPS) return;
       const now = Date.now();
       const attempts = await this.ctx.storage.get<Record<string, number>>('attempts') ?? {};
-      const source = REFERENCE_SOURCES.find(s => now - (attempts[s.id] ?? 0) >= 86_400_000);
+      // A deployed transit release owns ZET's timetable: it is cut with the
+      // network and trips from one archive, never refreshed here on its own.
+      const release = await this.transitRelease();
+      const sources = refreshableSources(release);
+      const source = sources.find(s => now - (attempts[s.id] ?? 0) >= 86_400_000);
       if (!source) {
-        nextAlarm=Math.max(now+60_000,Math.min(...REFERENCE_SOURCES.map(s=>(attempts[s.id]??now)+86_400_000)));
+        nextAlarm=Math.max(now+60_000,Math.min(...sources.map(s=>(attempts[s.id]??now)+86_400_000)));
         return;
       }
-      const manifest = await readManifest(this.env);
+      const manifest = await readStoredManifest(this.env);
       attempts[source.id] = now;
       await this.ctx.storage.put('attempts', attempts);
       const index = manifest.sources.findIndex(s => s.id === source.id);
@@ -59,8 +67,11 @@ export class CatalogueDO extends DurableObject<Env> {
       manifest.generatedAt = new Date(now).toISOString();
       manifest.version = await contentHash(JSON.stringify(manifest.sources));
       await this.env.MAPS.put(MANIFEST_KEY, JSON.stringify(manifest), { httpMetadata: { contentType: 'application/json' } });
+      // A release that cannot be read right now cannot say which chunks it
+      // owns: delete nothing until it can.
+      if (release.mode === 'invalid') return;
       const retired=await this.ctx.storage.get<{at:number;hash:string}[]>('retired')??[];
-      const active=new Set(manifest.sources.flatMap(s=>s.chunks.map(c=>c.hash)));
+      const active=new Set([...manifest.sources.flatMap(s=>s.chunks.map(c=>c.hash)),...releaseChunkHashes(release)]);
       const expired=retired.filter(r=>now-r.at>7*86_400_000&&!active.has(r.hash)).slice(0,100);
       for(const r of expired)await this.env.MAPS.delete(`${CITY_PREFIX}chunks/${r.hash}.json`);
       const removed=new Set(expired.map(r=>r.hash));

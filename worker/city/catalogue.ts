@@ -5,6 +5,7 @@ import { contentHash, normalizeReference, splitCatalogue } from './normalize';
 import { heritageCatalogue } from './heritage';
 import { REFERENCE_SOURCES, type ReferenceSource } from './sources';
 import { buildSchedule } from './schedules';
+import { loadTransitRelease, overlayTransitRelease, type TransitReleaseState } from './transit-release';
 export const CITY_PREFIX = 'city/v1/';
 export const MANIFEST_KEY = CITY_PREFIX + 'manifest.json';
 export const catalogueFetch: typeof fetch = (input, init) => fetch(input, { ...init,
@@ -20,7 +21,9 @@ export function ageManifest(data:CatalogueManifest,now=Date.now()):CatalogueMani
     return source.status==='live'&&(!Number.isFinite(age)||age>3*86_400_000)?{...source,status:'stale' as const}:source;
   })};
 }
-export async function readManifest(env: Env): Promise<CatalogueManifest> {
+/** The catalogue as CatalogueDO keeps it (R2, else the bundled bootstrap): what
+ *  the importer reads and writes back. Never carries the transit release overlay. */
+export async function readStoredManifest(env: Env): Promise<CatalogueManifest> {
   const r = await env.MAPS?.get(MANIFEST_KEY);
   if (r) return ageManifest(await r.json<CatalogueManifest>());
   // Build-time verified bootstrap: local development and the first production
@@ -32,10 +35,46 @@ export async function readManifest(env: Env): Promise<CatalogueManifest> {
   }
   return emptyManifest();
 }
-export async function importReference(source: ReferenceSource, now: number, fetcher = catalogueFetch, previous?:CatalogueEntry): Promise<{ chunks: { body: string; hash: string; part?: string }[]; entry: CatalogueEntry }> {
+/** The catalogue the public routes serve: the stored one with the deployed
+ *  transit release laid over its ZET entry (worker/city/transit-release.ts).
+ *  Without a release this is readStoredManifest, exactly as before. */
+export async function readManifest(env: Env, release?: TransitReleaseState): Promise<CatalogueManifest> {
+  const [stored, state] = await Promise.all([readStoredManifest(env), release ?? loadTransitRelease(env)]);
+  return overlayTransitRelease(stored, state);
+}
+type ImportedChunk = { body: string; hash: string; part?: string };
+async function finishImport(source: ReferenceSource, chunk: CatalogueChunk, chunks: ImportedChunk[], etag?: string, lastModified?: string): Promise<{ chunks: ImportedChunk[]; entry: CatalogueEntry }> {
+  for (const piece of splitCatalogue(chunk)) {
+    const body = JSON.stringify(piece);
+    chunks.push({ body, hash: await contentHash(body) });
+  }
+  return { chunks, entry: { ...chunk.source, kind: source.kind,etag,lastModified,
+    chunks: chunks.map(c => ({ hash: c.hash, bytes: new TextEncoder().encode(c.body).length, ...(c.part ? { part: c.part } : {}) })) } };
+}
+/** One GTFS archive to content-addressed departure shards and their catalogue
+ *  entry: what importReference does for a downloaded timetable, and what
+ *  scripts/build-transit-release.mjs does (through esbuild) for a release, which
+ *  stamps every shard with its `releaseId`. */
+export async function importSchedule(source: ReferenceSource, bytes: Uint8Array, now: number, options: { updatedAt?: string; releaseId?: string; etag?: string; lastModified?: string } = {}): Promise<{ chunks: ImportedChunk[]; entry: CatalogueEntry }> {
+  const schedule = await buildSchedule(bytes, source.id === 'zet-schedule' ? 'zet' : 'hz', now);
+  const chunks: ImportedChunk[] = [];
+  const stopCount=schedule.parts.reduce((n,p)=>n+Object.keys(p.stops).length,0);
+  for (let i = 0; i < schedule.parts.length; i++) {
+    const part = options.releaseId ? { ...schedule.parts[i], releaseId: options.releaseId } : schedule.parts[i];
+    const body = JSON.stringify(part);
+    chunks.push({ body, hash: await contentHash(body), part: String(i).padStart(2, '0') });
+    // A serialized shard no longer needs its object graph. Do not retain
+    // both the entire decoded timetable and every output string.
+    schedule.parts[i].stops={};
+  }
+  const chunk: CatalogueChunk = { schema: 1, data: { ...emptyCatalogue(), places: schedule.places },
+    source: { id: source.id, name: source.name, url: source.catalogue, licence: source.licence, count: stopCount,
+      status: 'live', fetchedAt: new Date(now).toISOString(), updatedAt: options.updatedAt } };
+  return finishImport(source, chunk, chunks, options.etag, options.lastModified);
+}
+export async function importReference(source: ReferenceSource, now: number, fetcher = catalogueFetch, previous?:CatalogueEntry): Promise<{ chunks: ImportedChunk[]; entry: CatalogueEntry }> {
   const time = new Date(now).toISOString();
   let chunk: CatalogueChunk;
-  const chunks: { body: string; hash: string; part?: string }[] = [];
   let etag:string|undefined,lastModified:string|undefined;
   const conditional = async () => {
     const headers:Record<string,string>={};
@@ -54,18 +93,7 @@ export async function importReference(source: ReferenceSource, now: number, fetc
     const response = await conditional();
     if (!response.ok) throw new Error('gtfs-http-' + response.status);
     const bytes = new Uint8Array(await response.arrayBuffer());
-    const schedule = await buildSchedule(bytes, source.id === 'zet-schedule' ? 'zet' : 'hz', now);
-    const stopCount=schedule.parts.reduce((n,p)=>n+Object.keys(p.stops).length,0);
-    for (let i = 0; i < schedule.parts.length; i++) {
-      const body = JSON.stringify(schedule.parts[i]);
-      chunks.push({ body, hash: await contentHash(body), part: String(i).padStart(2, '0') });
-      // A serialized shard no longer needs its object graph. Do not retain
-      // both the entire decoded timetable and every output string.
-      schedule.parts[i].stops={};
-    }
-    chunk = { schema: 1, data: { ...emptyCatalogue(), places: schedule.places },
-      source: { id: source.id, name: source.name, url: source.catalogue, licence: source.licence, count: stopCount,
-        status: 'live', fetchedAt: time, updatedAt: response.headers.get('last-modified') ?? undefined } };
+    return importSchedule(source, bytes, now, { updatedAt: response.headers.get('last-modified') ?? undefined, etag, lastModified });
   } else if (source.format === 'heritage') chunk = await heritageCatalogue(source, fetcher, time);
   else {
     const response = await conditional();
@@ -73,10 +101,5 @@ export async function importReference(source: ReferenceSource, now: number, fetc
     if (!response.ok) throw new Error('catalogue-http-' + response.status);
     chunk = normalizeReference(source, await response.text(), time, response.headers.get('last-modified') ?? undefined);
   }
-  for (const piece of splitCatalogue(chunk)) {
-    const body = JSON.stringify(piece);
-    chunks.push({ body, hash: await contentHash(body) });
-  }
-  return { chunks, entry: { ...chunk.source, kind: source.kind,etag,lastModified,
-    chunks: chunks.map(c => ({ hash: c.hash, bytes: new TextEncoder().encode(c.body).length, ...(c.part ? { part: c.part } : {}) })) } };
+  return finishImport(source, chunk, [], etag, lastModified);
 }

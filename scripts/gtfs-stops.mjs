@@ -41,12 +41,16 @@ export function stopCatalogue(raw) {
   return rows.sort((a, b) => a.name.localeCompare(b.name, 'hr') || a.id.localeCompare(b.id));
 }
 
-if (process.argv[1]?.replaceAll('\\', '/').endsWith('gtfs-stops.mjs')) {
-  const root = resolve(import.meta.dirname, '..');
+/** Reads `root`'s network artefact and writes both stop catalogues (also used by
+ *  scripts/build-transit-release.mjs). Returns the feed it was derived from. */
+export function writeStopCatalogue(root = resolve(import.meta.dirname, '..'), log = console.log) {
   const input = JSON.parse(readFileSync(resolve(root, 'app/public/data/zet-network.json'), 'utf8'));
   const text = JSON.stringify(stopCatalogue(input));
   mkdirSync(resolve(root, 'worker/data'), { recursive: true });
   writeFileSync(resolve(root, 'worker/data/zet-stops.json'), text + '\n');
   writeFileSync(resolve(root, 'app/public/data/stops.json'), text + '\n');
-  console.log(`Derived ${input.stops.id.length} stops, ${Buffer.byteLength(text)} bytes, from feed ${input.feedVersion}.`);
+  log(`Derived ${input.stops.id.length} stops, ${Buffer.byteLength(text)} bytes, from feed ${input.feedVersion}.`);
+  return { feedVersion: input.feedVersion, stops: input.stops.id.length };
 }
+
+if (process.argv[1]?.replaceAll('\\', '/').endsWith('gtfs-stops.mjs')) writeStopCatalogue();
