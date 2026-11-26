@@ -1,0 +1,52 @@
+# Statistics and transit recovery, November 2026
+
+This is the implementation record for the owner-approved recovery plan of 26 November 2026. It separates work that is implemented, reviewed, deployed, and validated on new production observations. A passing test or a deployed collector is not evidence that a forecast is accurate.
+
+## Delivery and review
+
+The coordinator integrates and releases through GitHub and Cloudflare Workers Builds. Two implementation agents work in isolated checkouts, using Claude Opus for bounded implementation jobs. A separate reviewer reproduces the acceptance cases. Claude Fable reviews measurement contracts and high-risk wave evidence. Build, Worker integration, and browser gates run serially on the shared host.
+
+Every job supplies its scope, test evidence, migration consequences, and rollback behavior. Production exports, raw recordings, credentials, and private audit logs stay outside this public repository.
+
+## Approved sequence
+
+| Wave | Deliverable | Exit evidence |
+| --- | --- | --- |
+| 0 | Preserve deployed artifacts and recordings; add fixed-object, Access-protected snapshots and isolated recovery | Checksummed coherent snapshots and a successful restore comparison before graph changes |
+| 1 | Respect upstream retry deadlines; age vehicles through outages; truthful complete statistics and reliable metric delivery | Backoff/restart and >50,000-row regressions; 24-hour production observation |
+| 2 | One pinned GTFS release for motion and departure boards; versioned learning; automatic gated six-hour maintenance | Adoption/rollback rehearsal, compatible identities, recent joins, complete immutable release objects |
+| 3 | Actual forecast issuance clocks, canonical crossing episodes, bounded dwell observations and independent history | Duplicate-wait regression, idempotency, frozen evaluator and calibration/holdout protocol |
+| 4 | Historical random-arrival waiting, public next-tram data, anonymous browser engagement | Exposure/uncertainty and arrival validation; privacy/abuse review |
+| 5 | Diagnostic private report and useful public stop/crossing report | Public task completion, data-semantics and desktop/mobile review |
+| 6 | Qualify and promote estimates, then observe the complete release | Fourteen complete qualification days, independent promotion decisions and 72-hour final observation |
+
+Repairs ship incrementally. UI and implementation work may proceed during data collection. The full public release includes both transit performance and passenger waiting; an empty report is not completion.
+
+## Contracts that must remain fixed
+
+- `/stats` diagnoses upstream acquisition, cached delivery, decoding, matching, publication, and maintenance separately. Incomplete history is not zero. Raw JSON/CSV exports are complete; human-event publication retains the existing daily threshold of ten and rounding to five.
+- A transit release pins one source archive, all related artifacts, and departure shards. The deployed manifest is the activation point. Failed generated-data builds are reverted; automation cannot change source code. Preserve all release assets for at least thirty days and at least the latest three complete releases.
+- Learning and measurement epochs prevent old node/dwell aggregates, pending evidence, or recent samples from entering repaired learning. Compatible calendar changes do not erase unrelated observations.
+- A physical crossing traversal contributes at most one wait per crossing/approach. Platform dwell, terminal layover, signal waiting, passenger waiting, and long blockages are distinct quantities.
+- Forecast snapshots retain source/observation times and actual issuance time. Old header-clock, mixed-mode measurements remain legacy. All comparators consume the same per-frame release, without future observations.
+- Passenger waiting is a GPS-derived estimate for a randomly arriving passenger, not an observation of individual people. Integrate residual waiting over declared exposure; do not drop blind intervals and claim the remaining sample describes the whole period. Generic GTFS `CANCELED` markers do not prove non-operation.
+- Browser engagement means a qualified opening after ten foreground seconds and an interacted opening after a trusted activation, at most once each per document. It does not mean a unique person. No persistent visitor identifier, IP/UA history, search content, selected location, or cross-page identity enters the aggregate store. `/hitno` and `/open` remain zero-JavaScript; running kiosks are not visitors.
+
+## Qualification
+
+Preserve a complete immutable input/receipt corpus beyond the seven-day rolling archive. Use seven calibration days followed by seven untouched holdout days, including weekdays and weekends. Freeze candidate/evaluator code, thresholds, cohort selection, and analysis before opening holdout. Any retuning requires fresh holdout evidence.
+
+The finite dwell experiment is quantile 0.50/0.75 crossed with recent-window precedence off/on. Historical cells use up to twenty-eight prior complete days with thirty episodes; the recent window uses thirty episodes in ninety minutes and needs ten. Midpoints may be planner proxies, never exact public measurements. Crossing waits use the median, a lower stop-share bound of at least 0.40, and thirty qualified passages; blockages of at least 300 seconds remain separate.
+
+Position promotion needs at least 10,000 eligible moving-tram thirty-second forecasts, at least ten percent lower paired mean error than the strongest fixed baseline, supporting clustered bootstrap analysis, p95 no more than five percent worse, ahead share no more than 0.5 percentage points worse, and at least ninety-five percent of baseline coverage. Adequately sampled routes must not worsen mean error by more than ten percent. There must be no new wrong-route, backward-motion, or duplicate-stop regressions.
+
+ETA promotion is independent: each claimed source/horizon cohort needs 500 paired arrivals, median error at most sixty seconds and p90 at most 120 seconds, accounting conservatively for arrival-time uncertainty. Unsupported cohorts show a valid timetable time. Expired data is unavailable.
+
+Freeze ten pickup-enabled platform/direction selections at Trg bana J. Jelačića, Glavni kolodvor, Savski most, Črnomerec, and Dubrava, spanning at least five tram routes, before training. Historical waiting needs thirty qualified headways on three service dates and adequate observation/opportunity coverage. Wide uncertainty remains visible. Do not replace failed selections after inspecting holdout.
+
+## Execution record
+
+- Starting production source: `cd02dd17`; deployment of 5 October 2026.
+- Wave 0 in progress: isolated implementation/review checkouts created; deployed artifacts, deployment metadata, and catalogue release-0 manifest preserved privately.
+- Baseline type checks pass. Full baseline unit/Worker result and known acceptance failures are being independently recorded before changes.
+- No restored graph, corrected learning, or forecast promotion has been claimed at this stage.
