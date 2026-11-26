@@ -48,5 +48,5 @@ Freeze ten pickup-enabled platform/direction selections at Trg bana J. Jelačić
 
 - Starting production source: `cd02dd17`; deployment of 5 October 2026.
 - Wave 0 in progress: isolated implementation/review checkouts created; deployed artifacts, deployment metadata, and catalogue release-0 manifest preserved privately.
-- Baseline type checks pass. Full baseline unit/Worker result and known acceptance failures are being independently recorded before changes.
+- Baseline: both TypeScript gates pass; all 7,139 unit/Worker regressions pass. The pure acceptance tier has 110 passes and one pre-existing wrong-turn target failure (E=1, G=3, G_p95=75.40 m, H=611 m). The allowance is limited to those recorded failures; preconditions and all other acceptance tests must pass. A worktree dependency-symlink issue was resolved locally without changing product code.
 - No restored graph, corrected learning, or forecast promotion has been claimed at this stage.
