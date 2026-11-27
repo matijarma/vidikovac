@@ -47,6 +47,8 @@ Freeze ten pickup-enabled platform/direction selections at Trg bana J. Jelačić
 ## Execution record
 
 - Starting production source: `cd02dd17`; deployment of 5 October 2026.
-- Wave 0 in progress: isolated implementation/review checkouts created; deployed artifacts, deployment metadata, and catalogue release-0 manifest preserved privately.
+- Wave 0 deployed through GitHub/Workers Builds (`faeb29c3`, followed by capture-boundary diagnostics `439f99b6`). Private production export and isolated restore verification completed at 2026-11-27T01:09:16.508099+00:00: all 100,943 Twin rows and 89,537 Metrics rows matched their captured content hashes. Deployment artifacts and catalogue release-0 data are preserved privately. The rolling raw-recording copy continues separately.
 - Baseline: both TypeScript gates pass; all 7,139 unit/Worker regressions pass. The pure acceptance tier has 110 passes and one pre-existing wrong-turn target failure (E=1, G=3, G_p95=75.40 m, H=611 m). The allowance is limited to those recorded failures; preconditions and all other acceptance tests must pass. A worktree dependency-symlink issue was resolved locally without changing product code.
-- No restored graph, corrected learning, or forecast promotion has been claimed at this stage.
+- Wave 1 reporting is integrated and independently reviewed; the integrated release gate is pending. Collector backoff/health and anonymous engagement are in isolated implementation/review lanes.
+- A coherent feed 000398 candidate builds locally, with verified motion hashes and departure shards. Its initial overnight probe joined all 25 fresh eligible reports; this is a sample, not the full activation/qualification gate. It is not deployed.
+- No corrected predictor or passenger-wait performance has been promoted. Fresh qualification and production observation gates remain mandatory.
