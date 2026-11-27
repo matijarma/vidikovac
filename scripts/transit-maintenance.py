@@ -164,7 +164,9 @@ ISO = re.compile(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$')
 UUID4 = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$')
 CODE = re.compile(r'^[a-z0-9][a-z0-9-]{0,63}$')
 PHASE = re.compile(r'^[a-z][a-z-]{0,31}$')
-# cf r2 objects get: absent only on an explicit object-level "not found", never on anything bucket/auth/server-ish.
+# cf r2 objects get (cf 1.0.0-beta.28): the object's bytes on stdout, exit 0. A missing key exits 1 with
+#   APIError [10007] The specified key does not exist. 404 Not Found · HTTP /accounts/<id>/r2/buckets/<b>/objects/<key>
+# on stderr. Absent only on such an explicit object-level "not found", never on anything bucket/auth/server-ish.
 R2_NOT_FOUND = re.compile(rb'\b(nosuchkey|not found|does not exist)\b', re.I)
 R2_AMBIGUOUS = re.compile(rb'bucket (does not exist|not found)|nosuchbucket|no such bucket|unauthori[sz]ed|forbidden|'
                           rb'authenticat|permission|\b40[13]\b|\b5\d\d\b|route', re.I)
@@ -195,6 +197,27 @@ LOCAL_HTTP = re.compile(r'^http://(127\.0\.0\.1|localhost|\[::1\]):[0-9]{2,5}$')
 LOCAL_HTTP_URL = re.compile(r'^http://(127\.0\.0\.1|localhost|\[::1\]):[0-9]{2,5}/[A-Za-z0-9._~/%-]*$')
 REHEARSAL_ACCESS_KEY = 'E2E_ADMIN_BYPASS'  # worker/pairing/access.ts: honoured only under APP_ENV=test
 REHEARSAL_ACCESS_HEADER = 'x-e2e-admin-bypass'
+
+
+R2_ERROR = object()
+
+
+def r2_get_result(rc: int, out: bytes, err: bytes, dest: Path, to_stdout: bool):
+    """One `r2 objects get` as the runner judges it: the bytes, None for an explicitly absent key, or R2_ERROR.
+    With stdout delivery the bytes are written to the private destination first, so a reader of the run sees
+    what the command returned; an empty body is a valid object (the CLI exits non-zero for a missing one)."""
+    if rc == 0:
+        if to_stdout:
+            write_private(dest, out)
+        if dest.exists():
+            data = dest.read_bytes()
+            dest.unlink()
+            return data
+        return R2_ERROR
+    text = out + err
+    if rc != 124 and R2_NOT_FOUND.search(text) and not R2_AMBIGUOUS.search(text):
+        return None
+    return R2_ERROR
 
 
 def fill(template: list, **values) -> list:
@@ -230,9 +253,15 @@ class Target:
         return fill(self.check_template, sha=sha)
 
     def r2_get_argv(self, key: str, file: str) -> list:
+        """`cf r2 objects get` has no --file: it writes the body to stdout (r2_get_to_stdout)."""
         if self.r2_get_template is None:
-            return ['cf', 'r2', 'objects', 'get', key, '--bucket-name', self.bucket, '--file', file]
+            return ['cf', 'r2', 'objects', 'get', key, '--bucket-name', self.bucket]
         return fill(self.r2_get_template, bucket=self.bucket, key=key, file=file)
+
+    @property
+    def r2_get_to_stdout(self) -> bool:
+        """The body arrives on stdout (production cf, or a rehearsal template without {file}), else in {file}."""
+        return self.r2_get_template is None or not any('{file}' in a for a in self.r2_get_template)
 
     def r2_put_argv(self, key: str, file: str) -> list:
         if self.r2_put_template is None:
@@ -277,7 +306,7 @@ def rehearsal_target(path: Path) -> Target:
     if t.check_template[0] == 'gh':
         raise Abort('rehearsal-config-invalid', 'buildCheck: never the GitHub CLI')
     for key in ('r2Get', 'r2Put'):
-        argv = _argv(doc.get(key), key, needs=('--local', '{key}', '{file}'))
+        argv = _argv(doc.get(key), key, needs=('--local', '{key}') if key == 'r2Get' else ('--local', '{key}', '{file}'))
         if argv[0] == 'cf' or '--remote' in argv:
             raise Abort('rehearsal-config-invalid', f'{key}: local R2 only')
         setattr(t, 'r2_get_template' if key == 'r2Get' else 'r2_put_template', argv)
@@ -904,14 +933,16 @@ class Maintenance:
     def left(self, reserve: float = 0.0) -> float:
         return (self.deadline - self.now()).total_seconds() - reserve
 
-    def sh(self, name, argv, cwd=None, timeout=600, ok=True, code=None, candidate=False, reserve=None):
-        """A command clipped to the run budget; cut short by the budget is never the candidate's failure."""
+    def sh(self, name, argv, cwd=None, timeout=600, ok=True, code=None, candidate=False, reserve=None, stdout_is_data=False):
+        """A command clipped to the run budget; cut short by the budget is never the candidate's failure.
+        stdout_is_data: stdout is an object's bytes, logged by size and SHA-256 rather than copied into the log."""
         limit = self.left(self.hold if reserve is None else reserve)
         if limit < MIN_STEP:
             raise Abort('budget-exhausted', name)
         clipped = min(timeout, limit)
         rc, out, err = self.cmd.run(argv, cwd or self.state, clipped)
-        self.log.command(name, argv, rc, out, err)
+        logged = f'[{len(out)} bytes, sha256 {sha256(out)}]\n'.encode() if stdout_is_data and rc == 0 else out
+        self.log.command(name, argv, rc, logged, err)
         if rc == 124 and clipped < timeout:
             raise Abort('budget-exhausted', f'{name} cut short')
         if ok and rc != 0:
@@ -982,18 +1013,16 @@ class Maintenance:
 
     # -- R2 through the existing cf CLI
     def r2_get(self, key) -> bytes | None:
-        """The object, or None only when cf says, unambiguously, that this key is absent. Anything else aborts."""
+        """The object, or None only when the CLI says, unambiguously, that this key is absent. Anything else aborts.
+        The body is read from stdout (cf) into the run's private destination, or from the file a template names."""
         dest = self.run_dir / 'r2-get.bin'
         dest.unlink(missing_ok=True)
-        rc, out, err = self.sh('r2-get', self.target.r2_get_argv(key, str(dest)), ok=False, timeout=300)
-        if rc == 0 and dest.exists():
-            data = dest.read_bytes()
-            dest.unlink()
-            return data
-        text = out + err
-        if rc not in (0, 124) and R2_NOT_FOUND.search(text) and not R2_AMBIGUOUS.search(text):
-            return None
-        raise Abort('r2-get-failed', key)
+        to_stdout = self.target.r2_get_to_stdout
+        rc, out, err = self.sh('r2-get', self.target.r2_get_argv(key, str(dest)), ok=False, timeout=300, stdout_is_data=to_stdout)
+        result = r2_get_result(rc, out, err, dest, to_stdout)
+        if result is R2_ERROR:
+            raise Abort('r2-get-failed', key)
+        return result
 
     def r2_put(self, key, data: bytes, name='upload', timeout=300, reserve=None):
         src = self.run_dir / f'r2-{name}.json'

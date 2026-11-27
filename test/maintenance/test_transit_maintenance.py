@@ -17,6 +17,7 @@ import io
 import json
 import os
 import re
+import shutil
 import signal
 import tempfile
 import unittest
@@ -41,6 +42,13 @@ SECRETS = (ACCESS_ID, ACCESS_SECRET, OTHER_TOKEN)
 BASE, BASE_TREE = 'a' * 40, '1' * 40
 OURS, REVERT, HUMAN = 'c' * 39 + '1', 'd' * 39 + '2', 'e' * 40
 FINGERPRINT = f'{ZIP_SHA}:{BASE_TREE}'
+
+
+def CF_MISSING_KEY(key: str) -> bytes:
+    """What cf 1.0.0-beta.28 prints for a missing key (seen from the real CLI in local mode)."""
+    path = key.replace('/', '%2F')
+    return ('\n\u250c APIError\n\u2502 [10007] The specified key does not exist.\n'
+            f'\u2502 404 Not Found \u00b7 HTTP /accounts/acc/r2/buckets/{tm.BUCKET}/objects/{path}\n\u2514\n').encode()
 
 
 def sha(data: bytes) -> str:
@@ -165,9 +173,15 @@ class World:
             return self.cf(argv)
         if tool == 'gh':
             return self.gh(argv)
-        if argv[:2] == ['node', 'local-r2.mjs']:  # a rehearsal's local R2: same semantics as the cf fake
+        if argv[:2] == ['node', 'local-r2.mjs']:  # a rehearsal's local R2 (wrangler-like: get writes --file)
             assert '--local' in argv
-            return self.cf(['cf', 'r2', 'objects', argv[2], argv[3], '--bucket-name', tm.BUCKET, '--file', argv[argv.index('--file') + 1]])
+            file = argv[argv.index('--file') + 1]
+            if argv[2] == 'put':
+                return self.cf(['cf', 'r2', 'objects', 'put', argv[3], '--bucket-name', tm.BUCKET, '--file', file])
+            rc, out, err = self.cf(['cf', 'r2', 'objects', 'get', argv[3], '--bucket-name', tm.BUCKET])
+            if rc == 0:
+                Path(file).write_bytes(out)
+            return rc, b'', err
         if argv[:2] == ['node', 'local-check.mjs']:  # a rehearsal's build check: same answer as the gh fake
             return self.gh(['gh', 'api', f'repos/x/commits/{argv[2]}/check-runs'])
         raise AssertionError(f'unexpected command {argv}')
@@ -297,21 +311,23 @@ class World:
         return 0, b'built', b''
 
     def cf(self, argv):
+        """cf 1.0.0-beta.28 as its command metadata and handler define it (and test_cf_cli_contract checks):
+        put takes --file; get has no --file and writes the body to stdout; a missing key exits 1 with APIError 10007."""
         assert argv[1:3] == ['r2', 'objects'] and argv[argv.index('--bucket-name') + 1] == tm.BUCKET
-        key, file = argv[4], Path(argv[argv.index('--file') + 1])
+        key = argv[4]
         if argv[3] == 'put':
-            data = file.read_bytes()
+            data = Path(argv[argv.index('--file') + 1]).read_bytes()
             if self.corrupt_chunk_put and key.startswith(tm.CHUNK_PREFIX):
                 data += b' '
             self.bucket[key] = data
-            return 0, b'', b''
+            return 0, json.dumps({'key': key, 'size': len(data)}).encode(), b''
+        assert argv[3] == 'get' and '--file' not in argv, argv
         if key in self.r2_get_fault:
             rc, err = self.r2_get_fault[key]
             return rc, b'', err
         if key not in self.bucket:
-            return 1, b'', b'The specified object was not found'
-        file.write_bytes(self.bucket[key])
-        return 0, b'', b''
+            return 1, b'', CF_MISSING_KEY(key)
+        return 0, self.bucket[key], b''
 
     def check_runs(self, commit):
         if self.checks:
@@ -1349,7 +1365,8 @@ class Rehearsal(Run):
         self.assertFalse(t.rehearsal)
         self.assertEqual((t.app, t.origin, t.source_url, t.bucket, t.fault), (tm.APP, tm.ORIGIN, tm.SOURCE_URL, tm.BUCKET, None))
         self.assertEqual(t.check_argv('a' * 40), ['gh', 'api', f'repos/{tm.PROJECT}/commits/{"a" * 40}/check-runs?per_page=100'])
-        self.assertEqual(t.r2_get_argv('k', 'f'), ['cf', 'r2', 'objects', 'get', 'k', '--bucket-name', tm.BUCKET, '--file', 'f'])
+        self.assertEqual(t.r2_get_argv('k', 'f'), ['cf', 'r2', 'objects', 'get', 'k', '--bucket-name', tm.BUCKET])
+        self.assertTrue(t.r2_get_to_stdout)
         self.assertEqual(t.gates, tm.GATES)
         self.assertEqual(t.join, ['node', tm.JOIN_VALIDATOR])
         # A fault can only fire under a rehearsal target.
@@ -1357,3 +1374,90 @@ class Rehearsal(Run):
         with mock.patch.object(tm.os, 'kill', side_effect=Killed):
             t.fault = 'crash-after-push'
             tm.Maintenance.rehearsal_fault(m, 'crash-after-push')
+
+
+def installed_cf():
+    """The installed cf package (its bin resolved), or None: the CLI contract tests then skip."""
+    cf = shutil.which('cf')
+    if not cf:
+        return None
+    root = Path(os.path.realpath(cf)).parents[1]
+    return root if (root / 'dist' / '_meta' / 'commands.json').is_file() else None
+
+
+CF = installed_cf()
+
+
+def cf_command(name):
+    def find(v):
+        if isinstance(v, dict):
+            if v.get('command') == name:
+                return v
+            for x in v.values():
+                if (r := find(x)) is not None:
+                    return r
+        elif isinstance(v, list):
+            for x in v:
+                if (r := find(x)) is not None:
+                    return r
+        return None
+    return find(json.loads((CF / 'dist' / '_meta' / 'commands.json').read_text()))
+
+
+@unittest.skipUnless(CF, 'the cf CLI is not installed here')
+class CfCliContract(unittest.TestCase):
+    """The production R2 adapter against the installed cf CLI itself, offline: its command metadata, and the real
+    binary in its --local mode with an empty HOME (no credentials, so nothing can reach Cloudflare)."""
+
+    def test_the_runner_uses_only_arguments_the_installed_cli_defines(self):
+        get, put = cf_command('cf r2 objects get'), cf_command('cf r2 objects put')
+        self.assertEqual([a['name'] for a in get['arguments']], ['object-key'])
+        get_options, put_options = {o['name'] for o in get['options']}, {o['name'] for o in put['options']}
+        self.assertNotIn('file', get_options)  # the body comes back on stdout
+        self.assertIn('file', put_options)
+        t = tm.Target()
+        for argv, options in ((t.r2_get_argv('k', '/dest'), get_options), (t.r2_put_argv('k', '/src'), put_options)):
+            self.assertEqual(argv[:4], ['cf', 'r2', 'objects', argv[3]])
+            flags = {a[2:] for a in argv if a.startswith('--')}
+            self.assertLessEqual(flags, options, argv)
+            for flag in flags:
+                self.assertTrue(argv.index('--' + flag) + 1 < len(argv), flag)
+
+    def test_the_real_cli_round_trips_through_the_runner_adapter(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / 'home').mkdir()
+            env = {'PATH': os.pathsep.join({str(Path(shutil.which('cf')).parent), str(Path(shutil.which('node')).parent), '/usr/bin', '/bin'}),
+                   'HOME': str(root / 'home'), 'CF_SEND_TELEMETRY': 'false', 'NO_COLOR': '1'}
+            local = ['--local', '--persist-to', str(root / 'persist')]
+            commands, t = tm.Commands(env), tm.Target()
+            body = json.dumps({'schema': 1, 'bytes': [0, 1, 2]}).encode()
+            write = root / 'body.json'
+            write.write_bytes(body)
+            key = 'transit/releases/manifests/000398-0123456789abcdef.json'
+            rc, out, err = commands.run(t.r2_put_argv(key, str(write)) + local, root, 120)
+            self.assertEqual(rc, 0, err)
+            dest = root / 'r2-get.bin'
+            rc, out, err = commands.run(t.r2_get_argv(key, str(dest)) + local, root, 120)
+            self.assertEqual((rc, out), (0, body), err)
+            self.assertEqual(tm.r2_get_result(rc, out, err, dest, t.r2_get_to_stdout), body)
+            self.assertFalse(dest.exists())
+            rc, out, err = commands.run(t.r2_get_argv('city/v1/chunks/' + 'f' * 64 + '.json', str(dest)) + local, root, 120)
+            self.assertNotEqual(rc, 0)
+            self.assertIn(b'10007', err)
+            self.assertIsNone(tm.r2_get_result(rc, out, err, dest, t.r2_get_to_stdout))
+
+
+class R2GetResult(unittest.TestCase):
+    def test_absence_is_only_an_explicit_object_level_not_found(self):
+        with tempfile.TemporaryDirectory() as d:
+            dest = Path(d) / 'r2-get.bin'
+            self.assertEqual(tm.r2_get_result(0, b'bytes', b'', dest, True), b'bytes')
+            self.assertEqual(tm.r2_get_result(0, b'', b'', dest, True), b'')  # an empty object is an object
+            self.assertIsNone(tm.r2_get_result(1, b'', CF_MISSING_KEY('city/v1/manifest.json'), dest, True))
+            for err in (b'APIError [10006] The specified bucket does not exist.', b'APIError [10000] Authentication error 403',
+                        b'fetch failed', b'APIError 500 Internal Server Error'):
+                self.assertIs(tm.r2_get_result(1, b'', err, dest, True), tm.R2_ERROR, err)
+            self.assertIs(tm.r2_get_result(124, b'', b'timed out', dest, True), tm.R2_ERROR)
+            # A file-delivering adapter (the rehearsal's wrangler) that exits 0 without writing is an error.
+            self.assertIs(tm.r2_get_result(0, b'', b'', dest, False), tm.R2_ERROR)
