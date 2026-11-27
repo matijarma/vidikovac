@@ -71,7 +71,8 @@ export default {
       warmFeeds(env, ctx),
       twinStub(env).ensureRunning().catch((error) => logError('twin_watchdog_failed', error)),
       // Once an hour (its own clock in KV): has ZET published a static GTFS newer than our artefacts?
-      watchStaticFeed(staticWatchDeps(env)).catch((error) => logError('static_watch_failed', error)),
+      // Its counter, like warmFeeds' source_fetch counters, is held by this invocation's ctx.waitUntil.
+      watchStaticFeed(staticWatchDeps(env, ctx)).catch((error) => logError('static_watch_failed', error)),
     ]);
   },
 } satisfies ExportedHandler<Env>;

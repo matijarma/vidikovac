@@ -1,5 +1,7 @@
-import { describe, expect, it } from 'vitest';
-import { STATIC_GTFS_URL, judgeStaticFeed, watchStaticFeed, type StaticWatchDeps, type WatchOutcome } from '../../worker/feed/static-watch';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Env } from '../../worker/env';
+import { STATIC_GTFS_URL, judgeStaticFeed, staticWatchDeps, watchStaticFeed, type StaticWatchDeps, type WatchOutcome } from '../../worker/feed/static-watch';
+import { delayedMetrics, holdingContext, unsettledCount } from '../pairing/metrics-fake';
 
 // R-TE18: the hourly HEAD of ZET's static GTFS against the artefacts' build
 // time, so drift shows on /stats the day it happens.
@@ -53,5 +55,48 @@ describe('the static-feed watch', () => {
     await expect(watchStaticFeed(failing)).resolves.toBe('error');
     expect(failing.recorded).toEqual(['error']);
     expect(failing.saved).toHaveLength(1);
+  });
+});
+
+// The production wiring (staticWatchDeps) with only the HEAD and the KV clock
+// stood in for: its `record` is the real recordMetric with the scheduled
+// handler's ctx, so the static_watch write is held until it lands.
+describe('staticWatchDeps: the static_watch counter is held by the cron invocation\'s ctx', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function production(env: Env, ctx: ExecutionContext): StaticWatchDeps {
+    return {
+      ...staticWatchDeps(env, ctx),
+      head: async () => new Response(null, { status: 200, headers: { 'last-modified': 'Wed, 16 Sep 2099 08:50:29 GMT' } }),
+      load: async () => null,
+      save: async () => undefined,
+    };
+  }
+
+  it('the watch returns its verdict while the write is in flight, and ctx holds it until MetricsDO answers', async () => {
+    const { binding, writes } = delayedMetrics();
+    const { ctx, held } = holdingContext();
+    await expect(watchStaticFeed(production({ METRICS_DO: binding } as unknown as Env, ctx))).resolves.toBe('newer');
+    expect(writes.map(({ event, dim1, dim2 }) => [event, dim1, dim2])).toEqual([['static_watch', 'newer', '']]);
+    expect(writes[0]!.committed).toBe(false);
+    expect(held).toHaveLength(1);
+    expect(await unsettledCount(held)).toBe(1);
+    writes[0]!.land();
+    await Promise.all(held);
+    expect(writes[0]!.committed).toBe(true);
+  });
+
+  it('a failed write: the verdict is unchanged, waiting on ctx still ends, and it is logged once', async () => {
+    const { binding, writes } = delayedMetrics();
+    const { ctx, held } = holdingContext();
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await expect(watchStaticFeed(production({ METRICS_DO: binding } as unknown as Env, ctx))).resolves.toBe('newer');
+    writes[0]!.fail(new Error('MetricsDO overloaded'));
+    await expect(Promise.all(held)).resolves.toBeDefined();
+    expect(consoleError).toHaveBeenCalledTimes(1);
+    expect(String(consoleError.mock.calls[0]![0])).toContain('metrics-write-failed');
+    expect(String(consoleError.mock.calls[0]![0])).toContain('static_watch');
   });
 });

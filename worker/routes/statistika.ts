@@ -21,13 +21,12 @@ import { logError } from '../log';
 import { metricsStub } from '../metrics';
 import type { MetricsTotalRow } from '../metrics-rows';
 import { cacheControl, edgeCached, openRateLimited } from '../open/http';
-import { zagrebDay } from '../open/time';
+import { zagrebWindow } from '../open/time';
 import { DATA_SECURITY_HEADERS, withSecurityHeaders } from '../security-headers';
 import { PUBLIC_SYSTEM_EVENTS, buildPublicStats, type PublicCells } from '../stats/public';
 
 export const STATISTIKA_API = '/api/statistika';
 export const STATISTIKA_TTL_SECONDS = 300;
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 const CORS = { 'access-control-allow-origin': '*' } as const;
 
@@ -77,8 +76,8 @@ async function page(request: Request, env: Env): Promise<Response> {
 async function produce(env: Env, url: URL, deps: StatistikaDeps): Promise<Response> {
   const days = statistikaWindow(url.searchParams.get('dani'));
   const now = (deps.now ?? (() => new Date()))();
-  const today = zagrebDay(now);
-  const since = zagrebDay(new Date(now.getTime() - (days - 1) * DAY_MS));
+  // Calendar days back from today's Zagreb date, never days x 24 h (DST).
+  const { since, today } = zagrebWindow(now, days);
   try {
     const [cells, system, live] = await Promise.all([
       (deps.loadCells ?? defaultLoadCells)(env, since),

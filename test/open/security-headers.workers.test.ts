@@ -2,6 +2,7 @@ import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:
 import { describe, expect, it } from 'vitest';
 import type { Env } from '../../worker/env';
 import type { ModuleSnapshot } from '../../worker/feed/schema';
+import { summarizeRows } from '../../worker/metrics-rows';
 import { handleOpen } from '../../worker/routes/open';
 import { handleStats } from '../../worker/routes/stats';
 import {
@@ -65,7 +66,8 @@ describe('security headers on Worker responses', () => {
     const allowed = new Request('https://zagreb.aningfilm.hr/stats?days=7');
     const r200 = await handleStats(allowed, testEnv, createExecutionContext(), new URL(allowed.url), {
       verify: async () => true,
-      loadRows: async () => [],
+      loadSummary: async (_env, since, until) => summarizeRows([], since, until),
+      loadTwin: async () => null,
     });
     expect(r200!.status).toBe(200);
     expectHeaders(r200!, STATS_SECURITY_HEADERS);

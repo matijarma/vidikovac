@@ -60,6 +60,7 @@ export function clock(at: Date): string {
 }
 
 export const FORMS = {
+  zahtjev: ['zahtjev', 'zahtjeva', 'zahtjeva'],
   sesija: ['sesija', 'sesije', 'sesija'],
   pregled: ['pregled', 'pregleda', 'pregleda'],
   dohvat: ['dohvat', 'dohvata', 'dohvata'],

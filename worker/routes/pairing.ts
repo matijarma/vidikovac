@@ -101,18 +101,17 @@ async function overLimit(limiter: RateLimiter | undefined, key: string): Promise
 }
 
 /**
- * `recordMetric` is void and fire-and-forget by design (worker/metrics.ts:
- * "never awaited or passed to ctx.waitUntil by a caller") — the same
- * un-wrapped call worker/hitno/route.ts already makes from its own top-level
- * route handler. `ctx` stays in this handler's signature only because
- * `RouteHandler` requires it.
+ * Every scan_fail counter is handed this request's `ctx` (worker/metrics.ts
+ * recordMetric): the answer goes out without waiting for MetricsDO, and the
+ * write is held by `ctx.waitUntil` until it lands, so returning the response
+ * cannot cut it off. A failed write is logged and never changes the answer.
  */
-async function handleScan(request: Request, env: Env, _ctx: ExecutionContext, url: URL): Promise<Response> {
+async function handleScan(request: Request, env: Env, ctx: ExecutionContext, url: URL): Promise<Response> {
   if (!isSameOrigin(request, url)) return json({ error: 'forbidden' }, 403);
   if (request.method !== 'POST') return json({ error: 'method-not-allowed' }, 405, { allow: 'POST' });
   // The key is the address itself and never leaves this line: not logged, not stored.
   if (await overLimit(env.RL_SCAN, clientIp(request) || 'no-ip')) {
-    recordMetric(env, 'scan_fail', 'rate-limited', 'unattributed');
+    recordMetric(env, 'scan_fail', 'rate-limited', 'unattributed', ctx);
     return scanFail('rate-limited');
   }
 
@@ -127,13 +126,13 @@ async function handleScan(request: Request, env: Env, _ctx: ExecutionContext, ur
     }
   }
   if (code === null) {
-    recordMetric(env, 'scan_fail', 'bad-request', 'unattributed');
+    recordMetric(env, 'scan_fail', 'bad-request', 'unattributed', ctx);
     return scanFail('bad-request');
   }
 
   const owner = await indexStub(env).resolve(code);
   if (owner === null) {
-    recordMetric(env, 'scan_fail', 'code-unknown', 'unattributed');
+    recordMetric(env, 'scan_fail', 'code-unknown', 'unattributed', ctx);
     return scanFail('code-unknown');
   }
   const result =
@@ -149,7 +148,7 @@ async function handleScan(request: Request, env: Env, _ctx: ExecutionContext, ur
     const evaluation = scope === 'evaluation';
     if (scope !== 'dev') {
       recordMetric(env, evaluation ? 'evaluation' : 'scan_fail', evaluation ? 'scan_fail' : result.error,
-        evaluation ? result.error : owner.kind);
+        evaluation ? result.error : owner.kind, ctx);
     }
     return scanFail(result.error);
   }

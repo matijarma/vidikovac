@@ -73,7 +73,9 @@ function liveCacheSeconds(spec: ModuleSpec, snapshot: ModuleSnapshot, nowMs: num
 }
 
 export interface FeedCacheDeps {
-  /** Counter sink; defaults to worker/metrics.ts. */
+  /** Counter sink. A test's sink is called as it is; by default the source_fetch
+   *  counter goes to worker/metrics.ts recordMetric with the caller's `ctx`
+   *  attached (`defaultRecorder`), so its write is held until it lands. */
   recordMetric?: (env: Env, event: ServerEvent, dim1?: string, dim2?: string) => void;
   /** Clock; defaults to the system clock. */
   now?: () => Date;
@@ -126,7 +128,7 @@ async function refresh(
   deps: FeedCacheDeps,
 ): Promise<ModuleSnapshot> {
   const clock = deps.now ?? (() => new Date());
-  const metric = deps.recordMetric ?? recordMetric;
+  const metric = deps.recordMetric ?? defaultRecorder(ctx);
   const now = clock();
 
   try {
@@ -177,6 +179,13 @@ async function refresh(
     metric(env, 'source_fetch', spec.id, 'error');
     return snapshot;
   }
+}
+
+/** The production sink: recordMetric with this invocation's `ctx`, so each
+ *  source_fetch write is handed to `ctx.waitUntil` by recordMetric itself. A
+ *  fresh closure per refresh, nothing shared between requests. */
+function defaultRecorder(ctx: ExecutionContext): NonNullable<FeedCacheDeps['recordMetric']> {
+  return (env, event, dim1, dim2) => recordMetric(env, event, dim1, dim2, ctx);
 }
 
 async function store(id: ModuleId, body: string, seconds: number): Promise<void> {

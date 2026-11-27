@@ -1,15 +1,24 @@
 // The operator page over MetricsDO counters: raw numbers, Croatian, zero JS,
 // one inline <style>, no external request (so Task D4 can pin
 // `default-src 'none'`). Rounding and folding happen only in the City export
-// (worker/stats/export.ts); this page is where the operator sees the truth.
-import type { MetricsDailyRow } from '../metrics-do';
+// (worker/stats/export.ts); this page shows the raw sums.
+//
+// It draws from one MetricsSummary (MetricsDO.summary): window totals per
+// (event, dim1, dim2), per-day sums and per-hour sums, each computed over every
+// stored row with no cap, and each table reads exactly one of the three. What
+// the store does NOT know is said as such: a day of the window with no stored
+// row is unavailable (before the first record, or a gap), never a zero; a 0 on
+// a day that has other rows is "0 recorded", not a proven zero; today and the
+// current hour are still counting.
+import type { MetricsCellTotal, MetricsSummary } from '../metrics-rows';
 import { DWELL_PLAN_QUANTILE_LABEL } from '../../shared/motion/dwell';
+import { HITNO_FILTER_METHOD } from '../../shared/statistika';
 import type { TwinTables } from '../do/twin-do';
 import { escapeHtml } from '../open/html';
+import { civilDays } from '../open/time';
 
 export const MAX_DAYS = 365;
 export const DEFAULT_DAYS = 30;
-export const DAY_MS = 24 * 60 * 60 * 1000;
 const RANGE_OPTIONS: readonly number[] = [7, 30, 90, 365];
 
 /** Rows of the two live twin tables /stats shows: enough to read the shape
@@ -24,7 +33,10 @@ export interface StatsView {
   since: string;
   /** Today's Zagreb day, YYYY-MM-DD. */
   today: string;
-  rows: MetricsDailyRow[];
+  /** The Zagreb hour (0-23) the page was made in: its cells are still counting. */
+  hour: number;
+  /** MetricsDO.summary for since..today. */
+  summary: MetricsSummary;
   /** The twin's live dwell and junction tables (F11), or null when the twin
    *  did not answer. Not counters: what the planner is using right now. */
   twin?: TwinTables | null;
@@ -45,13 +57,13 @@ function label(value: string): string {
   return value === '' ? '<span class="dim">(bez dimenzije)</span>' : escapeHtml(value);
 }
 
-function sum(rows: readonly MetricsDailyRow[], pred: (r: MetricsDailyRow) => boolean): number {
+function sum(rows: readonly MetricsCellTotal[], pred: (r: MetricsCellTotal) => boolean): number {
   let total = 0;
   for (const r of rows) if (pred(r)) total += r.count;
   return total;
 }
 
-function pivot(rows: readonly MetricsDailyRow[], event: string, rowDim: 'dim1' | 'dim2', colDim: 'dim1' | 'dim2' | null): Pivot {
+function pivot(rows: readonly MetricsCellTotal[], event: string, rowDim: 'dim1' | 'dim2', colDim: 'dim1' | 'dim2' | null): Pivot {
   const out: Pivot = new Map();
   for (const r of rows) {
     if (r.event !== event) continue;
@@ -75,7 +87,7 @@ function rowTotal(m: Map<string, number>): number {
 
 /** One table: a heading row, one row per first dimension, one column per second dimension, totals. */
 function matrixTable(heading: string, rowLabel: string, p: Pivot, empty: string): string {
-  if (p.size === 0) return `<h3>${escapeHtml(heading)}</h3><p class="empty">${escapeHtml(empty)}</p>`;
+  if (p.size === 0) return `<h3>${escapeHtml(heading)}</h3><p class="empty">${escapeHtml(empty)} u spremljenim retcima razdoblja</p>`;
   const cols = [...new Set([...p.values()].flatMap((m) => [...m.keys()]))].sort((a, b) => a.localeCompare(b, 'hr'));
   const rows = [...p.entries()].sort((a, b) => rowTotal(b[1]) - rowTotal(a[1]));
   const colTotals = cols.map((c) => rows.reduce((t, [, m]) => t + (m.get(c) ?? 0), 0));
@@ -117,10 +129,14 @@ function clock(atSec: number | null): string {
   return new Intl.DateTimeFormat('hr-HR', { timeZone: 'Europe/Zagreb', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(atSec * 1000));
 }
 
+/** A twin that did not answer: its live tables are unknown, not empty. */
+const TWIN_UNAVAILABLE = 'blizanac nije odgovorio; trenutačne tablice nisu dostupne';
+
 /** The per-stop dwell table as the planner reads it right now (F11). */
 function dwellTable(twin: TwinTables | null | undefined): string {
   const heading = 'Zadržavanje po stajalištu';
-  if (!twin || twin.dwell.length === 0) {
+  if (!twin) return `<h3>${heading}</h3><p class="empty">${TWIN_UNAVAILABLE}</p>`;
+  if (twin.dwell.length === 0) {
     return `<h3>${heading}</h3><p class="empty">blizanac još nije ništa izmjerio ni dobio ručnu vrijednost</p>`;
   }
   const rows = twin.dwell.slice(0, TWIN_TABLE_ROWS);
@@ -163,7 +179,8 @@ function overridesWarning(twin: TwinTables | null | undefined): string {
 /** Where the rails branch, how often a tram stops there and for how long (F11). */
 function junctionTable(twin: TwinTables | null | undefined): string {
   const heading = 'Čekanje na križanjima';
-  if (!twin || twin.junctions.length === 0) {
+  if (!twin) return `<h3>${heading}</h3><p class="empty">${TWIN_UNAVAILABLE}</p>`;
+  if (twin.junctions.length === 0) {
     return `<h3>${heading}</h3><p class="empty">još nema dovoljno prolaza ni na jednom čvoru</p>`;
   }
   const rows = twin.junctions.slice(0, TWIN_TABLE_ROWS);
@@ -187,7 +204,6 @@ function junctionTable(twin: TwinTables | null | undefined): string {
   );
 }
 
-/** Every Zagreb day in the window, oldest first, so a gap renders as a zero. */
 /** The hindsight buckets in order with the bound a percentile can be stated
  *  against: an error in `lt50` is under 50 m, so "p95 ispod 50 m" is exactly
  *  what the bucket knows, never a guess inside it. */
@@ -200,7 +216,7 @@ const HINDSIGHT_BUCKETS: readonly { key: string; label: string }[] = [
 ];
 
 /** The bucket that holds the given share of a horizon's graded fixes. */
-function hindsightPercentile(rows: readonly MetricsDailyRow[], horizon: string, share: number): string | null {
+function hindsightPercentile(rows: readonly MetricsCellTotal[], horizon: string, share: number): string | null {
   const counts = new Map<string, number>();
   let total = 0;
   for (const r of rows) {
@@ -217,9 +233,10 @@ function hindsightPercentile(rows: readonly MetricsDailyRow[], horizon: string, 
   return HINDSIGHT_BUCKETS[HINDSIGHT_BUCKETS.length - 1].label;
 }
 
-/** The share of a horizon's graded fixes whose plan ran ahead of the tram
- *  by 50 m or more (F7): the round's target at 30 s is 10 % or under. */
-function aheadShareLine(rows: readonly MetricsDailyRow[]): string {
+/** The share of a horizon's graded fixes whose plan ran ahead of the vehicle
+ *  by 50 m or more (F7). Legacy mixed data, so it is not a check of the
+ *  round's tram-only target. */
+function aheadShareLine(rows: readonly MetricsCellTotal[]): string {
   const parts = ['10s', '30s', '60s']
     .map((horizon) => {
       const total = sum(rows, (r) => r.event === 'twin_hindsight_sign' && r.dim1 === horizon);
@@ -228,10 +245,12 @@ function aheadShareLine(rows: readonly MetricsDailyRow[]): string {
       return `${escapeHtml(horizon.replace('s', ' s'))}: ${pct(ahead, total)} ispred`;
     })
     .filter((part): part is string => part !== null);
-  return parts.length ? `<p>Plan 50 m ili više ispred vozila, po horizontu: ${parts.join('; ')}. Cilj kruga F na 30 s: 10 % ili manje.</p>` : '';
+  return parts.length
+    ? `<p>Plan 50 m ili više ispred vozila, po horizontu (naslijeđeni brojač, tramvaji i autobusi zajedno): ${parts.join('; ')}. To nije provjera cilja kruga F (najviše 10 % na 30 s) za same tramvaje.</p>`
+    : '';
 }
 
-function hindsightLine(rows: readonly MetricsDailyRow[]): string {
+function hindsightLine(rows: readonly MetricsCellTotal[]): string {
   const parts = ['10s', '30s', '60s']
     .map((horizon) => {
       const p50 = hindsightPercentile(rows, horizon, 0.5);
@@ -239,17 +258,9 @@ function hindsightLine(rows: readonly MetricsDailyRow[]): string {
       return p50 && p95 ? `${escapeHtml(horizon.replace('s', ' s'))}: p50 ${escapeHtml(p50)}, p95 ${escapeHtml(p95)}` : null;
     })
     .filter((part): part is string => part !== null);
-  return parts.length ? `<p>Greška plana po horizontu: ${parts.join('; ')}.</p>` : '<p>Još nema ocijenjenih planova.</p>';
-}
-
-function dayRange(since: string, today: string): string[] {
-  const days: string[] = [];
-  for (let t = Date.parse(`${since}T00:00:00Z`); days.length <= MAX_DAYS; t += DAY_MS) {
-    const day = new Date(t).toISOString().slice(0, 10);
-    days.push(day);
-    if (day >= today) break;
-  }
-  return days;
+  return parts.length
+    ? `<p>Naslijeđena greška plana po horizontu (tramvaji i autobusi zajedno, vrijeme iz zaglavlja feeda): ${parts.join('; ')}.</p>`
+    : '<p>Još nema ocijenjenih planova.</p>';
 }
 
 const DAY_COLUMNS: readonly { event: string; label: string }[] = [
@@ -269,9 +280,22 @@ const HOUR_COLUMNS: readonly { event: string; label: string }[] = [
   { event: 'scan_fail', label: 'Neuspjeli skenovi' },
 ];
 
+/** Every Zagreb day of the window, oldest first. */
+function windowDays(view: StatsView): string[] {
+  return civilDays(view.since, view.today, MAX_DAYS);
+}
+
+/** Why a day of the window has no numbers: the store holds no row for it. */
+function missingDay(view: StatsView, day: string): string {
+  const { firstDay } = view.summary.coverage;
+  if (day === view.today) return 'nedostupno: danas još nema spremljenih redaka';
+  if (firstDay === null || day < firstDay) return 'nedostupno: prije prvog spremljenog retka u razdoblju';
+  return 'nedostupno: nema spremljenih redaka';
+}
+
 function dayTable(view: StatsView): string {
   const byDay = new Map<string, Map<string, number>>();
-  for (const r of view.rows) {
+  for (const r of view.summary.daily) {
     let inner = byDay.get(r.day);
     if (inner === undefined) {
       inner = new Map();
@@ -279,44 +303,70 @@ function dayTable(view: StatsView): string {
     }
     inner.set(r.event, (inner.get(r.event) ?? 0) + r.count);
   }
-  const days = dayRange(view.since, view.today).reverse();
+  const stored = new Set(view.summary.coverage.days);
+  const days = windowDays(view).reverse();
+  const dayLabel = (day: string): string =>
+    `${escapeHtml(day)}${day === view.today ? ' <span class="dim">(u tijeku)</span>' : ''}`;
   return (
-    `<h2>Po danu</h2><p class="lede">Svaki dan razdoblja je u tablici; nula je stvarna nula.</p>` +
+    `<h2>Po danu</h2><p class="lede">Svaki dan razdoblja je u tablici. Dan bez ijednog spremljenog retka je <em>nedostupan</em>, ne nula: ` +
+    `prije prvog zapisa, praznina u zapisu ili dan na kojem nijedan brojač nije zapisan. Na danu sa spremljenim retcima 0 znači ` +
+    `0 zabilježenih događaja te vrste, a ne dokazanu nulu. Današnji dan još se broji.</p>` +
     `<div class="scroll" tabindex="0" role="region" aria-label="Po danu"><table class="tbl"><thead><tr><th scope="col">Dan</th>` +
     DAY_COLUMNS.map((c) => `<th scope="col" class="num">${escapeHtml(c.label)}</th>`).join('') +
     `</tr></thead><tbody>` +
     days
-      .map(
-        (day) =>
-          `<tr><th scope="row">${escapeHtml(day)}</th>` +
-          DAY_COLUMNS.map((c) => `<td class="num">${fmt(byDay.get(day)?.get(c.event) ?? 0)}</td>`).join('') +
-          `</tr>`,
-      )
+      .map((day) => {
+        if (!stored.has(day)) {
+          return `<tr><th scope="row">${dayLabel(day)}</th><td class="dim" colspan="${DAY_COLUMNS.length}">${escapeHtml(missingDay(view, day))}</td></tr>`;
+        }
+        const counts = byDay.get(day);
+        return (
+          `<tr><th scope="row">${dayLabel(day)}</th>` +
+          DAY_COLUMNS.map((c) => {
+            const n = counts?.get(c.event) ?? 0;
+            return `<td class="num${n === 0 ? ' dim' : ''}">${fmt(n)}</td>`;
+          }).join('') +
+          `</tr>`
+        );
+      })
       .join('') +
     `</tbody></table></div>`
   );
 }
 
-function hourTable(rows: readonly MetricsDailyRow[]): string {
+function hourTable(view: StatsView): string {
   const byHour: number[][] = Array.from({ length: 24 }, () => HOUR_COLUMNS.map(() => 0));
-  for (const r of rows) {
+  for (const r of view.summary.hourly) {
     if (!Number.isInteger(r.hour) || r.hour < 0 || r.hour > 23) continue;
     HOUR_COLUMNS.forEach((c, i) => {
       if (r.event === c.event) byHour[r.hour][i] += r.count;
     });
   }
   return (
-    `<h2>Po satu (Europe/Zagreb)</h2><p class="lede">Zbroj cijelog razdoblja po satu u danu; pokazuje kada su zasloni i /hitno zaista u uporabi.</p>` +
+    `<h2>Po satu (Europe/Zagreb)</h2><p class="lede">Zbroj spremljenih dana razdoblja po satu u danu; pokazuje kada su zasloni i /hitno u uporabi. ` +
+    `0 znači 0 zabilježenih, a dani bez spremljenih redaka ne ulaze u zbroj. Sat ${view.hour} današnjeg dana još se broji.</p>` +
     `<div class="scroll" tabindex="0" role="region" aria-label="Po satu"><table class="tbl"><thead><tr><th scope="col">Sat</th>` +
     HOUR_COLUMNS.map((c) => `<th scope="col" class="num">${escapeHtml(c.label)}</th>`).join('') +
     `</tr></thead><tbody>` +
     byHour
       .map(
         (counts, hour) =>
-          `<tr><th scope="row">${hour}</th>${counts.map((n) => `<td class="num">${fmt(n)}</td>`).join('')}</tr>`,
+          `<tr><th scope="row">${hour}${hour === view.hour ? ' <span class="dim">(u tijeku)</span>' : ''}</th>${counts.map((n) => `<td class="num${n === 0 ? ' dim' : ''}">${fmt(n)}</td>`).join('')}</tr>`,
       )
       .join('') +
     `</tbody></table></div>`
+  );
+}
+
+/** What the store holds for the window, said before any number. */
+function coverageLine(view: StatsView): string {
+  const c = view.summary.coverage;
+  const total = windowDays(view).length;
+  const span = c.firstDay !== null && c.lastDay !== null ? `, od ${escapeHtml(c.firstDay)} do ${escapeHtml(c.lastDay)}` : '';
+  return (
+    `<p class="lede coverage">Spremljeni retci postoje za ${fmt(c.dayCount)} od ${fmt(total)} dana razdoblja${span} ` +
+    `(${fmt(c.rowCount)} satnih redaka). To znači da je tog dana zapisan barem jedan brojač; ne dokazuje da je svaki sakupljač radio. ` +
+    `Danas (${escapeHtml(view.today)}) i tekući sat (${view.hour} h) još se broje.</p>`
   );
 }
 
@@ -391,13 +441,15 @@ ${body}
 }
 
 export function renderStatsPage(view: StatsView): string {
-  const { rows } = view;
-  if (rows.length === 0) {
+  // Window totals come from the summary's cells and nothing else; the day and
+  // hour tables read its daily and hourly sums, never added in here.
+  const rows = view.summary.cells;
+  if (view.summary.coverage.rowCount === 0) {
     return shell(
       view,
-      `<div class="blank"><b>Nema brojača u ovom razdoblju</b>` +
-        `<p>Između ${escapeHtml(view.since)} i ${escapeHtml(view.today)} nije zabilježen nijedan događaj. ` +
-        `Brojači počinju s prvom sesijom ili prvim pregledom /hitno; mirno razdoblje ovdje izgleda isto kao razdoblje prije objave. Odaberi šire razdoblje.</p></div>`,
+      `<div class="blank"><b>Nema spremljenih brojača u ovom razdoblju</b>` +
+        `<p>Između ${escapeHtml(view.since)} i ${escapeHtml(view.today)} nema nijednog spremljenog retka, pa su brojevi nedostupni, a ne nula. ` +
+        `To ne znači da nije bilo korištenja: razdoblje može biti prije početka mjerenja ili brojači nisu zapisani. Odaberi šire razdoblje.</p></div>`,
     );
   }
 
@@ -405,6 +457,14 @@ export function renderStatsPage(view: StatsView): string {
   const ended = sum(rows, (r) => r.event === 'session_end');
   const scanFails = sum(rows, (r) => r.event === 'scan_fail');
   const hitno = sum(rows, (r) => r.event === 'hitno_view');
+  const hitnoLegacy = sum(rows, (r) => r.event === 'hitno_view' && r.dim2 === '');
+  const hitnoFiltered = sum(rows, (r) => r.event === 'hitno_view' && r.dim2 === HITNO_FILTER_METHOD);
+  const hitnoOther = hitno - hitnoLegacy - hitnoFiltered;
+  const hitnoMethods = rows.filter((r) => r.event === 'hitno_view').map((r) => ({
+    ...r,
+    dim2: r.dim2 === '' ? 'stara metoda: neklasificirano'
+      : r.dim2 === HITNO_FILTER_METHOD ? 'filtered-v2: filtrirani GET dokumenti' : `druga metoda: ${r.dim2}`,
+  }));
   const kiosks = sum(rows, (r) => r.event === 'kiosk_online');
   const fetches = sum(rows, (r) => r.event === 'source_fetch');
   const fetchesOk = sum(rows, (r) => r.event === 'source_fetch' && r.dim2 === 'ok');
@@ -419,14 +479,15 @@ export function renderStatsPage(view: StatsView): string {
   const vitals: { k: string; v: string; s: string }[] = [
     { k: 'Sesije', v: fmt(sessions), s: `${fmt(ended)} završenih` },
     { k: 'Neuspjeli skenovi', v: fmt(scanFails), s: `${pct(scanFails, scanFails + sessions)} pokušaja` },
-    { k: 'Pregledi /hitno', v: fmt(hitno), s: 'otvoreni sloj, bez skeniranja' },
+    { k: 'Zahtjevi /hitno', v: fmt(hitno), s: `${fmt(hitnoLegacy)} stara metoda; ${fmt(hitnoFiltered)} filtered-v2${hitnoOther > 0 ? `; ${fmt(hitnoOther)} druge metode` : ''}. Nije broj posjetitelja.` },
     { k: 'Zasloni online', v: fmt(kiosks), s: 'dnevnih prijava zaslona' },
-    { k: 'Dohvati izvora u redu', v: pct(fetchesOk, fetches), s: `${fmt(fetches)} dohvata` },
+    { k: 'Dohvati izvora u redu', v: pct(fetchesOk, fetches), s: `${fmt(fetches)} ishoda predmemorije, ne zdravlje izvora` },
     { k: 'Paneli i izvozi', v: fmt(panelOpens), s: `${fmt(exportsN)} izvoza` },
     { k: 'Blizanac u redu', v: pct(ticksGood, ticks), s: `${fmt(ticks)} otkucaja` },
   ];
 
   const body =
+    coverageLine(view) +
     `<div class="vitals">` +
     vitals
       .map(
@@ -444,25 +505,28 @@ export function renderStatsPage(view: StatsView): string {
     `<section><h2>Uporaba</h2><p class="lede">Što ljudi otvaraju i izvoze dok je sesija otključana; klijentski događaji stižu samo autenticiranom utičnicom sobe, najviše 60 po sesiji.</p>` +
     matrixTable('Otvoreni paneli po sloju i vrsti zaslona', 'Sloj', pivot(rows, 'panel_open', 'dim1', 'dim2'), 'još nema otvorenih panela') +
     matrixTable('Izvozi po sloju i vrsti', 'Sloj', pivot(rows, 'export', 'dim1', 'dim2'), 'još nema izvoza') +
-    matrixTable('Pregledi otvorenog sloja', 'Stranica', pivot(rows, 'hitno_view', 'dim1', null), 'još nema pregleda /hitno') +
+    matrixTable('Zahtjevi /hitno po metodi brojanja', 'Stranica', pivot(hitnoMethods, 'hitno_view', 'dim1', 'dim2'), 'još nema zahtjeva /hitno') +
+    `<p class="lede">Prazna dimenzija metode u starim zapisima ostaje neklasificirana. Novi zapisi nose <code>filtered-v2</code>: uspješni GET dokumenti bez preddohvata i prepoznate automatizacije. Nijedna metoda ne dokazuje da je zahtjev poslala osoba. Datumi zapisa i oznaka metode sačuvani su u sirovim izvozima; stari zapisi nisu naknadno filtrirani.</p>` +
     `</section>` +
-    `<section><h2>Izvori</h2><p class="lede">Dohvati po izvoru i ishodu. Stupac <em>error</em> je onaj koji treba gledati; <em>stale</em> znači da je poslužena zadnja dobra kopija.</p>` +
+    `<section><h2>Izvori</h2><p class="lede">Ishodi dohvata po izvoru (<em>source_fetch</em>) kako ih bilježe predmemorija i cjevovod aplikacije. Stupac <em>error</em> je onaj koji treba gledati; <em>stale</em> znači da je poslužena zadnja dobra kopija. ` +
+    `To ne dokazuje zdravlje ZET-ova ni drugog izvornog poslužitelja; otkucaji blizanca, koji čitaju ZET-ov feed, imaju zasebnu tablicu u odjeljku Blizanac.</p>` +
     matrixTable('Dohvati izvora po ishodu', 'Izvor', pivot(rows, 'source_fetch', 'dim1', 'dim2'), 'još nema dohvata') +
     matrixTable('Zasloni online po četvrti', 'Četvrt', pivot(rows, 'kiosk_online', 'dim1', null), 'nijedan zaslon se još nije prijavio') +
     `</section>` +
     `<section><h2>Blizanac</h2><p class="lede">Promatrač ZET-ova feeda u stvarnom vremenu, jedan otkucaj svakih 10 s: <em>ok</em> je novi okvir, <em>unchanged</em> isti okvir ili 304, <em>error</em> izvor koji nije odgovorio, <em>stale_index</em> okvir čije vožnje ugrađeni statični GTFS većinom ne poznaje, <em>overrides_unreadable</em> pokušaj čitanja ručne tablice zadržavanja koji nije uspio (tada nema nijedne ručne vrijednosti); <em>cold</em> znači da se objekt probudio iz pohrane.</p>` +
     matrixTable('Otkucaji blizanca po ishodu i startu', 'Ishod', pivot(rows, 'twin_tick', 'dim1', 'dim2'), 'blizanac se još nije oglasio') +
-    `<h3>Ocjena unatrag</h3><p class="lede">Svako novo očitanje ocjenjuje planove objavljene 10, 30 i 60 s prije njega: koliko je metara plan bio od mjesta gdje se vozilo zaista našlo.</p>` +
-    matrixTable('Greška plana po horizontu i razredu', 'Horizont', pivot(rows, 'twin_hindsight', 'dim1', 'dim2'), 'još nema ocijenjenih planova') +
+    `<h3>Ocjena unatrag</h3><p class="lede">Naslijeđena dijagnostika starog modela uspoređuje planove s kasnijim očitanjima vozila, uz horizonte označene s 10, 30 i 60 s. ` +
+    `Podaci miješaju tramvaje i autobuse, a horizonte računaju prema vremenu zaglavlja feeda uz plan, a ne trenutku objave. Ovo nije provjerena točnost procjene samo za tramvaje 30 s unaprijed.</p>` +
+    matrixTable('Greška plana po horizontu i razredu (naslijeđeno)', 'Horizont', pivot(rows, 'twin_hindsight', 'dim1', 'dim2'), 'još nema ocijenjenih planova') +
     hindsightLine(rows) +
-    `<p class="lede">Ista očitanja po predznaku: <em>ahead_ge50</em> je plan 50 m ili više ispred vozila (oznaka koja se mora vraćati), <em>behind_ge50</em> plan toliko iza njega (čita se kao kašnjenje GPS-a), <em>within50</em> unutar toga.</p>` +
-    matrixTable('Predznak greške plana po horizontu', 'Horizont', pivot(rows, 'twin_hindsight_sign', 'dim1', 'dim2'), 'još nema ocijenjenih planova s predznakom') +
+    `<p class="lede">Ista očitanja po predznaku: <em>ahead_ge50</em> je plan 50 m ili više ispred očitanog vozila, <em>behind_ge50</em> plan toliko iza njega, <em>within50</em> unutar toga. Predznak sam ne određuje uzrok odstupanja.</p>` +
+    matrixTable('Predznak greške plana po horizontu (naslijeđeno)', 'Horizont', pivot(rows, 'twin_hindsight_sign', 'dim1', 'dim2'), 'još nema ocijenjenih planova s predznakom') +
     aheadShareLine(rows) +
     `<h3>Registar redoslijeda</h3><p class="lede">Tko je iza koga na istim tračnicama, zapisano iz očitanja i onda postojano. Svaki redak je <em>događaj</em> otkucaja, jer se tablica zbraja kroz sat: <em>established</em> koliko je odnosa upisano, <em>dropped</em> koliko ih je palo (razišli su se ili je odnos zastario), <em>hold</em> i <em>push</em> koliko je puta odnos stvarno pomaknuo plan, a <em>concession</em> i <em>swap</em> su jedina dva načina na koja se upisani redoslijed smije obrnuti. Koliko odnosa u nekom trenutku stoji nije događaj nego stanje i namjerno nije ovdje.</p>` +
     matrixTable('Registar redoslijeda po događaju', 'Događaj', pivot(rows, 'twin_order', 'dim1', 'dim2'), 'registar još nije ništa zapisao') +
     `<h3>Zahvati planera</h3><p class="lede">Što je planer morao ispraviti, po otkucaju: <em>floor</em> je sidro koje je unutar raspršenja GPS-a iza već objavljenog plana, pa plan kreće od objavljenog luka umjesto da se vrati unatrag; <em>junction_wait</em> je čekanje upisano na križanju na kojem tramvaji doista staju; <em>stand_fix</em> je tramvaj zadržan na peronu kojeg bi staro pravilo otpustilo; <em>eta_bound_skipped</em> je ZET-ova najava „već si otišao” za prvo sljedeće stajalište koju planer nije povjerovao.</p>` +
     matrixTable('Zahvati planera po vrsti', 'Zahvat', pivot(rows, 'twin_plan', 'dim1', 'dim2'), 'planer još nije morao zahvatiti') +
-    `<h3>Tablica zadržavanja i križanja</h3><p class="lede">Ovo nisu brojači nego ono čime planer računa <em>sada</em>: za svaki peron o kojem se nešto zna polazna vrijednost (ručna, pa vozni red, pa 20 s), ručni unos iz <code>app/public/data/stop-dwell-overrides.json</code>, naučena razdioba po satu i vrsti dana (p50 i ${DWELL_PLAN_QUANTILE_LABEL}), koliko je uzoraka u zadnjih 90 minuta i kada je zadnji, te na kraju sekunde koje planer stvarno knjiži. Ručni unos uredi u toj datoteci i objavi — između nje i blizanca nema koraka gradnje.${overridesWarning(view.twin)}${view.twin && view.twin.unmatched.length > 0 ? ` <b>Unosa bez perona: ${fmt(view.twin.unmatched.length)}</b> (${escapeHtml(view.twin.unmatched.map((u) => u.stop).join(', '))}) — stajalište je preimenovano ili je u imenu tipfeler.` : ''}</p>` +
+    `<h3>Tablica zadržavanja i križanja</h3><p class="lede">Samo trenutačno stanje u času učitavanja stranice, ne zbroj razdoblja, i naslijeđena dijagnostika, ne provjerena točnost. Ovo nisu brojači nego ono čime planer računa <em>sada</em>: za svaki peron o kojem se nešto zna polazna vrijednost (ručna, pa vozni red, pa 20 s), ručni unos iz <code>app/public/data/stop-dwell-overrides.json</code>, naučena razdioba po satu i vrsti dana (p50 i ${DWELL_PLAN_QUANTILE_LABEL}), koliko je uzoraka u zadnjih 90 minuta i kada je zadnji, te na kraju sekunde koje planer stvarno knjiži. Ručni unos uredi u toj datoteci i objavi — između nje i blizanca nema koraka gradnje.${overridesWarning(view.twin)}${view.twin && view.twin.unmatched.length > 0 ? ` <b>Unosa bez perona: ${fmt(view.twin.unmatched.length)}</b> (${escapeHtml(view.twin.unmatched.map((u) => u.stop).join(', '))}) — stajalište je preimenovano ili je u imenu tipfeler.` : ''}</p>` +
     dwellTable(view.twin) +
     junctionTable(view.twin) +
     `<h3>Statični GTFS</h3><p>${fmt(watchesNewer)} od ${fmt(watches)} provjera zatekle su noviji statični GTFS od ugrađenih artefakata. Kad se to dogodi, artefakti se grade iznova i objavljuju: <code>npm run build:network &amp;&amp; npm run build:trips</code>, zatim commit i push.</p>` +
@@ -471,7 +535,7 @@ export function renderStatsPage(view: StatsView): string {
     matrixTable('Aktivnosti privremenih zaslona', 'Aktivnost', pivot(rows, 'evaluation', 'dim1', 'dim2'), 'još nema evaluacijskih aktivnosti') +
     `</section>` +
     `<section>${dayTable(view)}</section>` +
-    `<section>${hourTable(rows)}</section>`;
+    `<section>${hourTable(view)}</section>`;
 
   return shell(view, body);
 }

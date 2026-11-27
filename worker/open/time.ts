@@ -1,6 +1,7 @@
 // Everything a person reads on /hitno and /stats is in Europe/Zagreb local
 // time. Counters are stored by Zagreb day and hour (worker/metrics-do.ts), so
-// the same helpers decide the window boundaries of the operator page.
+// the same helpers decide the window boundaries of the operator page and of
+// the public report (zagrebWindow).
 const ZAGREB = 'Europe/Zagreb';
 
 const PARTS = new Intl.DateTimeFormat('hr-HR', {
@@ -39,6 +40,51 @@ export function zagrebParts(date: Date): ZagrebParts {
 export function zagrebDay(date: Date): string {
   const p = zagrebParts(date);
   return `${p.year}-${p.month.padStart(2, '0')}-${p.day.padStart(2, '0')}`;
+}
+
+// ---- civil-day arithmetic -------------------------------------------------------
+// A Zagreb day is a calendar date, not 24 hours: the day clocks go forward has
+// 23 hours and the day they go back has 25. So a window of N days is found by
+// taking today's Zagreb date and stepping the DATE back N - 1 days, never by
+// subtracting N - 1 times 24 hours from the instant (which, near midnight on
+// either side of a DST change, lands on the wrong date). The step is done on
+// the date alone, in UTC where every day is 24 hours long.
+
+const CIVIL_DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/** True for a real calendar date written YYYY-MM-DD (so 2026-02-30 is false). */
+export function isCivilDay(day: string): boolean {
+  const m = CIVIL_DAY_RE.exec(day);
+  if (!m) return false;
+  const t = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return Number.isFinite(t) && new Date(t).toISOString().slice(0, 10) === day;
+}
+
+/** The calendar date `delta` days after `day` (before, when negative). Throws on a non-date. */
+export function addCivilDays(day: string, delta: number): string {
+  if (!isCivilDay(day) || !Number.isInteger(delta)) throw new Error('invalid-civil-day');
+  const [y, m, d] = day.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + delta)).toISOString().slice(0, 10);
+}
+
+/** Every calendar date from `since` to `until` inclusive, oldest first, at most `max` of them. */
+export function civilDays(since: string, until: string, max = 366): string[] {
+  if (!isCivilDay(since) || !isCivilDay(until)) throw new Error('invalid-civil-day');
+  const out: string[] = [];
+  for (let day = since; day <= until && out.length < max; day = addCivilDays(day, 1)) out.push(day);
+  return out;
+}
+
+/** The Zagreb window of `days` calendar days that ends today (inclusive): today's
+ *  Zagreb date and the date `days - 1` civil days before it. */
+export function zagrebWindow(now: Date, days: number): { since: string; today: string } {
+  const today = zagrebDay(now);
+  return { since: addCivilDays(today, -(Math.max(1, Math.floor(days)) - 1)), today };
+}
+
+/** The Zagreb hour of the day (0-23) the instant falls in. */
+export function zagrebHour(date: Date): number {
+  return Number(zagrebParts(date).hour) % 24;
 }
 
 /** `HH:mm`, 24-hour clock. */

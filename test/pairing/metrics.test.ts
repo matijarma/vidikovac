@@ -2,6 +2,12 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Env } from '../../worker/env';
 import { EXPORT_KINDS, LAYERS, TWIN_TICK_DIMS } from '../../worker/protocol';
 import { METRIC_EVENTS, isMetricEvent, metricScope, recordMetric, zagrebDayHour } from '../../worker/metrics';
+import { brokenMetrics, delayedMetrics, holdingContext, settlesSoon } from './metrics-fake';
+
+/** The console.error lines recordMetric wrote for a failed write. */
+function writeFailures(spy: { mock: { calls: unknown[][] } }): string[] {
+  return spy.mock.calls.map(([line]) => String(line)).filter((line) => line.includes('metrics-write-failed'));
+}
 
 describe('metric vocabulary', () => {
   it('lists every server and client event exactly once', () => {
@@ -87,6 +93,75 @@ describe('recordMetric', () => {
     } finally {
       consoleError.mockRestore();
     }
+  });
+});
+
+describe('recordMetric with a Worker handler\'s lifetime', () => {
+  it('hands ctx.waitUntil the write itself: still void to the caller, held unsettled until MetricsDO answers', async () => {
+    const { binding, writes } = delayedMetrics();
+    const { ctx, held } = holdingContext();
+    expect(recordMetric({ METRICS_DO: binding } as Env, 'hitno_view', 'page', '', ctx)).toBeUndefined();
+    expect(writes.map(({ event, dim1, dim2 }) => [event, dim1, dim2])).toEqual([['hitno_view', 'page', '']]);
+    expect(held).toHaveLength(1);
+    // A Promise.resolve() handed over before the RPC finished would settle here.
+    expect(await settlesSoon(held[0]!)).toBe(false);
+    expect(writes[0]!.committed).toBe(false);
+    writes[0]!.land();
+    await expect(held[0]).resolves.toBeUndefined();
+    expect(writes[0]!.committed).toBe(true);
+  });
+
+  it('a failed write: the held promise still resolves (never rejects) and the failure is logged once', async () => {
+    const { binding, writes } = delayedMetrics();
+    const { ctx, held } = holdingContext();
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      recordMetric({ METRICS_DO: binding } as Env, 'scan_fail', 'bad-request', 'unattributed', ctx);
+      expect(await settlesSoon(held[0]!)).toBe(false);
+      expect(consoleError).not.toHaveBeenCalled();
+      writes[0]!.fail(new Error('MetricsDO overloaded'));
+      await expect(held[0]).resolves.toBeUndefined();
+      expect(writeFailures(consoleError)).toHaveLength(1);
+      expect(writeFailures(consoleError)[0]).toContain('scan_fail');
+      expect(consoleError).toHaveBeenCalledTimes(1);
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  it('a stub that throws synchronously: no throw, nothing to hold, logged once', () => {
+    const { ctx, held } = holdingContext();
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect(recordMetric({ METRICS_DO: brokenMetrics() } as Env, 'static_watch', 'newer', '', ctx)).toBeUndefined();
+      expect(held).toEqual([]);
+      expect(writeFailures(consoleError)).toHaveLength(1);
+      expect(consoleError).toHaveBeenCalledTimes(1);
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  it('a context that refuses waitUntil: no throw, the write is still sent, the refusal logged under its own slug', async () => {
+    const { binding, writes } = delayedMetrics();
+    const refusing = { waitUntil: () => { throw new Error('context closed'); } };
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect(() => recordMetric({ METRICS_DO: binding } as Env, 'source_fetch', 'emsc', 'ok', refusing)).not.toThrow();
+      expect(writes).toHaveLength(1);
+      expect(consoleError).toHaveBeenCalledTimes(1);
+      expect(String(consoleError.mock.calls[0]![0])).toContain('metrics-wait-until-failed');
+      writes[0]!.land();
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  it('without a lifetime (the Durable Object callers) the write is sent and nothing else changes', () => {
+    const { binding, writes } = delayedMetrics();
+    expect(recordMetric({ METRICS_DO: binding } as Env, 'kiosk_online', 'donji-grad')).toBeUndefined();
+    expect(writes.map(({ event, dim1, dim2 }) => [event, dim1, dim2])).toEqual([['kiosk_online', 'donji-grad', '']]);
+    writes[0]!.land();
   });
 });
 

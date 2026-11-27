@@ -9,6 +9,7 @@ import type { ServerEvent } from '../../worker/protocol';
 import type { ModuleId, ModuleSnapshot } from '../../worker/feed/schema';
 import { cacheKey, getModule, getModules, kvKey, warmFeeds } from '../../worker/feed/cache';
 import { MODULES, clearFetcherOverrides, setFetcherForTest } from '../../worker/feed/registry';
+import { delayedMetrics } from '../pairing/metrics-fake';
 
 const testEnv = env as unknown as Env;
 const NOW = new Date('2026-09-11T10:00:00.000Z');
@@ -265,6 +266,26 @@ describe('getModules and warmFeeds', () => {
     expect(touched).not.toContain('zet-rt');
     expect(touched).not.toContain('prometnice');
     expect(touched).not.toContain('emsc');
+  });
+});
+
+// The default sink (no recordMetric in deps): source_fetch goes to the real
+// recordMetric with this ctx, so waiting on ctx waits through the write. MetricsDO
+// is replaced at its binding by a write that lands a little later
+// (test/pairing/metrics-fake.ts); if the write were not held, waiting on ctx could
+// end before it did.
+describe('source_fetch through the default sink', () => {
+  it('is held by the caller\'s ctx: the snapshot is returned first, and waiting on ctx ends only after the write lands', async () => {
+    setFetcherForTest('emsc', async (ctx) => goodSnapshot('emsc', ctx.now().toISOString()));
+    const { binding, writes } = delayedMetrics();
+    const ctx = createExecutionContext();
+    const snapshot = await getModule({ ...testEnv, METRICS_DO: binding }, ctx, 'emsc', { now });
+    expect(snapshot.status).toBe('live');
+    expect(writes.map(({ event, dim1, dim2 }) => [event, dim1, dim2])).toEqual([['source_fetch', 'emsc', 'ok']]);
+    expect(writes[0]!.committed).toBe(false);
+    setTimeout(() => writes[0]!.land(), 25);
+    await waitOnExecutionContext(ctx);
+    expect(writes[0]!.committed).toBe(true);
   });
 });
 

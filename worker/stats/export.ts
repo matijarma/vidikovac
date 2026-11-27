@@ -1,6 +1,9 @@
 // Two CSV shapes over the same counter rows.
 //
 //   export.csv  raw rows for the operator: (day, hour, event, dim1, dim2, count).
+//               Streamed page by page from MetricsDO.page (streamRawCsv), as is
+//               /stats/data.json (streamRawJson): every row of the window, with
+//               no row cap and never the whole window in memory at once.
 //   grad.csv    the City variant from design section 3: (month, day, hour,
 //               event, dim1, dim2, count), counts rounded to 5, cells under 10
 //               folded into "ostalo", over_cap excluded (design: overflow is not
@@ -16,8 +19,11 @@
 // the day's "ostalo" cell (hour left empty); (3) whatever is still under
 // threshold is dropped. Days are never merged with each other. The public
 // report (/statistika/) folds with the very same foldCells, so every number it
-// shows about people is a sum of cells this file would publish.
-import type { MetricsDailyRow } from '../metrics-rows';
+// shows about people is a sum of cells this file would publish. The route
+// writes grad.csv from the cells MetricsDO.publicCells already folded (its
+// `city` part) with cityCsvFromCells, which never folds again: a second fold
+// over rounded cells would round and threshold twice.
+import { compareMetricText, type MetricsCoverage, type MetricsDailyRow, type MetricsRowKey, type MetricsRowPage } from '../metrics-rows';
 
 export const RAW_COLUMNS = ['day', 'hour', 'event', 'dim1', 'dim2', 'count'] as const;
 export const CITY_COLUMNS = ['month', 'day', 'hour', 'event', 'dim1', 'dim2', 'count'] as const;
@@ -162,9 +168,197 @@ export function cityRows(rows: readonly MetricsDailyRow[]): CityRow[] {
   return foldCells(cells);
 }
 
-export function cityCsv(rows: readonly MetricsDailyRow[]): string {
+/** True for a cell foldCells could have published: an eligible event, at
+ *  least CITY_MIN_CELL, a multiple of CITY_ROUND_TO. */
+function isPublishedCell(c: CityRow): boolean {
+  return (
+    !CITY_EXCLUDED_EVENTS.has(c.event) &&
+    !(c.event === 'scan_fail' && c.dim2 === 'unattributed') &&
+    Number.isInteger(c.count) &&
+    c.count >= CITY_MIN_CELL &&
+    c.count % CITY_ROUND_TO === 0
+  );
+}
+
+/**
+ * grad.csv from cells that are ALREADY folded (MetricsDO.publicCells' `city`,
+ * which is cityRows over every row of the window). Writes them as they are and
+ * never folds again; a cell no fold could have produced is refused with a
+ * throw rather than published, so a wrong caller fails closed.
+ */
+export function cityCsvFromCells(cells: readonly CityRow[]): string {
+  for (const c of cells) if (!isPublishedCell(c)) throw new Error('city-cell-not-folded');
   return toCsv(
     CITY_COLUMNS,
-    cityRows(rows).map((r) => [r.month, r.day, r.hour, r.event, r.dim1, r.dim2, r.count]),
+    cells.map((r) => [r.month, r.day, r.hour, r.event, r.dim1, r.dim2, r.count]),
+  );
+}
+
+/** grad.csv from raw rows: the fold, then {@link cityCsvFromCells}. */
+export function cityCsv(rows: readonly MetricsDailyRow[]): string {
+  return cityCsvFromCells(cityRows(rows));
+}
+
+// ---- the paged raw exports ---------------------------------------------------------
+
+/** One page of raw rows after a cursor (null: the first page). The route binds
+ *  it to MetricsDO.page for the window; tests hand in their own. */
+export type RowPager = (after: MetricsRowKey | null) => Promise<MetricsRowPage>;
+
+/** What the raw exports say about themselves besides the rows. */
+export interface ExportWindow {
+  days: number;
+  since: string;
+  today: string;
+  /** When the export began, ISO 8601. */
+  generatedAt: string;
+  /** The Zagreb hour the export began in: that day's numbers are incomplete,
+   *  and that hour's cells were still counting while the pages were read. */
+  provisional: { day: string; hour: number };
+}
+
+/** The raw exports read the store in pages, each a separate read: rows of the
+ *  open hour may have grown between pages. Not one atomic snapshot. */
+export const EXPORT_CONSISTENCY = 'paged-as-read';
+
+/** The additive HTTP headers export.csv carries (its columns stay RAW_COLUMNS). */
+export function exportHeaders(w: ExportWindow): Record<string, string> {
+  return {
+    'x-stats-generated-at': w.generatedAt,
+    'x-stats-time-zone': 'Europe/Zagreb',
+    'x-stats-provisional-day': w.provisional.day,
+    'x-stats-provisional-hour': String(w.provisional.hour),
+    'x-stats-consistency': EXPORT_CONSISTENCY,
+  };
+}
+
+function compareKey(a: MetricsRowKey, b: MetricsRowKey): number {
+  return compareMetricText(a.day, b.day) || a.hour - b.hour || compareMetricText(a.event, b.event) || compareMetricText(a.dim1, b.dim1) || compareMetricText(a.dim2, b.dim2);
+}
+
+/** Coverage of the rows actually written, tallied as they stream (ascending by day). */
+class CoverageTally {
+  private readonly days: string[] = [];
+  private rowCount = 0;
+
+  add(r: MetricsDailyRow): void {
+    this.rowCount += 1;
+    if (this.days[this.days.length - 1] !== r.day) this.days.push(r.day);
+  }
+
+  result(): MetricsCoverage {
+    return {
+      firstDay: this.days[0] ?? null,
+      lastDay: this.days[this.days.length - 1] ?? null,
+      days: [...this.days],
+      dayCount: this.days.length,
+      rowCount: this.rowCount,
+    };
+  }
+}
+
+interface PagedFormat {
+  head: string;
+  /** The text of one row; `index` counts the rows written before it. */
+  row(r: MetricsDailyRow, index: number): string;
+  /** Written once, after the last row of the last page. */
+  tail(coverage: MetricsCoverage): string;
+}
+
+export interface StreamOptions {
+  /** Told about a failure after the response began (the stream then errors). */
+  onError?: (error: unknown) => void;
+}
+
+/**
+ * Reads the FIRST page before returning, so a store that cannot answer at all
+ * rejects here and the route can still answer its fail-closed 404. Every later
+ * page is read as the reader pulls, one page in memory at a time. A failure
+ * after the first page errors the stream: the body is cut off without its
+ * ending (no closing `]}` in JSON, an aborted transfer either way), never a
+ * quiet, complete-looking partial export. Rows must arrive in strictly
+ * ascending key order with a cursor that moves; anything else is a failure too.
+ */
+async function streamPages(pager: RowPager, format: PagedFormat, options: StreamOptions = {}): Promise<ReadableStream<Uint8Array>> {
+  const first = await pager(null);
+  const encoder = new TextEncoder();
+  const tally = new CoverageTally();
+  let pending: MetricsRowPage | null = first;
+  let cursor: MetricsRowKey | null = null;
+  let last: MetricsRowKey | null = null;
+  let written = 0;
+  let started = false;
+
+  const pageText = (page: MetricsRowPage): string => {
+    if (page.next !== null && page.rows.length === 0) throw new Error('export-page-empty-with-cursor');
+    let text = '';
+    for (const r of page.rows) {
+      if (last !== null && compareKey(last, r) >= 0) throw new Error('export-rows-out-of-order');
+      last = r;
+      tally.add(r);
+      text += format.row(r, written);
+      written += 1;
+    }
+    if (page.next !== null && last !== null && compareKey(page.next, last) !== 0) throw new Error('export-cursor-mismatch');
+    return text;
+  };
+
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        let text = '';
+        if (!started) {
+          started = true;
+          text += format.head;
+        }
+        const page: MetricsRowPage = pending ?? (await pager(cursor));
+        pending = null;
+        text += pageText(page);
+        cursor = page.next;
+        if (cursor === null) text += format.tail(tally.result());
+        if (text !== '') controller.enqueue(encoder.encode(text));
+        if (cursor === null) controller.close();
+      } catch (error) {
+        options.onError?.(error);
+        controller.error(error);
+      }
+    },
+  });
+}
+
+function rawLine(r: MetricsDailyRow): string {
+  return `${[r.day, r.hour, r.event, r.dim1, r.dim2, r.count].map(csvField).join(',')}\r\n`;
+}
+
+/** export.csv, every row of the window: RAW_COLUMNS, CRLF, exactly as rawCsv writes. */
+export async function streamRawCsv(pager: RowPager, options?: StreamOptions): Promise<ReadableStream<Uint8Array>> {
+  return streamPages(
+    pager,
+    { head: `${RAW_COLUMNS.map(csvField).join(',')}\r\n`, row: rawLine, tail: () => '' },
+    options,
+  );
+}
+
+/**
+ * /stats/data.json, every row of the window. The top level keeps its fields
+ * (days, since, today, timeZone, rows) and adds: generatedAt, provisional (the
+ * Zagreb day and hour still counting), consistency (EXPORT_CONSISTENCY), and,
+ * after the rows, coverage of the rows written and `complete: true`, the last
+ * thing written, so a reader holding a document without it holds a cut one.
+ */
+export async function streamRawJson(pager: RowPager, w: ExportWindow, options?: StreamOptions): Promise<ReadableStream<Uint8Array>> {
+  const head =
+    `{"days":${JSON.stringify(w.days)},"since":${JSON.stringify(w.since)},"today":${JSON.stringify(w.today)},"timeZone":"Europe/Zagreb",` +
+    `"generatedAt":${JSON.stringify(w.generatedAt)},"provisional":${JSON.stringify({ day: w.provisional.day, hour: w.provisional.hour })},` +
+    `"consistency":${JSON.stringify(EXPORT_CONSISTENCY)},"rows":[`;
+  return streamPages(
+    pager,
+    {
+      head,
+      row: (r, index) =>
+        `${index === 0 ? '' : ','}${JSON.stringify({ day: r.day, hour: r.hour, event: r.event, dim1: r.dim1, dim2: r.dim2, count: r.count })}`,
+      tail: (coverage) => `],"coverage":${JSON.stringify(coverage)},"complete":true}`,
+    },
+    options,
   );
 }

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Kaj ima? · Statistika</title>
-<meta name="description" content="Što Kaj ima? broji, kako i zašto: korištenje zaslona bez ijednog osobnog podatka, pouzdanost javnih izvora i točnost praćenja tramvaja.">
+<meta name="description" content="Što Kaj ima? broji, kako i zašto: korištenje zaslona bez osobnih identifikatora, zapisi dohvata javnih izvora i naslijeđena mjerenja modela vozila.">
 <meta name="color-scheme" content="light dark">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/src/ui/tokens.css">
@@ -27,7 +27,7 @@
       <a href="#koristenje">Korištenje</a>
       <a href="#za-grad">Za Grad</a>
       <a href="#izvori">Izvori</a>
-      <a href="#tramvaji">Tramvaji</a>
+      <a href="#tramvaji">Model vozila</a>
       <a href="#otvoreno">Provjeri</a>
     </div>
     <div class="st-range segmented" role="group" aria-label="Razdoblje" data-st="range">
@@ -51,7 +51,7 @@
     <div class="st-hero-top">
       <h1 id="ukratko-h"><span>Brojimo događaje,</span> <span class="st-accent">ne ljude.</span></h1>
       <div class="st-hero-copy">
-        <p class="st-lead">Ovdje je sve što Kaj ima? broji: koliko se koriste zasloni, što ljudi na njima otvaraju, koliko pouzdano stižu javni podaci i koliko točno aplikacija prati tramvaje.</p>
+        <p class="st-lead">Ovdje su objavljivi brojači korištenja zaslona, zapisi dohvata javnih podataka i naslijeđena mjerenja modela vozila. Svaka skupina ima svoja ograničenja, navedena uz prikaz.</p>
         <p class="st-intro">Nijedan broj na ovoj stranici ne zna tko si. Ispod svakog grafikona piše kako je nastao.</p>
         <p class="st-window" data-st="window" aria-live="polite">Učitavam brojeve…</p>
       </div>
@@ -180,7 +180,7 @@
         </li>
         <li class="st-value">
           <h3>Gdje tramvaji gube vrijeme</h3>
-          <p>Iz javnog ZET-ova feeda aplikacija mjeri gdje tramvaji čekaju na križanjima i koliko stoje na stajalištima. To su kandidati za prednost na semaforima.</p>
+          <p>Trenutačne tablice stajališta i križanja dijagnostičke su vrijednosti starog modela. Prije zaključaka o prednosti na semaforima treba provjeriti kojima prolascima pripadaju mjerenja i koliko je prometa opaženo.</p>
           <p class="st-value-live" data-st="value-trams"></p>
           <a class="st-link" href="#graf-krizanja">Karta čekanja<span aria-hidden="true">↓</span></a>
         </li>
@@ -208,8 +208,8 @@
     <div class="st-bound">
       <div class="st-section-head">
         <p class="st-eyebrow">Tramvaji</p>
-        <h2 id="tramvaji-h">Koliko točno aplikacija prati tramvaje</h2>
-        <p>ZET objavljuje položaje vozila svakih nekoliko desetaka sekundi. Između dva očitanja aplikacija procjenjuje gdje je tramvaj, a svako novo očitanje ocjenjuje procjene od prije 10, 30 i 60 sekundi.</p>
+        <h2 id="tramvaji-h">Naslijeđena mjerenja modela vozila</h2>
+        <p>Ovi brojači zajedno obuhvaćaju tramvaje i autobuse. Horizonte od 10, 30 i 60 sekundi računaju prema vremenu zaglavlja ZET-ova feeda, a ne stvarnom trenutku objave procjene. Zato nisu potvrđena točnost procjene tramvaja toliko sekundi unaprijed. Tablice stajališta i križanja prikazuju trenutačne dijagnostičke vrijednosti starog modela.</p>
       </div>
       <div class="st-grid" data-st="trams" aria-busy="true"><span class="skeleton st-skeleton-tall"></span></div>
       <p class="st-note">Izvedeno iz ZET-ova javnog feeda vozila u stvarnom vremenu. Izvor i uvjeti uporabe navedeni su na stranici <a href="/izvori/">Izvori</a>.</p>

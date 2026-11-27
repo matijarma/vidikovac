@@ -52,6 +52,13 @@ describe('/api/statistika', () => {
     expect(JSON.stringify(body)).not.toContain('"count":23');
   });
 
+  it('counts the window in calendar days across a DST change', async () => {
+    // Sun 25 October 2026, 23:30 CET: the last hour of the 25-hour day.
+    const body = (await (await call('st-dst.test', '/api/statistika?dani=7', deps({ now: () => new Date('2026-10-25T22:30:00Z') })))!.json()) as PublicStats;
+    expect(body.window).toEqual({ days: 7, since: '2026-10-19', today: '2026-10-25', timeZone: 'Europe/Zagreb' });
+    expect(body.days).toHaveLength(7);
+  });
+
   it('reads any other dani as the 30-day window, from the same cache entry', async () => {
     const d = deps();
     const first = (await (await call('st-b.test', '/api/statistika?dani=31', d))!.json()) as PublicStats;

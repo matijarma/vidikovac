@@ -26,7 +26,22 @@ import { choropleth, dotMap, loadDistricts } from './map';
 export type ScopeName = 'venue' | 'evaluation';
 
 const FOLD_METHOD = 'Zbrojevi objavljenih ćelija: zaokruženo na 5, ništa ispod 10; šrafirano je ono što je pravilo praga spojilo.';
+const LEGACY_HINDSIGHT = 'Naslijeđeni podaci staroga modela: tramvaji i autobusi zajedno. Horizont se računa prema vremenu zaglavlja feeda uz plan, a ne stvarnom trenutku objave. Nije provjerena točnost samo za tramvaje.';
 const DISTRICT_SLUGS = new Set(DISTRICTS.map((d) => d.slug));
+
+/** What a headline shows where no day published a cell: the wire's 0 there
+ *  means "nothing above the threshold", which is not "nobody". */
+export const NO_PUBLISHED_NUMBER = '–';
+
+/** True when at least one day of the window published a cell of this event. */
+export function isPublished(ev: PeopleEvent): boolean {
+  return ev.daily.some((v) => v !== null);
+}
+
+/** A people count as a headline: the number when a day published one, a dash when none did. */
+export function publishedCount(ev: PeopleEvent): string {
+  return isPublished(ev) ? num(ev.total) : NO_PUBLISHED_NUMBER;
+}
 
 function slot(name: string): HTMLElement | null {
   return document.querySelector<HTMLElement>(`[data-st="${name}"]`);
@@ -130,19 +145,26 @@ function horizon(s: PublicStats, h: string) {
 }
 
 export function renderKpis(s: PublicStats): void {
-  const venue = s.venue.session_start.total;
-  const evaluation = s.evaluation.session_start.total;
-  const sessions = venue + evaluation;
+  const venue = s.venue.session_start;
+  const evaluation = s.evaluation.session_start;
+  const sessions = venue.total + evaluation.total;
+  const sessionsPublished = isPublished(venue) || isPublished(evaluation);
+  const hitnoPublished = isPublished(s.hitno);
   const src = sourceTotals(s);
   const h30 = horizon(s, '30s');
   const graded = h30 ? Object.values(h30.buckets).reduce((a, b) => a + b, 0) : 0;
   const within50 = h30 ? (h30.buckets.lt25 ?? 0) + (h30.buckets.lt50 ?? 0) : 0;
   fill(
     'kpis',
-    kpi(num(sessions), plural(sessions, FORMS.sesija) + ' na zaslonima', sessions > 0 ? `lokacije ${num(venue)}, privremeni zasloni ${num(evaluation)}` : `nijedan dan nije prešao prag od ${s.rules.minCell}`, spark(sumDaily(s.venue.session_start.daily, s.evaluation.session_start.daily), 'Sesije po danu')),
-    kpi(num(s.hitno.total), `${plural(s.hitno.total, FORMS.pregled)} Sigurnosti`, s.hitno.total > 0 ? 'bez skeniranja i bez sesije' : `nijedan dan nije prešao prag od ${s.rules.minCell}`, spark(s.hitno.daily, 'Pregledi po danu')),
+    kpi(
+      sessionsPublished ? num(sessions) : NO_PUBLISHED_NUMBER,
+      plural(sessions, FORMS.sesija) + ' na zaslonima',
+      sessionsPublished ? `lokacije ${publishedCount(venue)}, privremeni zasloni ${publishedCount(evaluation)}` : `nijedan dan nije prešao prag od ${s.rules.minCell}`,
+      spark(sumDaily(venue.daily, evaluation.daily), 'Sesije po danu'),
+    ),
+    kpi(publishedCount(s.hitno), `${plural(s.hitno.total, FORMS.zahtjev)} za Sigurnost`, hitnoPublished ? 'moguće miješane metode brojanja; nije broj posjetitelja' : `nijedan dan nije prešao prag od ${s.rules.minCell}`, spark(s.hitno.daily, 'Zahtjevi po danu')),
     kpi(pct(src.ok, src.all), 'dohvata javnih izvora u redu', src.all > 0 ? `${count(src.all, FORMS.dohvat)}, ${num(src.error)} s greškom` : 'još nema dohvata'),
-    kpi(pct(within50, graded, 0), 'procjena tramvaja unutar 50 m', graded > 0 ? `30 s unaprijed, ${count(graded, FORMS.procjena)} ocijenjeno` : 'još nema ocijenjenih procjena'),
+    kpi(pct(within50, graded, 0), 'procjena unutar 50 m, stari model', graded > 0 ? `30 s, tramvaji i autobusi zajedno, ${count(graded, FORMS.procjena)} ocijenjeno` : 'još nema ocijenjenih procjena'),
   );
 }
 
@@ -160,10 +182,8 @@ const SCOPE_NOTE: Record<ScopeName, string> = {
 export function renderScope(s: PublicStats, scope: ScopeName, onChange: (next: ScopeName) => void): void {
   const el = slot('scope');
   if (!el) return;
-  const option = (name: ScopeName, label: string): string => {
-    const total = s[name].session_start.total;
-    return `<button type="button" class="segment" data-scope="${name}" aria-pressed="${name === scope}">${escapeHtml(label)} <span class="st-scope-count">${num(total)}</span></button>`;
-  };
+  const option = (name: ScopeName, label: string): string =>
+    `<button type="button" class="segment" data-scope="${name}" aria-pressed="${name === scope}">${escapeHtml(label)} <span class="st-scope-count">${escapeHtml(publishedCount(s[name].session_start))}</span></button>`;
   el.innerHTML =
     `<div class="segmented st-scope-switch" role="group" aria-label="Koji zasloni">${option('evaluation', 'Privremeni zasloni')}${option('venue', 'Zasloni na lokacijama')}</div>` +
     `<p class="st-scope-note">${escapeHtml(SCOPE_NOTE[scope])}</p>`;
@@ -336,21 +356,21 @@ export function renderHitno(s: PublicStats): void {
     'hitno',
     card({
       title: 'Sigurnost, bez skeniranja',
-      lede: 'Stranica Sigurnost otvorena je svima, bez koda i bez sesije. Broji se svako otvaranje osim robota.',
+      lede: 'Stranica Sigurnost otvorena je svima, bez koda i bez sesije. Ovdje su objavljivi zbrojevi zahtjeva, ne broj ljudi.',
       body: best
         ? [
             columns({
               values: ev.daily,
               names: s.days.map(dayLong),
               ticks: ticksFor(s.days),
-              valueText: (v) => count(v, FORMS.pregled),
-              label: 'Pregledi stranice Sigurnost po danu',
-              summary: `Ukupno ${count(ev.total, FORMS.pregled)}. Najviše ${num(best.value)}, ${dayLong(best.day)}`,
+              valueText: (v) => count(v, FORMS.zahtjev),
+              label: 'Zahtjevi za stranicu Sigurnost po danu',
+              summary: `Ukupno ${count(ev.total, FORMS.zahtjev)} prema objavljenim ćelijama. Najviše ${num(best.value)}, ${dayLong(best.day)}`,
             }),
-            dailyTable('Pregledi stranice Sigurnost po danu', s.days, ev.daily, 'Pregledi'),
+            dailyTable('Zahtjevi za stranicu Sigurnost po danu', s.days, ev.daily, 'Zahtjevi'),
           ]
-        : [empty(`Nijedan dan nije prešao prag od ${s.rules.minCell} pregleda.`)],
-      method: FOLD_METHOD,
+        : [empty(`Nijedan dan nije prešao prag od ${s.rules.minCell} zahtjeva.`)],
+      method: `${FOLD_METHOD} Razdoblje može spajati staru i novu metodu brojanja. Novi filtar broji uspješne GET dokumente bez preddohvata i prepoznate automatizacije; stari zapisi ostaju neklasificirani i nisu naknadno filtrirani. Ni preostali zahtjevi nisu dokaz ljudskog posjeta.`,
       wide: true,
     }),
   );
@@ -500,7 +520,7 @@ function accuracyCard(s: PublicStats): HTMLElement {
   const rows = s.system.hindsight.map((h) => {
     const median = medianBucket(h.buckets);
     return {
-      label: `${h.horizon.replace('s', '')} s unaprijed`,
+      label: `${h.horizon.replace('s', '')} s (zaglavlje)`,
       parts: BUCKET_KEYS.map((k, i) => ({ key: k, label: BUCKETS[k], count: h.buckets[k] ?? 0, tone: RAMP[i] })),
       summary: median ? BUCKET_REACH[median] : 'nema ocjena',
     };
@@ -508,14 +528,14 @@ function accuracyCard(s: PublicStats): HTMLElement {
   const any = s.system.hindsight.some((h) => BUCKET_KEYS.some((k) => (h.buckets[k] ?? 0) > 0));
   return card({
     title: 'Koliko je procjena bila daleko',
-    lede: 'Kad stigne novo očitanje, uspoređuje se s procjenom objavljenom 10, 30 i 60 sekundi ranije.',
+    lede: 'Naslijeđena usporedba procjene s kasnijim očitanjem vozila, s horizontima računatima prema zaglavlju feeda uz plan.',
     body: any
       ? [
           stacks(rows, BUCKET_KEYS.map((k, i) => ({ tone: RAMP[i], label: BUCKETS[k] })), 'Udaljenost procjene od stvarnog položaja'),
           tableDetails('Udaljenost procjene od stvarnog položaja', ['Horizont', ...BUCKET_KEYS.map((k) => BUCKETS[k])], s.system.hindsight.map((h) => [`${h.horizon.replace('s', '')} s`, ...BUCKET_KEYS.map((k) => h.buckets[k] ?? 0)])),
         ]
       : [empty('Još nema ocijenjenih procjena.')],
-    method: 'Udaljenost se mjeri po tračnicama. Jače obojeno je bliže.',
+    method: `${LEGACY_HINDSIGHT} Udaljenost se mjeri po putanji, a izvan nje zračnom linijom. Jače obojeno je bliže.`,
     wide: true,
   });
 }
@@ -526,22 +546,22 @@ function signCard(s: PublicStats): HTMLElement {
   const rows = s.system.hindsight.map((h) => {
     const total = keys.reduce((a, k) => a + (h.sign[k] ?? 0), 0);
     return {
-      label: `${h.horizon.replace('s', '')} s unaprijed`,
+      label: `${h.horizon.replace('s', '')} s (zaglavlje)`,
       parts: keys.map((k) => ({ key: k, label: SIGNS[k], count: h.sign[k] ?? 0, tone: tones[k] })),
       summary: `${pct(h.sign.ahead_ge50 ?? 0, total, 0)} ispred`,
     };
   });
   const any = s.system.hindsight.some((h) => keys.some((k) => (h.sign[k] ?? 0) > 0));
   return card({
-    title: 'Ispred ili iza tramvaja',
-    lede: 'Procjena ispred tramvaja obećava da je bliže nego što jest; to je greška koju model najviše izbjegava.',
+    title: 'Ispred ili iza vozila, stari model',
+    lede: 'Koliko je stara procjena bila ispred ili iza kasnijeg očitanja, za tramvaje i autobuse zajedno.',
     body: any
       ? [
-          stacks(rows, keys.map((k) => ({ tone: tones[k], label: SIGNS[k] })), 'Procjene ispred, unutar 50 m i iza tramvaja', { at: 0.1, label: 'Cilj: najviše 10 % procjena ispred tramvaja na 30 s' }),
+          stacks(rows, keys.map((k) => ({ tone: tones[k], label: SIGNS[k] })), 'Naslijeđene procjene ispred, unutar 50 m i iza vozila'),
           tableDetails('Procjene po predznaku', ['Horizont', ...keys.map((k) => SIGNS[k])], s.system.hindsight.map((h) => [`${h.horizon.replace('s', '')} s`, ...keys.map((k) => h.sign[k] ?? 0)])),
         ]
       : [empty('Još nema ocijenjenih procjena.')],
-    method: 'Ispred ili iza znači 50 m ili više od stvarnog položaja.',
+    method: `${LEGACY_HINDSIGHT} Ispred ili iza znači 50 m ili više od stvarnog položaja.`,
   });
 }
 
@@ -595,9 +615,9 @@ function junctionsCard(s: PublicStats): HTMLElement {
   return card({
     id: 'graf-krizanja',
     title: 'Gdje tramvaji čekaju',
-    lede: 'Križanja na kojima tramvaj najčešće i najdulje stoji. Redoslijed je očekivano čekanje po prolazu: udio prolaza sa stajanjem puta medijan stajanja.',
+    lede: 'Dijagnostički čvorovi starog modela. Poredak koristi udio prolaza sa stajanjem puta medijan stajanja; taj umnožak nije prosječno čekanje po prolazu.',
     body,
-    method: live ? `Mjereno za ovo doba dana i ovu vrstu dana, stanje u ${clock(new Date(live.at * 1000))}. Model prati ${num(live.junctionsKnown)} križanja.` : undefined,
+    method: live ? `Trenutačne vrijednosti starog modela za ovo doba i vrstu dana, stanje u ${clock(new Date(live.at * 1000))}; nisu povijest odabranog razdoblja. Model ima ${num(live.junctionsKnown)} čvorova s podacima. Više čvorova može pripadati istom križanju.` : undefined,
     wide: true,
   });
 }
@@ -617,7 +637,7 @@ function dwellCard(s: PublicStats): HTMLElement {
           ),
         ]
       : [empty(live ? 'Model još nije izmjerio dovoljno zaustavljanja.' : 'Tablice modela trenutačno nisu dostupne.')],
-    method: live ? `Model ima mjerenja za ${num(live.stopsKnown)} perona. Mjereno za ovo doba dana i ovu vrstu dana.` : undefined,
+    method: live ? `Stari model ima mjerenja za ${num(live.stopsKnown)} perona. Prikazano je trenutačno stanje za ovo doba i vrstu dana, a ne povijest odabranog razdoblja. To je procjena stajanja vozila, ne čekanja putnika.` : undefined,
   });
 }
 

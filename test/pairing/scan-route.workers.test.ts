@@ -1,5 +1,5 @@
-import { SELF, env } from 'cloudflare:test';
-import { describe, expect, it } from 'vitest';
+import { SELF, createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
+import { describe, expect, it, vi } from 'vitest';
 import { beaconStub, type BeaconCreateInput } from '../../worker/do/beacon-do';
 import { indexStub } from '../../worker/do/index-do';
 import type { Env } from '../../worker/env';
@@ -7,9 +7,10 @@ import { metricsStub } from '../../worker/metrics';
 import type { MetricsDailyRow } from '../../worker/metrics-do';
 import { formatCode } from '../../worker/pairing/codes';
 import { randomId } from '../../worker/pairing/tokens';
-import { SCAN_MESSAGES } from '../../worker/routes/pairing';
+import { SCAN_MESSAGES, handlePairing } from '../../worker/routes/pairing';
 import type { CodeSlot, ScanFail, ScanOk } from '../../worker/protocol';
 import { authKiosk, Inbox, type Conn } from './helpers';
+import { delayedMetrics, settlesSoon } from './metrics-fake';
 
 const testEnv = env as unknown as Env;
 const ROOM_ID_RE = /^[0-9A-HJKMNP-TV-Z]{16}$/;
@@ -61,7 +62,7 @@ function scan(body: unknown, ip: string, headers: Record<string, string> = {}): 
   });
 }
 
-/** Counters are written fire-and-forget, so poll instead of guessing a delay. */
+/** SELF.fetch answers before the counter write it handed to ctx.waitUntil has landed, so poll instead of guessing a delay. */
 async function waitForRow(match: (row: MetricsDailyRow) => boolean): Promise<MetricsDailyRow> {
   // Up to 10 s of real time, not 40 polls: on a loaded host one query can take longer than the old whole budget.
   const deadline = Date.now() + 10_000;
@@ -146,6 +147,49 @@ describe('POST /api/scan', () => {
     }
     expect(limited, 'RL_SCAN (10 per 60 s) never refused 25 scans from one address').not.toBeNull();
     expect((await limited!.json()) as ScanFail).toEqual({ error: 'rate-limited', message: SCAN_MESSAGES['rate-limited'] });
+  });
+
+  it('answers before its scan_fail write lands, and waiting on the request\'s ctx waits through that write', async () => {
+    const { binding, writes } = delayedMetrics();
+    const ctx = createExecutionContext();
+    const request = new Request('https://vidikovac.test/api/scan', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'CF-Connecting-IP': '198.51.100.41' },
+      body: JSON.stringify({ code: 'ZZZZZZZZ' }),
+    });
+    const deny: Env['RL_SCAN'] = { limit: async () => ({ success: false }) };
+    const response = await handlePairing(request, { ...testEnv, RL_SCAN: deny, METRICS_DO: binding }, ctx, new URL(request.url));
+    expect(response!.status).toBe(429);
+    expect(writes.map(({ event, dim1, dim2 }) => [event, dim1, dim2])).toEqual([['scan_fail', 'rate-limited', 'unattributed']]);
+    expect(writes[0]!.committed).toBe(false);
+
+    const waited = waitOnExecutionContext(ctx);
+    expect(await settlesSoon(waited, 20)).toBe(false);
+    writes[0]!.land();
+    await waited;
+    expect(writes[0]!.committed).toBe(true);
+  });
+
+  it('a scan_fail write MetricsDO rejects: the same answer, waiting on ctx still ends, and it is logged once', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const { binding, writes } = delayedMetrics();
+      const ctx = createExecutionContext();
+      const request = new Request('https://vidikovac.test/api/scan', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'CF-Connecting-IP': '198.51.100.42' },
+        body: 'not json',
+      });
+      const response = await handlePairing(request, { ...testEnv, METRICS_DO: binding }, ctx, new URL(request.url));
+      expect(response!.status).toBe(400);
+      writes[0]!.fail(new Error('MetricsDO overloaded'));
+      await waitOnExecutionContext(ctx);
+      const failures = consoleError.mock.calls.map(([line]) => String(line)).filter((line) => line.includes('metrics-write-failed'));
+      expect(failures).toHaveLength(1);
+      expect(failures[0]).toContain('scan_fail');
+    } finally {
+      consoleError.mockRestore();
+    }
   });
 
   it('keeps the same-network sentence exactly as the spec writes it', () => {

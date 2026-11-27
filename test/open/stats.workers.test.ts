@@ -1,8 +1,11 @@
-import { SELF, createExecutionContext, env } from 'cloudflare:test';
-import { describe, expect, it } from 'vitest';
+import { SELF, createExecutionContext, env, runInDurableObject } from 'cloudflare:test';
+import { beforeEach, describe, expect, it } from 'vitest';
 import type { Env } from '../../worker/env';
-import type { MetricsDailyRow } from '../../worker/metrics-do';
-import { handleStats } from '../../worker/routes/stats';
+import { metricsStub } from '../../worker/metrics';
+import type { MetricsDO } from '../../worker/metrics-do';
+import { rowKey, summarizeRows, type MetricsDailyRow, type MetricsRowKey } from '../../worker/metrics-rows';
+import { handleStats, type StatsDeps } from '../../worker/routes/stats';
+import { foldPublic } from '../../worker/stats/public';
 
 const testEnv = env as unknown as Env;
 const NOW = () => new Date('2026-09-11T10:00:00Z');
@@ -13,11 +16,28 @@ const ROWS: MetricsDailyRow[] = [
   { day: '2026-09-10', hour: 12, event: 'over_cap', dim1: '', dim2: '', count: 1 },
 ];
 
+const keyText = (k: MetricsRowKey): string => `${k.day}|${String(k.hour).padStart(2, '0')}|${k.event}|${k.dim1}|${k.dim2}`;
+
+/** The three store seams over rows in hand, as MetricsDO answers them; pages of `pageSize`. */
+function seams(rows: readonly MetricsDailyRow[], pageSize = 2): Pick<StatsDeps, 'loadSummary' | 'loadPage' | 'loadCityCells'> {
+  const sorted = [...rows].sort((a, b) => (keyText(a) < keyText(b) ? -1 : 1));
+  return {
+    loadSummary: async (_env, since, until) => summarizeRows(rows, since, until),
+    loadPage: async (_env, since, until, after) => {
+      const window = sorted.filter((r) => r.day >= since && r.day <= until);
+      const start = after === null ? 0 : window.findIndex((r) => keyText(r) === keyText(after)) + 1;
+      const page = window.slice(start, start + pageSize);
+      return { rows: page, next: start + pageSize < window.length ? rowKey(page[page.length - 1]) : null };
+    },
+    loadCityCells: async (_env, since) => foldPublic(rows.filter((r) => r.day >= since)).city,
+  };
+}
+
 const allow = async () => true;
 const deny = async () => false;
-const loadRows = async (_env: Env, since: string) => ROWS.filter((r) => r.day >= since);
+const STORE = seams(ROWS);
 
-async function call(path: string, deps: Parameters<typeof handleStats>[4], init: RequestInit = {}) {
+async function call(path: string, deps: StatsDeps, init: RequestInit = {}) {
   const request = new Request(`https://zagreb.aningfilm.hr${path}`, init);
   return handleStats(request, testEnv, createExecutionContext(), new URL(request.url), deps);
 }
@@ -30,28 +50,44 @@ async function expectNotFound(response: Response | null): Promise<void> {
   await expect(response!.json()).resolves.toEqual({ error: 'not-found' });
 }
 
+const fail = async (): Promise<never> => {
+  throw new Error('do-unavailable');
+};
+
 describe('/stats access control', () => {
   it('404s every /stats path when the verifier says no', async () => {
     for (const path of ['/stats', '/stats/data.json', '/stats/export.csv', '/stats/grad.csv', '/stats/anything']) {
-      await expectNotFound(await call(path, { verify: deny, loadRows, now: NOW }));
+      await expectNotFound(await call(path, { verify: deny, ...STORE, now: NOW }));
     }
   });
 
   it('404s unknown paths and non-GET even when verified', async () => {
-    await expectNotFound(await call('/stats/admin', { verify: allow, loadRows, now: NOW }));
-    await expectNotFound(await call('/stats', { verify: allow, loadRows, now: NOW }, { method: 'POST' }));
+    await expectNotFound(await call('/stats/admin', { verify: allow, ...STORE, now: NOW }));
+    await expectNotFound(await call('/stats', { verify: allow, ...STORE, now: NOW }, { method: 'POST' }));
   });
 
-  it('404s when the row loader throws (an ops problem is not information for the caller)', async () => {
-    await expectNotFound(
-      await call('/stats', {
-        verify: allow,
-        now: NOW,
-        loadRows: async () => {
-          throw new Error('do-unavailable');
-        },
-      }),
-    );
+  it('404s when the store throws before anything is sent (an ops problem is not information for the caller)', async () => {
+    await expectNotFound(await call('/stats', { verify: allow, now: NOW, ...STORE, loadSummary: fail, loadTwin: async () => null }));
+    await expectNotFound(await call('/stats/data.json', { verify: allow, now: NOW, ...STORE, loadPage: fail }));
+    await expectNotFound(await call('/stats/export.csv', { verify: allow, now: NOW, ...STORE, loadPage: fail }));
+    await expectNotFound(await call('/stats/grad.csv', { verify: allow, now: NOW, ...STORE, loadCityCells: fail }));
+  });
+
+  it('cuts the stream off when a later page fails, instead of ending a partial export cleanly', async () => {
+    const pages = seams(ROWS, 1);
+    let calls = 0;
+    const loadPage: StatsDeps['loadPage'] = async (e, since, until, after) => {
+      calls += 1;
+      if (calls === 2) throw new Error('do-unavailable');
+      return pages.loadPage!(e, since, until, after);
+    };
+    const json = (await call('/stats/data.json?days=30', { verify: allow, now: NOW, ...STORE, loadPage }))!;
+    expect(json.status).toBe(200);
+    await expect(json.text()).rejects.toThrow();
+    calls = 0;
+    const csv = (await call('/stats/export.csv?days=30', { verify: allow, now: NOW, ...STORE, loadPage }))!;
+    expect(csv.status).toBe(200);
+    await expect(csv.text()).rejects.toThrow();
   });
 
   it('404s through the real Worker with no Access vars set', async () => {
@@ -61,13 +97,13 @@ describe('/stats access control', () => {
   });
 
   it('returns null for paths outside /stats so the dispatcher moves on', async () => {
-    expect(await call('/hitno', { verify: allow, loadRows, now: NOW })).toBeNull();
+    expect(await call('/hitno', { verify: allow, ...STORE, now: NOW })).toBeNull();
   });
 });
 
 describe('/stats with a verified caller', () => {
   it('renders the page with raw counts and a 7-day window in Zagreb days', async () => {
-    const response = await call('/stats?days=7', { verify: allow, loadRows, now: NOW });
+    const response = await call('/stats?days=7', { verify: allow, ...STORE, loadTwin: async () => null, now: NOW });
     expect(response!.status).toBe(200);
     expect(response!.headers.get('content-type')).toBe('text/html; charset=utf-8');
     expect(response!.headers.get('cache-control')).toBe('no-store');
@@ -77,38 +113,153 @@ describe('/stats with a verified caller', () => {
     expect(html).not.toContain('<script');
   });
 
+  it('counts the window in calendar days across a DST change', async () => {
+    // Mon 30 March 2026, 00:30 CEST: the day before had 23 hours.
+    const html = await (await call('/stats?days=2', { verify: allow, ...STORE, loadTwin: async () => null, now: () => new Date('2026-03-29T22:30:00Z') }))!.text();
+    expect(html).toContain('2 dana do 2026-03-30 · od 2026-03-29');
+  });
+
   it('clamps ?days= to 1..365 and defaults to 30', async () => {
-    const big = await (await call('/stats?days=9999', { verify: allow, loadRows, now: NOW }))!.text();
+    const deps = { verify: allow, ...STORE, loadTwin: async () => null, now: NOW };
+    const big = await (await call('/stats?days=9999', deps))!.text();
     expect(big).toContain('365 dana');
-    const bad = await (await call('/stats?days=abc', { verify: allow, loadRows, now: NOW }))!.text();
+    const bad = await (await call('/stats?days=abc', deps))!.text();
     expect(bad).toContain('30 dana');
-    const zero = await (await call('/stats?days=0', { verify: allow, loadRows, now: NOW }))!.text();
+    const zero = await (await call('/stats?days=0', deps))!.text();
     expect(zero).toContain('1 dana');
   });
 
-  it('serves data.json with the window and the raw rows', async () => {
-    const response = await call('/stats/data.json?days=30', { verify: allow, loadRows, now: NOW });
+  it('serves data.json with the window, the raw rows across pages, and the additive fields', async () => {
+    const response = await call('/stats/data.json?days=30', { verify: allow, ...STORE, now: NOW });
     expect(response!.status).toBe(200);
     expect(response!.headers.get('content-type')).toBe('application/json; charset=utf-8');
-    const body = (await response!.json()) as { days: number; since: string; today: string; timeZone: string; rows: MetricsDailyRow[] };
+    const body = (await response!.json()) as Record<string, unknown> & { rows: MetricsDailyRow[] };
     expect(body).toMatchObject({ days: 30, since: '2026-08-13', today: '2026-09-11', timeZone: 'Europe/Zagreb' });
     expect(body.rows).toEqual(ROWS);
+    expect(body).toMatchObject({
+      generatedAt: '2026-09-11T10:00:00.000Z',
+      provisional: { day: '2026-09-11', hour: 12 },
+      consistency: 'paged-as-read',
+      coverage: { firstDay: '2026-09-10', lastDay: '2026-09-10', days: ['2026-09-10'], dayCount: 1, rowCount: 3 },
+      complete: true,
+    });
   });
 
   it('serves export.csv raw and grad.csv folded, both as attachments', async () => {
-    const raw = await call('/stats/export.csv?days=30', { verify: allow, loadRows, now: NOW });
+    const raw = await call('/stats/export.csv?days=30', { verify: allow, ...STORE, now: NOW });
     expect(raw!.headers.get('content-type')).toBe('text/csv; charset=utf-8');
     expect(raw!.headers.get('content-disposition')).toBe('attachment; filename="vidikovac-brojaci-2026-08-13-2026-09-11.csv"');
+    expect(raw!.headers.get('x-stats-provisional-day')).toBe('2026-09-11');
+    expect(raw!.headers.get('x-stats-provisional-hour')).toBe('12');
+    expect(raw!.headers.get('x-stats-consistency')).toBe('paged-as-read');
     const rawText = await raw!.text();
-    expect(rawText).toContain('2026-09-10,10,session_start,kiosk,donji-grad,23\r\n');
-    expect(rawText).toContain('over_cap');
+    expect(rawText).toBe(
+      'day,hour,event,dim1,dim2,count\r\n' +
+        '2026-09-10,10,session_start,kiosk,donji-grad,23\r\n' +
+        '2026-09-10,10,session_start,phone,,3\r\n' +
+        '2026-09-10,12,over_cap,,,1\r\n',
+    );
 
-    const city = await call('/stats/grad.csv?days=30', { verify: allow, loadRows, now: NOW });
+    const city = await call('/stats/grad.csv?days=30', { verify: allow, ...STORE, now: NOW });
     expect(city!.headers.get('content-disposition')).toBe('attachment; filename="vidikovac-grad-2026-08-13-2026-09-11.csv"');
     const cityText = await city!.text();
     expect(cityText).toContain('2026-09,2026-09-10,10,session_start,kiosk,donji-grad,25\r\n');
     expect(cityText).not.toContain(',23');
     expect(cityText).not.toContain('over_cap');
     expect(cityText).not.toContain('phone');
+  });
+});
+
+// The production loaders over the real MetricsDO, with more rows than the old
+// 50 000 cap: the oldest day has to reach the page, both raw exports and grad.csv.
+describe('/stats over the real store, past the old cap', () => {
+  beforeEach(async () => {
+    // Each case uses the real singleton; the Worker pool keeps its local
+    // storage across tests in this file, so seed each case from an empty table.
+    await runInDurableObject(metricsStub(testEnv), (_instance: MetricsDO, state) => {
+      state.storage.sql.exec('DELETE FROM metrics_hourly');
+    });
+  });
+
+  const ROWS_N = 60_000;
+  const FIRST = '2025-01-01';
+  const LAST = '2025-09-07';
+  const AT = () => new Date('2025-09-30T10:00:00Z'); // days=365 reaches back to 2024-10-01
+
+  async function write(): Promise<void> {
+    await runInDurableObject(metricsStub(testEnv), (_instance: MetricsDO, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO metrics_hourly (day, hour, event, dim1, dim2, count)
+         WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i < ${ROWS_N - 1})
+         SELECT date('${FIRST}', '+' || (i / 240) || ' days'), (i / 10) % 24,
+                CASE WHEN i % 2 = 0 THEN 'session_start' ELSE 'source_fetch' END, 'k' || (i % 10), 'trnje', (i % 97) + 1 FROM seq`,
+      );
+    });
+  }
+
+  function total(): number {
+    let t = 0;
+    for (let i = 0; i < ROWS_N; i++) t += (i % 97) + 1;
+    return t;
+  }
+
+  const deps: StatsDeps = { verify: allow, loadTwin: async () => null, now: AT };
+
+  it('the page sums and covers every stored day', async () => {
+    await write();
+    const html = await (await call('/stats?days=365', deps))!.text();
+    expect(html).toContain(`Spremljeni retci postoje za 250 od 365 dana razdoblja, od ${FIRST} do ${LAST}`);
+    expect(html).toMatch(new RegExp(`<th scope="row">${FIRST}</th><td class="num">`));
+    expect(html).toMatch(/<th scope="row">2024-12-31<\/th><td class="dim" colspan="8">nedostupno: prije prvog spremljenog retka u razdoblju</);
+  });
+
+  it('data.json and export.csv carry all of them, oldest first', async () => {
+    await write();
+    const body = (await (await call('/stats/data.json?days=365', deps))!.json()) as { rows: MetricsDailyRow[]; coverage: { dayCount: number; rowCount: number }; complete: boolean };
+    expect(body.rows).toHaveLength(ROWS_N);
+    expect(body.rows[0]).toMatchObject({ day: FIRST, hour: 0 });
+    expect(body.rows.reduce((t, r) => t + r.count, 0)).toBe(total());
+    expect(body.coverage).toMatchObject({ dayCount: 250, rowCount: ROWS_N });
+    expect(body.complete).toBe(true);
+
+    const csv = await (await call('/stats/export.csv?days=365', deps))!.text();
+    const lines = csv.trimEnd().split('\r\n');
+    expect(lines).toHaveLength(ROWS_N + 1);
+    expect(lines[1].startsWith(`${FIRST},0,`)).toBe(true);
+  });
+
+  it('grad.csv folds the oldest day too', async () => {
+    await write();
+    const csv = await (await call('/stats/grad.csv?days=365', deps))!.text();
+    expect(csv).toContain(`2025-01,${FIRST},`);
+    expect(csv).not.toContain('source_fetch');
+    const sessions = csv.trimEnd().split('\r\n').slice(1).filter((l) => l.split(',')[3] === 'session_start');
+    expect(new Set(sessions.map((l) => l.split(',')[1])).size).toBe(250);
+  });
+
+  it('streams SQLite BINARY Unicode key order across one-row pages with unchanged values', async () => {
+    const expected = await runInDurableObject(metricsStub(testEnv), (_instance: MetricsDO, state) => {
+      for (const [dim1, count] of [['\u{10000}', 17], ['\uE000', 29]] as const) {
+        state.storage.sql.exec(
+          `INSERT INTO metrics_hourly (day, hour, event, dim1, dim2, count) VALUES (?, 1, 'hitno_view', ?, '', ?)`,
+          FIRST, dim1, count,
+        );
+      }
+      return {
+        rows: state.storage.sql.exec<MetricsDailyRow>('SELECT * FROM metrics_hourly ORDER BY day, hour, event, dim1, dim2').toArray(),
+        total: state.storage.sql.exec<{ total: number }>('SELECT SUM(count) AS total FROM metrics_hourly').toArray()[0].total,
+      };
+    });
+    expect(expected.rows.map((r) => r.dim1)).toEqual(['\uE000', '\u{10000}']);
+    const oneRowPages: StatsDeps = {
+      ...deps,
+      loadPage: (_env, since, until, after) => metricsStub(testEnv).page(since, until, after, 1),
+    };
+    const body = (await (await call('/stats/data.json?days=365', oneRowPages))!.json()) as { rows: MetricsDailyRow[]; complete: boolean };
+    expect(body.complete).toBe(true);
+    expect(body.rows).toEqual(expected.rows);
+    expect(body.rows.reduce((sum, r) => sum + r.count, 0)).toBe(expected.total);
+    const csv = await (await call('/stats/export.csv?days=365', oneRowPages))!.text();
+    expect(csv).toBe(`day,hour,event,dim1,dim2,count\r\n${FIRST},1,hitno_view,\uE000,,29\r\n${FIRST},1,hitno_view,\u{10000},,17\r\n`);
   });
 });

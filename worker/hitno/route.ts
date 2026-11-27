@@ -1,12 +1,17 @@
 // GET /hitno. Order of operations: method gate, RL_OPEN by IP, edge cache,
-// render. The hitno_view counter is bumped for every human page load, cached
-// or not, because the question it answers is "how often is the open tier
-// read", not "how often did we render".
+// render. The hitno_view counter counts the page as delivered, cached or not,
+// because the question it answers is "how often is the open tier read", not
+// "how often did we render". What it measures is narrower than every request:
+// a GET for the top-level document that got a 2xx HTML page, outside DEV, and
+// not a HEAD, a prefetch or prerender, a frame or fetch(), or a request the
+// coarse automation filter catches (worker/open/http.ts). That filter cannot
+// prove a person read the page, so the counter is page loads, not visitors.
 import type { Env } from '../env';
+import { HITNO_FILTER_METHOD } from '../../shared/statistika';
 import { getModules } from '../feed/cache';
 import { recordMetric } from '../metrics';
 import type { OpenDeps } from '../open/deps';
-import { cacheControl, edgeCached, isBot, openRateLimited } from '../open/http';
+import { cacheControl, edgeCached, isDeliveredHtml, isMeasuredDocumentRequest, openRateLimited } from '../open/http';
 import { isDevRequest, withDevChip } from './dev';
 import { renderHitnoPage, renderTooManyRequests } from './render';
 import { HITNO_MODULES, selectHitno } from './select';
@@ -17,6 +22,13 @@ const HTML_HEADERS = {
   'content-type': 'text/html; charset=utf-8',
   'content-language': 'hr',
 } as const;
+
+/** One hitno_view for this request and the page it got: a measured document
+ *  request (GET, top-level, not speculative, not caught by the automation
+ *  filter), a delivered HTML page, and not DEV. */
+export function countsAsHitnoView(request: Request, url: URL, response: Response): boolean {
+  return !isDevRequest(url) && isMeasuredDocumentRequest(request) && isDeliveredHtml(response);
+}
 
 export async function handleHitno(
   request: Request,
@@ -57,9 +69,11 @@ export async function handleHitno(
     }
   });
 
-  // DEV (worker/hitno/dev.ts): the chip on the same page, and no count.
+  // DEV (worker/hitno/dev.ts): the chip on the same page, and no count. The
+  // write is held by this request's ctx (worker/metrics.ts recordMetric) and
+  // the page goes out without waiting for it.
   const dev = isDevRequest(url);
-  if (!isBot(request) && !dev) recordMetric(env, 'hitno_view', 'page');
+  if (countsAsHitnoView(request, url, response)) recordMetric(env, 'hitno_view', 'page', HITNO_FILTER_METHOD, ctx);
   if (request.method === 'HEAD') return new Response(null, response);
   return dev ? withDevChip(response, request) : response;
 }

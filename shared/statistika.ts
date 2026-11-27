@@ -15,6 +15,10 @@ export const STATISTIKA_WINDOWS = [7, 30, 90, 365] as const;
 export type StatistikaWindow = (typeof STATISTIKA_WINDOWS)[number];
 export const STATISTIKA_DEFAULT_WINDOW: StatistikaWindow = 30;
 
+/** Method marker on new hitno_view cells. An empty dim2 is legacy data and
+ * must never be reclassified using the current request filter. */
+export const HITNO_FILTER_METHOD = 'filtered-v2';
+
 export function statistikaWindow(raw: string | null | undefined): StatistikaWindow {
   const n = Number(raw);
   return (STATISTIKA_WINDOWS as readonly number[]).includes(n) ? (n as StatistikaWindow) : STATISTIKA_DEFAULT_WINDOW;

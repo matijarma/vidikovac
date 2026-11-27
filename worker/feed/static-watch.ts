@@ -12,7 +12,7 @@
 import { BUILT_AT } from '../../app/src/motion/network-meta';
 import type { Env } from '../env';
 import { logError } from '../log';
-import { recordMetric } from '../metrics';
+import { recordMetric, type MetricLifetime } from '../metrics';
 import { upstreamFetch } from './http';
 
 export const STATIC_GTFS_URL = 'https://www.zet.hr/gtfs-scheduled/latest';
@@ -69,14 +69,17 @@ export async function watchStaticFeed(deps: StaticWatchDeps): Promise<WatchOutco
 }
 
 /** Production wiring: the KV namespace the feed modules already use keeps
- *  the clock, the shared upstream helper does the HEAD, MetricsDO counts. */
-export function staticWatchDeps(env: Env): StaticWatchDeps {
+ *  the clock, the shared upstream helper does the HEAD, MetricsDO counts.
+ *  `ctx` is the scheduled handler's own (worker/index.ts): the static_watch
+ *  write is handed to its `waitUntil`, so the cron invocation is not over
+ *  before the counter has landed. */
+export function staticWatchDeps(env: Env, ctx: MetricLifetime): StaticWatchDeps {
   return {
     head: (url) => upstreamFetch(url, { method: 'HEAD' }),
     now: () => Date.now(),
     load: () => env.FEED.get(WATCH_KEY),
     save: (value) => env.FEED.put(WATCH_KEY, value),
-    record: (outcome) => recordMetric(env, 'static_watch', outcome),
+    record: (outcome) => recordMetric(env, 'static_watch', outcome, '', ctx),
     builtAt: BUILT_AT,
   };
 }

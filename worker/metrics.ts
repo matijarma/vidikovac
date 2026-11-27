@@ -1,12 +1,13 @@
-// The closed counter vocabulary, the Zagreb clock and the fire-and-forget
-// write path. Pure apart from recordMetric, so the unit project can load it;
+// The closed counter vocabulary, the Zagreb clock and the counter write path.
+// Pure apart from recordMetric, so the unit project can load it;
 // metrics-do.ts imports from here (never the other way at runtime).
 //
 // Contract note (B4, then B6b — see task-B4-report.md and task-B6b-report.md
 // "Rulings"): rulings.md R-14/R-17/R-20/R-24/R-29/R-31/R-42/R-44 pin a
 // single-event `record(event, dim1?, dim2?)` alongside a batch `recordMany`,
 // `MetricsDailyRow`/`METRICS_DO_NAME` importable from worker/metrics-do.ts, a
-// void fire-and-forget `recordMetric` that never throws (sync or async), and
+// void `recordMetric` that never throws (sync or async) — a Worker handler
+// hands it its ExecutionContext so the write outlives the response — and
 // `EXPORT_KINDS`/`ExportKind` living only in protocol.ts — never a second list
 // here. Area D's task D3 (already merged) imports
 // `MetricsDailyRow`/`METRICS_DO_NAME` from `../metrics-do` and calls
@@ -74,28 +75,58 @@ export function metricsStub(env: Env): DurableObjectStub<MetricsDO> {
   return namespace.get(namespace.idFromName(METRICS_DO_NAME));
 }
 
+/** What a Worker invocation lends a counter write so it is not cut off when
+ *  the handler returns: the `fetch` or `scheduled` handler's own context. */
+export type MetricLifetime = Pick<ExecutionContext, 'waitUntil'>;
+
 /**
- * Fires one counter increment at MetricsDO and forgets it (R-29/R-42):
- * returns void, is never awaited or passed to `ctx.waitUntil` by a caller,
- * and never throws — synchronously or asynchronously. An event outside the
- * closed vocabulary is dropped silently. `metricsStub(env)` can throw
- * synchronously (e.g. `namespace.idFromName(...)` if `env.METRICS_DO` were
- * ever absent or misconfigured); the outer try/catch swallows that the same
- * way `.catch()` swallows a rejected write, in both cases logging the
- * failure so an operator has visibility without a broken request (fix
- * round 1: the R-29/R-42 finding that a synchronous throw here would
- * otherwise propagate uncaught into every bare `void recordMetric(...)`
- * call site).
+ * Sends one counter increment to MetricsDO (R-29/R-42). Returns void and never
+ * throws, synchronously or asynchronously; an event outside the closed
+ * vocabulary is dropped silently.
+ *
+ * `lifetime`: a Worker `fetch` or `scheduled` handler passes its
+ * ExecutionContext. The runtime may cancel work a handler left running after it
+ * returned unless that work was given to `ctx.waitUntil`, so the promise handed
+ * over is the RPC itself with its failure already caught: it settles when
+ * MetricsDO has answered, never earlier, and never rejects. The handler still
+ * returns without waiting for the counter. Durable Object callers pass nothing;
+ * their calls are left exactly as they were.
+ *
+ * `metricsStub(env)` can throw synchronously (e.g. `namespace.idFromName(...)`
+ * if `env.METRICS_DO` were ever absent or misconfigured); the try/catch logs
+ * that the same way the rejection handler logs a failed write, once per call
+ * either way, so an operator sees it and the request is never broken (fix
+ * round 1: the R-29/R-42 finding that a synchronous throw here would otherwise
+ * propagate into every bare `recordMetric(...)` call site).
  */
-export function recordMetric(env: Env, event: ServerEvent | ClientEvent, dim1 = '', dim2 = ''): void {
+export function recordMetric(
+  env: Env,
+  event: ServerEvent | ClientEvent,
+  dim1 = '',
+  dim2 = '',
+  lifetime?: MetricLifetime,
+): void {
   if (!isMetricEvent(event)) return;
+  let write: Promise<void>;
   try {
-    void metricsStub(env)
+    write = metricsStub(env)
       .record(event, dim1, dim2)
-      .catch((error: unknown) => {
-        logError('metrics-write-failed', error, { event });
-      });
+      .then(
+        () => undefined,
+        (error: unknown) => {
+          logError('metrics-write-failed', error, { event });
+        },
+      );
   } catch (error) {
     logError('metrics-write-failed', error, { event });
+    return;
+  }
+  if (lifetime === undefined) return;
+  try {
+    lifetime.waitUntil(write);
+  } catch (error) {
+    // The write is already on its way and logs its own failure; this is only
+    // that the context refused to hold it.
+    logError('metrics-wait-until-failed', error, { event });
   }
 }

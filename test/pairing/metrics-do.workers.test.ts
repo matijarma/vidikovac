@@ -1,8 +1,9 @@
 import { env, runInDurableObject } from 'cloudflare:test';
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import type { Env } from '../../worker/env';
 import { metricsStub, recordMetric, zagrebDayHour } from '../../worker/metrics';
-import { METRICS_DO_NAME, MetricsDO, RETENTION_DAYS, retentionCutoff, type MetricsDailyRow } from '../../worker/metrics-do';
+import { EXPORT_PAGE_ROWS, METRICS_DO_NAME, MetricsDO, QUERY_MAX_ROWS, RETENTION_DAYS, retentionCutoff, type MetricsDailyRow, type MetricsRowKey } from '../../worker/metrics-do';
+import { summarizeRows } from '../../worker/metrics-rows';
 import { waitForRows } from './helpers';
 
 const testEnv = env as unknown as Env;
@@ -163,5 +164,134 @@ describe('MetricsDO', () => {
     const march = (list: { day: string }[]) => list.filter((c) => c.day === '2026-03-01');
     expect(march(cells.city)).toEqual([{ month: '2026-03', day: '2026-03-01', hour: '10', event: 'session_start', dim1: 'knjiznica', dim2: 'trnje', count: 25 }]);
     expect(march(cells.evaluation)).toEqual([{ month: '2026-03', day: '2026-03-01', hour: '12', event: 'session_start', dim1: 'privremeni', dim2: 'maksimir', count: 10 }]);
+  });
+});
+
+// More rows than QUERY_MAX_ROWS, in the real SQLite table, written in one
+// statement by a recursive CTE: row i lies on day 2025-01-01 + floor(i / 240),
+// hour floor(i / 10) % 24, dim1 'k' + (i % 10), so ten cells an hour and 240
+// a day; its count is i % 97 + 1. The window is fixed in the past and only
+// read (no write runs the retention sweep), so it never ages out.
+const BIG_ROWS = 60_000;
+const BIG_SINCE = '2025-01-01';
+const BIG_UNTIL = '2025-09-07'; // day 249, the last of 60 000 / 240 = 250 days
+const BIG_DAYS = 250;
+
+function bigTotal(pred: (i: number) => boolean = () => true): number {
+  let total = 0;
+  for (let i = 0; i < BIG_ROWS; i++) if (pred(i)) total += (i % 97) + 1;
+  return total;
+}
+
+/** Writes the big window; `event` is the SQL expression of row i's event. */
+async function writeBigWindow(s: DurableObjectStub<MetricsDO>, event: string): Promise<void> {
+  await runInDurableObject(s, (_instance: MetricsDO, state) => {
+    state.storage.sql.exec(
+      `INSERT INTO metrics_hourly (day, hour, event, dim1, dim2, count)
+       WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i < ${BIG_ROWS - 1})
+       SELECT date('${BIG_SINCE}', '+' || (i / 240) || ' days'), (i / 10) % 24, ${event}, 'k' || (i % 10), 'trnje', (i % 97) + 1 FROM seq`,
+    );
+  });
+}
+
+describe('MetricsDO over more rows than the old cap', () => {
+  beforeEach(async () => {
+    // Workerd storage is isolated per file here; each large fixture needs its
+    // own empty local counter table, independent of earlier tests in this file.
+    await runInDurableObject(stub(), (_instance: MetricsDO, state) => {
+      state.storage.sql.exec('DELETE FROM metrics_hourly');
+    });
+  });
+
+  it('the capped query drops the oldest rows, which is why no report reads it', async () => {
+    const s = stub();
+    await writeBigWindow(s, `'source_fetch'`);
+    const capped = await s.query(BIG_SINCE);
+    expect(capped).toHaveLength(QUERY_MAX_ROWS);
+    expect(capped.some((r) => r.day === BIG_SINCE)).toBe(false);
+  });
+
+  it('summary sums every stored row, the oldest day included, with coverage of the stored days', async () => {
+    const s = stub();
+    await writeBigWindow(s, `CASE WHEN i % 2 = 0 THEN 'session_start' ELSE 'source_fetch' END`);
+    const summary = await s.summary(BIG_SINCE, BIG_UNTIL);
+    const cellTotal = summary.cells.reduce((t, c) => t + c.count, 0);
+    expect(cellTotal).toBe(bigTotal());
+    expect(summary.daily.reduce((t, d) => t + d.count, 0)).toBe(bigTotal());
+    expect(summary.hourly.reduce((t, h) => t + h.count, 0)).toBe(bigTotal());
+    expect(summary.cells.filter((c) => c.event === 'session_start').reduce((t, c) => t + c.count, 0)).toBe(bigTotal((i) => i % 2 === 0));
+    // Day 0 holds rows 0..239.
+    const firstDay = summary.daily.filter((d) => d.day === BIG_SINCE).reduce((t, d) => t + d.count, 0);
+    let expectedFirst = 0;
+    for (let i = 0; i < 240; i++) expectedFirst += (i % 97) + 1;
+    expect(firstDay).toBe(expectedFirst);
+    expect(summary.coverage).toMatchObject({ firstDay: BIG_SINCE, lastDay: BIG_UNTIL, dayCount: BIG_DAYS, rowCount: BIG_ROWS });
+    expect(summary.coverage.days).toHaveLength(BIG_DAYS);
+    // A narrower window reads only its own days.
+    const lastDay = await s.summary(BIG_UNTIL, BIG_UNTIL);
+    expect(lastDay.coverage).toMatchObject({ firstDay: BIG_UNTIL, lastDay: BIG_UNTIL, dayCount: 1, rowCount: 240 });
+  });
+
+  it('page walks every row in ascending key order, and agrees with the summary', async () => {
+    const s = stub();
+    await writeBigWindow(s, `CASE WHEN i % 2 = 0 THEN 'session_start' ELSE 'source_fetch' END`);
+    const all: MetricsDailyRow[] = [];
+    let after: MetricsRowKey | null = null;
+    let pages = 0;
+    do {
+      const page: Awaited<ReturnType<MetricsDO['page']>> = await s.page(BIG_SINCE, BIG_UNTIL, after, EXPORT_PAGE_ROWS);
+      expect(page.rows.length).toBeLessThanOrEqual(EXPORT_PAGE_ROWS);
+      all.push(...page.rows);
+      after = page.next;
+      pages += 1;
+    } while (after !== null && pages < 100);
+    expect(pages).toBe(BIG_ROWS / EXPORT_PAGE_ROWS);
+    expect(all).toHaveLength(BIG_ROWS);
+    expect(all[0]).toMatchObject({ day: BIG_SINCE, hour: 0, dim1: 'k0' });
+    const keys = all.map((r) => `${r.day}|${String(r.hour).padStart(2, '0')}|${r.event}|${r.dim1}|${r.dim2}`);
+    for (let i = 1; i < keys.length; i++) if (!(keys[i - 1] < keys[i])) throw new Error(`out of order at ${i}: ${keys[i - 1]} then ${keys[i]}`);
+    expect(all.reduce((t, r) => t + r.count, 0)).toBe(bigTotal());
+    expect(await s.summary(BIG_SINCE, BIG_UNTIL)).toEqual(summarizeRows(all, BIG_SINCE, BIG_UNTIL));
+    // A page asked for more than the bound still answers at most the bound.
+    expect((await s.page(BIG_SINCE, BIG_UNTIL, null, 1_000_000)).rows).toHaveLength(EXPORT_PAGE_ROWS);
+  });
+
+  it('publicCells folds the oldest rows of a window the capped City read would have cut', async () => {
+    const s = stub();
+    await writeBigWindow(s, `'session_start'`);
+    // Every row is 1..97; the fold publishes the hour cells of 10 or more and folds the rest.
+    const capped = await s.queryEvents(BIG_SINCE, ['session_start']);
+    expect(capped.some((r) => r.day === BIG_SINCE)).toBe(false);
+    const cells = await s.publicCells(BIG_SINCE);
+    expect(cells.city.some((c) => c.day === BIG_SINCE)).toBe(true);
+    expect(new Set(cells.city.map((c) => c.day)).size).toBe(BIG_DAYS);
+  });
+
+  it('summary and page refuse a bad window or a cursor from outside it', async () => {
+    const s = stub();
+    await runInDurableObject(s, async (instance: MetricsDO) => {
+      await expect(instance.summary('2026-02-30', '2026-03-01')).rejects.toThrow(/invalid-since-day/);
+      await expect(instance.summary('2026-03-02', '2026-03-01')).rejects.toThrow(/invalid-until-day/);
+      await expect(instance.page('2026-03-01', 'tomorrow', null)).rejects.toThrow(/invalid-until-day/);
+      const key = { day: '2026-02-28', hour: 0, event: 'hitno_view', dim1: '', dim2: '' };
+      await expect(instance.page('2026-03-01', '2026-03-31', key)).rejects.toThrow(/invalid-cursor/);
+      await expect(instance.page('2026-03-01', '2026-03-31', { ...key, day: '2026-03-02', hour: 24 })).rejects.toThrow(/invalid-cursor/);
+      await expect(instance.page('2026-03-01', '2026-03-31', { ...key, day: '2026-03-02', dim1: 'x'.repeat(65) })).rejects.toThrow(/invalid-cursor/);
+      await expect(instance.page('2026-03-01', '2026-03-31', { ...key, day: '2026-03-02', hour: 1.5 })).rejects.toThrow(/invalid-cursor/);
+    });
+  });
+
+  it('an empty window is an empty summary and one empty last page', async () => {
+    const s = stub();
+    const summary = await s.summary('2024-12-01', '2024-12-31');
+    expect(summary).toEqual({
+      since: '2024-12-01',
+      until: '2024-12-31',
+      cells: [],
+      daily: [],
+      hourly: [],
+      coverage: { firstDay: null, lastDay: null, days: [], dayCount: 0, rowCount: 0 },
+    });
+    expect(await s.page('2024-12-01', '2024-12-31', null)).toEqual({ rows: [], next: null });
   });
 });
