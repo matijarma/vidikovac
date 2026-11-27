@@ -9,7 +9,7 @@ These maintenance routes require the existing Cloudflare Access gate and the Wor
 3. Save the returned `receipt` outside the source objects and outside the R2 archive. It pins the snapshot ID, format/profile, and the two manifest root hashes. The expected hash must not be learned from the archive being verified.
 4. Repeat `POST /api/admin/recovery/snapshots/<uuid>/verify` with `{ "receipt": <saved receipt> }` until `verified: true`. The destination objects have fixed, UUID-derived recovery names. They cannot poll feeds, publish live updates, or record new usage.
 
-`create` and `step` first check deployment readiness, the same verdict as `GET /api/admin/transit/health`: every Durable Object must answer with the Worker's own deployment ID. Cloudflare may defer object code updates for up to five minutes after a deploy, so while they converge these two requests return `503` with `error: "snapshot-runtime-updating"` and start or continue nothing; retry with the same UUID. Status and verify remain available throughout.
+`create` and `step` first check deployment readiness, the same verdict as `GET /api/admin/transit/health`: every Durable Object (Twin, Metrics and Catalogue) must answer with the Worker's own deployment ID. Cloudflare may defer object code updates for up to five minutes after a deploy, so while they converge these two requests return `503` with `error: "snapshot-runtime-updating"` and start or continue nothing; retry with the same UUID. Status and verify remain available throughout.
 
 Each source object takes its own coherent SQLite cut. Twin and Metrics have separate capture instants and bookmarks; their pair is not an atomic cross-object transaction. Ordinary source work continues while the frozen copies are exported in bounded chunks.
 
@@ -30,6 +30,7 @@ A profile is the exact list of tables and column layouts a capture contains. Eve
 - A capture left unfinished by older code finishes as profile 1 from its existing copies. Profile-1 receipts and archives still verify, and import into a fresh object of this code (whose learning tables must then be empty).
 - Older code cannot import a profile-2 archive.
 - The receipt envelope is unchanged: `{"version":1,"profileVersion":2,"snapshotId":"<uuid>","roots":{"twin":"<sha256>","metrics":"<sha256>"}}`. The status route builds it only when both objects captured under the same profile; a mixed pair is refused with `409` and `error: "snapshot-profile-mismatch"`.
+- **An unfinished capture left by older code.** For example, profile-1 code captured Twin under a UUID and the request ended before Metrics. After the upgrade, `create` and `step` for that UUID answer `409 snapshot-profile-mismatch`. They never open a Metrics capture beside an older-profile Twin capture, and never form a receipt or relabel the profile. Each `step` still advances every unfinished source capture of that UUID in its own profile. Keep stepping until neither `exports.twin` nor `exports.metrics` reports `phase: "exporting"`, usually a few requests. Both capture locks are then released and a **new** UUID captures normally. Until then, a new UUID is refused with `export_conflict` naming the old one in `activeId`.
 - The Metrics table `engagement_nonces` (anonymous engagement anti-replay records) is transient in every profile. It is never captured, and its layout and expiry index are pinned so a change fails capture. It is not a general exemption for unknown tables.
 
 An unexpected application table or changed column layout stops capture. Before introducing persistent forecast, observation, or other authoritative tables, register a new profile and test old/new recovery behavior.
@@ -69,9 +70,9 @@ Refusals change nothing:
 | 503 | `snapshot-verification-unavailable`, `baseline-activation-unavailable` | A ledger or the Twin could not be reached; retry with the same key |
 | 409 | `baseline-already-active` | Another key already activated; the existing epoch stands |
 | 409 | `baseline-request-key-reused` | The key was used with a different receipt |
-| 409 | `baseline-activation-failed` | A storage failure; the transaction rolled back completely. Retry with the same key |
+| 409 | `baseline-activation-failed` | A storage failure (including the key-value write); the transaction rolled back completely and the old world is untouched. Retry with the same key |
 
-The Twin rechecks the receipt itself against the export and import ledgers; it never trusts a client's `verified` flag. All network checks finish before one SQLite transaction archives, clears, writes the epoch and records it, so a crash or a cold start leaves either the old world or the new one, never a mixture. The epoch is recorded in `meta` (part of every later snapshot) and in the object's own key-value storage, which snapshots do not contain. A restart between the commit and the key-value write is repaired from `meta` on the next start.
+The Twin rechecks the receipt itself against the export and import ledgers; it never trusts a client's `verified` flag. All network checks finish before one SQLite transaction archives, clears, writes the epoch and records it, so a crash or a cold start leaves either the old world or the new one, never a mixture. The epoch is recorded in `meta` (part of every later snapshot) and in the object's own key-value storage, which snapshots do not contain, both within that one transaction. Should the key-value record ever be missing or behind, a same-key retry or the next start rewrites it from `meta`. Before every tick, ageing pass and restore, the running object compares its epoch with `meta`. If storage holds a newer epoch than memory, memory drops its node/dwell minute, aggregates and dwell window before anything can be flushed.
 
 ### What the quarantine keeps
 
