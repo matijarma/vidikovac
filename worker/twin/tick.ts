@@ -19,6 +19,7 @@ import { countGrades, countSignGrades, emptyCounts, emptySignCounts, gradeFix, r
 import { enforceOrder, type OrderReport } from '../../shared/motion/order';
 import { extractEvidence, recordEvidence, type DwellDropped, type DwellEvidence, type EdgeEvidence, type NodePassEvidence, type NodeWaitEvidence } from '../../shared/motion/learn';
 import { dwellPlannerAt, pushDwellRecent, trimDwellRecent, type DwellRecent } from '../../shared/motion/dwell';
+import { episodePlannerProviders } from '../../shared/motion/episode-learning';
 import type { GraphNetwork } from '../../shared/motion/network';
 import { OFF_GRAPH_M, type MatchContext } from '../../shared/motion/match';
 import { buildPlan, CONFIDENCE_FREE_CAP, emptyPlanCountsByKind, evalPathPlan, EVICT_S, FUTURE_TOLERANCE_S, PLAN_AHEAD_S, silenceDecay, type NextStopUpdate, type PlanCountsByKind } from '../../shared/motion/plan';
@@ -312,13 +313,20 @@ export function runTick(input: TickInput): TickResult {
     const dwellOf = (stopId: string): number => dwellPlanner.plannedSec(stopId);
     const junctions = junctionWaitsAt(engine.junctions, bands.hourBand, bands.dayType);
     for (const track of all) {
-      track.speed = estimateSpeed(track.fixes, { stopsBetween: engine.matcher.stopsBetween, dwellOf });
+      const experiment = engine.episodePlanning;
+      const scope = experiment?.scopeOf(track);
+      const defaults = { plannedSec: (stopId: string) => engine.dwell.defaultSec(stopId) };
+      const providers = !experiment || experiment.experiment === 'restored' ? { dwell: dwellPlanner, junctions }
+        : scope ? episodePlannerProviders({ ...experiment, nowMs, scope, restoredDwell: dwellPlanner,
+          restoredJunctions: junctions, defaultDwell: defaults })
+          : { dwell: defaults, junctions: { aheadOf: () => [] } };
+      track.speed = estimateSpeed(track.fixes, { stopsBetween: engine.matcher.stopsBetween, dwellOf: (id) => providers.dwell.plannedSec(id) });
       const update = track.tripId !== null ? tripUpdates[track.tripId] : undefined;
       const next: NextStopUpdate | null =
         update && update.stopId !== null ? { stopId: update.stopId, timeSec: update.timeSec, delaySec: update.delaySec, atSec: update.atSec ?? null } : null;
       buildPlan(track, engine.net, engine.times, next, nowSec, headerSec, bands, {
-        dwell: dwellPlanner,
-        junctions,
+        dwell: providers.dwell,
+        junctions: providers.junctions,
         branches: engine.branches,
         publishedArcS: publishedArcAt(input.state.published[track.id], track, headerSec),
         counts: planCounts[track.kind],

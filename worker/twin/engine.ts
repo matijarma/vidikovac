@@ -13,10 +13,17 @@ import { createMatcher, type Matcher, type PathRank } from '../../shared/motion/
 import type { GraphNetwork } from '../../shared/motion/network';
 import { learnedTimes, mapPatternsToPaths, scheduleTimes, type TimesProvider } from '../../shared/motion/times';
 import type { VehicleKind } from '../../shared/motion/track';
+import type { Track } from '../../shared/motion/track';
+import type { EpisodeLearning, EpisodePlannerScope, PlannerExperiment } from '../../shared/motion/episode-learning';
+import type { CrossingTraversalLookup } from '../../shared/motion/episodes';
 import type { TripIndex } from '../../shared/motion/trips';
 import type { ZetRoutes } from '../feed/modules/zet-routes';
+import type { TransitObservationRuntime } from './transit-runtime-types';
 
 export interface Engine {
+  /** Explicit experiment only; omitted preserves the restored comparator. */
+  episodePlanning?: EpisodePlanning;
+  transitObservation?: TransitObservationRuntime;
   net: GraphNetwork;
   index: TripIndex;
   /** The timetable, as the fallback the learned wrapper falls through to. */
@@ -57,11 +64,20 @@ export interface Engine {
 const NO_TIMES: TimesProvider = { segmentSeconds: () => null, dwellSeconds: () => null };
 
 export interface EngineOptions {
+  episodePlanning?: EpisodePlanning;
+  transitObservation?: TransitObservationRuntime;
   /** The owner's hand-edited dwell table (F11), already parsed. */
   overrides?: readonly DwellOverride[];
   /** The rolling window of measured dwells, by reference: the twin keeps
    *  appending to the object it hands in, and the table reads it live. */
   dwellRecent?: DwellRecent;
+}
+
+export interface EpisodePlanning {
+  experiment: PlannerExperiment;
+  learning: EpisodeLearning;
+  crossings: CrossingTraversalLookup;
+  scopeOf(track: Track): EpisodePlannerScope | null;
 }
 
 export function createEngine(net: GraphNetwork, index: TripIndex, learned: LearnedAggregates = emptyAggregates(), options: EngineOptions = {}): Engine {
@@ -77,6 +93,8 @@ export function createEngine(net: GraphNetwork, index: TripIndex, learned: Learn
     rank.trips++;
   }
   return {
+    episodePlanning: options.episodePlanning,
+    transitObservation: options.transitObservation,
     net,
     index,
     schedule,

@@ -74,6 +74,9 @@ import { FEED_VERSION } from '../../app/src/motion/network-meta';
 import { twinExpectSource, twinIndexSource, twinNetworkSource, twinOverridesSource, twinUpstream, twinRecordingBucket, twinRoutes } from '../twin/seams';
 import { emptyState, type TwinState } from '../twin/state';
 import { runTick } from '../twin/tick';
+import type { TransitReportEnvelope, TransitReportQuery } from '../../shared/statistika-v2';
+import { readTransitHistoryCells, transitRetainedBounds } from '../twin/transit-history-store';
+import { buildTransitReport } from '../twin/transit-report';
 import { TWIN_DO_NAME } from '../twin/twin-name';
 import { newTrack, pushFix } from '../../shared/motion/track';
 
@@ -604,9 +607,12 @@ export class TwinDO extends DurableObject<Env> {
     // Keep identity in the SAME row as its arcs. The learned-table marker
     // can commit before an isolate dies, while the old state row remains.
     Object.assign(result.state, { motionNetwork: this.engine?.net.graphHash ?? null });
+    let stateBytes = 0;
+    const commitState = () => { stateBytes = saveState(this.ctx.storage.sql, result.state); };
+    if (this.engine?.transitObservation) this.engine.transitObservation.checkpoint(result.state, feed, nowMs, commitState);
+    else commitState();
     this.state = result.state;
     this.payload = result.payload;
-    const stateBytes = saveState(this.ctx.storage.sql, result.state);
     // An unavailable engine leaves reports unplaced; retry the rematch when
     // assets arrive, never resurrecting a retained old arc.
     if (this.engine) this.graphChanged = false;
@@ -879,6 +885,17 @@ export class TwinDO extends DurableObject<Env> {
    */
   async publicLive(nowSec?: number): Promise<LiveTables> {
     return shapeLive(await this.tables(nowSec), this.engine?.net ?? null);
+  }
+
+  /** W3 measured history for the v2 route. Read-only even before collection
+   * activation; old node/dwell tables can never appear as historical data. */
+  async transitHistory(query: TransitReportQuery): Promise<TransitReportEnvelope> {
+    const sql = this.ctx.storage.sql;
+    return buildTransitReport(readTransitHistoryCells(sql, query), query, this.now(), transitRetainedBounds(sql), {
+      platform: (id) => this.net?.stops.find((s) => s.id === id)?.name ?? id,
+      crossing: (id) => id,
+      approach: (id) => id,
+    });
   }
 
   // Private maintenance: export fixed live SQL; import only UUID-derived inert objects.
