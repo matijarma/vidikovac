@@ -10,7 +10,7 @@
 //     countdowns between polls, and stops on pagehide. A forecast past its
 //     validUntilMs is never drawn as current (v2-now.ts).
 //   - One polite announcement per finished load or failure, never per tick.
-import type { PublicArrivals, TransitCatalogueEnvelope } from '../../../shared/statistika-v2';
+import type { PublicArrivals, PublicUsageReport, TransitCatalogueEnvelope } from '../../../shared/statistika-v2';
 import { STATISTIKA_V2 } from '../../../shared/statistika-v2';
 import type { PublicStats } from '../../../shared/statistika';
 import {
@@ -25,8 +25,10 @@ import {
   isReport,
   isSuperseded,
   isUsage,
+  isUsageV2,
   reportUrl,
   usageUrl,
+  usageV2Url,
   type Loader,
 } from './v2-api';
 import { formRefs, onFormChange, readForm, syncForm, type FormRefs } from './v2-form';
@@ -126,6 +128,8 @@ export function startStatistikaPage(deps: PageDeps = {}): PageController {
 
   let usageData: PublicStats | null = null;
   let usageError: LoadError | null = null;
+  let engagementData: PublicUsageReport | null = null;
+  let engagementError: LoadError | null = null;
   let usageStarted = false;
 
   // ---- focus after a submit ----------------------------------------------------------
@@ -409,20 +413,27 @@ export function startStatistikaPage(deps: PageDeps = {}): PageController {
   }
 
   // ---- usage disclosure (lazy) ------------------------------------------------------------
+  // Two reads side by side: v1 for sessions on screens and Sigurnost requests,
+  // v2 for page openings per cohort. Either may fail without hiding the other.
   async function loadUsage(): Promise<void> {
     if (!usage) return;
     const { seq, signal } = open('usage');
-    renderUsage(usage, usageData, null, true);
-    try {
-      const data = await loader.read(usageUrl(), { ttlMs: HISTORY_TTL_MS, version: 1, signal, validate: isUsage });
-      if (!current('usage', seq)) return;
-      usageData = data;
+    const draw = (loading: boolean): void => renderUsage(usage, { stats: usageData, statsError: usageError, engagement: engagementData, engagementError, loading });
+    draw(true);
+    const [sessions, openings] = await Promise.allSettled([
+      loader.read(usageUrl(), { ttlMs: HISTORY_TTL_MS, version: 1, signal, validate: isUsage }),
+      loader.read(usageV2Url(), { ttlMs: HISTORY_TTL_MS, version: STATISTIKA_V2, signal, validate: isUsageV2 }),
+    ]);
+    if (!current('usage', seq)) return;
+    if (sessions.status === 'fulfilled') {
+      usageData = sessions.value;
       usageError = null;
-    } catch (e) {
-      if (!current('usage', seq) || isSuperseded(e)) return;
-      usageError = asLoadError(e);
-    }
-    renderUsage(usage, usageData, usageError, false);
+    } else if (!isSuperseded(sessions.reason)) usageError = asLoadError(sessions.reason);
+    if (openings.status === 'fulfilled') {
+      engagementData = openings.value;
+      engagementError = null;
+    } else if (!isSuperseded(openings.reason)) engagementError = asLoadError(openings.reason);
+    draw(false);
   }
 
   function watchUsage(): void {
@@ -486,6 +497,7 @@ export function startStatistikaPage(deps: PageDeps = {}): PageController {
       void track(pollArrivals());
     } else if (action === 'retry-usage') {
       loader.forget(usageUrl());
+      loader.forget(usageV2Url());
       void track(loadUsage());
     }
   });

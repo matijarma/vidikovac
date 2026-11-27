@@ -9,13 +9,16 @@
 import type { BoardingProxyKind, TransitMode } from '../../../shared/transit-observations';
 import {
   TRANSIT_BAND_HOURS,
+  type DurationPublicationStatistic,
   type ReportDataStatus,
   type TerminalRole,
   type TransitDayClass,
+  type TransitPublicReason,
   type TransitReportDays,
   type TransitTimeBand,
 } from '../../../shared/statistika-v2';
-import { WAIT_PUBLICATION_POLICY, type PublicationReason } from '../../../shared/passenger-wait';
+import type { EngagementCohort } from '../../../shared/engagement';
+import { WAIT_PUBLICATION_POLICY } from '../../../shared/passenger-wait';
 
 const ZONE = 'Europe/Zagreb';
 const DATE_TIME = new Intl.DateTimeFormat('hr-HR', { timeZone: ZONE, day: 'numeric', month: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
@@ -244,7 +247,22 @@ export const TERMINAL_LABEL: Record<TerminalRole, string> = {
 export const STATUS_LABEL: Record<ReportDataStatus, string> = { ready: 'spremno', collecting: 'mjerenje u tijeku', unavailable: 'nije dostupno' };
 
 const P = WAIT_PUBLICATION_POLICY;
-const REASON_TEXT: Record<PublicationReason, string> = {
+/** shared/motion/episodes.ts BLOCKAGE_SEC in minutes (a test pins the two together; the page does not load that module). */
+export const BLOCKAGE_MIN = 5;
+/** One sentence per code of every closed list in shared/statistika-v2.ts; the type makes a missing one a build error. */
+export const REASON_TEXT: Readonly<Record<TransitPublicReason, string>> = {
+  // the report
+  'no-collected-evidence': 'za ovaj izbor još nema nijednog izmjerenog sata',
+  'missing-hourly-evidence': 'za dio odabranih sati još nema podataka; ti sati vode se kao nepoznati, a ne kao nula',
+  'history-unavailable': 'spremište mjerenja trenutačno se ne može pročitati',
+  'query-too-large': 'odabir je prevelik za jedan izvještaj; odaberi kraće razdoblje, stajalište, liniju ili križanje',
+  'catalogue-names-unavailable': 'popis stajališta nije se mogao pročitati, pa su neka mjesta navedena oznakom umjesto imenom',
+  // the catalogue
+  'catalogue-unavailable': 'popis stajališta i križanja trenutačno se ne može pročitati',
+  'unpinned-timetable': 'vozni red još nije vezan uz provjereno izdanje',
+  // every row
+  'provisional-hourly-evidence': 'dio sati još nije zaključen, pa se broj može promijeniti',
+  // the passenger-wait gate
   'empty-exposure': 'za ovaj izbor još nema promatranog vremena',
   'missing-accounting': 'nedostaje evidencija planiranih i opaženih polazaka',
   'too-few-qualified-headways': `premalo provjerenih razmaka između vozila (treba najmanje ${P.minQualifiedHeadways})`,
@@ -253,14 +271,45 @@ const REASON_TEXT: Record<PublicationReason, string> = {
   'no-relevant-expected-opportunities': 'vozni red za ovaj izbor nema očekivanih polazaka',
   'accounted-opportunities-below-90': `za manje od ${P.minAccountedPercent}${NB}% planiranih polazaka znamo jesu li prošli`,
   'unbounded-upper': 'za dio vremena ne znamo kad je došlo sljedeće vozilo, pa nema gornje granice',
+  // dwell and crossing rows
+  'insufficient-qualified-episodes': 'premalo provjerenih prolazaka (treba najmanje 30 u najmanje 3 dana)',
+  'terminal-layover': 'stajanje na okretištu, a ne zadržavanje na usputnom stajalištu',
+  blockage: `dugi zastoj, ${BLOCKAGE_MIN}${NB}minuta ili više; prikazuje se zasebno`,
+  'uncertain-long': `trajanje bez pouzdane gornje granice ili dulje od ${BLOCKAGE_MIN}${NB}minuta; prikazuje se zasebno`,
+  // next departures
+  'arrivals-unavailable': 'polasci se trenutačno ne mogu pročitati',
+  'board-expired': 'vozni red za ovo stajalište je istekao, pa nema važećih polazaka',
+  'catalogue-pending': 'u tijeku je prijelaz na novi vozni red; dotad nema procjena dolaska',
+  'no-qualified-forecast': 'nijedna procjena dolaska za ovo stajalište još nije prošla provjeru točnosti; vremena su iz voznog reda',
+  'forecast-source-unavailable': 'podaci o vozilima trenutačno nisu dostupni; vremena su iz voznog reda',
+  'horizon-not-qualified': 'procjena za toliko unaprijed još nije prošla provjeru točnosti',
+  'forecast-unqualified': 'procjena nije provjerena ili joj je provjera istekla',
+  'forecast-stale': 'procjena je zastarjela',
+  'scheduled-arrival-unknown': 'poznato je samo vrijeme polaska, a ne i dolaska',
+  'cancellation-unconfirmed': 'vožnja je označena kao otkazana, ali to nije potvrđeno, pa ostaje na popisu',
+  // usage
+  'usage-unavailable': 'brojila se trenutačno ne mogu pročitati',
 };
 
 /**
- * A reason code in words. Only the publication gate's closed vocabulary
- * (shared/passenger-wait.ts PublicationReason) has words here; the producers'
- * report and row reasons have no closed vocabulary in the contract yet, so any
- * other code is shown as itself, never dropped and never guessed at.
+ * A reason code in words. Every code a producer may emit is in a closed list
+ * of the contract and has its sentence above. A code from a newer producer
+ * than this page is shown as itself, never dropped and never guessed at.
  */
 export function reasonText(code: string): string {
-  return (REASON_TEXT as Record<string, string>)[code] ?? `drugi razlog (oznaka „${code}”)`;
+  return (REASON_TEXT as Record<string, string>)[code] ?? `razlog koji ova inačica stranice još ne opisuje (oznaka „${code}”)`;
 }
+
+/** The statistic a dwell or crossing estimate gives, as a column heading. */
+export const STATISTIC_LABEL: Record<DurationPublicationStatistic, string> = { median: 'Medijan' };
+/** The same in a sentence. */
+export const STATISTIC_PHRASE: Record<DurationPublicationStatistic, string> = {
+  median: 'medijan: polovica prolazaka trajala je kraće, polovica dulje',
+};
+
+/** The usage cohorts, never summed with one another. */
+export const COHORT_LABEL: Record<EngagementCohort, string> = {
+  public: 'Javne stranice',
+  'session-venue': 'Sesije sa zaslona u prostorima',
+  'session-evaluation': 'Sesije s privremenih zaslona',
+};

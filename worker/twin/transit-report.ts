@@ -1,7 +1,9 @@
 import { gatePassengerWaitSummary, poolPassengerWait } from '../../shared/passenger-wait';
 import { HOUR_MS, historyCellKey, mergeHistoryCells, type DurationCell, type HistoryCell } from '../../shared/motion/transit-history';
-import type { CollectedBounds, ReportCompleteness, TransitProvenance, TransitReportEnvelope, TransitReportQuery, TransitReportRow, ValueBounds } from '../../shared/statistika-v2';
+import type { CollectedBounds, ReportCompleteness, TransitDurationReason, TransitProvenance, TransitReportEnvelope, TransitReportQuery,
+  TransitWaitRowReason, ValueBounds } from '../../shared/statistika-v2';
 import { publicHistoryQuery, TRANSIT_REPORT_LIMIT, validateHistoryQuery } from './transit-history-store';
+import { finishTransitRows, type DraftRow } from './transit-order';
 
 export interface TransitNames {
   platform(id: string): string;
@@ -40,7 +42,7 @@ export function buildTransitReport(cells: readonly HistoryCell[], query: Transit
     groups.set(key, group);
   }
   if (groups.size > 160) throw new RangeError(TRANSIT_REPORT_LIMIT);
-  const rows: TransitReportRow[] = [];
+  const rows: DraftRow[] = [];
   for (const [, group] of [...groups].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {
     // Waiting masks grow as hours are pooled. A single pool pass avoids
     // repeatedly validating/copying the accumulated masks for each hour.
@@ -62,19 +64,22 @@ export function buildTransitReport(cells: readonly HistoryCell[], query: Transit
       collected: { fromMs: merged.bucketStartMs, toMs: merged.bucketEndMs, persistedThroughMs: merged.persistedThroughMs },
       completeness: complete, provisional: complete.provisionalBuckets > 0,
     };
-    const reasons = complete.unknownBuckets ? ['missing-hourly-evidence'] : [];
+    const common: ('missing-hourly-evidence' | 'provisional-hourly-evidence')[] = [];
+    if (complete.unknownBuckets) common.push('missing-hourly-evidence');
+    if (complete.provisionalBuckets) common.push('provisional-hourly-evidence');
     if (merged.kind === 'passenger-wait') {
       const s = merged.summary;
       const publication = gatePassengerWaitSummary(s);
       const missing = complete.unknownBuckets > 0 || complete.provisionalBuckets > 0;
       rows.push({ ...base, kind: 'passenger-wait', status: !missing && publication.status !== 'insufficient' ? 'ready' : 'collecting',
-        reasons: [...reasons, ...publication.reasons], platformId: s.scope.platformId, name: names.platform(s.scope.platformId), proxy: s.scope.proxy,
+        reasons: [...common, ...publication.reasons] satisfies TransitWaitRowReason[], platformId: s.scope.platformId, name: names.platform(s.scope.platformId), proxy: s.scope.proxy,
         summary: s, publication: missing ? { ...publication, status: 'insufficient' } : publication, coverage: {
           exposureMs: s.whole.exposureMs, freshMs: null, joinedMs: null, freshJoinedMs: s.whole.freshJoinedMs,
           supportedMs: s.supported.exposureMs, unknownMs: s.whole.unknownMs, unboundedMs: s.whole.unboundedMs,
         } });
     } else {
       const p50 = quantileBounds(merged, 0.5);
+      const reasons: TransitDurationReason[] = [...common];
       const enough = merged.qualifiedSamples >= 30 && merged.serviceDates.length >= 3;
       if (!enough) reasons.push('insufficient-qualified-episodes');
       if (merged.classification !== 'ordinary-dwell' && merged.classification !== 'crossing-wait') reasons.push(merged.classification);
@@ -88,6 +93,8 @@ export function buildTransitReport(cells: readonly HistoryCell[], query: Transit
         p50, p90: quantileBounds(merged, 0.9), publication: {
           ...p50, status: !enough ? 'insufficient' : p50.lowerSec === p50.upperSec ? 'point' : 'range',
           reasons, qualifiedSamples: merged.qualifiedSamples, serviceDates: merged.serviceDates,
+          // The published value is the median's outer bounds at histogram boundaries (quantileBounds).
+          statistic: 'median', bounds: 'histogram-outer',
         } });
     }
   }
@@ -96,6 +103,6 @@ export function buildTransitReport(cells: readonly HistoryCell[], query: Transit
     version: 2, status: rows.some((r) => r.status === 'ready') ? 'ready' : 'collecting',
     reasons: rows.length ? overall.unknownBuckets ? ['missing-hourly-evidence'] : [] : ['no-collected-evidence'],
     generatedAtMs: nowMs, requested: publicHistoryQuery(query), activeProvenance: null,
-    collected, completeness: overall, rows,
+    collected, completeness: overall, rows: finishTransitRows(rows),
   };
 }

@@ -1,5 +1,5 @@
 import { STATISTIKA_V2, TRANSIT_BAND_HOURS, TRANSIT_DAY_CLASSES, TRANSIT_DEFAULT_DAYS, TRANSIT_REPORT_DAYS, TRANSIT_TIME_BANDS,
-  type PublicTransitReport, type PublicTransitWindow, type TransitReportQuery, type TransitSelection } from '../../shared/statistika-v2';
+  type PublicTransitReport, type PublicTransitWindow, type TransitReportQuery, type TransitReportReason, type TransitSelection } from '../../shared/statistika-v2';
 import type { TimeWindow } from '../../shared/transit-observations';
 import { addCivilDays, zagrebDay } from '../open/time';
 
@@ -85,7 +85,7 @@ export function parseTransitQuery(url: URL, now: Date) {
   return { query, window, selection, cacheParams };
 }
 
-export function emptyTransitReport(parsed: ReturnType<typeof parseTransitQuery>, nowMs: number, status: 'collecting' | 'unavailable', reason: string): PublicTransitReport {
+export function emptyTransitReport(parsed: ReturnType<typeof parseTransitQuery>, nowMs: number, status: 'collecting' | 'unavailable', reason: TransitReportReason): PublicTransitReport {
   const expectedBuckets = parsed.query.windows.reduce((sum, w) => sum + (w.toMs - w.fromMs) / HOUR_MS, 0);
   return { version: STATISTIKA_V2, status, reasons: [reason], generatedAtMs: nowMs, requested: parsed.query,
     window: parsed.window, selection: parsed.selection, activeProvenance: null,

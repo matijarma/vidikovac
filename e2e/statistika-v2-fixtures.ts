@@ -5,23 +5,29 @@
 // (gatePassengerWaitSummary), so a fixture can never hold a combination of
 // bounds, coverage and verdict the Worker could not produce. Duration rows are
 // built from synthetic (lower, upper) samples with the contract's boundary
-// rules. Deterministic: a small LCG, no Math.random, no clock.
+// rules. Every report's rows pass through the Worker's own last step
+// (worker/twin/transit-order.ts: methods, crossing places, row order), and every
+// reason is a code of the contract's closed lists. Deterministic: a small LCG,
+// no Math.random, no clock.
 import {
+  PUBLIC_USAGE_COHORTS,
   TRANSIT_BAND_HOURS,
   TRANSIT_DURATION_BOUNDARIES_SEC,
   type DurationHistogram,
-  type DurationReportRow,
-  type PassengerWaitReportRow,
   type PublicArrivalRow,
   type PublicArrivals,
   type PublicTransitReport,
+  type PublicUsageMeasure,
+  type PublicUsageReport,
   type TransitCatalogueEnvelope,
   type TransitDayClass,
+  type TransitDurationReason,
   type TransitProvenance,
   type TransitReportDays,
   type TransitTimeBand,
   type ValueBounds,
 } from '../shared/statistika-v2';
+import { finishTransitRows, type DraftDurationRow, type DraftWaitRow } from '../worker/twin/transit-order';
 import {
   gatePassengerWaitSummary,
   summarizePassengerWait,
@@ -58,7 +64,7 @@ export const DEFAULT_PLATFORM = 'p-jelacic-istok';
 export function catalogueFixture(shape: CatalogueShape = 'ready'): TransitCatalogueEnvelope {
   const base = { version: 2 as const, generatedAtMs: FIXTURE_NOW - 30_000, catalogueVersion: CATALOGUE_VERSION, releaseId: RELEASE_ID };
   if (shape === 'unavailable') return { ...base, status: 'unavailable', reasons: ['catalogue-unavailable'], catalogueVersion: null, releaseId: null, platforms: [], routes: [], crossings: [] };
-  if (shape === 'empty') return { ...base, status: 'collecting', reasons: ['catalogue-building'], platforms: [], routes: [], crossings: [] };
+  if (shape === 'empty') return { ...base, status: 'collecting', reasons: ['unpinned-timetable'], releaseId: null, platforms: [], routes: [], crossings: [] };
   const rd = (routeId: string, direction: TransitDirection, headsign: string, proxy: BoardingProxyKind = 'arrival', terminalRole: 'none' | 'outbound' | 'inbound' = 'none', pickupAllowed: boolean | null = true) => ({ routeId, direction, headsign, proxy, terminalRole, pickupAllowed, revenue: true });
   return {
     ...base,
@@ -151,25 +157,28 @@ export interface WaitScenario {
   compatibilityKey: string;
   measurementVersion: string;
   seed: number;
+  /** An earlier method stopped this many dates before the last one. */
+  endedDatesAgo?: number;
 }
 
 export const GOOD_WAIT: WaitScenario = { observedDates: 14, headwaySec: 420, bracketSec: 20, outageHours: 0, unresolvedPerSpell: 0, blindTailMinutes: 0, compatibilityKey: 'k-wait-m1-cat-2026-11', measurementVersion: 'wait-m1', seed: 6 };
 export const THIN_WAIT: WaitScenario = { ...GOOD_WAIT, observedDates: 2, outageHours: 3, unresolvedPerSpell: 4, seed: 7 };
 export const BLIND_WAIT: WaitScenario = { ...GOOD_WAIT, observedDates: 5, blindTailMinutes: 50, seed: 8 };
-export const OLD_EPOCH_WAIT: WaitScenario = { ...GOOD_WAIT, observedDates: 4, headwaySec: 540, compatibilityKey: 'k-wait-m0-cat-2026-10', measurementVersion: 'wait-m0', seed: 9 };
+export const OLD_EPOCH_WAIT: WaitScenario = { ...GOOD_WAIT, observedDates: 4, headwaySec: 540, compatibilityKey: 'k-wait-m0-cat-2026-10', measurementVersion: 'wait-m0', seed: 9, endedDatesAgo: 7 };
 
 function provenance(s: { compatibilityKey: string; measurementVersion: string }): TransitProvenance {
   return { measurementVersion: s.measurementVersion, learningVersion: 'learn-2', catalogueVersion: CATALOGUE_VERSION, releaseIds: [RELEASE_ID], compatibilityKey: s.compatibilityKey };
 }
 
-const waitCache = new Map<string, PassengerWaitReportRow>();
+const waitCache = new Map<string, DraftWaitRow>();
 
-export function waitRow(q: FixtureQuery, s: WaitScenario, name = 'Trg bana J. Jelačića'): PassengerWaitReportRow {
+export function waitRow(q: FixtureQuery, s: WaitScenario, name = 'Trg bana J. Jelačića'): DraftWaitRow {
   const cacheKey = JSON.stringify([q.days, q.day, q.band, q.platform, q.route, q.direction, q.proxy, s, name]);
   const hit = waitCache.get(cacheKey);
   if (hit) return hit;
   const { dates, byDate } = civilWindows(q);
-  const observed = dates.slice(Math.max(0, dates.length - s.observedDates));
+  const end = dates.length - (s.endedDatesAgo ?? 0);
+  const observed = dates.slice(Math.max(0, end - s.observedDates), end);
   const scope: BoardingScope = { mode: 'tram', platformId: q.platform, routeId: q.route, direction: q.direction, proxy: q.proxy };
   const epoch: ObservationEpoch = { releaseId: RELEASE_ID, methodVersion: s.measurementVersion, compatibilityKey: s.compatibilityKey, continuityId: 'fixture-continuity' };
   const next = rng(s.seed);
@@ -231,7 +240,7 @@ export function waitRow(q: FixtureQuery, s: WaitScenario, name = 'Trg bana J. Je
   const publication = gatePassengerWaitSummary(summary);
   const expected = dates.reduce((a, d) => a + byDate.get(d)!.reduce((x, w) => x + (w.toMs - w.fromMs) / 3_600_000, 0), 0);
   const outageBuckets = chains.length * s.outageHours;
-  const row: PassengerWaitReportRow = {
+  const row: DraftWaitRow = {
     kind: 'passenger-wait', mode: 'tram', routeId: q.route, direction: q.direction, platformId: q.platform, name, proxy: q.proxy,
     provenance: provenance(s), status: s.observedDates < dates.length ? 'collecting' : 'ready', reasons: [],
     collected: { fromMs: query.fromMs, toMs: query.toMs, persistedThroughMs: query.toMs },
@@ -261,18 +270,26 @@ interface DurationSpec {
   serviceDates: number;
   seed: number;
   epoch?: { compatibilityKey: string; measurementVersion: string };
+  /** A long stand the Worker keeps apart from ordinary waits. */
+  classified?: 'blockage' | 'uncertain-long';
+  /** First-days rows: hours with a cell so far (the rest are unknown), and the span collected. */
+  availableBuckets?: number;
+  firstMs?: number;
+  lastMs?: number;
 }
 
-function quantileBounds(lowers: number[], uppers: (number | null)[], q: number): ValueBounds {
-  const n = lowers.length;
-  const rank = Math.min(n - 1, Math.max(0, Math.ceil(q * n) - 1));
-  const lo = lowers.slice().sort((a, b) => a - b)[rank]!;
-  const finite = uppers.filter((u): u is number => u !== null).sort((a, b) => a - b);
-  const unbounded = n - finite.length;
-  return { lowerSec: lo, upperSec: rank < finite.length && unbounded <= n - 1 - rank ? finite[rank]! : null };
+/** As the Worker reads a quantile off the histogram: outer bounds at boundaries (lower floored, finite upper ceiled). */
+function quantileBounds(h: DurationHistogram, samples: number, q: number): ValueBounds {
+  const target = Math.ceil(samples * q);
+  const at = (counts: readonly number[]): number | null => {
+    let seen = 0;
+    for (let i = 0; i < counts.length; i++) if ((seen += counts[i]!) >= target) return h.boundariesSec[i]!;
+    return null;
+  };
+  return { lowerSec: at(h.lowerCounts), upperSec: at(h.upperCounts) };
 }
 
-function durationRow(q: FixtureQuery, d: DurationSpec): DurationReportRow {
+function durationRow(q: FixtureQuery, d: DurationSpec): DraftDurationRow {
   const next = rng(d.seed);
   const B = TRANSIT_DURATION_BOUNDARIES_SEC;
   const lowers: number[] = [];
@@ -297,33 +314,43 @@ function durationRow(q: FixtureQuery, d: DurationSpec): DurationReportRow {
   }
   const h: DurationHistogram = { boundariesSec: B, lowerCounts, upperCounts, upperOverflow, unbounded: unboundedCount };
   const finiteUppers = uppers.filter((u): u is number => u !== null);
-  const p50 = quantileBounds(lowers, uppers, 0.5);
-  const p90 = quantileBounds(lowers, uppers, 0.9);
+  const p50 = quantileBounds(h, d.samples, 0.5);
+  const p90 = quantileBounds(h, d.samples, 0.9);
   const mean: ValueBounds = { lowerSec: lowers.reduce((a, b) => a + b, 0) / d.samples, upperSec: finiteUppers.length === d.samples ? finiteUppers.reduce((a, b) => a + b, 0) / d.samples : null };
   const enough = d.samples >= 30 && d.serviceDates >= 3 && p50.upperSec !== null;
-  const ep = d.epoch ?? { compatibilityKey: 'k-dur-m1-cat-2026-11', measurementVersion: 'dur-m1' };
+  const ep = d.epoch ?? { compatibilityKey: `k-dur-m1-${d.entityId}-${d.approachId ?? 'stop'}`, measurementVersion: 'dur-m1' };
   const { dates } = civilWindows(q);
   const serviceDates = dates.slice(Math.max(0, dates.length - d.serviceDates));
   const complete = Math.round(d.samples * 0.9);
+  const lastMs = d.lastMs ?? FIXTURE_NOW - 14 * 3_600_000;
+  const available = d.availableBuckets ?? d.serviceDates * 16;
+  // As the Worker words them: hours without a cell, a thin row, a terminal stand, a long one.
+  const reasons: TransitDurationReason[] = [
+    ...(available < q.days * 16 ? ['missing-hourly-evidence' as const] : []),
+    ...(enough ? [] : ['insufficient-qualified-episodes' as const]),
+    ...(d.kind === 'stop-dwell' && (d.terminalRole ?? 'none') !== 'none' ? ['terminal-layover' as const] : []),
+    ...(d.classified ? [d.classified] : []),
+  ];
   return {
     kind: d.kind, mode: 'tram', routeId: q.route, direction: q.direction, entityId: d.entityId, name: d.name,
     approachId: d.approachId ?? null, approachName: d.approachName ?? null, terminalRole: d.kind === 'stop-dwell' ? (d.terminalRole ?? 'none') : null,
-    provenance: provenance(ep), status: 'ready', reasons: [],
-    collected: { fromMs: Date.parse(`${serviceDates[0] ?? FIXTURE_TODAY}T05:00:00Z`), toMs: FIXTURE_NOW - 14 * 3_600_000, persistedThroughMs: FIXTURE_NOW - 14 * 3_600_000 },
-    completeness: { expectedBuckets: q.days * 16, availableBuckets: d.serviceDates * 16, provisionalBuckets: 0, unknownBuckets: 0, truncated: false },
+    provenance: provenance(ep), status: enough ? 'ready' : 'collecting', reasons,
+    collected: { fromMs: d.firstMs ?? Date.parse(`${serviceDates[0] ?? FIXTURE_TODAY}T05:00:00Z`), toMs: lastMs, persistedThroughMs: lastMs },
+    completeness: { expectedBuckets: q.days * 16, availableBuckets: available, provisionalBuckets: 0, unknownBuckets: q.days * 16 - available, truncated: false },
     coverage: null, provisional: false,
     samples: d.samples, counts: { complete, ambiguous: d.samples - complete, censored: 0 },
     lowerDurationSumSec: lowers.reduce((a, b) => a + b, 0), finiteUpperDurationSumSec: finiteUppers.reduce((a, b) => a + b, 0),
     histogram: h, mean, p50, p90,
     publication: {
       status: enough ? (p50.lowerSec === p50.upperSec ? 'point' : 'range') : 'insufficient',
-      reasons: enough ? [] : ['too-few-qualified-samples'],
+      reasons,
       lowerSec: p50.lowerSec, upperSec: p50.upperSec, qualifiedSamples: complete, serviceDates,
+      statistic: 'median', bounds: 'histogram-outer',
     },
   };
 }
 
-function durationRows(q: FixtureQuery, withOldEpoch: boolean): DurationReportRow[] {
+function durationRows(q: FixtureQuery, withOldEpoch: boolean): DraftDurationRow[] {
   const rows = [
     durationRow(q, { kind: 'stop-dwell', entityId: 'p-glavni-kolodvor', name: 'Glavni kolodvor', samples: 412, baseSec: 28, spreadSec: 30, bracketSec: 10, serviceDates: 14, seed: 21 }),
     durationRow(q, { kind: 'stop-dwell', entityId: DEFAULT_PLATFORM, name: 'Trg bana J. Jelačića (peron 2)', samples: 455, baseSec: 34, spreadSec: 40, bracketSec: 10, serviceDates: 14, seed: 22 }),
@@ -336,9 +363,20 @@ function durationRows(q: FixtureQuery, withOldEpoch: boolean): DurationReportRow
     durationRow(q, { kind: 'crossing-wait', entityId: 'x-frankopanska-ilica', name: 'Frankopanska – Ilica', approachId: 'istok', approachName: 's istoka', samples: 18, baseSec: 30, spreadSec: 40, bracketSec: 10, serviceDates: 2, seed: 34 }),
   ];
   if (withOldEpoch) {
-    rows.push(durationRow(q, { kind: 'crossing-wait', entityId: 'x-savska-vukovarska', name: 'Savska cesta – Vukovarska ulica', approachId: 'sjever', approachName: 'sa sjevera', samples: 150, baseSec: 60, spreadSec: 60, bracketSec: 30, serviceDates: 5, seed: 35, epoch: { compatibilityKey: 'k-dur-m0-cat-2026-10', measurementVersion: 'dur-m0' } }));
+    // An earlier method whose collection ended a week ago.
+    rows.push(durationRow(q, { kind: 'crossing-wait', entityId: 'x-savska-vukovarska', name: 'Savska cesta – Vukovarska ulica', approachId: 'sjever', approachName: 'sa sjevera', samples: 150, baseSec: 60, spreadSec: 60, bracketSec: 30, serviceDates: 5, seed: 35, epoch: { compatibilityKey: 'k-dur-m0-savska-sjever', measurementVersion: 'dur-m0' }, lastMs: FIXTURE_NOW - 7 * 86_400_000 }));
   }
   return rows;
+}
+
+/** The first days of collection: a few hours, every row still short of a publishable value. */
+function firstDaysRows(q: FixtureQuery, firstMs: number, lastMs: number, hours: number): DraftDurationRow[] {
+  const thin = { serviceDates: 2, availableBuckets: hours, firstMs, lastMs };
+  return [
+    durationRow(q, { kind: 'stop-dwell', entityId: q.platform, name: 'Trg bana J. Jelačića (peron 2)', samples: 14, baseSec: 30, spreadSec: 30, bracketSec: 10, seed: 41, ...thin }),
+    durationRow(q, { kind: 'crossing-wait', entityId: 'x-draskoviceva-jurisiceva', name: 'Draškovićeva – Jurišićeva', approachId: 'zapad', approachName: 'sa zapada', samples: 11, baseSec: 20, spreadSec: 40, bracketSec: 10, seed: 42, ...thin }),
+    durationRow(q, { kind: 'crossing-wait', entityId: 'x-savska-vukovarska', name: 'Savska cesta – Vukovarska ulica', approachId: 'sjever', approachName: 'sa sjevera', samples: 9, baseSec: 45, spreadSec: 60, bracketSec: 15, seed: 43, ...thin }),
+  ];
 }
 
 // ---- reports ----------------------------------------------------------------------------------
@@ -349,28 +387,31 @@ export function reportFixture(shape: ReportShape, q: FixtureQuery = DEFAULT_QUER
   const { fromDay, throughDay, dates, byDate } = civilWindows(q);
   const windows = dates.flatMap((d) => byDate.get(d)!);
   const active = provenance(GOOD_WAIT);
-  const requested = { fromMs: windows[0]?.fromMs ?? 0, toMs: windows[windows.length - 1]?.toMs ?? 0, windows, resolution: 'hour' as const, mode: 'tram' as const, platformId: q.platform, routeId: q.route, direction: q.direction, proxy: q.proxy, ...(q.crossing ? { crossingId: q.crossing } : {}) };
+  const requested = { fromMs: windows[0]?.fromMs ?? 0, toMs: windows[windows.length - 1]?.toMs ?? 0, windows, resolution: 'day' as const, mode: 'tram' as const, platformId: q.platform, routeId: q.route, direction: q.direction, proxy: q.proxy, ...(q.crossing ? { crossingId: q.crossing } : {}) };
   const expected = windows.reduce((a, w) => a + (w.toMs - w.fromMs) / 3_600_000, 0);
   const base = {
     version: 2 as const,
     generatedAtMs: FIXTURE_NOW - 120_000,
     requested,
     activeProvenance: active,
-    window: { days: q.days, fromDay, throughDay, timeZone: 'Europe/Zagreb' as const, dayClass: q.day, timeBand: q.band, fromMs: requested.fromMs, toMs: requested.toMs, windows, resolution: 'hour' as const, completedDaysOnly: true as const },
+    window: { days: q.days, fromDay, throughDay, timeZone: 'Europe/Zagreb' as const, dayClass: q.day, timeBand: q.band, fromMs: requested.fromMs, toMs: requested.toMs, windows, resolution: 'day' as const, completedDaysOnly: true as const },
     selection: { mode: 'tram' as const, platformId: q.platform, routeId: q.route, direction: q.direction, proxy: q.proxy, ...(q.crossing ? { crossingId: q.crossing } : {}) },
   };
   if (shape === 'unavailable') {
-    return { ...base, status: 'unavailable', reasons: ['producer-unavailable'], activeProvenance: null, collected: { fromMs: null, toMs: null, persistedThroughMs: null }, completeness: { expectedBuckets: expected, availableBuckets: 0, provisionalBuckets: 0, unknownBuckets: expected, truncated: false }, rows: [] };
+    return { ...base, status: 'unavailable', reasons: ['history-unavailable'], activeProvenance: null, collected: { fromMs: null, toMs: null, persistedThroughMs: null }, completeness: { expectedBuckets: expected, availableBuckets: 0, provisionalBuckets: 0, unknownBuckets: expected, truncated: false }, rows: [] };
   }
+  // The Worker reports no active provenance across kinds: each row carries its own method.
   if (shape === 'collecting') {
+    // Collection began at 06:00 on the 25th: 32 hours with cells so far, no passenger-wait row yet.
     const since = Date.parse('2026-11-25T05:00:00Z');
-    return { ...base, status: 'collecting', reasons: [], collected: { fromMs: since, toMs: FIXTURE_NOW - 3_600_000, persistedThroughMs: Date.parse('2026-11-26T23:00:00Z') }, completeness: { expectedBuckets: expected, availableBuckets: 32, provisionalBuckets: 2, unknownBuckets: expected - 34, truncated: false }, rows: [] };
+    const through = Date.parse('2026-11-26T21:00:00Z');
+    return { ...base, activeProvenance: null, status: 'collecting', reasons: ['missing-hourly-evidence'], collected: { fromMs: since, toMs: through, persistedThroughMs: through }, completeness: { expectedBuckets: expected, availableBuckets: 32, provisionalBuckets: 0, unknownBuckets: expected - 32, truncated: false }, rows: finishTransitRows(firstDaysRows(q, since, through, 32)) };
   }
   const scenario = shape === 'insufficient' ? THIN_WAIT : shape === 'unbounded' ? BLIND_WAIT : GOOD_WAIT;
   const headline = waitRow(q, scenario);
-  const rows = [headline, ...(shape === 'epochs' ? [waitRow(q, OLD_EPOCH_WAIT)] : []), ...durationRows(q, shape === 'epochs')];
+  const rows = finishTransitRows([headline, ...(shape === 'epochs' ? [waitRow(q, OLD_EPOCH_WAIT)] : []), ...durationRows(q, shape === 'epochs')]);
   const status = shape === 'ready' || shape === 'epochs' ? 'ready' : 'collecting';
-  return { ...base, status, reasons: [], collected: headline.collected, completeness: headline.completeness, rows };
+  return { ...base, activeProvenance: null, status, reasons: headline.completeness.unknownBuckets > 0 ? ['missing-hourly-evidence'] : [], collected: headline.collected, completeness: headline.completeness, rows };
 }
 
 // ---- next departures --------------------------------------------------------------------------
@@ -412,4 +453,36 @@ export function arrivalsFixture(shape: ArrivalsShape, now = FIXTURE_NOW, q: Pick
 
 export function usageFixture(shape: 'sparse' | 'empty' | 'busy' = 'sparse'): PublicStats {
   return statistikaFixture(shape, 30);
+}
+
+// ---- page openings (v2 usage report) ---------------------------------------------------------------
+
+/**
+ * Thirty completed days of openings per cohort, every count a publishable one
+ * (at least 10, a multiple of 5) or null. `sparse`: public pages publish on some
+ * days, the session cohorts never; `busy`: every cohort publishes; `empty`:
+ * nothing passed the rule anywhere.
+ */
+export function usageV2Fixture(shape: 'sparse' | 'empty' | 'busy' = 'sparse'): PublicUsageReport {
+  const throughDay = addDays(FIXTURE_TODAY, -1);
+  const fromDay = addDays(FIXTURE_TODAY, -30);
+  const days = Array.from({ length: 30 }, (_, i) => addDays(fromDay, i));
+  const next = rng(shape === 'busy' ? 51 : 52);
+  const measure = (publishes: (i: number) => boolean, scale: number): PublicUsageMeasure => {
+    const daily = days.map((_, i) => (publishes(i) ? 10 + 5 * Math.floor(next() * scale) : null));
+    const published = daily.filter((d): d is number => d !== null);
+    return { total: published.length ? published.reduce((a, b) => a + b, 0) : null, daily };
+  };
+  const cohortOn = (cohort: string): ((i: number) => boolean) =>
+    shape === 'empty' ? () => false : shape === 'busy' ? () => true : cohort === 'public' ? (i) => i % 3 === 0 : () => false;
+  return {
+    version: 2, status: 'ready', reasons: [], generatedAtMs: FIXTURE_NOW - 60_000,
+    window: { days: 30, fromDay, throughDay, timeZone: 'Europe/Zagreb', completedDaysOnly: true },
+    days, rules: { minCell: 10, roundTo: 5 },
+    cohorts: PUBLIC_USAGE_COHORTS.map((cohort) => ({
+      cohort,
+      qualified: measure(cohortOn(cohort), shape === 'busy' ? 40 : 4),
+      interacted: measure((i) => cohortOn(cohort)(i) && (shape === 'busy' || i % 2 === 0), shape === 'busy' ? 20 : 2),
+    })),
+  };
 }

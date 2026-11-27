@@ -3,17 +3,21 @@
 // the selected question first; the reasons, the coverage and the method stay
 // beside it, and nothing the Worker left null is drawn as a number.
 import type {
+  DurationPublicationStatistic,
   DurationReportRow,
   PassengerWaitReportRow,
   PublicArrivals,
   PublicTransitReport,
   PublicTransitWindow,
+  PublicUsageMeasure,
+  PublicUsageReport,
   ReportCompleteness,
 } from '../../../shared/statistika-v2';
 import type { PublicStats, PeopleEvent } from '../../../shared/statistika';
 import type { TransitMode } from '../../../shared/transit-observations';
 import { fillWith, h, table, uid, type Child } from './v2-dom';
 import {
+  COHORT_LABEL,
   FORMS,
   MODE_NOUN,
   NONE,
@@ -34,6 +38,8 @@ import {
   reasonText,
   share,
   signedWaitText,
+  STATISTIC_LABEL,
+  STATISTIC_PHRASE,
   waitText,
   windowPhrase,
 } from './v2-format';
@@ -44,7 +50,7 @@ import {
   durationGroups,
   epochTag,
   epochs,
-  rankByLowerBound,
+  separatelyClassified,
   waitReasons,
   waitRows,
   waitStatus,
@@ -162,13 +168,14 @@ function periodLine(w: PublicTransitWindow): string {
   return `${daySpan(w.fromDay, w.throughDay)} · ${count(w.days, ['završeni dan', 'završena dana', 'završenih dana'])} · ${windowPhrase(w.dayClass, w.timeBand)}`;
 }
 
-function bucketsFact(c: ReportCompleteness, resolution: PublicTransitWindow['resolution']): HTMLElement {
-  const forms = resolution === 'day' ? FORMS.dan : FORMS.sat;
+/** Completeness counts UTC-hour buckets whatever the window's resolution ('day' only groups for presentation). */
+function bucketsFact(c: ReportCompleteness): HTMLElement {
+  const forms = FORMS.sat;
   const extra: string[] = [];
   if (c.provisionalBuckets > 0) extra.push(`${num(c.provisionalBuckets)} još nije zaključeno`);
   if (c.unknownBuckets > 0) extra.push(`za ${num(c.unknownBuckets)} se ne zna`);
   return fact(
-    resolution === 'day' ? 'Dani s podacima' : 'Sati s podacima',
+    'Sati s podacima',
     `${num(c.availableBuckets)} od ${count(c.expectedBuckets, forms)}`,
     extra.length > 0 ? ` (${extra.join(', ')})` : null,
   );
@@ -259,7 +266,7 @@ export function renderPeriodAnswer(root: HTMLElement, ctx: PeriodContext): Perio
   const facts: Child[] = [
     fact('Razdoblje', `${daySpan(w.fromDay, w.throughDay)}, samo završeni dani (Zagreb)`),
     collectedFact(headline?.collected ?? report.collected),
-    bucketsFact(headline?.completeness ?? report.completeness, w.resolution),
+    bucketsFact(headline?.completeness ?? report.completeness),
     coverageFact(headline),
   ];
   const pub = headline?.publication ?? null;
@@ -324,7 +331,7 @@ function epochLegend(list: readonly Epoch[]): HTMLElement | null {
     'div',
     { class: 'sv-epochs' },
     h('p', null, 'Ovdje su mjerenja nastala različitim, nespojivim metodama. Svako je označeno slovom, prikazano zasebno i nikad se ne zbraja s drugima.'),
-    h('ul', null, ...list.map((e) => h('li', null, h('span', { class: 'sv-tag' }, e.tag), ` metoda ${e.provenance.measurementVersion}, popis ${e.provenance.catalogueVersion}${e.active ? ' (trenutačna metoda)' : ''}`))),
+    h('ul', null, ...list.map((e) => h('li', null, h('span', { class: 'sv-tag' }, e.tag), ` metoda ${e.provenance.measurementVersion}, popis ${e.provenance.catalogueVersion}${e.active ? ' (trenutačna metoda)' : ' (ranija metoda)'}`))),
   );
 }
 
@@ -346,12 +353,26 @@ function waitEpochTable(rows: readonly PassengerWaitReportRow[], list: readonly 
   });
 }
 
-function estimateCell(row: DurationReportRow): Child {
+/** The one statistic a table's rows publish, or null when they differ (each cell then names its own). */
+function sharedStatistic(rows: readonly DurationReportRow[]): DurationPublicationStatistic | null {
+  const first = rows[0]?.publication.statistic ?? null;
+  return rows.every((r) => r.publication.statistic === first) ? first : null;
+}
+
+/** The published value: the statistic's bounds, or why there is none (with the bounds so far, if any). */
+function estimateCell(row: DurationReportRow, named: boolean): Child {
   const p = row.publication;
-  if (p.status === 'insufficient') {
-    return h('span', { class: 'sv-insufficient' }, 'nedovoljno podataka', p.reasons.length > 0 ? h('span', { class: 'sv-cell-note' }, p.reasons.map(reasonText).join('; ')) : null);
+  const prefix = named ? `${STATISTIC_LABEL[p.statistic].toLowerCase()} ` : '';
+  // A terminal row sits in the layover table already; saying so again in each cell adds nothing.
+  const reasons = [...new Set([...row.reasons, ...p.reasons])].filter((r) => r !== 'terminal-layover');
+  if (p.status === 'insufficient' || p.lowerSec === null) {
+    const raw = durationText(p.lowerSec, p.upperSec);
+    const notes = [...reasons.map(reasonText), ...(p.lowerSec !== null ? [`dosadašnje granice ${raw}, nedovoljne za objavu`] : [])];
+    return h('span', { class: 'sv-insufficient' }, 'nedovoljno podataka', notes.length > 0 ? h('span', { class: 'sv-cell-note' }, notes.join('; ')) : null);
   }
-  return durationText(p.lowerSec, p.upperSec);
+  const value = `${prefix}${durationText(p.lowerSec, p.upperSec)}`;
+  if (!separatelyClassified(row)) return value;
+  return h('span', null, value, h('span', { class: 'sv-cell-note' }, reasons.filter((r) => r === 'blockage' || r === 'uncertain-long').map(reasonText).join('; ')));
 }
 
 function samplesCell(row: DurationReportRow): string {
@@ -359,26 +380,32 @@ function samplesCell(row: DurationReportRow): string {
   return partial > 0 ? `${num(row.samples)} (nepotpunih ${num(partial)})` : num(row.samples);
 }
 
-function durationColumns(first: string, list: readonly Epoch[], extra: string[] = []): { label: string; numeric?: boolean }[] {
+function durationColumns(first: string, rows: readonly DurationReportRow[], list: readonly Epoch[], extra: string[] = []): { label: string; numeric?: boolean }[] {
+  const stat = sharedStatistic(rows);
   return [
     { label: first },
     ...extra.map((label) => ({ label })),
-    { label: 'Procjena' },
-    { label: 'Medijan' },
+    { label: stat === null ? 'Objavljena vrijednost' : STATISTIC_LABEL[stat] },
     { label: '90 % prolazaka do' },
     { label: 'Prolasci', numeric: true },
     ...(list.length > 1 ? [{ label: 'Mjerenje' }] : []),
   ];
 }
 
-function durationCells(row: DurationReportRow, list: readonly Epoch[]): Child[] {
+function durationCells(row: DurationReportRow, rows: readonly DurationReportRow[], list: readonly Epoch[]): Child[] {
   return [
-    estimateCell(row),
-    durationText(row.p50.lowerSec, row.p50.upperSec),
+    estimateCell(row, sharedStatistic(rows) === null),
     durationText(row.p90.lowerSec, row.p90.upperSec),
     samplesCell(row),
     ...(list.length > 1 ? [h('span', { class: 'sv-tag' }, epochTag(list, row))] : []),
   ];
+}
+
+/** What the published value is, said once under a table's caption. */
+function statisticNote(rows: readonly DurationReportRow[]): string {
+  const stat = sharedStatistic(rows);
+  const what = stat === null ? 'Svaki redak navodi koju vrijednost objavljuje.' : `${STATISTIC_PHRASE[stat].charAt(0).toUpperCase()}${STATISTIC_PHRASE[stat].slice(1)}.`;
+  return `${what} Svako trajanje poznato je samo između dvaju javljanja vozila, pa je prikazan raspon u kojem ta vrijednost sigurno leži.`;
 }
 
 const DISTRIBUTION_SECONDS = [10, 20, 30, 45, 60, 90, 120, 180, 300, 600];
@@ -443,8 +470,9 @@ export function renderPeriodDetails(root: HTMLElement, ctx: PeriodContext, cross
         ? empty('Izvještaj za ovaj izbor još nema zadržavanja na usputnim stajalištima.')
         : table({
             caption: 'Zadržavanje na usputnim stajalištima, redom kako ih izvještaj navodi',
-            columns: durationColumns('Stajalište', list),
-            rows: groups.ordinary.map((r) => [r.name, ...durationCells(r, list)]),
+            note: statisticNote(groups.ordinary),
+            columns: durationColumns('Stajalište', groups.ordinary, list),
+            rows: groups.ordinary.map((r) => [r.name, ...durationCells(r, groups.ordinary, list)]),
             rowAttrs: groups.ordinary.map((r) => ({ 'data-kind': 'stop-dwell', 'data-status': r.publication.status })),
           }),
     ),
@@ -457,34 +485,37 @@ export function renderPeriodDetails(root: HTMLElement, ctx: PeriodContext, cross
         ? empty('Izvještaj za ovaj izbor nema redaka za okretišta.')
         : table({
             caption: 'Stajanje na okretištima',
-            columns: durationColumns('Okretište', list, ['Uloga']),
-            rows: groups.terminal.map((r) => [r.name, r.terminalRole === null ? 'uloga nepoznata' : TERMINAL_LABEL[r.terminalRole], ...durationCells(r, list)]),
+            note: statisticNote(groups.terminal),
+            columns: durationColumns('Okretište', groups.terminal, list, ['Uloga']),
+            rows: groups.terminal.map((r) => [r.name, r.terminalRole === null ? 'uloga nepoznata' : TERMINAL_LABEL[r.terminalRole], ...durationCells(r, groups.terminal, list)]),
             rowAttrs: groups.terminal.map((r) => ({ 'data-kind': 'terminal', 'data-status': r.publication.status })),
             className: 'sv-table-terminal',
           }),
     ),
   );
 
-  const ranked = rankByLowerBound(groups.crossings);
+  // The Worker's order and places: never re-ranked here.
+  const crossings = groups.crossings;
   if (map) sections.push(mapBlock(map));
   sections.push(
     block(
       'Čekanje vozila na križanjima',
-      h('p', { class: 'sv-block-lead' }, `Koliko vozilo čeka na križanju, po fizičkom križanju i prilazu. Poredak ide po donjoj granici procjene, od najdulje${crossingEpochs.length > 1 ? ', zasebno unutar svakog mjerenja' : ''}; križanja bez dovoljno podataka su na kraju, bez mjesta u poretku.`),
+      h('p', { class: 'sv-block-lead' }, `Koliko vozilo čeka na križanju, po fizičkom križanju i prilazu. Križanja su poredana po donjoj granici objavljene vrijednosti, od najduljeg čekanja${crossingEpochs.length > 1 ? ', zasebno unutar svake metode mjerenja' : ''}. Dugi zastoji i križanja bez dovoljno podataka navedeni su na kraju, bez mjesta u poretku.`),
       epochLegend(crossingEpochs),
-      ranked.length === 0
+      crossings.length === 0
         ? empty('Izvještaj za ovaj izbor još nema čekanja na križanjima.')
         : table({
             caption: 'Križanja, od najduljeg čekanja',
-            columns: [{ label: 'Križanje i prilaz' }, { label: 'Mjesto', numeric: true }, ...durationColumns('', crossingEpochs).slice(1)],
-            rows: ranked.map(({ row, rank }) => [crossingLabel(row), rank === null ? NONE : `${rank}.`, ...durationCells(row, crossingEpochs)]),
-            rowAttrs: ranked.map(({ row, rank }) => ({ 'data-kind': 'crossing-wait', 'data-rank': rank === null ? 'none' : rank, 'data-status': row.publication.status })),
+            note: statisticNote(crossings),
+            columns: [{ label: 'Križanje i prilaz' }, { label: 'Mjesto', numeric: true }, ...durationColumns('', crossings, crossingEpochs).slice(1)],
+            rows: crossings.map((row) => [crossingLabel(row), row.rank === null ? NONE : `${row.rank}.`, ...durationCells(row, crossings, crossingEpochs)]),
+            rowAttrs: crossings.map((row) => ({ 'data-kind': 'crossing-wait', 'data-rank': row.rank === null ? 'none' : row.rank, 'data-status': row.publication.status })),
             className: 'sv-table-crossings',
           }),
     ),
   );
-  const focus = (crossingId !== null ? ranked.find((r) => r.row.entityId === crossingId) : ranked.find((r) => r.row.histogram !== null && r.rank !== null)) ?? null;
-  if (focus) sections.push(distribution(focus.row));
+  const focus = (crossingId !== null ? crossings.find((r) => r.entityId === crossingId) : crossings.find((r) => r.histogram !== null && r.rank !== null)) ?? null;
+  if (focus) sections.push(distribution(focus));
   fillWith(root, ...sections);
 }
 
@@ -600,31 +631,64 @@ function published(ev: PeopleEvent): boolean {
   return ev.daily.some((v) => v !== null);
 }
 
-export function renderUsage(root: HTMLElement, stats: PublicStats | null, error: LoadError | null, loading: boolean): void {
-  if (loading && !stats) {
+export interface UsageContext {
+  /** The legacy v1 report: sessions on screens and Sigurnost requests. */
+  stats: PublicStats | null;
+  statsError: LoadError | null;
+  /** The v2 usage report: page openings per cohort. */
+  engagement: PublicUsageReport | null;
+  engagementError: LoadError | null;
+  loading: boolean;
+}
+
+const unpublished = (): HTMLElement => h('span', { class: 'sv-unpublished' }, NO_PUBLISHED);
+
+/** A part of the disclosure that did not load; `error` undefined when the answer itself says why. */
+function usageDown(text: string, error: LoadError | null | undefined): HTMLElement {
+  return h('div', { class: 'state', 'data-kind': 'down' }, h('p', null, error === undefined ? text : `${text} ${errorText(error)}`), h('div', { class: 'state-actions' }, retryButton('retry-usage')));
+}
+
+function sessionsTable(stats: PublicStats): HTMLElement {
+  const cell = (ev: PeopleEvent): Child => (published(ev) ? num(ev.total) : unpublished());
+  return table({
+    caption: `Zbrojevi korištenja, zadnjih ${stats.window.days} dana (do ${dayLong(stats.window.today)})`,
+    note: `Svaki broj je zbroj ćelija koje su prošle pravilo praga: nijedna manja od ${stats.rules.minCell}, sve zaokružene na ${stats.rules.roundTo}. Gdje nijedna nije prošla, piše „${NO_PUBLISHED}”, a ne nula.`,
+    columns: [{ label: 'Što se broji' }, { label: 'Broj', numeric: true }, { label: 'Napomena' }],
+    rows: [
+      ['Sesije na zaslonima u prostorima', cell(stats.venue.session_start), 'ulaze u skup za Grad'],
+      ['Sesije na privremenim zaslonima', cell(stats.evaluation.session_start), 'prikazane odvojeno od prostora'],
+      ['Zahtjevi za stranicu Sigurnost', cell(stats.hitno), 'nije broj posjetitelja'],
+    ],
+    rowAttrs: [{ 'data-usage': 'venue' }, { 'data-usage': 'evaluation' }, { 'data-usage': 'hitno' }],
+    className: 'sv-table-usage',
+  });
+}
+
+function engagementTable(report: PublicUsageReport): HTMLElement {
+  const cell = (m: PublicUsageMeasure): Child => (m.total === null ? unpublished() : num(m.total));
+  const w = report.window;
+  return table({
+    caption: `Otvaranja stranica, ${count(w.days, ['završeni dan', 'završena dana', 'završenih dana'])} (${daySpan(w.fromDay, w.throughDay)})`,
+    note: `Otvaranje se broji kad je stranica ukupno 10 sekundi bila na zaslonu, a otvaranje s interakcijom kad je na njoj nešto kliknuto, dodirnuto ili je pritisnuta tipka; svako najviše jednom po otvaranju. To nisu posjetitelji: ista osoba može stranicu otvoriti više puta. Tri skupine broje se odvojeno i nikad se ne zbrajaju, ni međusobno ni sa zahtjevima. Isto pravilo praga: nijedna ćelija manja od ${report.rules.minCell}, sve zaokružene na ${report.rules.roundTo}; „${NO_PUBLISHED}” nije nula.`,
+    columns: [{ label: 'Gdje' }, { label: 'Otvaranja', numeric: true }, { label: 'S interakcijom', numeric: true }],
+    rows: report.cohorts.map((c) => [COHORT_LABEL[c.cohort], cell(c.qualified), cell(c.interacted)]),
+    rowAttrs: report.cohorts.map((c) => ({ 'data-usage': `engagement-${c.cohort}` })),
+    className: 'sv-table-usage',
+  });
+}
+
+export function renderUsage(root: HTMLElement, ctx: UsageContext): void {
+  const { stats, engagement, loading } = ctx;
+  if (loading && !stats && !engagement) {
     root.setAttribute('aria-busy', 'true');
     fillWith(root, h('span', { class: 'skeleton' }));
     return;
   }
   root.removeAttribute('aria-busy');
-  if (!stats) {
-    fillWith(root, h('div', { class: 'state', 'data-kind': 'down' }, h('p', null, `Zbrojevi korištenja trenutačno nisu dostupni. ${errorText(error)}`), h('div', { class: 'state-actions' }, retryButton('retry-usage'))));
-    return;
-  }
-  const cell = (ev: PeopleEvent): Child => (published(ev) ? num(ev.total) : h('span', { class: 'sv-unpublished' }, NO_PUBLISHED));
-  fillWith(root, 
-    table({
-      caption: `Zbrojevi korištenja, zadnjih ${stats.window.days} dana (do ${dayLong(stats.window.today)})`,
-      note: `Svaki broj je zbroj ćelija koje su prošle pravilo praga: nijedna manja od ${stats.rules.minCell}, sve zaokružene na ${stats.rules.roundTo}. Gdje nijedna nije prošla, piše „${NO_PUBLISHED}”, a ne nula.`,
-      columns: [{ label: 'Što se broji' }, { label: 'Broj', numeric: true }, { label: 'Napomena' }],
-      rows: [
-        ['Sesije na zaslonima u prostorima', cell(stats.venue.session_start), 'ulaze u skup za Grad'],
-        ['Sesije na privremenim zaslonima', cell(stats.evaluation.session_start), 'prikazane odvojeno od prostora'],
-        ['Zahtjevi za stranicu Sigurnost', cell(stats.hitno), 'nije broj posjetitelja'],
-        ['Otvaranja javnih stranica', h('span', { class: 'sv-unpublished' }, NO_PUBLISHED), 'zbroj se još ne objavljuje'],
-      ],
-      rowAttrs: [{ 'data-usage': 'venue' }, { 'data-usage': 'evaluation' }, { 'data-usage': 'hitno' }, { 'data-usage': 'engagement' }],
-      className: 'sv-table-usage',
-    }),
-  );
+  const parts: Child[] = [];
+  parts.push(stats ? sessionsTable(stats) : loading ? h('span', { class: 'skeleton' }) : usageDown('Zbrojevi sesija trenutačno nisu dostupni.', ctx.statsError));
+  if (engagement && engagement.status === 'ready') parts.push(engagementTable(engagement));
+  else if (engagement) parts.push(usageDown(`Otvaranja stranica trenutačno nisu dostupna: ${engagement.reasons.map(reasonText).join('; ')}.`, undefined));
+  else parts.push(loading ? h('span', { class: 'skeleton' }) : usageDown('Otvaranja stranica trenutačno nisu dostupna.', ctx.engagementError));
+  fillWith(root, ...parts);
 }

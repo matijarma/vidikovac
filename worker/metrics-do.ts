@@ -517,8 +517,8 @@ export class MetricsDO extends DurableObject<Env> {
 
   /**
    * The engagement counters on or after sinceDay, folded per cohort (worker/stats/engagement.ts): aggregate cells
-   * under the City's threshold and rounding, each cohort apart, days never merged. Private to the Worker (no route
-   * reads it yet); never the nonce table.
+   * under the City's threshold and rounding, each cohort apart, days never merged. GET /api/statistika/v2/usage
+   * publishes them for completed days (buildPublicUsage); never the nonce table.
    */
   async engagementCells(sinceDay: string): Promise<EngagementCells> {
     if (!DAY_RE.test(sinceDay)) throw new Error('invalid-since-day');

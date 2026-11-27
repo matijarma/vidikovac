@@ -38,7 +38,7 @@ describe('public report selection', () => {
     ['2026-03-30T00:00Z', 167, 55, 47, '2026-03-27T23:00Z'],
   ])('resolves Zagreb folds and gaps for the week ending at %s', (date, total, night, weekend, weekendStart) => {
     const at = new Date(date);
-    const read = (filter: string) => emptyTransitReport(parseTransitQuery(url('?days=7&' + filter), at), +at, 'collecting', 'none');
+    const read = (filter: string) => emptyTransitReport(parseTransitQuery(url('?days=7&' + filter), at), +at, 'collecting', 'no-collected-evidence');
     expect(read('band=all').completeness.expectedBuckets).toBe(total);
     expect(read('band=night').completeness.expectedBuckets).toBe(night);
     const selected = read('band=all&day=weekend');

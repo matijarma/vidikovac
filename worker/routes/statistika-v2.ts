@@ -1,18 +1,24 @@
-import { STATISTIKA_V2, type PublicTransitReport, type TransitCatalogueEnvelope, type TransitReportEnvelope,
-  type TransitReportQuery, type TransitReportRow } from '../../shared/statistika-v2';
+import { STATISTIKA_V2, type PublicTransitReport, type PublicUsageReport, type TransitCatalogueEnvelope,
+  type TransitReportEnvelope, type TransitReportQuery, type TransitReportRow } from '../../shared/statistika-v2';
 import type { Env } from '../env';
 import { twinStub } from '../do/twin-do';
 import { json } from '../http';
 import { logError } from '../log';
+import { metricsStub } from '../metrics';
 import { cacheControl, edgeCached, openRateLimited } from '../open/http';
 import { DATA_SECURITY_HEADERS, withSecurityHeaders } from '../security-headers';
+import { buildPublicUsage, publicUsageWindow, unavailablePublicUsage, type EngagementCells } from '../stats/engagement';
 import { loadTransitCatalogue, transitCatalogueEnvelope } from '../stats/transit-catalogue';
 import { emptyTransitReport, parseTransitQuery, TransitQueryError } from '../stats/transit-query';
 import { transitDigest } from '../stats/transit-timetable';
 
 export const STATISTIKA_V2_API = '/api/statistika/v2';
 const CATALOGUE_API = STATISTIKA_V2_API + '/catalogue';
+export const STATISTIKA_V2_USAGE_API = STATISTIKA_V2_API + '/usage';
 export const TRANSIT_REPORT_TTL_SECONDS = 300;
+/** Edge cache namespace of the report's shape: a deployment that adds report
+ * fields never serves a body cached by the previous one. */
+const REPORT_SHAPE = 'x3a';
 const CORS = { 'access-control-allow-origin': '*', 'access-control-expose-headers': 'etag' };
 type Catalogue = Awaited<ReturnType<typeof loadTransitCatalogue>>;
 
@@ -20,6 +26,8 @@ export interface StatistikaV2Deps {
   now?: () => Date;
   history?: (env: Env, query: TransitReportQuery) => Promise<TransitReportEnvelope>;
   catalogue?: (env: Env) => Promise<Catalogue>;
+  /** The engagement cells folded per cohort on or after sinceDay (MetricsDO.engagementCells). */
+  usage?: (env: Env, sinceDay: string) => Promise<EngagementCells>;
 }
 
 function unavailableCatalogue(nowMs: number): TransitCatalogueEnvelope {
@@ -39,7 +47,7 @@ function namesFromCatalogue(rows: readonly TransitReportRow[], catalogue: Catalo
   });
 }
 
-async function reportResponse(body: PublicTransitReport | TransitCatalogueEnvelope): Promise<Response> {
+async function reportResponse(body: PublicTransitReport | TransitCatalogueEnvelope | PublicUsageReport): Promise<Response> {
   if (body.status === 'unavailable') return json(body, 503, { ...CORS, 'retry-after': '60' });
   // generatedAtMs describes serialization time; a new serialization with the
   // same material data can revalidate the client's existing representation.
@@ -59,7 +67,7 @@ function finish(request: Request, response: Response): Response {
 
 export async function handleStatistikaV2(request: Request, env: Env, ctx: ExecutionContext, url: URL,
   deps: StatistikaV2Deps = {}): Promise<Response | null> {
-  if (url.pathname !== STATISTIKA_V2_API && url.pathname !== CATALOGUE_API) return null;
+  if (url.pathname !== STATISTIKA_V2_API && url.pathname !== CATALOGUE_API && url.pathname !== STATISTIKA_V2_USAGE_API) return null;
   const respond = (response: Response) => withSecurityHeaders(finish(request, response), DATA_SECURITY_HEADERS);
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return respond(json({ error: 'method-not-allowed' }, 405, { ...CORS, allow: 'GET, HEAD' }));
@@ -81,6 +89,7 @@ export async function handleStatistikaV2(request: Request, env: Env, ctx: Execut
     });
     return respond(response);
   }
+  if (url.pathname === STATISTIKA_V2_USAGE_API) return respond(await usageResponse(env, ctx, url, now, deps));
 
   let parsed: ReturnType<typeof parseTransitQuery>;
   try { parsed = parseTransitQuery(url, now); }
@@ -88,7 +97,7 @@ export async function handleStatistikaV2(request: Request, env: Env, ctx: Execut
     if (!(error instanceof TransitQueryError)) throw error;
     return respond(json({ error: error.message }, 400, CORS));
   }
-  const key = new Request(`${url.origin}${STATISTIKA_V2_API}?${parsed.cacheParams}`);
+  const key = new Request(`${url.origin}${STATISTIKA_V2_API}?${parsed.cacheParams}&shape=${REPORT_SHAPE}`);
   const { response } = await edgeCached(ctx, key, async () => {
     try {
       const history = await (deps.history ?? ((e, query) => twinStub(e).transitHistory(query)))(env, parsed.query);
@@ -113,4 +122,21 @@ export async function handleStatistikaV2(request: Request, env: Env, ctx: Execut
     }
   });
   return respond(response);
+}
+
+async function usageResponse(env: Env, ctx: ExecutionContext, url: URL, now: Date, deps: StatistikaV2Deps): Promise<Response> {
+  const window = publicUsageWindow(url, now);
+  if (window === null) return json({ error: 'invalid-usage-query' }, 400, CORS);
+  // The key rotates at Zagreb midnight with the window itself.
+  const key = new Request(`${url.origin}${STATISTIKA_V2_USAGE_API}?through=${window.throughDay}&days=${window.days}`);
+  const { response } = await edgeCached(ctx, key, async () => {
+    try {
+      const cells = await (deps.usage ?? ((e, since) => metricsStub(e).engagementCells(since)))(env, window.fromDay);
+      return await reportResponse(buildPublicUsage(cells, window, now.getTime()));
+    } catch (error) {
+      logError('statistika-v2-usage-failed', error);
+      return reportResponse(unavailablePublicUsage(window, now.getTime()));
+    }
+  });
+  return response;
 }

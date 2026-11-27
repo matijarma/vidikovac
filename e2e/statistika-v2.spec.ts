@@ -4,8 +4,10 @@
 // unavailable, insufficient, incompatible epochs, no private identifiers,
 // rapid filter changes answered in reverse order, keyboard submit, phone and
 // lagano, expired forecasts and timetable labels, the framed view inside
-// /prijava/, and the local Worker end to end. With SV_SCREENS_DIR set, the last
-// block also writes review screenshots there (phone, desk, wall; light, dark).
+// /prijava/, and the local Worker end to end (its real catalogue, report and
+// usage routes, no fixtures). With SV_SCREENS_DIR set, a block writes fixture
+// review screenshots there (phone, desk, wall; light, dark); with
+// SV_LOCAL_SCREENS_DIR set, another writes them against the local Worker.
 import AxeBuilder from '@axe-core/playwright';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -16,6 +18,7 @@ import {
   catalogueFixture,
   reportFixture,
   usageFixture,
+  usageV2Fixture,
   type ArrivalsShape,
   type CatalogueShape,
   type FixtureQuery,
@@ -80,6 +83,10 @@ async function serve(page: Page, opts: Serve = {}): Promise<Served> {
     calls.push('usage');
     return json(route, usageFixture(opts.usage ?? 'sparse'));
   });
+  await page.route((u) => u.pathname === '/api/statistika/v2/usage', async (route) => {
+    calls.push('usage-v2');
+    return json(route, usageV2Fixture(opts.usage ?? 'sparse'));
+  });
   return { calls };
 }
 
@@ -110,9 +117,13 @@ test.describe('/statistika/ v2', () => {
     // The timetable fallback is not needed while a measured answer stands.
     await expect(page.locator('[data-sv="now-compact"]')).toHaveCount(0);
     expect(served.calls.filter((c) => c === 'arrivals')).toHaveLength(0);
-    // The usage disclosure loads when it comes near, and shows suppression as words.
+    // The usage disclosure loads when it comes near: openings per cohort, suppression as words.
     await page.locator('#koristenje').scrollIntoViewIfNeeded();
-    await expect(page.locator('tr[data-usage="engagement"] td').first()).toHaveText('nema objavljivog broja');
+    await expect(page.locator('tr[data-usage="engagement-public"] td').first()).toHaveText(String(usageV2Fixture('sparse').cohorts[0]!.qualified.total));
+    await expect(page.locator('tr[data-usage="engagement-session-venue"] td').first()).toHaveText('nema objavljivog broja');
+    expect(served.calls).toContain('usage-v2');
+    // The published dwell and crossing value says which statistic it is.
+    await expect(page.locator('.sv-table-crossings thead')).toContainText('Medijan');
   });
 
   test('collecting: the first viewport says what is measured, since when, how much so far, and the timetable meanwhile', async ({ page }) => {
@@ -157,7 +168,7 @@ test.describe('/statistika/ v2', () => {
     failCatalogue = false;
     await page.locator('[data-sv-action="retry-catalogue"]').click();
     await expect(figure(page)).toHaveText('Izvještaj nije dostupan');
-    await expect(page.locator('[data-sv="answer"]')).toContainText('producer-unavailable');
+    await expect(page.locator('[data-sv="answer"]')).toContainText('spremište mjerenja trenutačno se ne može pročitati');
     await expect(page.locator('[data-sv="now-compact"] .sv-arrival')).toHaveCount(3);
   });
 
@@ -298,7 +309,7 @@ test.describe('/statistika/ v2', () => {
         await page.goto('/statistika/');
         await expect(page.locator('tr[data-kind="crossing-wait"]').first()).toBeVisible();
         await page.locator('#koristenje').scrollIntoViewIfNeeded();
-        await expect(page.locator('tr[data-usage="engagement"]')).toBeVisible();
+        await expect(page.locator('tr[data-usage="engagement-public"]')).toBeVisible();
         const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
         const blocking = results.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical');
         expect(blocking.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`)).toEqual([]);
@@ -354,7 +365,17 @@ test.describe('/prijava/ opens the statistics in a dialog', () => {
   });
 });
 
-test('end to end: the Worker serves the page frameable by its own origin, and the page is honest without the v2 routes', async ({ page, request }) => {
+/** Every /api/ answer the page received from the local Worker, by path and query. */
+function recordApi(page: Page): { url: string; status: number }[] {
+  const seen: { url: string; status: number }[] = [];
+  page.on('response', (r) => {
+    const u = new URL(r.url());
+    if (u.pathname.startsWith('/api/')) seen.push({ url: u.pathname + u.search, status: r.status() });
+  });
+  return seen;
+}
+
+test('end to end: the Worker serves the page frameable by its own origin, and every request the page makes is one its routes accept', async ({ page, request }) => {
   const html = await request.get('/statistika/');
   expect(html.status()).toBe(200);
   expect(html.headers()['x-frame-options']).toBe('SAMEORIGIN');
@@ -363,16 +384,67 @@ test('end to end: the Worker serves the page frameable by its own origin, and th
     expect(csp).toContain("frame-ancestors 'self'");
     expect(csp).not.toContain("frame-ancestors 'none'");
   }
-  const usage = await request.get('/api/statistika?dani=30');
-  expect(usage.status()).toBe(200);
+  const seen = recordApi(page);
   await page.goto('/statistika/');
   await expect(page.locator('h1')).toHaveText('Koliko se čeka na stajalištu?');
-  // Until the producer lane lands its routes, the local Worker has no catalogue: the page says so, with a retry.
-  const catalogue = await request.get('/api/statistika/v2/catalogue');
-  if (catalogue.status() !== 200) {
-    await expect(page.locator('[data-sv="answer"] [data-sv-action="retry-catalogue"]')).toBeVisible();
-  } else {
-    await expect(page.locator('[data-sv="selection"]')).not.toHaveText('Učitavam popis stajališta…');
+  // The real catalogue resolves a real selection, and the real report answers it.
+  await expect(page.locator('[data-sv="selection"]')).not.toHaveText(/Učitavam|nije dostupan/);
+  await expect(page.locator('[data-sv="answer"] .sv-figure')).toBeVisible();
+  await page.locator('#koristenje').scrollIntoViewIfNeeded();
+  await expect(page.locator('tr[data-usage="engagement-public"]')).toBeVisible();
+  await expect(page.locator('tr[data-usage="venue"]')).toBeVisible();
+  // Another period and band, submitted: the page's names and values pass the Worker's validation.
+  await page.locator('label.sv-radio', { hasText: '30 dana' }).click();
+  await page.locator('select[name="band"]').selectOption('night');
+  await page.locator('.sv-submit').click();
+  await expect(page.locator('[data-sv="period"]')).toContainText('30 završenih dana');
+  // "Sada" stays honest while its route does not exist yet (lane B).
+  await page.locator('[data-sv="views"] a[data-view="sada"]').click();
+  await expect(page.locator('[data-sv="answer"]')).toContainText('Poslužitelj još ne nudi ove podatke.');
+  const report = seen.filter((r) => r.url.startsWith('/api/statistika/v2?'));
+  expect(report.length).toBeGreaterThanOrEqual(2);
+  for (const r of seen) {
+    if (r.url.startsWith('/api/city/arrivals')) expect(r.status, r.url).toBe(404);
+    else if (!r.url.startsWith('/api/engagement/')) expect([200, 304], r.url).toContain(r.status);
+  }
+  expect(seen.map((r) => r.url.split('?')[0])).toEqual(expect.arrayContaining(['/api/statistika/v2/catalogue', '/api/statistika/v2', '/api/statistika', '/api/statistika/v2/usage']));
+});
+
+// ---- screenshots against the local Worker (only with SV_LOCAL_SCREENS_DIR) ----------------------------
+// No route is mocked: the real catalogue, the real report over the local TwinDO's history, the real usage
+// routes. Seed a few hours of history first to see the first-days state (see the lane's report).
+const LOCAL_SCREENS = process.env.SV_LOCAL_SCREENS_DIR;
+test.describe('local Worker screenshots', () => {
+  test.skip(!LOCAL_SCREENS, 'set SV_LOCAL_SCREENS_DIR to write screenshots against the local Worker');
+  const sizes = { phone: { width: 390, height: 844 }, desktop: { width: 1440, height: 900 } } as const;
+  const views = [{ name: 'razdoblje', path: '/statistika/' }, { name: 'sada', path: '/statistika/?prikaz=sada' }] as const;
+  for (const view of views) {
+    for (const [size, viewport] of Object.entries(sizes)) {
+      for (const scheme of ['light', 'dark'] as const) {
+        test(`local ${view.name} ${size} ${scheme}`, async ({ page }) => {
+          mkdirSync(LOCAL_SCREENS!, { recursive: true });
+          const errors: string[] = [];
+          page.on('pageerror', (e) => errors.push(String(e)));
+          await page.setViewportSize(viewport);
+          await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
+          await page.goto(view.path);
+          if (view.name === 'sada') await expect(page.locator('[data-sv="answer"] .state')).toBeVisible();
+          else await expect(page.locator('[data-sv="answer"] .sv-figure')).toBeVisible();
+          if (await page.locator('#detalji').isVisible()) {
+            await page.locator('#detalji').scrollIntoViewIfNeeded();
+            if (await page.locator('[data-sv="map"]').count()) await expect(page.locator('[data-sv="map"] .sv-map-platform')).toBeVisible();
+          }
+          await page.locator('#koristenje').scrollIntoViewIfNeeded();
+          await expect(page.locator('tr[data-usage="engagement-public"]')).toBeVisible();
+          await page.evaluate(() => window.scrollTo(0, 0));
+          await page.waitForTimeout(300);
+          await page.screenshot({ path: join(LOCAL_SCREENS!, `${view.name}-${size}-${scheme}.png`) });
+          await page.screenshot({ path: join(LOCAL_SCREENS!, `${view.name}-${size}-${scheme}-full.png`), fullPage: true });
+          expect(await horizontalOverflow(page)).toBe(0);
+          expect(errors).toEqual([]);
+        });
+      }
+    }
   }
 });
 
@@ -406,7 +478,7 @@ test.describe('review screenshots', () => {
             await expect(page.locator('[data-sv="map"] .sv-map-platform')).toBeVisible();
           }
           await page.locator('#koristenje').scrollIntoViewIfNeeded();
-          await expect(page.locator('tr[data-usage="engagement"]')).toBeVisible();
+          await expect(page.locator('tr[data-usage="engagement-public"]')).toBeVisible();
           await page.evaluate(() => window.scrollTo(0, 0));
           await page.screenshot({ path: join(SCREENS!, `${state.name}-${size}-${scheme}.png`) });
           await page.screenshot({ path: join(SCREENS!, `${state.name}-${size}-${scheme}-full.png`), fullPage: true });

@@ -185,7 +185,7 @@ tr[data-rank='none'] th { color: var(--tone-text-muted); }
 .sv-prose > p, .sv-prose > h3 { max-inline-size: 68ch; }
 .sv-prose > h3 { margin-block-start: var(--sp-4); font-size: var(--type-head); }
 .sv-prose > p { line-height: var(--lh-prose); }
-.sv-usage { margin-block-start: var(--sp-4); }
+.sv-usage { margin-block-start: var(--sp-4); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-4); }
 .sv-note { font-size: var(--type-secondary); color: var(--tone-text-muted); line-height: 1.5; margin-block-start: var(--sp-4); max-inline-size: 70ch; }
 .sv-open { list-style: none; margin: var(--sp-2) 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: 0 var(--sp-6); }
 .sv-open li { border-block-start: 1px solid var(--tone-stroke); }

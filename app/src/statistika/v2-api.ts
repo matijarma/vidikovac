@@ -1,4 +1,5 @@
-// The page's three reads, plus the v1 usage report. Every read is bounded
+// The page's three reads, plus the two usage reports (v1 sessions, v2 page
+// openings). Every read is bounded
 // (a timeout on top of the caller's own abort), checks the wire version, and
 // is cached only after it succeeded and only for its own lifetime: the
 // catalogue and a historical report for five minutes, the next departures for
@@ -7,6 +8,7 @@ import {
   STATISTIKA_V2,
   type PublicArrivals,
   type PublicTransitReport,
+  type PublicUsageReport,
   type TransitCatalogueEnvelope,
 } from '../../../shared/statistika-v2';
 import type { PublicStats } from '../../../shared/statistika';
@@ -16,7 +18,9 @@ export const CATALOGUE_PATH = '/api/statistika/v2/catalogue';
 export const REPORT_PATH = '/api/statistika/v2';
 export const ARRIVALS_PATH = '/api/city/arrivals';
 export const USAGE_PATH = '/api/statistika';
-/** The usage disclosure reads the v1 report's default window. */
+/** Page openings per cohort (anonymous engagement aggregates), completed days only. */
+export const USAGE_V2_PATH = '/api/statistika/v2/usage';
+/** The usage disclosure reads the v1 report's default window, and the same number of completed days of openings. */
 export const USAGE_DAYS = 30;
 
 export const HISTORY_TTL_MS = 5 * 60_000;
@@ -157,6 +161,10 @@ export function usageUrl(): string {
   return `${USAGE_PATH}?dani=${USAGE_DAYS}`;
 }
 
+export function usageV2Url(): string {
+  return `${USAGE_V2_PATH}?days=${USAGE_DAYS}`;
+}
+
 // ---- shape checks (enough to draw safely; the Worker owns the semantics) --------
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -176,18 +184,35 @@ export function isCatalogue(v: unknown): v is TransitCatalogueEnvelope {
   );
 }
 
+/** A row's method ({ id, current }) and, for dwell and crossing rows, the Worker's place and the published statistic. */
+function hasRowContract(r: Record<string, unknown>): boolean {
+  const m = r.method;
+  if (!isObject(m) || typeof m.id !== 'string' || typeof m.current !== 'boolean') return false;
+  if (r.kind === 'passenger-wait') return true;
+  const p = r.publication;
+  return (r.rank === null || isNum(r.rank)) && isObject(p) && typeof p.statistic === 'string' && isStrings(p.reasons);
+}
+
 export function isReport(v: unknown): v is PublicTransitReport {
   if (!isObject(v) || v.version !== STATISTIKA_V2 || !isStatus(v.status) || !isStrings(v.reasons) || !isNum(v.generatedAtMs)) return false;
   const w = v.window;
   if (!isObject(w) || typeof w.fromDay !== 'string' || typeof w.throughDay !== 'string' || !isNum(w.days)) return false;
   if (!isObject(v.collected) || !isObject(v.completeness) || !Array.isArray(v.rows)) return false;
-  return v.rows.every((r) => isObject(r) && typeof r.kind === 'string' && typeof r.routeId === 'string' && isObject(r.provenance) && isObject(r.collected) && isObject(r.completeness) && isStatus(r.status) && isStrings(r.reasons));
+  return v.rows.every((r) => isObject(r) && typeof r.kind === 'string' && typeof r.routeId === 'string' && isObject(r.provenance) && isObject(r.collected) && isObject(r.completeness) && isStatus(r.status) && isStrings(r.reasons) && hasRowContract(r));
 }
 
 export function isArrivals(v: unknown): v is PublicArrivals {
   if (!isObject(v) || v.version !== STATISTIKA_V2 || !isNum(v.generatedAtMs) || !isStrings(v.reasons) || !Array.isArray(v.rows)) return false;
   if (v.status !== 'ready' && v.status !== 'timetable' && v.status !== 'unavailable') return false;
   return v.rows.every((r) => isObject(r) && isNum(r.atMs) && isNum(r.scheduledAtMs) && typeof r.routeName === 'string' && typeof r.headsign === 'string' && (r.source === 'operator' || r.source === 'model' || r.source === 'timetable'));
+}
+
+export function isUsageV2(v: unknown): v is PublicUsageReport {
+  if (!isObject(v) || v.version !== STATISTIKA_V2 || (v.status !== 'ready' && v.status !== 'unavailable') || !isStrings(v.reasons)) return false;
+  const w = v.window;
+  if (!isObject(w) || typeof w.fromDay !== 'string' || typeof w.throughDay !== 'string' || !isNum(w.days) || !isObject(v.rules) || !Array.isArray(v.cohorts)) return false;
+  const measure = (m: unknown): boolean => isObject(m) && (m.total === null || isNum(m.total)) && Array.isArray(m.daily);
+  return v.cohorts.every((c) => isObject(c) && typeof c.cohort === 'string' && measure(c.qualified) && measure(c.interacted));
 }
 
 export function isUsage(v: unknown): v is PublicStats {

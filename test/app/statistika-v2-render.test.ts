@@ -10,7 +10,25 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { TRANSIT_DAY_CLASSES, TRANSIT_REPORT_DAYS, TRANSIT_TIME_BANDS, type DurationHistogram, type PublicTransitReport } from '../../shared/statistika-v2';
+import {
+  ARRIVAL_ROW_REASONS,
+  ARRIVALS_REASONS,
+  PUBLIC_USAGE_REASONS,
+  TRANSIT_CATALOGUE_REASONS,
+  TRANSIT_DAY_CLASSES,
+  TRANSIT_DURATION_REASONS,
+  TRANSIT_REPORT_DAYS,
+  TRANSIT_REPORT_REASONS,
+  TRANSIT_TIME_BANDS,
+  TRANSIT_WAIT_ROW_REASONS,
+  publicArrivalsProblems,
+  publicTransitReportProblems,
+  publicUsageReportProblems,
+  transitCatalogueProblems,
+  type DurationHistogram,
+  type PublicTransitReport,
+} from '../../shared/statistika-v2';
+import { BLOCKAGE_SEC } from '../../shared/motion/episodes';
 import { WAIT_PUBLICATION_POLICY, gatePassengerWaitSummary } from '../../shared/passenger-wait';
 import {
   DEFAULT_PLATFORM,
@@ -20,10 +38,11 @@ import {
   catalogueFixture,
   reportFixture,
   usageFixture,
+  usageV2Fixture,
 } from '../../e2e/statistika-v2-fixtures';
-import { bandHours, bandLabel, dayLong, daySpan, durationText, hours, instant, percent, reasonText, share, signedWaitText, waitText } from '../../app/src/statistika/v2-format';
+import { BLOCKAGE_MIN, REASON_TEXT, bandHours, bandLabel, dayLong, daySpan, durationText, hours, instant, percent, reasonText, share, signedWaitText, waitText } from '../../app/src/statistika/v2-format';
 import { boardable, parseState, platformChoices, proxyChoices, resolveSelection, stateSearch, type Choice } from '../../app/src/statistika/v2-state';
-import { crossingLabel, cumulativeShares, durationGroups, epochs, mapInput, rankByLowerBound, waitRows } from '../../app/src/statistika/v2-report';
+import { crossingLabel, cumulativeShares, durationGroups, epochs, mapInput, waitRows } from '../../app/src/statistika/v2-report';
 import { drawMap } from '../../app/src/statistika/v2-map';
 import { toPlane } from '../../shared/motion/geo';
 import { arrivalView, arrivalViews } from '../../app/src/statistika/v2-now';
@@ -80,10 +99,18 @@ describe('words and bounds', () => {
     expect(sp(hours(806_400_000))).toBe('224 h');
     expect(sp(hours(null))).toBe('–');
   });
-  it('says the gate reasons in words and shows any other code as itself', () => {
+  it('says every code of every closed list in words, and a code from a newer producer as itself', () => {
     expect(reasonText('too-few-service-dates')).toContain(`najmanje ${WAIT_PUBLICATION_POLICY.minServiceDates}`);
     expect(reasonText('unbounded-upper')).toContain('gornje granice');
-    expect(reasonText('producer-unavailable')).toBe('drugi razlog (oznaka „producer-unavailable”)');
+    const lists = [TRANSIT_REPORT_REASONS, TRANSIT_CATALOGUE_REASONS, TRANSIT_WAIT_ROW_REASONS, TRANSIT_DURATION_REASONS, ARRIVALS_REASONS, ARRIVAL_ROW_REASONS, PUBLIC_USAGE_REASONS];
+    for (const code of lists.flat()) {
+      expect(reasonText(code), code).toBe(REASON_TEXT[code]);
+      expect(reasonText(code), code).not.toMatch(/oznaka|[a-z]-[a-z]/);
+    }
+    // The page does not load the episode module; its copy of the blockage threshold is pinned here.
+    expect(BLOCKAGE_MIN * 60).toBe(BLOCKAGE_SEC);
+    expect(reasonText('blockage')).toContain(`${BLOCKAGE_MIN}\u00a0minuta`);
+    expect(reasonText('sasvim-nova-oznaka')).toBe('razlog koji ova inačica stranice još ne opisuje (oznaka „sasvim-nova-oznaka”)');
   });
 });
 
@@ -130,17 +157,27 @@ describe('the address and the catalogue', () => {
 });
 
 describe('the report, arranged', () => {
-  it('keeps incompatible epochs apart and picks the active epoch for the headline', () => {
+  it('every fixture report conforms to the contract: listed codes, row methods, statistics, places and order', () => {
+    for (const shape of ['ready', 'collecting', 'insufficient', 'unbounded', 'epochs', 'unavailable'] as const) {
+      expect(publicTransitReportProblems(reportFixture(shape)), shape).toEqual([]);
+    }
+    for (const shape of ['ready', 'empty', 'unavailable'] as const) expect(transitCatalogueProblems(catalogueFixture(shape)), shape).toEqual([]);
+    for (const shape of ['ready', 'timetable', 'unavailable', 'expiring'] as const) expect(publicArrivalsProblems(arrivalsFixture(shape)), shape).toEqual([]);
+    for (const shape of ['sparse', 'empty', 'busy'] as const) expect(publicUsageReportProblems(usageV2Fixture(shape)), shape).toEqual([]);
+  });
+  it('keeps methods apart by the Worker\'s method id, not the per-cohort compatibility key, and heads with the current method', () => {
     const r = reportFixture('epochs');
     const list = epochs(r);
     // Letters run per kind of row: a dwell method is never an "earlier" passenger-wait method.
     expect(list.filter((e) => e.kind === 'passenger-wait').map((e) => [e.tag, e.active])).toEqual([['A', true], ['B', false]]);
+    // Five dwell rows with five compatibility keys, one method: one letter.
     expect(list.filter((e) => e.kind === 'stop-dwell').map((e) => e.tag)).toEqual(['A']);
-    expect(list.filter((e) => e.kind === 'crossing-wait').map((e) => e.tag)).toEqual(['A', 'B']);
+    expect(list.filter((e) => e.kind === 'crossing-wait').map((e) => [e.tag, e.active])).toEqual([['A', true], ['B', false]]);
     expect(epochs(reportFixture('ready')).every((e) => e.tag === 'A')).toBe(true);
     const { headline, all } = waitRows(r, CHOICE);
     expect(all).toHaveLength(2);
-    expect(headline?.provenance.compatibilityKey).toBe(r.activeProvenance?.compatibilityKey);
+    expect(headline?.method.current).toBe(true);
+    expect(headline?.provenance.measurementVersion).toBe('wait-m1');
   });
   it('carries real kernel output: the stored publication is what the gate decides', () => {
     for (const shape of ['ready', 'insufficient', 'unbounded'] as const) {
@@ -151,18 +188,17 @@ describe('the report, arranged', () => {
     expect(waitRows(reportFixture('insufficient'), CHOICE).headline!.publication!.status).toBe('insufficient');
     expect(waitRows(reportFixture('unbounded'), CHOICE).headline!.publication!.reasons).toContain('unbounded-upper');
   });
-  it('separates terminal layover from ordinary dwell and ranks crossings by their lower bound, insufficient last and unranked', () => {
+  it('separates terminal layover from ordinary dwell, and keeps the Worker\'s crossing order and places', () => {
     const g = durationGroups(reportFixture('epochs'));
     expect(g.ordinary.map((r) => r.terminalRole)).toEqual(['none', 'none', 'none']);
     expect(g.terminal.map((r) => r.terminalRole)).toEqual(['outbound', 'inbound']);
-    const ranked = rankByLowerBound(g.crossings);
-    const lowers = ranked.filter((r) => r.rank !== null && r.group === 0).map((r) => r.row.publication.lowerSec!);
-    expect(lowers).toEqual(lowers.slice().sort((a, b) => b - a));
-    // Each epoch is ranked on its own: the older method's row is never placed among the current ones.
-    expect(ranked.map((r) => [r.group, r.rank])).toEqual([[0, 1], [0, 2], [0, 3], [1, 1], [0, null]]);
-    expect(ranked[ranked.length - 1]!.row.publication.status).toBe('insufficient');
-    // Two epochs of one crossing approach stay two rows.
-    expect(ranked.filter((r) => crossingLabel(r.row) === 'Savska cesta – Vukovarska ulica · prilaz sa sjevera')).toHaveLength(2);
+    const current = g.crossings.filter((r) => r.rank !== null && r.method.current).map((r) => r.publication.lowerSec!);
+    expect(current).toEqual(current.slice().sort((a, b) => b - a));
+    // Each method is ranked on its own: the older method's row is never placed among the current ones.
+    expect(g.crossings.map((r) => [r.method.current, r.rank])).toEqual([[true, 1], [true, 2], [true, 3], [false, 1], [true, null]]);
+    expect(g.crossings[g.crossings.length - 1]!.publication.status).toBe('insufficient');
+    // Two methods of one crossing approach stay two rows.
+    expect(g.crossings.filter((r) => crossingLabel(r) === 'Savska cesta – Vukovarska ulica · prilaz sa sjevera')).toHaveLength(2);
   });
   it('turns the boundary distributions into cumulative share bounds, keeping overflow and unbounded apart', () => {
     const h: DurationHistogram = { boundariesSec: [0, 10, 20, 30], lowerCounts: [2, 3, 3, 2], upperCounts: [0, 2, 3, 2], upperOverflow: 2, unbounded: 1 };
@@ -273,13 +309,13 @@ describe('drawing', () => {
     expect(outcome.publishable).toBe(false);
     expect(text(root.querySelector('.sv-figure'))).toBe('Mjerenje u tijeku');
     expect(text(root)).toContain('Prikupljenood 25. 11. 2026. u 06:00');
-    expect(text(root)).toContain('Sati s podacima32 od 224 sata (2 još nije zaključeno');
+    expect(text(root)).toContain('Sati s podacima32 od 224 sata (za 192 se ne zna)');
     expect(root.querySelector('[data-sv="now-compact"]')).not.toBeNull();
   });
   it('unavailable: says so with the reason, never a zero', () => {
     renderPeriodAnswer(root, ctx(reportFixture('unavailable')));
     expect(text(root.querySelector('.sv-figure'))).toBe('Izvještaj nije dostupan');
-    expect(text(root)).toContain('producer-unavailable');
+    expect(text(root)).toContain('spremište mjerenja trenutačno se ne može pročitati');
     expect(text(root)).not.toMatch(/\b0 min\b/);
   });
   it('details: whole and supported side by side, every epoch apart, terminal rows in their own table, crossings ranked', () => {
@@ -292,6 +328,11 @@ describe('drawing', () => {
     expect(details.querySelectorAll('tr[data-kind="stop-dwell"]')).toHaveLength(3);
     expect([...details.querySelectorAll('tr[data-kind="crossing-wait"]')].map((tr) => tr.getAttribute('data-rank'))).toEqual(['1', '2', '3', '1', 'none']);
     expect(text(details)).toContain('Raspodjela čekanja: ');
+    // The published value says which statistic it is, and that it is a pair of bounds.
+    expect([...details.querySelectorAll('.sv-table-crossings th[scope="col"]')].map((th) => text(th))).toContain('Medijan');
+    expect(text(details.querySelector('.sv-table-crossings caption'))).toContain('Medijan: polovica prolazaka trajala je kraće, polovica dulje');
+    expect(text(details.querySelector('.sv-table-crossings caption'))).toContain('prikazan raspon u kojem ta vrijednost sigurno leži');
+    expect(text(details.querySelector('tr[data-kind="crossing-wait"][data-rank="none"]'))).toContain('premalo provjerenih prolazaka');
     // Every data table is captioned and sits in a named, focusable region.
     for (const region of details.querySelectorAll('.sv-table')) {
       expect(region.getAttribute('role')).toBe('region');
@@ -323,14 +364,26 @@ describe('drawing', () => {
     expect(text(root)).not.toMatch(/za \d+ min/);
     expect(text(root)).toContain('procjena je istekla');
   });
-  it('the usage disclosure shows suppressed counts as "nema objavljivog broja", never 0', () => {
+  it('the usage disclosure shows suppressed counts as "nema objavljivog broja", never 0, each opening cohort apart', () => {
     const usage = document.createElement('div');
-    renderUsage(usage, usageFixture('empty'), null, false);
-    const cells = [...usage.querySelectorAll('tbody tr')].map((tr) => text(tr.querySelector('td')));
-    expect(cells).toEqual(['nema objavljivog broja', 'nema objavljivog broja', 'nema objavljivog broja', 'nema objavljivog broja']);
-    renderUsage(usage, usageFixture('busy'), null, false);
+    const draw = (stats: ReturnType<typeof usageFixture> | null, engagement: ReturnType<typeof usageV2Fixture> | null) =>
+      renderUsage(usage, { stats, statsError: null, engagement, engagementError: null, loading: false });
+    draw(usageFixture('empty'), usageV2Fixture('empty'));
+    const cells = [...usage.querySelectorAll('tbody tr')].map((tr) => [...tr.querySelectorAll('td.sv-num')].map((td) => text(td)));
+    expect(cells.flat()).toEqual(Array(9).fill('nema objavljivog broja'));
+    draw(usageFixture('busy'), usageV2Fixture('sparse'));
     expect(text(usage.querySelector('tr[data-usage="evaluation"] td'))).toMatch(/^\d/);
-    expect(text(usage.querySelector('tr[data-usage="engagement"] td'))).toBe('nema objavljivog broja');
+    const sparse = usageV2Fixture('sparse');
+    expect(text(usage.querySelector('tr[data-usage="engagement-public"] td'))).toBe(String(sparse.cohorts[0]!.qualified.total));
+    expect(text(usage.querySelector('tr[data-usage="engagement-session-venue"] td'))).toBe('nema objavljivog broja');
+    expect(text(usage.querySelector('tr[data-usage="engagement-session-evaluation"] td'))).toBe('nema objavljivog broja');
+    expect(text(usage)).toContain('Otvaranja stranica, 30 završenih dana (28. 10. – 26. 11. 2026.)');
+    expect(text(usage)).toContain('nikad se ne zbrajaju');
+    // One part failing never hides the other.
+    renderUsage(usage, { stats: usageFixture('busy'), statsError: null, engagement: null, engagementError: null, loading: false });
+    expect(usage.querySelector('tr[data-usage="venue"]')).not.toBeNull();
+    expect(text(usage)).toContain('Otvaranja stranica trenutačno nisu dostupna.');
+    expect(usage.querySelector('[data-sv-action="retry-usage"]')).not.toBeNull();
   });
 });
 
@@ -388,6 +441,7 @@ function fixtureAnswer(shape: 'ready' | 'insufficient' = 'ready') {
     }
     if (u.pathname === '/api/city/arrivals') return arrivalsFixture('ready', Date.now());
     if (u.pathname === '/api/statistika') return usageFixture('sparse');
+    if (u.pathname === '/api/statistika/v2/usage') return usageV2Fixture('sparse');
     return { error: 'not-found' };
   };
 }
