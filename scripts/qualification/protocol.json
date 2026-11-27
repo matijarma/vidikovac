@@ -3,6 +3,22 @@
   "methodVersion": "receipt-physical-v1",
   "calibrationStart": "2026-11-28",
   "daysPerPhase": 7,
+  "warmup": {
+    "dates": [
+      "2026-11-26",
+      "2026-11-27"
+    ],
+    "scored": false,
+    "input": "corpus warmup/<date>/manifest.json (schema warmup-v1, built by warmup-corpus.mjs)",
+    "clock": "recorded receipt where the collector captured one, otherwise the R2 upload time of the recording (an upper bound on receipt)"
+  },
+  "lifecycle": "Every learning comparator (restored planner and the four corrected planners) starts empty at the first warm-up receipt and carries its learned tables across every replayed day: an as-of snapshot at the next day's first usable receipt, with later lessons applied only once their receipt has passed. No comparator is reset per day. Tracks start cold each replayed day for every planner. Rule baselines and the defaults-only comparator hold no learned state.",
+  "decisions": {
+    "D1": "Qualification clock runs on the recorded corpus: day 1 is the 2026-11-28 Zagreb service day, seven calibration days then seven holdout days, shifted by one day per completed disqualified day. A day qualifies only with at least 95 % fresh-feed coverage and 98 % trip joins.",
+    "D7": "Keep the frozen launch cohort. Repair the terminal departure proxy instead of replacing selections: the observation gap is judged inside the endpoint's own bracket, and a platform visit survives a trip change while the vehicle has not moved.",
+    "D8": "Historical dwell cells pool routes (platform x hour band x day type). Every comparator and candidate warms up on the recorded service days 2026-11-26 and 2026-11-27 (inside the 000398 calendar, no forced service matching); warm-up days are never scored.",
+    "C-2": "The restored comparator carries its legacy learning across days from the same warm-up point as the candidates, as production does after the baseline activation."
+  },
   "position": {
     "aheadBandM": 50,
     "minEligible": 10000,
@@ -49,6 +65,12 @@
       "id": "constant-speed",
       "available": true,
       "fixedBaseline": true
+    },
+    {
+      "id": "defaults-only",
+      "available": true,
+      "fixedBaseline": false,
+      "reportedOnly": true
     },
     {
       "id": "dwell-q50-historical",

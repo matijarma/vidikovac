@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { isAbsolute, resolve, sep } from 'node:path';
 import { decodeFeed, type DecodedFeed, type RawFix } from '../../worker/twin/feed-decode';
+import { warmupListing } from './warmup-corpus.mjs';
 
 export interface ManifestFrame {
   receiptKey: string; rawKey: string; processingKey: string; receivedAtMs: number;
@@ -27,6 +28,25 @@ export function privateFile(root: string, relative: string): string {
   return path;
 }
 export const digest = (bytes: Uint8Array | string): string => createHash('sha256').update(bytes).digest('hex');
+/** Position truth uses the original wire coordinates; the production engine
+ * still gets its normal five-decimal decoded input. */
+export function decodeWire(bytes: Uint8Array): { rawVehicles: RawFix[]; updateServiceDates: Array<string | null> } {
+  const rawVehicles: RawFix[] = [];
+  const updateServiceDates: Array<string | null> = [];
+  const protobuf = Gtfs.transit_realtime.FeedMessage.decode(bytes);
+  for (const entity of protobuf.entity) {
+    const v = entity.vehicle, p = v?.position;
+    if (v && p && Object.hasOwn(p, 'longitude') && Object.hasOwn(p, 'latitude')) {
+      const at = Object.hasOwn(v, 'timestamp') ? Number(v.timestamp) : NaN;
+      rawVehicles.push({ vehicleId: v.vehicle?.id || entity.id, tripId: v.trip?.tripId || undefined,
+        routeId: v.trip?.routeId || undefined, startDate: v.trip?.startDate || undefined,
+        lon: p.longitude, lat: p.latitude, atSec: Number.isSafeInteger(at) && at > 0 ? at : null });
+    }
+    const u = entity.tripUpdate;
+    if (u) updateServiceDates.push(u.trip?.startDate || null);
+  }
+  return { rawVehicles, updateServiceDates };
+}
 export async function loadCorpus(root: string): Promise<{ manifest: CorpusManifest; frames: AsyncIterable<ReplayFrame>; hasObservationRelease: boolean }> {
   const manifest = JSON.parse(await readFile(resolve(root, 'manifest.json'), 'utf8')) as CorpusManifest;
   if (manifest.schema !== 1) throw new Error('unsupported-corpus-schema');
@@ -74,25 +94,50 @@ export async function loadCorpus(root: string): Promise<{ manifest: CorpusManife
         || feed.headerTs !== frame.headerSec || processing.headerSec !== frame.headerSec || processing.accepted !== frame.accepted
         || frame.releaseId !== manifest.releaseId) throw new Error('corpus-frame-metadata-mismatch');
       if (frame.fresh !== (frame.receivedAtMs / 1000 >= frame.headerSec && frame.receivedAtMs / 1000 - frame.headerSec <= 30)) throw new Error('corpus-frame-freshness-mismatch');
-      const rawVehicles: RawFix[] = [];
-      const updateServiceDates: Array<string | null> = [];
-      const protobuf = Gtfs.transit_realtime.FeedMessage.decode(bytes);
-      for (const entity of protobuf.entity) {
-        // Position truth uses the original wire coordinates. The production
-        // engine still gets its normal five-decimal decoded input.
-        const v = entity.vehicle, p = v?.position;
-        if (v && p && Object.hasOwn(p, 'longitude') && Object.hasOwn(p, 'latitude')) {
-          const at = Object.hasOwn(v, 'timestamp') ? Number(v.timestamp) : NaN;
-          rawVehicles.push({ vehicleId: v.vehicle?.id || entity.id, tripId: v.trip?.tripId || undefined,
-            routeId: v.trip?.routeId || undefined, startDate: v.trip?.startDate || undefined,
-            lon: p.longitude, lat: p.latitude, atSec: Number.isSafeInteger(at) && at > 0 ? at : null });
-        }
-        const u = entity.tripUpdate;
-        if (u) updateServiceDates.push(u.trip?.startDate || null);
-
-      }
+      const { rawVehicles, updateServiceDates } = decodeWire(bytes);
       yield { ...frame, feed, rawVehicles, updateServiceDates };
     }
   }
   return { manifest, frames: iterate(), hasObservationRelease };
+}
+
+/** Learner warm-up input (decision D8). Never scored: it carries no receipt
+ * metadata beyond one clock per frame, and the evaluator refuses to score it. */
+export interface WarmupFrame {
+  key: string; file: string; bytes: number; sha256: string;
+  headerSec: number; receivedAtMs: number; clock: 'receipt' | 'r2-upload';
+}
+export interface WarmupManifest {
+  schema: 'warmup-v1'; serviceDate: string; purpose: string; scored: false; builtAt: string;
+  release: { releaseId: string; feedVersion: string; sourceZipSha256: string; descriptorSha256: string };
+  overrides: { file: string; sha256: string };
+  window: { start: string; end: string };
+  sources: unknown[]; receiptClock: Record<string, number>; excluded: Record<string, number>;
+  frameCount: number; bytes: number; framesDigest: string; frames: WarmupFrame[];
+}
+export async function loadWarmup(root: string): Promise<{ manifest: WarmupManifest & { frames: Array<WarmupFrame & { accepted: true; fresh: true }> }; frames: AsyncIterable<ReplayFrame> }> {
+  const manifest = JSON.parse(await readFile(resolve(root, 'manifest.json'), 'utf8')) as WarmupManifest;
+  if (manifest.schema !== 'warmup-v1' || manifest.scored !== false) throw new Error('unsupported-warmup-schema');
+  const frames = manifest.frames.map(f => ({ ...f, accepted: true as const, fresh: true as const }));
+  if (frames.length !== manifest.frameCount || frames.reduce((n, f) => n + f.bytes, 0) !== manifest.bytes ||
+      digest(warmupListing(manifest.frames)) !== manifest.framesDigest) throw new Error('warmup-inventory-mismatch');
+  const overrides = await readFile(privateFile(root, manifest.overrides.file));
+  if (digest(overrides) !== manifest.overrides.sha256) throw new Error('warmup-overrides-hash-mismatch');
+  for (let i = 0; i < frames.length; i++) {
+    const f = frames[i], prior = frames[i - 1];
+    // Fresh, causal and strictly ordered by receipt and header, as accepted live.
+    if (f.receivedAtMs < f.headerSec * 1000 || f.receivedAtMs - f.headerSec * 1000 > 30_000 ||
+        (prior && (f.receivedAtMs < prior.receivedAtMs || f.headerSec <= prior.headerSec))) throw new Error('warmup-frame-order-or-freshness:' + f.key);
+  }
+  async function* iterate(): AsyncGenerator<ReplayFrame> {
+    for (const f of frames) {
+      const bytes = await readFile(privateFile(root, f.file));
+      if (bytes.length !== f.bytes || digest(bytes) !== f.sha256) throw new Error('warmup-object-hash-mismatch:' + f.file);
+      const feed = decodeFeed(bytes);
+      if (feed.headerTs !== f.headerSec) throw new Error('warmup-frame-header-mismatch:' + f.file);
+      yield { receiptKey: f.key, rawKey: f.key, processingKey: '', receivedAtMs: f.receivedAtMs, headerSec: f.headerSec,
+        accepted: true, fresh: true, releaseId: manifest.release.releaseId, feed, ...decodeWire(bytes) };
+    }
+  }
+  return { manifest: { ...manifest, frames }, frames: iterate() };
 }

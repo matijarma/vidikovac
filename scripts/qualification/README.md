@@ -24,6 +24,21 @@ recordings cannot supply a replay clock. The staged timer runs at 04:30 Zagreb
 time, waits for the previous day's overnight service when necessary, and has
 `Persistent=true`. The generator does not install it.
 
+Before calibration, build the learner warm-up inputs once (decision D8). Each
+is one recorded service day inside the release calendar, copied and hashed
+under `warmup/<date>/` of the corpus, and is never scored. Preserved
+header-only recordings use the R2 upload time from their listing as the clock,
+an upper bound on receipt; a complete seal keeps its recorded receipts and
+fills only headers no receipt has. Warm-up inputs are immutable.
+
+```sh
+node scripts/qualification/warmup-corpus.mjs --date 2026-11-26 --corpus "$corpus" \
+  --release "$x4_release" --recordings "$preserved/recordings" \
+  --listing "$preserved/recording-index.json" --overrides "$dwell_overrides"
+node scripts/qualification/warmup-corpus.mjs --date 2026-11-27 --corpus "$corpus" \
+  --release "$x4_release" --sealed
+```
+
 ```sh
 node scripts/qualification/run.mjs --phase smoke --dates 2026-11-27 \
   --corpus "$corpus" --output "$qualification" --release "$x4_release"
@@ -44,28 +59,41 @@ own verified release, even if its timetable has changed. Reports name the
 recorded and replayed IDs and include the replay descriptors and asset hashes.
 Use the same fallback when creating or verifying a freeze.
 
-Run calibration one qualified date at a time, in order. Earlier qualified
-calibration dates are replayed for learner state only. A freeze without
-`--selected-candidate` is provisional and cannot open holdout. After seven
-qualified calibration days, select the candidate and freeze the committed
-evaluator before the first complete holdout seal. Give the scorer all seven
-qualified holdout dates, separated by commas. A completed disqualified day
-shifts subsequent dates; a missing or partial day remains pending. Both phases
-need weekday and weekend service. Holdout checks the fallback pin, evaluator
-and candidate hashes, the cohort, calibration seals and phase before it opens
-raw frames. It can advance the online learner from prior calibration/holdout
+Run calibration one qualified date at a time, in order. Every phase first
+replays the protocol warm-up days (smoke: those before its date), then earlier
+qualified calibration dates, all for learner state only and never scored. A
+freeze without `--selected-candidate` is provisional and cannot open holdout.
+Every freeze records the warm-up dates, the hashes of the warm-up inputs that
+exist, the learned-state lifecycle and the protocol decisions (D1, D7, D8,
+C-2); a final freeze needs every warm-up input. After seven qualified
+calibration days, select the candidate and freeze the committed evaluator
+before the first complete holdout seal. The defaults-only comparator cannot be
+selected. Give the scorer all seven qualified holdout dates, separated by
+commas. A completed disqualified day shifts subsequent dates; a missing or
+partial day remains pending. Both phases need weekday and weekend service.
+Holdout checks the fallback pin, evaluator and candidate hashes, the cohort,
+calibration seals, warm-up inputs and phase before it opens raw frames. It can advance the online learner from prior calibration/holdout
 observations, while the models and gate stay fixed.
 
 Every planner goes through production `runTick`, matcher, and position
 projection. The restored planner and the four corrected planners each have
-their own tick, cruise, dwell and crossing state. Each day starts with cold
-tracks and legacy aggregates; no live learning snapshot is imported. The four
-corrected planners use the D2R extractor, learning epoch, stop default and
-D6 crossing rule. Historical lookups exclude the current Zagreb civil day;
-recent lookups use only lessons already received. If service days overlap,
-the next one starts from an as-of snapshot and applies the previous day's tail
-only when its actual receipt time has passed. Geometry or crossing catalogue
-changes reset carried episode cells. Rule comparators use the same raw reports.
+their own tick, cruise, dwell and crossing state, and one lifecycle (review
+C-2): all start empty at the first warm-up receipt and carry their learned
+tables across every replayed day, as production does after the baseline
+activation. The restored planner carries its legacy cruise, dwell and node
+tables and its recent dwell window; the corrected planners carry the same
+legacy tables plus their episode cells. No comparator is reset per day; every
+planner starts each replayed day with cold tracks. The four corrected planners
+use the D2R extractor, learning epoch, stop default and D6 crossing rule.
+Historical lookups exclude the current Zagreb civil day; recent lookups use
+only lessons already received. Service days overlap, so the next day starts
+from an as-of snapshot taken at its first usable receipt and applies each later
+lesson of the previous day only when its receipt time has passed. A changed
+crossing catalogue resets carried episode cells; a changed rail graph also
+drops the edge-keyed cruise table, as TwinDO does. Rule comparators use the
+same raw reports. The defaults-only comparator is the corrected planner with
+owner and timetable defaults and no learning at all; it is reported beside the
+fixed baselines, is never a baseline and can never be selected.
 
 D3 supplies position eligibility, movement, horizons, target and maturity
 clocks, along-route projection, plan sampling, and nearest GPS selection.
@@ -96,6 +124,15 @@ separate errors for the earliest shadow and earliest live-fresh issuance per
 occurrence and cohort; only live-fresh pairs count toward ETA qualification.
 The ten frozen selections count toward launch; historical waiting is a
 separate requirement.
+
+Every report prints, for 10, 30 and 60 s, each comparator's eligible
+moving-tram forecasts, issued and graded shares, MAE, p95 and ahead share, its
+strongest fixed baseline, and the paired gate deltas against it (MAE gain, p95
+ratio, ahead-share delta, coverage) with the gates they fail. At 30 s these
+are the gate's exact numbers and verdict; at 10 and 60 s they are
+informational, with p95 to 0.1 m. A per-day launch cohort table gives, for
+each frozen selection, the restored matcher's platform visits, qualified
+passages, ETA truth within the 30 s bracket and what removes the rest.
 
 Smoke writes under `calibration/` with `phase: smoke` and cannot promote
 anything. Positions stream to gzip NDJSON and ETA pairs to NDJSON. JSON also

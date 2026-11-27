@@ -3,20 +3,20 @@ import { runTick } from '../../worker/twin/tick';
 import { emptyState, type TwinState } from '../../worker/twin/state';
 import { createEngine, type Engine } from '../../worker/twin/engine';
 import type { DecodedFeed, RawFix } from '../../worker/twin/feed-decode';
-import { emptyAggregates, recordEvidence } from '../../shared/motion/learn';
-import { parseDwellOverrides, pushDwellRecent, trimDwellRecent } from '../../shared/motion/dwell';
+import { emptyAggregates, recordEvidence, type Evidence, type LearnedAggregates } from '../../shared/motion/learn';
+import { parseDwellOverrides, pushDwellRecent, trimDwellRecent, type DwellRecent } from '../../shared/motion/dwell';
 import type { XY } from '../../shared/motion/geo';
-import { lastFix } from '../../shared/motion/track';
+import { lastFix, type Track } from '../../shared/motion/track';
 import protocol from './protocol.json';
 import { nextTickAt } from '../../worker/twin/clock';
 import { forecastPlanPoint, TWIN_FORECAST_MODEL } from '../../worker/twin/forecast-measure';
-import { FORECAST_HORIZONS, FORECAST_REPORT_MAX_AGE_MS, forecastTargetAt, type ForecastMovement } from '../../shared/forecast-measurement';
+import { FORECAST_HORIZONS, forecastTargetAt, type ForecastMovement } from '../../shared/forecast-measurement';
 import { decodeCrossings } from '../../shared/motion/crossings';
 import { decodeNetwork } from '../../shared/motion/network';
 import { decodeTripIndex } from '../../shared/motion/trips';
 import { decodeExpectIndex, type ExpectIndex } from '../../shared/motion/expect';
 import type { ObservationTimetable } from '../../shared/motion/observation-timetable';
-import type { EpisodeCandidate } from '../../shared/motion/episode-learning';
+import type { EpisodeCandidate, EpisodePlannerScope } from '../../shared/motion/episode-learning';
 import type { FinalEpisode } from '../../shared/motion/episodes';
 import { createProductionContext, observationCrossings, type ObservationRelease } from '../../worker/twin/transit-context';
 import { decodeTransitRelease } from '../../shared/transit-release';
@@ -87,31 +87,67 @@ class FixedBaseline implements PlannerCandidate {
   }
 }
 
-export interface LearnerCarry {
-  snapshot: ReplayLearning;
-  deferred: { receipt: number; final: FinalEpisode }[];
+/** What one tick taught the legacy tables (cruise, dwell, node waits). */
+export type TickLessons = Pick<Evidence, 'edges' | 'dwells' | 'waits' | 'passes'>;
+/** A planner's learned state at a service-day boundary (C-2). Every learning
+ * comparator carries it: the restored planner's legacy tables and recent
+ * dwell window exactly as the corrected planners carry theirs, plus their
+ * episode cells. Tracks are not learning: every planner starts each replayed
+ * day with cold tracks. */
+export interface PlannerCarry {
+  /** As-of snapshot at the next day's first usable receipt. */
+  legacy: { learned: LearnedAggregates; dwellRecent: DwellRecent } | null;
+  episodes: ReplayLearning | null;
+  /** Lessons received after the snapshot, in receipt order. The next day
+   * applies each one only once its receipt time has passed. */
+  deferred: { receipt: number; lessons?: TickLessons; final?: FinalEpisode }[];
 }
+export interface PlannerOptions {
+  /** Legacy cruise/dwell/node tables and the recent dwell window learn from
+   * every tick, as TwinDO does. False only for the defaults-only comparator. */
+  legacyLearning?: boolean;
+  /** The episode learner a corrected planner's plan reads. */
+  learner?: ReplayLearning;
+  /** Finalized platform visits are returned as passage truth. */
+  emitPassages?: boolean;
+  /** The next service day's first usable receipt: the as-of snapshot point. */
+  carryBeforeMs?: number;
+  /** The previous day's tail, applied causally. */
+  deferred?: PlannerCarry['deferred'];
+}
+const lessonsOf = (e: TickLessons): TickLessons => ({ edges: e.edges, dwells: e.dwells, waits: e.waits, passes: e.passes });
 
 export class TickPlanner implements PlannerCandidate {
   readonly available = true;
   private state: TwinState = emptyState();
   private flushedAt: number | null = null;
-  private carry?: ReplayLearning;
-  private deferred: LearnerCarry['deferred'] = [];
+  private readonly learner?: ReplayLearning;
+  private readonly legacyLearning: boolean;
+  private readonly emitPassages: boolean;
+  private readonly carryBeforeMs: number;
+  private readonly deferred: PlannerCarry['deferred'];
   private deferredIndex = 0;
+  private snapshot: Omit<PlannerCarry, 'deferred'> | null = null;
+  private lastReceiptMs: number | null = null;
+  private readonly tail: PlannerCarry['deferred'] = [];
+  /** Replay audit only: what this planner learned on the current day. */
+  readonly audit = { ticks: 0, edges: 0, dwells: 0, waits: 0, passes: 0, finals: 0, serviceMatched: 0, deferredApplied: 0 };
   constructor(readonly id: string, readonly modelVersion: string,
     private readonly engine: Engine, private readonly expect: ExpectIndex | null,
-    private readonly episodes: EpisodeReplay, private readonly learner?: ReplayLearning,
-    private readonly carryBeforeMs = Infinity, incoming?: LearnerCarry) {
-    if (learner) this.state.learningEpoch = BASELINE_EPOCH;
-    if (incoming) this.deferred = incoming.deferred;
+    private readonly episodes: EpisodeReplay | null, options: PlannerOptions = {}) {
+    this.learner = options.learner;
+    this.legacyLearning = options.legacyLearning ?? true;
+    this.emitPassages = options.emitPassages ?? !options.learner;
+    this.carryBeforeMs = options.carryBeforeMs ?? Infinity;
+    this.deferred = options.deferred ?? [];
+    // Production runs every planner after the baseline activation.
+    this.state.learningEpoch = BASELINE_EPOCH;
   }
+  get learns() { return this.legacyLearning || this.learner !== undefined; }
   onFrame(frame: CandidateFrame): CandidateOutput {
-    if (this.learner && !this.carry && frame.receivedAtMs >= this.carryBeforeMs) {
-      this.advanceDeferred(this.carryBeforeMs);
-      this.carry = new ReplayLearning(this.engine.net.graphHash, this.carryBeforeMs, this.learner);
-    }
-    this.advanceDeferred(frame.receivedAtMs);
+    if (this.learns && !this.snapshot && frame.receivedAtMs >= this.carryBeforeMs) this.takeSnapshot();
+    this.applyDeferred(frame.receivedAtMs);
+    this.lastReceiptMs = frame.receivedAtMs;
     const tripIds = new Set<string>();
     for (const track of Object.values(this.state.tracks)) if (track.tripId) tripIds.add(track.tripId);
     for (const raw of frame.feed?.vehicles ?? []) if (raw.tripId) tripIds.add(raw.tripId);
@@ -120,11 +156,14 @@ export class TickPlanner implements PlannerCandidate {
       expect: this.expect, releaseId: frame.releaseId,
       validUntilMs: nextTickAt(frame.feed?.headerTs ?? frame.receivedAtMs / 1000, frame.receivedAtMs) });
     this.state = result.state;
-    if (this.learner) this.state.learningEpoch = BASELINE_EPOCH;
+    this.state.learningEpoch = BASELINE_EPOCH;
+    this.audit.ticks++;
     // As in TwinDO, today's plan exists before this tick's evidence enters
-    // either learner. Cruise still learns through the normal tick in all five.
-    recordEvidence(this.engine.learned, result.learned);
-    for (const dwell of result.learned.dwells) pushDwellRecent(this.engine.dwellRecent, dwell.stopId, dwell.atSec, dwell.seconds);
+    // either learner. Every learning planner keeps its tables across days.
+    if (this.legacyLearning) {
+      this.learnTick(result.learned);
+      if (this.snapshot) this.tail.push({ receipt: frame.receivedAtMs, lessons: lessonsOf(result.learned) });
+    }
     trimDwellRecent(this.engine.dwellRecent, Math.floor(frame.receivedAtMs / 1000));
     if (this.flushedAt === null) this.flushedAt = frame.receivedAtMs;
     if (frame.receivedAtMs - this.flushedAt >= 60_000) {
@@ -132,11 +171,14 @@ export class TickPlanner implements PlannerCandidate {
       this.flushedAt = frame.receivedAtMs;
     }
     const output = emptyOutput();
-    this.episodes.consume(this.state, frame.feed, frame.receivedAtMs, final => {
+    this.episodes?.consume(this.state, frame.feed, frame.receivedAtMs, final => {
+      this.audit.finals++;
+      if (final.episode.serviceMatched) this.audit.serviceMatched++;
       if (this.learner) {
         this.learner.teach(final);
-        if (this.carry) this.tail.push({ receipt: frame.receivedAtMs, final });
-      } else output.passages.push(final);
+        if (this.snapshot) this.tail.push({ receipt: frame.receivedAtMs, final });
+      }
+      if (this.emitPassages) output.passages.push(final);
     });
     const published = new Map(result.payload.items.filter(i => i.id.startsWith('vehicle:')).map(i => [i.id.slice(8), i.data]));
     for (const o of frame.observations) {
@@ -168,21 +210,52 @@ export class TickPlanner implements PlannerCandidate {
     }
     return output;
   }
-  private readonly tail: LearnerCarry['deferred'] = [];
-  private advanceDeferred(beforeMs: number) {
-    while (this.deferredIndex < this.deferred.length && this.deferred[this.deferredIndex].receipt < beforeMs)
-      this.learner?.teach(this.deferred[this.deferredIndex++].final);
+  private learnTick(lessons: TickLessons) {
+    recordEvidence(this.engine.learned, lessons);
+    for (const dwell of lessons.dwells) pushDwellRecent(this.engine.dwellRecent, dwell.stopId, dwell.atSec, dwell.seconds);
+    this.audit.edges += lessons.edges.length; this.audit.dwells += lessons.dwells.length;
+    this.audit.waits += lessons.waits.length; this.audit.passes += lessons.passes.length;
   }
-  finish(finalized: (final: FinalEpisode) => void): LearnerCarry | undefined {
-    // Closing at the corpus boundary never teaches a fabricated departure.
-    this.episodes.close(final => { if (!this.learner) finalized(final); });
-    if (!this.learner) return undefined;
-    if (!this.carry) this.advanceDeferred(this.carryBeforeMs);
-    return {
-      snapshot: this.carry ?? this.learner,
-      deferred: [...this.tail, ...this.deferred.filter(e => e.receipt >= this.carryBeforeMs)].sort((a, b) => a.receipt - b.receipt),
+  private applyDeferred(beforeMs: number) {
+    while (this.deferredIndex < this.deferred.length && this.deferred[this.deferredIndex].receipt < beforeMs) {
+      const { lessons, final } = this.deferred[this.deferredIndex++];
+      if (lessons && this.legacyLearning) this.learnTick(lessons);
+      if (final && this.learner) this.learner.teach(final);
+      this.audit.deferredApplied++;
+    }
+  }
+  private takeSnapshot() {
+    this.applyDeferred(this.carryBeforeMs);
+    // The last replayed day has no next receipt: take it as of its own end.
+    const epoch = this.learner?.learning.epoch.activatedAtMs ?? 0;
+    const asOfMs = Number.isFinite(this.carryBeforeMs) ? this.carryBeforeMs : Math.max(epoch, this.lastReceiptMs ?? epoch);
+    this.snapshot = {
+      legacy: this.legacyLearning ? { learned: structuredClone(this.engine.learned), dwellRecent: structuredClone(this.engine.dwellRecent) } : null,
+      episodes: this.learner ? new ReplayLearning(this.engine.net.graphHash, epoch, this.learner, asOfMs) : null,
     };
   }
+  /** Closes the day's visits and returns the state the next day starts from. */
+  finish(finalized: (final: FinalEpisode) => void): PlannerCarry | null {
+    // Closing at the corpus boundary never teaches a fabricated departure.
+    this.episodes?.close(final => { if (this.emitPassages) finalized(final); });
+    if (!this.learns) return null;
+    if (!this.snapshot) this.takeSnapshot();
+    return { ...this.snapshot!,
+      deferred: [...this.tail, ...this.deferred.filter(e => e.receipt >= this.carryBeforeMs)].sort((a, b) => a.receipt - b.receipt) };
+  }
+}
+
+/** A changed physical catalogue resets carried episode cells; a changed rail
+ * graph renumbers edges, so the legacy cruise table goes too (as in TwinDO).
+ * Stop, node and recent-dwell tables are keyed by stable ids and stay. */
+export function adaptCarry(carry: PlannerCarry, change: { graph: boolean; physical: boolean }): PlannerCarry {
+  if (!change.graph && !change.physical) return carry;
+  const legacy = carry.legacy && change.graph ? { ...carry.legacy, learned: { ...carry.legacy.learned, edges: {} } } : carry.legacy;
+  const deferred = carry.deferred.flatMap(item => {
+    if (item.final) return change.physical ? [] : [item];
+    return change.graph && item.lessons ? [{ ...item, lessons: { ...item.lessons, edges: [] } }] : [item];
+  });
+  return { legacy, episodes: change.physical ? null : carry.episodes, deferred };
 }
 
 // The protocol grid maps onto the production selector; reject drift instead
@@ -209,34 +282,66 @@ export function loadCandidateRelease(directory: string, sealed = false) {
 }
 export type CandidateRelease = ReturnType<typeof loadCandidateRelease>;
 
-export function createCandidates(loaded: CandidateRelease, overrides: unknown, firstReceiptMs: number,
-  carryBeforeMs: number, priors: ReadonlyMap<string, LearnerCarry>) {
+export const DEFAULTS_ONLY_MODEL = 'twin-planner-defaults-only-v1';
+export interface DayLifecycle {
+  /** First usable receipt of this service day. */
+  firstReceiptMs: number;
+  /** First usable receipt of the next replayed day (as-of snapshot point). */
+  carryBeforeMs: number;
+  /** Learned state carried from the previous replayed day, by comparator id. */
+  priors: ReadonlyMap<string, PlannerCarry>;
+  /** The episode learning epoch start: the first replayed receipt (less the
+   * report-age bound), constant across days unless the catalogue changes. */
+  episodeEpochMs: number;
+  /** Scored day: the restored planner also extracts passage truth. */
+  score: boolean;
+}
+
+export function createCandidates(loaded: CandidateRelease, overrides: unknown, day: DayLifecycle) {
   const { net, index, timetable, crossings, expect, manifest } = loaded;
+  const { carryBeforeMs, priors, episodeEpochMs, firstReceiptMs, score } = day;
   const release: ObservationRelease = { releaseId: manifest.releaseId, physicalVersion: 'platform-windows-25m-v1',
     continuityId: 'transit-episodes-v1', timetable };
   const lookup = observationCrossings(crossings);
-  const makeEngine = () => createEngine(net, index, undefined, { overrides: parseDwellOverrides(overrides) });
+  const parsedOverrides = parseDwellOverrides(overrides);
+  // Each planner owns its tables; a carried snapshot is used by one planner only.
+  const makeEngine = (legacy?: PlannerCarry['legacy']) => createEngine(net, index, legacy?.learned ?? emptyAggregates(),
+    { overrides: parsedOverrides, dwellRecent: legacy?.dwellRecent ?? {} });
   const contextOf = createProductionContext(net, index, release, REPLAY_SALT);
   const newEpisodes = () => new EpisodeReplay(contextOf, lookup);
+  const scopeOf = (track: Track): EpisodePlannerScope | null => {
+    const trip = track.tripId ? index.tripsById.get(track.tripId) : undefined;
+    const pattern = trip === undefined ? undefined : index.patterns[trip.pattern];
+    if (track.kind !== 'tram' || !pattern || pattern.route !== track.routeId || ![0, 1].includes(pattern.direction)) return null;
+    return { mode: track.kind, routeId: track.routeId, direction: pattern.direction,
+      compatibilityKey: () => release.physicalVersion };
+  };
   const staticEngine = makeEngine();
-  const restored = new TickPlanner('restored-planner', TWIN_FORECAST_MODEL, makeEngine(), expect, newEpisodes());
-  const corrected = protocol.candidates.filter(c => !c.fixedBaseline).map(c => {
+  const restoredPrior = priors.get('restored-planner');
+  // The restored comparator learns exactly as the deployed planner does after
+  // the baseline activation: one legacy learner, never reset between days.
+  const restored = new TickPlanner('restored-planner', TWIN_FORECAST_MODEL, makeEngine(restoredPrior?.legacy), expect,
+    score ? newEpisodes() : null, { legacyLearning: true, emitPassages: score, carryBeforeMs, deferred: restoredPrior?.deferred });
+  // Reported comparator (C-11): the corrected planner with owner/timetable
+  // defaults only. No cruise, dwell or crossing learning, ever.
+  const defaultsEngine = makeEngine();
+  defaultsEngine.episodePlanning = { experiment: experimentOf(0.5, false),
+    learning: new ReplayLearning(net.graphHash, episodeEpochMs).learning, crossings: lookup, scopeOf };
+  const defaultsOnly = new TickPlanner('defaults-only', DEFAULTS_ONLY_MODEL, defaultsEngine, expect, null,
+    { legacyLearning: false, emitPassages: false });
+  const corrected = protocol.candidates.filter(c => !c.fixedBaseline && !c.reportedOnly).map(c => {
     if (c.quantile === undefined || c.recentPrecedence === undefined) throw new Error('incomplete-experiment-config');
     const prior = priors.get(c.id);
-    const learner = new ReplayLearning(net.graphHash, firstReceiptMs - FORECAST_REPORT_MAX_AGE_MS, prior?.snapshot, firstReceiptMs);
-    const engine = makeEngine();
+    const learner = new ReplayLearning(net.graphHash, episodeEpochMs, prior?.episodes ?? undefined, firstReceiptMs);
+    const engine = makeEngine(prior?.legacy);
     const experiment = experimentOf(c.quantile, c.recentPrecedence);
-    engine.episodePlanning = { experiment, learning: learner.learning, crossings: lookup, scopeOf(track) {
-      const trip = track.tripId ? index.tripsById.get(track.tripId) : undefined;
-      const pattern = trip === undefined ? undefined : index.patterns[trip.pattern];
-      if (track.kind !== 'tram' || !pattern || pattern.route !== track.routeId || ![0, 1].includes(pattern.direction)) return null;
-      return { mode: track.kind, routeId: track.routeId, direction: pattern.direction,
-        compatibilityKey: () => release.physicalVersion };
-    } };
-    return new TickPlanner(c.id, `twin-planner-episodes-${experiment}-v1`, engine, expect, newEpisodes(), learner, carryBeforeMs, prior);
+    engine.episodePlanning = { experiment, learning: learner.learning, crossings: lookup, scopeOf };
+    return new TickPlanner(c.id, `twin-planner-episodes-${experiment}-v1`, engine, expect, newEpisodes(),
+      { learner, legacyLearning: true, emitPassages: false, carryBeforeMs, deferred: prior?.deferred });
   });
-  const candidates = [restored, new FixedBaseline('last-position-hold', staticEngine), new FixedBaseline('constant-speed', staticEngine), ...corrected];
+  const candidates = [restored, new FixedBaseline('last-position-hold', staticEngine), new FixedBaseline('constant-speed', staticEngine),
+    defaultsOnly, ...corrected];
   if (candidates.length !== protocol.candidates.length || protocol.candidates.some(c =>
     candidates.filter(actual => actual.id === c.id && actual.available === c.available).length !== 1)) throw new Error('candidate-roster-does-not-match-protocol');
-  return { staticEngine, candidates, restored, corrected };
+  return { staticEngine, candidates, restored, corrected, defaultsOnly, learning: [restored, ...corrected] };
 }

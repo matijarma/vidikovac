@@ -45,7 +45,7 @@ describe('D2R qualification adapters', () => {
         experiment, learning: learning.learning, crossings: lookup,
         scopeOf: () => ({ mode: 'tram', direction: 0, routeId: '1', compatibilityKey: () => 'physical-v1' }),
       } });
-      return new TickPlanner(experiment, experiment, engine, null, new EpisodeReplay(() => null, lookup), learning);
+      return new TickPlanner(experiment, experiment, engine, null, new EpisodeReplay(() => null, lookup), { learner: learning });
     };
     const models = [make(.5), make(.75)];
     let result: unknown[] = [];

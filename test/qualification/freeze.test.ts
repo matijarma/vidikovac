@@ -94,4 +94,29 @@ describe('freeze and phase refusal', () => {
     sealFixture(o.corpus, '2026-12-04', true, '2026-12-05T07:30:00Z');
     expect(() => node(verify)).toThrow('frozen-calibration-corpus-changed');
   });
+  it('records the warm-up dates and decisions, pins warm-up inputs and refuses a changed one', () => {
+    const o = fixture();
+    writeFileSync(join(o.root, 'scripts/qualification/protocol.json'), JSON.stringify({ calibrationStart: '2026-11-28', daysPerPhase: 7,
+      warmup: { dates: ['2026-11-26', '2026-11-27'] }, lifecycle: 'carried', decisions: { D7: 'keep cohort', D8: 'pool routes; warm up' },
+      candidates: [{ id: 'candidate', available: true }, { id: 'defaults-only', available: true, reportedOnly: true }] }));
+    execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qam', 'warm-up protocol'], { cwd: o.root });
+    const warm = (day: string, body: string) => { mkdirSync(join(o.corpus, 'warmup', day), { recursive: true }); writeFileSync(join(o.corpus, 'warmup', day, 'manifest.json'), body); };
+    warm('2026-11-26', '{"schema":"warmup-v1"}');
+    const args = JSON.stringify(o);
+    const provisional = node(`const x=await f.createFreeze(${args}); console.log(JSON.stringify(x));`) as Record<string, unknown>;
+    expect(provisional).toMatchObject({ status: 'provisional-awaiting-calibration-and-selection', warmupDates: ['2026-11-26', '2026-11-27'],
+      lifecycle: 'carried', decisions: { D7: 'keep cohort', D8: 'pool routes; warm up' } });
+    expect(Object.keys(provisional.warmupManifests as object)).toEqual(['2026-11-26']);
+    for (const date of ['2026-11-28','2026-11-29','2026-11-30','2026-12-01','2026-12-02','2026-12-03','2026-12-04']) sealFixture(o.corpus, date, true, '2026-12-05T07:00:00Z');
+    expect(() => node(`await f.createFreeze({...${args}, selectedCandidate:'defaults-only', now:'2026-12-05T08:00:00Z'});`)).toThrow('selected-candidate-not-available');
+    expect(() => node(`await f.createFreeze({...${args}, selectedCandidate:'candidate', now:'2026-12-05T08:00:00Z'});`)).toThrow('freeze-requires-warmup-corpus');
+    warm('2026-11-27', '{"schema":"warmup-v1","day":27}');
+    expect(node(`const x=await f.createFreeze({...${args}, selectedCandidate:'candidate', now:'2026-12-05T08:00:00Z'}); console.log(JSON.stringify(x.status));`)).toBe('frozen');
+    const dates = ['2026-12-05','2026-12-06','2026-12-07','2026-12-08','2026-12-09','2026-12-10','2026-12-11'];
+    for (const day of dates) sealFixture(o.corpus, day, true);
+    const verify = `const x=await f.verifyFreeze(${JSON.stringify(o.output)}, {...${args}, phase:'holdout', dates:${JSON.stringify(dates)}, now:Date.parse('2026-12-12T00:00:00Z')}); console.log(JSON.stringify(x.warmupDates));`;
+    expect(node(verify)).toEqual(['2026-11-26', '2026-11-27']);
+    warm('2026-11-27', '{"schema":"warmup-v1","day":"changed"}');
+    expect(() => node(verify)).toThrow('frozen-warmup-corpus-changed');
+  });
 });
