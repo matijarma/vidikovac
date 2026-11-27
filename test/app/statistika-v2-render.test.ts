@@ -156,9 +156,10 @@ describe('the report, arranged', () => {
     expect(g.ordinary.map((r) => r.terminalRole)).toEqual(['none', 'none', 'none']);
     expect(g.terminal.map((r) => r.terminalRole)).toEqual(['outbound', 'inbound']);
     const ranked = rankByLowerBound(g.crossings);
-    const lowers = ranked.filter((r) => r.rank !== null).map((r) => r.row.publication.lowerSec!);
+    const lowers = ranked.filter((r) => r.rank !== null && r.group === 0).map((r) => r.row.publication.lowerSec!);
     expect(lowers).toEqual(lowers.slice().sort((a, b) => b - a));
-    expect(ranked.map((r) => r.rank)).toEqual([1, 2, 3, 4, null]);
+    // Each epoch is ranked on its own: the older method's row is never placed among the current ones.
+    expect(ranked.map((r) => [r.group, r.rank])).toEqual([[0, 1], [0, 2], [0, 3], [1, 1], [0, null]]);
     expect(ranked[ranked.length - 1]!.row.publication.status).toBe('insufficient');
     // Two epochs of one crossing approach stay two rows.
     expect(ranked.filter((r) => crossingLabel(r.row) === 'Savska cesta – Vukovarska ulica · prilaz sa sjevera')).toHaveLength(2);
@@ -180,7 +181,7 @@ describe('the map', () => {
     expect(input.points.filter((p) => p.kind === 'platform').map((p) => p.label)).toEqual(['Trg bana J. Jelačića']);
     const crossings = input.points.filter((p) => p.kind === 'crossing');
     expect(crossings).toHaveLength(3);
-    expect(crossings.find((p) => p.label.startsWith('Savska'))!.ranks).toMatch(/^\d, \d, \d$/);
+    expect(crossings.find((p) => p.label.startsWith('Savska'))!.ranks).toBe('1, 3');
     expect(crossings.find((p) => p.label.startsWith('Frankopanska'))!.ranks).toBeNull();
     expect(input.unplaced).toBe(0);
   });
@@ -194,14 +195,21 @@ describe('the map', () => {
       routes: new Map([['6', { short: '6', type: 0, rank: 0, shapes: [0], main: [0] }], ['13', { short: '13', type: 0, rank: 1, shapes: [1] }], ['268', { short: '268', type: 3, rank: 2, shapes: [2] }]]),
       shapes: [shape('6', [[15.935, 45.815], [15.978, 45.813], [16.03, 45.80]]), shape('13', [[15.954, 45.785], [15.978, 45.805]]), shape('268', [[15.96, 45.80], [15.97, 45.81]])],
     };
-    const svg = drawMap(net, mapInput(reportFixture('ready'), catalogueFixture('ready'), CHOICE))!;
-    expect(svg.getAttribute('aria-hidden')).toBe('true');
-    expect(svg.querySelectorAll('.sv-map-line')).toHaveLength(1);
+    const stage = drawMap(net, mapInput(reportFixture('ready'), catalogueFixture('ready'), CHOICE))!;
+    expect(stage.getAttribute('aria-hidden')).toBe('true');
+    expect(stage.querySelectorAll('.sv-map-line')).toHaveLength(1);
     // Tram lines only: the bus shape is never drawn.
-    expect(svg.querySelectorAll('.sv-map-other')).toHaveLength(1);
-    expect(svg.querySelectorAll('.sv-map-platform')).toHaveLength(1);
-    expect([...svg.querySelectorAll('.sv-map-crossing text')].map((t) => t.textContent).sort()).toEqual(['1, 3', '2']);
-    expect(svg.querySelectorAll('.sv-map-unranked')).toHaveLength(1);
+    expect(stage.querySelectorAll('.sv-map-other')).toHaveLength(1);
+    expect(stage.querySelectorAll('.sv-map-platform')).toHaveLength(1);
+    expect([...stage.querySelectorAll('.sv-map-crossing:not(.sv-map-unranked)')].map((t) => t.textContent).sort()).toEqual(['1, 3', '2']);
+    expect(stage.querySelectorAll('.sv-map-unranked')).toHaveLength(1);
+    // Every mark sits inside the frame.
+    for (const mark of stage.querySelectorAll<HTMLElement>('.sv-map-mark')) {
+      for (const v of [mark.style.left, mark.style.top]) {
+        expect(Number.parseFloat(v)).toBeGreaterThanOrEqual(0);
+        expect(Number.parseFloat(v)).toBeLessThanOrEqual(100);
+      }
+    }
   });
 });
 
@@ -282,7 +290,7 @@ describe('drawing', () => {
     expect([...details.querySelectorAll('tr[data-epoch]')].map((tr) => tr.getAttribute('data-epoch'))).toEqual(['A', 'B']);
     expect(details.querySelectorAll('tr[data-kind="terminal"]')).toHaveLength(2);
     expect(details.querySelectorAll('tr[data-kind="stop-dwell"]')).toHaveLength(3);
-    expect([...details.querySelectorAll('tr[data-kind="crossing-wait"]')].map((tr) => tr.getAttribute('data-rank'))).toEqual(['1', '2', '3', '4', 'none']);
+    expect([...details.querySelectorAll('tr[data-kind="crossing-wait"]')].map((tr) => tr.getAttribute('data-rank'))).toEqual(['1', '2', '3', '1', 'none']);
     expect(text(details)).toContain('Raspodjela čekanja: ');
     // Every data table is captioned and sits in a named, focusable region.
     for (const region of details.querySelectorAll('.sv-table')) {

@@ -120,21 +120,34 @@ export function publishable(row: DurationReportRow): boolean {
 
 export interface RankedRow {
   row: DurationReportRow;
-  /** 1-based rank among publishable rows; null for a row without a publishable value. */
+  /** 1-based rank among the publishable rows of its own epoch; null for a row without a publishable value. */
   rank: number | null;
+  /** Index of the row's epoch, in the order the report first lists each: rows of different epochs are never ranked together. */
+  group: number;
 }
 
-/** Publishable rows by their lower bound, longest first (ties: higher upper bound first, then report order); the rest after, in report order. */
+/**
+ * Within each epoch (in report order), publishable rows by their lower bound,
+ * longest first (ties: higher upper bound first, then report order); then
+ * every row without a publishable value, in report order, unranked.
+ */
 export function rankByLowerBound(rows: readonly DurationReportRow[]): RankedRow[] {
-  const ranked = rows.filter(publishable).map((row, i) => ({ row, i }));
-  ranked.sort((a, b) => {
-    const lo = b.row.publication.lowerSec! - a.row.publication.lowerSec!;
-    if (lo !== 0) return lo;
-    const au = a.row.publication.upperSec ?? Number.POSITIVE_INFINITY;
-    const bu = b.row.publication.upperSec ?? Number.POSITIVE_INFINITY;
-    return bu === au ? a.i - b.i : bu > au ? 1 : -1;
+  const keys: string[] = [];
+  for (const r of rows) if (!keys.includes(epochKey(r.provenance))) keys.push(epochKey(r.provenance));
+  const out: RankedRow[] = [];
+  keys.forEach((key, group) => {
+    const ranked = rows.filter((r) => publishable(r) && epochKey(r.provenance) === key).map((row, i) => ({ row, i }));
+    ranked.sort((a, b) => {
+      const lo = b.row.publication.lowerSec! - a.row.publication.lowerSec!;
+      if (lo !== 0) return lo;
+      const au = a.row.publication.upperSec ?? Number.POSITIVE_INFINITY;
+      const bu = b.row.publication.upperSec ?? Number.POSITIVE_INFINITY;
+      return bu === au ? a.i - b.i : bu > au ? 1 : -1;
+    });
+    out.push(...ranked.map(({ row }, i) => ({ row, rank: i + 1, group })));
   });
-  return [...ranked.map(({ row }, i) => ({ row, rank: i + 1 })), ...rows.filter((r) => !publishable(r)).map((row) => ({ row, rank: null }))];
+  out.push(...rows.filter((r) => !publishable(r)).map((row) => ({ row, rank: null, group: keys.indexOf(epochKey(row.provenance)) })));
+  return out;
 }
 
 /** "Savska cesta · prilaz Vodnikova", the canonical name and the named approach, never an identifier. */
@@ -195,12 +208,14 @@ export function mapInput(report: PublicTransitReport, catalogue: TransitCatalogu
   if (platform) points.push({ kind: 'platform', label: platform.name, ranks: null, lat: platform.lat, lon: platform.lon });
   const byCrossing = new Map<string, number[]>();
   const unrankedSeen = new Set<string>();
-  for (const { row, rank } of rankByLowerBound(durationGroups(report).crossings)) {
-    if (rank === null) unrankedSeen.add(row.entityId);
+  // The map's numbers are the first epoch's places; a crossing measured only otherwise is drawn unnumbered.
+  for (const { row, rank, group } of rankByLowerBound(durationGroups(report).crossings)) {
+    if (rank === null || group > 0) unrankedSeen.add(row.entityId);
     else byCrossing.set(row.entityId, [...(byCrossing.get(row.entityId) ?? []), rank]);
   }
   let unplaced = 0;
   for (const id of new Set([...byCrossing.keys(), ...unrankedSeen])) {
+    // (A crossing with a first-epoch place keeps it, even when another epoch also measured it.)
     const c = catalogue.crossings.find((x) => x.id === id);
     if (!c) {
       unplaced += 1;

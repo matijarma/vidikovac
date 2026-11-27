@@ -27,6 +27,7 @@ export interface MapInput {
 }
 
 const SVG = 'http://www.w3.org/2000/svg';
+/* An SVG builder for the lines; the marks are HTML (drawMap). */
 const TRAM = 0;
 
 function svg<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string | number>, ...children: (Node | string)[]): SVGElementTagNameMap[K] {
@@ -84,14 +85,32 @@ function pathData(pts: readonly XY[], f: Frame): string {
   return pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${(p.x - f.minX).toFixed(0)} ${(f.maxY - p.y).toFixed(0)}`).join('');
 }
 
-export function drawMap(net: Pick<Network, 'routes' | 'shapes'>, input: MapInput): SVGSVGElement | null {
-  const selected = mainShapes(net, input.routeId).map((i) => net.shapes[i]?.pts ?? []).filter((p) => p.length > 1);
-  const placed = input.points.map((p) => ({ ...p, xy: toPlane(p.lon, p.lat) }));
-  const f = frameOf(selected, placed.map((p) => p.xy));
-  if (!f) return null;
+/** Keeps the frame between a wide strip and a near square, so the map reads on a phone and a wall alike. */
+function shape(f: Frame): Frame {
   const w = f.maxX - f.minX;
   const h = f.maxY - f.minY;
-  const step = w / 400;
+  const cx = (f.minX + f.maxX) / 2;
+  const cy = (f.minY + f.maxY) / 2;
+  if (h > w * 0.75) return { minX: cx - h / 1.5, maxX: cx + h / 1.5, minY: f.minY, maxY: f.maxY };
+  if (h < w * 0.45) return { minX: f.minX, maxX: f.maxX, minY: cy - w * 0.225, maxY: cy + w * 0.225 };
+  return f;
+}
+
+/**
+ * The lines as one SVG that scales with its box, the points as HTML marks laid
+ * over it at the same proportional positions, so a mark keeps a readable size
+ * on a phone and on a wall. The whole stage is hidden from assistive
+ * technology: it shows positions only, and the caption and tables say the rest.
+ */
+export function drawMap(net: Pick<Network, 'routes' | 'shapes'>, input: MapInput): HTMLElement | null {
+  const selected = mainShapes(net, input.routeId).map((i) => net.shapes[i]?.pts ?? []).filter((p) => p.length > 1);
+  const placed = input.points.map((p) => ({ ...p, xy: toPlane(p.lon, p.lat) }));
+  const framed = frameOf(selected, placed.map((p) => p.xy));
+  if (!framed) return null;
+  const f = shape(framed);
+  const w = f.maxX - f.minX;
+  const h = f.maxY - f.minY;
+  const step = w / 500;
   const inFrame = (pts: readonly XY[]): boolean => pts.some((p) => p.x >= f.minX && p.x <= f.maxX && p.y >= f.minY && p.y <= f.maxY);
   const others: SVGPathElement[] = [];
   for (const [id, r] of net.routes) {
@@ -102,28 +121,20 @@ export function drawMap(net: Pick<Network, 'routes' | 'shapes'>, input: MapInput
     }
   }
   const mine = selected.map((pts) => svg('path', { d: pathData(thin(pts, step), f), class: 'sv-map-line' }));
-  const r = w / 55;
-  const marks = placed.map((p) => {
-    const x = (p.xy.x - f.minX).toFixed(0);
-    const y = (f.maxY - p.xy.y).toFixed(0);
-    if (p.kind === 'platform') {
-      return svg('g', { class: 'sv-map-platform' }, svg('circle', { cx: x, cy: y, r: (r * 1.15).toFixed(0), class: 'sv-map-ring' }), svg('circle', { cx: x, cy: y, r: (r * 0.55).toFixed(0) }));
-    }
-    const label = p.ranks ?? '';
-    return svg(
-      'g',
-      { class: p.ranks ? 'sv-map-crossing' : 'sv-map-crossing sv-map-unranked' },
-      svg('circle', { cx: x, cy: y, r: (label.length > 2 ? r * 1.35 : r).toFixed(0) }),
-      label ? svg('text', { x, y, 'font-size': (r * (label.length > 2 ? 0.95 : 1.15)).toFixed(0), 'text-anchor': 'middle', 'dominant-baseline': 'central' }, label) : '',
-    );
-  });
-  return svg(
-    'svg',
-    { viewBox: `0 0 ${w.toFixed(0)} ${h.toFixed(0)}`, class: 'sv-map-svg', 'aria-hidden': 'true', focusable: 'false', preserveAspectRatio: 'xMidYMid meet' },
-    svg('g', {}, ...others),
-    svg('g', {}, ...mine),
-    svg('g', {}, ...marks),
-  );
+  const stage = document.createElement('div');
+  stage.className = 'sv-map-stage';
+  stage.setAttribute('aria-hidden', 'true');
+  stage.style.setProperty('aspect-ratio', `${w.toFixed(0)} / ${h.toFixed(0)}`);
+  stage.append(svg('svg', { viewBox: `0 0 ${w.toFixed(0)} ${h.toFixed(0)}`, class: 'sv-map-svg', focusable: 'false', preserveAspectRatio: 'none' }, svg('g', {}, ...others), svg('g', {}, ...mine)));
+  for (const p of placed) {
+    const mark = document.createElement('span');
+    mark.className = p.kind === 'platform' ? 'sv-map-mark sv-map-platform' : p.ranks ? 'sv-map-mark sv-map-crossing' : 'sv-map-mark sv-map-crossing sv-map-unranked';
+    mark.style.setProperty('left', `${(((p.xy.x - f.minX) / w) * 100).toFixed(2)}%`);
+    mark.style.setProperty('top', `${(((f.maxY - p.xy.y) / h) * 100).toFixed(2)}%`);
+    if (p.kind === 'crossing' && p.ranks) mark.textContent = p.ranks;
+    stage.append(mark);
+  }
+  return stage;
 }
 
 /**

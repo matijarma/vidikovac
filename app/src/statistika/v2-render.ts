@@ -396,7 +396,7 @@ function distribution(row: DurationReportRow): HTMLElement | null {
       columns: [{ label: 'Čekalo najviše' }, { label: 'Udio prolazaka' }],
       rows: [
         ...c.shares.map((s) => [durationText(s.boundarySec, s.boundarySec).replace('≈ ', ''), `${percent(s.atLeast * 100)} do ${percent(s.atMost * 100)}`] as Child[]),
-        [`Dulje od ${durationText(last, last).replace('≈ ', '')}`, `${count(c.overflow, FORMS.prolazak)} s gornjom granicom iza zadnjeg razreda`],
+        [`Gornja granica iznad ${durationText(last, last).replace('≈ ', '')}`, count(c.overflow, FORMS.prolazak)],
         ['Bez gornje granice', count(c.unbounded, FORMS.prolazak)],
       ],
       className: 'sv-table-dist',
@@ -470,7 +470,7 @@ export function renderPeriodDetails(root: HTMLElement, ctx: PeriodContext, cross
   sections.push(
     block(
       'Čekanje vozila na križanjima',
-      h('p', { class: 'sv-block-lead' }, 'Koliko vozilo čeka na križanju, po fizičkom križanju i prilazu. Poredak ide po donjoj granici procjene, od najdulje; križanja bez dovoljno podataka su na kraju, bez mjesta u poretku.'),
+      h('p', { class: 'sv-block-lead' }, `Koliko vozilo čeka na križanju, po fizičkom križanju i prilazu. Poredak ide po donjoj granici procjene, od najdulje${crossingEpochs.length > 1 ? ', zasebno unutar svakog mjerenja' : ''}; križanja bez dovoljno podataka su na kraju, bez mjesta u poretku.`),
       epochLegend(crossingEpochs),
       ranked.length === 0
         ? empty('Izvještaj za ovaj izbor još nema čekanja na križanjima.')
