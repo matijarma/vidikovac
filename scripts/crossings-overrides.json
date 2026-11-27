@@ -1,0 +1,38 @@
+{
+  "_comment": [
+      "Hand-kept inputs of scripts/build-crossings.mjs (scripts/crossings-core.ts reads them).",
+      "streetShort: the short form people say for a street-index name the rule cannot shorten ('Savska cesta' -> 'Savska' needs no entry).",
+      "names: the streets of the crossing nearest `at` (lon, lat; within 30 m of its centroid), most important first, where the street index cannot tell them: it keeps one stretch of each long street, so Savska cesta's line lies 650 m from Vukovarska. Every street must be a street of app/public/data/streets-geo.json whose box (grown by 60 m) holds the crossing. An entry that matches no crossing, or names a street that is not there, FAILS the build: a stale entry must be seen, not skipped.",
+      "merges: places that are one crossing although the rule makes several -- each point picks the crossing with a member within 30 m, and all picked become one, wider than 60 m if need be, with the reason recorded. A point that picks nothing, or an entry whose points all pick one crossing, fails the build. None is needed on feeds 000396 and 000398: junction throats up to 80 m across merge by the approach rule (MIN_APPROACH_M).",
+      "feeds: an entry limited to the listed feed versions is checked and applied only when that feed is built."
+  ],
+  "streetShort": {
+      "Avenija Marina Držića": "Držićeva",
+      "Trg bana Josipa Jelačića": "Trg bana Jelačića",
+      "Trg Eugena Kvaternika": "Kvaternikov trg",
+      "Trg Josipa Jurja Strossmayera": "Strossmayerov trg",
+      "Ulica Črnomerec": "Črnomerec",
+      "Ulica grada Vukovara": "Vukovarska",
+      "Ulica Ivana Kukuljevića Sakcinskog": "Kukuljevićeva",
+      "Ulica kneza Branimira": "Branimirova",
+      "Ulica kralja Držislava": "Držislavova",
+      "Ulica kralja Zvonimira": "Zvonimirova",
+      "Ulica Matka Talovca": "Talovčeva",
+      "Ulica Pavla Šubića": "Šubićeva",
+      "Ulica Republike Austrije": "Republike Austrije",
+      "Ulica Vatroslava Jagića": "Jagićeva",
+      "Ulica Vjekoslava Heinzela": "Heinzelova",
+      "Ulica Vjekoslava Klaića": "Klaićeva"
+  },
+  "names": [
+    {"at": [15.962334, 45.799517], "streets": ["Savska cesta", "Ulica grada Vukovara"], "reason": "Savska runs north and south-west of the crossing (platforms Studentski centar, Zagrepčanka), Vukovarska east."},
+    {"at": [15.96618, 45.805241], "streets": ["Savska cesta", "Vodnikova ulica", "Jukićeva ulica"], "reason": "Savska north and south, Vodnikova east (platforms Vodnikova), Jukićeva west (platforms Jukićeva)."},
+    {"at": [15.96566, 45.80436], "streets": ["Savska cesta"], "reason": "A lone switch on Savska between Tehnički muzej and Jukićeva. Feed 000398 draws no switch there.", "feeds": ["000396"]},
+    {"at": [15.964719, 45.803252], "streets": ["Savska cesta", "Tratinska ulica"], "reason": "Savska north and south (Studentski centar), Tratinska west (Tehnički muzej, Badalićeva); Tratinska's line runs along the west arm."},
+    {"at": [15.983979, 45.805553], "streets": ["Ulica kneza Branimira", "Draškovićeva ulica"], "reason": "Branimirova east and west (Branimir centar), Draškovićeva north (Sheraton)."},
+    {"at": [15.992379, 45.806265], "streets": ["Ulica kneza Branimira", "Avenija Marina Držića"], "reason": "Branimirova west (Branimir centar), Držićeva south-east (Držićeva, Autobusni kolodvor); the north arm leads to Trg kralja Petra Krešimira IV."},
+    {"at": [15.983402, 45.81374], "streets": ["Draškovićeva ulica", "Vlaška ulica"], "reason": "Draškovićeva south (platforms Draškovićeva), Vlaška east (Vončinina, Petrova)."},
+    {"at": [15.969713, 45.813266], "streets": ["Ilica", "Frankopanska ulica"], "reason": "Ilica east and west, Frankopanska south (platforms Frankopanska)."}
+  ],
+  "merges": []
+}
