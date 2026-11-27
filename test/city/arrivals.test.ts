@@ -181,6 +181,69 @@ describe('arrivalsAt', () => {
   });
 });
 
+// A release-tagged ZET board (shared/transit-release.ts) is enriched only by a
+// vehicle that names the same release and the same service date; without that
+// identity a row keeps its timetable time. Rows are one per call (operator,
+// service date, trip, stop sequence) whenever the board carries that metadata.
+describe('arrivalsAt on a release-tagged board', () => {
+  const RELEASE = '000400-0123456789abcdef';
+  const DAY = '2026-09-19';
+  const tagged = (departures: ScheduledDeparture[], stopId = '100_1'): DepartureBoard => ({ ...board(stopId, departures), releaseId: RELEASE });
+  const call = (over: Partial<ScheduledDeparture> & { tripId: string; at: string }) => dep({ serviceDate: DAY, stopSequence: 5, ...over });
+  const live = (over: Partial<LiveVehicleRef> & { id: string }) => vehicle({ tripId: 'T1', releaseId: RELEASE, serviceDate: DAY, ...over });
+
+  it('takes a vehicle of the same release and service date, and nothing less', () => {
+    const boards = [tagged([call({ tripId: 'T1', at: at(3) })])];
+    const row = (vehicles: LiveVehicleRef[]) => arrivalsAt(boards, vehicles, NOW, { stopIds: ['100_1'] }).rows.map((r) => [r.minutes, r.live]);
+    expect(row([live({ id: 'v', delaySeconds: 120 })])).toEqual([[5, true]]);
+    // Another release, another service date, or no identity at all: the timetable stands.
+    expect(row([live({ id: 'v', delaySeconds: 120, releaseId: '000399-0123456789abcdef' })])).toEqual([[3, false]]);
+    expect(row([live({ id: 'v', delaySeconds: 120, serviceDate: '2026-09-18' })])).toEqual([[3, false]]);
+    expect(row([live({ id: 'v', delaySeconds: 120, serviceDate: undefined })])).toEqual([[3, false]]);
+    expect(row([vehicle({ id: 'v', tripId: 'T1', delaySeconds: 120 })])).toEqual([[3, false]]);
+    // A departure without its service date cannot be matched either.
+    const undated = [tagged([dep({ tripId: 'T1', at: at(3), stopSequence: 5 })])];
+    expect(arrivalsAt(undated, [live({ id: 'v', delaySeconds: 120 })], NOW, { stopIds: ['100_1'] }).rows.map((r) => r.live)).toEqual([false]);
+  });
+
+  it('takes the twin next-stop ETA only for the very call the vehicle is heading to', () => {
+    const boards = [tagged([call({ tripId: 'T1', at: at(5) })])];
+    const eta = (over: Partial<LiveVehicleRef>) => arrivalsAt(boards, [live({ id: 'v', delaySeconds: 60, nextStopId: '100_1', nextStopEtaMs: NOW + 2 * 60_000, ...over })], NOW, { stopIds: ['100_1'] }).rows[0].minutes;
+    expect(eta({ nextStopSequence: 5 })).toBe(2);
+    expect(eta({ nextStopSequence: 9 })).toBe(6);
+    expect(eta({})).toBe(6);
+    const unsequenced = [tagged([dep({ tripId: 'T1', at: at(5), serviceDate: DAY })])];
+    expect(arrivalsAt(unsequenced, [live({ id: 'v', delaySeconds: 60, nextStopId: '100_1', nextStopEtaMs: NOW + 2 * 60_000, nextStopSequence: 5 })], NOW, { stopIds: ['100_1'] }).rows[0].minutes).toBe(6);
+  });
+
+  it('keeps one trip id on two service dates (around midnight) two rows, and times only the one the vehicle runs', () => {
+    const boards = [tagged([
+      call({ tripId: 'T1', at: at(2), serviceDate: '2026-09-18' }),
+      call({ tripId: 'T1', at: at(8) }),
+    ])];
+    const out = arrivalsAt(boards, [live({ id: 'v', delaySeconds: 60 })], NOW, { stopIds: ['100_1'] });
+    expect(out.rows.map((r) => [r.minutes, r.live])).toEqual([[2, false], [9, true]]);
+  });
+
+  it('keeps a loop that comes back to the platform two rows, the ETA on the call it names', () => {
+    const loop = [call({ tripId: 'T1', at: at(2), stopSequence: 3 }), call({ tripId: 'T1', at: at(30), stopSequence: 17 })];
+    const out = arrivalsAt([tagged(loop)], [live({ id: 'v', nextStopId: '100_1', nextStopSequence: 3, nextStopEtaMs: NOW + 60_000 })], NOW, { stopIds: ['100_1'] });
+    expect(out.rows.map((r) => [r.minutes, r.live, r.atMs - NOW])).toEqual([[1, true, 60_000], [null, true, 30 * 60_000]]);
+    // An old board without the metadata folds the trip into one row, as before.
+    const old = [board('100_1', loop.map(({ stopSequence: _s, serviceDate: _d, ...rest }) => rest))];
+    expect(arrivalsAt(old, [], NOW, { stopIds: ['100_1'] }).rows).toHaveLength(1);
+  });
+
+  it('leaves an old ZET board on trip-id matching and an HŽ board on clock times, and never folds the two operators', () => {
+    const old = [board('100_1', [dep({ tripId: 'T1', at: at(3) })])];
+    expect(arrivalsAt(old, [live({ id: 'v', delaySeconds: 120 })], NOW, { stopIds: ['100_1'] }).rows.map((r) => [r.minutes, r.live])).toEqual([[5, true]]);
+    const hz: DepartureBoard = { operator: 'hz', stopId: 'HZ-GK', stopName: 'Glavni kolodvor', status: 'live', generatedAt: new Date(NOW).toISOString(),
+      departures: [{ operator: 'hz', tripId: 'T1', routeId: 'R1', routeName: 'R1', headsign: 'Dugo Selo', at: at(3), serviceDate: DAY, stopSequence: 5 }] };
+    const both = arrivalsAt([hz, tagged([call({ tripId: 'T1', at: at(3) })])], [live({ id: 'v', delaySeconds: 120 })], NOW, { stopIds: ['HZ-GK', '100_1'] });
+    expect(both.rows.map((r) => [r.routeName, r.minutes, r.live])).toEqual([['R1', 3, false], ['6', 5, true]]);
+  });
+});
+
 // ZET's own no-service alerts (upgrade U1): the twin publishes the trips they
 // name that no tracked vehicle carries, and a ZET departure on one of them is
 // not a departure. The CANCELED marker on a normal day marks trips ZET drives

@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest';
-import {MIN_FUTURE_SERVICE_DAYS,assembleRelease,calendarCoverage,checkCoverage,feedVersionOfZip,parseArgs,releaseIdOf,sha256Hex} from '../../scripts/build-transit-release.mjs';
+import {MAX_CALENDAR_DAYS,MIN_FUTURE_SERVICE_DAYS,assembleRelease,calendarCoverage,checkCoverage,departureCoverage,feedVersionOfZip,parseArgs,releaseIdOf,sha256Hex} from '../../scripts/build-transit-release.mjs';
 import * as shared from '../../shared/transit-release';
 /** A stored (uncompressed) ZIP: the builders read it exactly as they read ZET's archive. */
 function zip(files:Record<string,string>):Uint8Array{
@@ -51,6 +51,18 @@ describe('build-transit-release source calendar',()=>{
     // 23:30 UTC on the 25th is already the 26th in Zagreb.
     expect(checkCoverage(coverage,'2026-11-25T23:30:00.000Z').today).toBe('2026-11-26');
   });
+  it('accepts the current multi-year ZET calendar (000398: 2026-11-26 to 2030-12-31) whole, and refuses one over ten years',()=>{
+    const calendar=(start:string,end:string)=>zip({
+      'feed_info.txt':'feed_publisher_name,feed_version\nZET,000398\n',
+      'calendar.txt':`service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\nall,1,1,1,1,1,1,1,${start},${end}\n`,
+    });
+    const coverage=calendarCoverage(calendar('20261126','20301231'));
+    expect(coverage).toMatchObject({start:'2026-11-26',end:'2030-12-31'});
+    expect(coverage.serviceDays).toHaveLength(1497);
+    expect(checkCoverage(coverage,NOW)).toEqual({today:'2026-11-26',futureServiceDays:1496});
+    expect(calendarCoverage(calendar('20261101','20361107')).serviceDays).toHaveLength(MAX_CALENDAR_DAYS);
+    expect(()=>calendarCoverage(calendar('20261101','20361108'))).toThrow(`3661 days, over ${MAX_CALENDAR_DAYS}`);
+  });
   it('refuses an archive without a feed version or without any calendar',()=>{
     expect(feedVersionOfZip(archive)).toBe('000400');
     expect(()=>feedVersionOfZip(zip({'routes.txt':'route_id\n1\n'}))).toThrow('feed_info.txt not in archive');
@@ -58,25 +70,40 @@ describe('build-transit-release source calendar',()=>{
   });
 });
 describe('build-transit-release metadata',()=>{
+  const motion={networkSha256:sha256Hex('network'),tripsSha256:sha256Hex('trips'),expectSha256:sha256Hex('expect')};
   const input={feedVersion:'000400',sourceZipSha256:sha256Hex(archive),builtAt:'2026-11-20T08:00:00.000Z',generatedAt:NOW,
-    calendar:{start:'2026-11-23',end:'2026-12-06'},graphHash:'0123456789abcdef',builderSha256:'e'.repeat(64)};
+    calendar:{start:'2026-11-23',end:'2026-12-06'},graphHash:'0123456789abcdef',builderSha256:'e'.repeat(64),motion};
+  const departures={from:'2026-11-25',through:'2026-12-09',validUntil:'2026-12-06T23:00:00.000Z'};
   const zet={id:'zet-schedule',name:'ZET GTFS',url:'https://www.zet.hr/odredbe/datoteke-u-gtfs-formatu/669',licence:'OD',kind:'schedules' as const,status:'live' as const,count:3,
     fetchedAt:NOW,chunks:Array.from({length:32},(_,i)=>({hash:sha256Hex(`shard ${i}`),bytes:10,part:String(i).padStart(2,'0')}))};
-  it('names the same release for the same archive and stamps, and a new one when any of them moves',()=>{
+  it('names the same release for the same archive, stamps and motion bytes, and a new one when any of them moves',()=>{
     const id=releaseIdOf(shared,input);
     expect(releaseIdOf(shared,{...input})).toBe(id);
     expect(id).toMatch(/^000400-[a-f0-9]{16}$/);
     expect(releaseIdOf(shared,{...input,generatedAt:'2026-11-27T09:00:00.000Z'})).not.toBe(id);
     expect(releaseIdOf(shared,{...input,sourceZipSha256:sha256Hex(zip({'feed_info.txt':'feed_version\n000400\n'}))})).not.toBe(id);
     expect(releaseIdOf(shared,{...input,builderSha256:'f'.repeat(64)})).not.toBe(id);
+    expect(releaseIdOf(shared,{...input,motion:{...motion,tripsSha256:sha256Hex('other trips')}})).not.toBe(id);
   });
   it('assembles a manifest the Worker decodes, byte for byte the same on a second run',()=>{
     const releaseId=releaseIdOf(shared,input);
-    const first=shared.encodeTransitRelease(assembleRelease(shared,{...input,releaseId,zet}));
-    const second=shared.encodeTransitRelease(assembleRelease(shared,{...input,releaseId,zet:structuredClone(zet)}));
+    const first=shared.encodeTransitRelease(assembleRelease(shared,{...input,releaseId,departures,zet}));
+    const second=shared.encodeTransitRelease(assembleRelease(shared,{...input,releaseId,departures:{...departures},zet:structuredClone(zet)}));
     expect(second).toBe(first);
-    expect(shared.decodeTransitRelease(JSON.parse(first))).toMatchObject({releaseId,feedVersion:'000400',calendar:input.calendar,zet:{count:3}});
-    expect(()=>assembleRelease(shared,{...input,releaseId,zet:{...zet,chunks:zet.chunks.slice(1)}})).toThrow('transit-release-zet-shards');
-    expect(()=>assembleRelease(shared,{...input,releaseId,builtAt:'2026-11-27T09:00:00.000Z',zet})).toThrow('transit-release-zet-fetched-before-built');
+    expect(shared.decodeTransitRelease(JSON.parse(first))).toMatchObject({releaseId,feedVersion:'000400',calendar:input.calendar,motion,departures,zet:{count:3}});
+    expect(()=>assembleRelease(shared,{...input,releaseId,departures,zet:{...zet,chunks:zet.chunks.slice(1)}})).toThrow('transit-release-zet-shards');
+    expect(()=>assembleRelease(shared,{...input,releaseId,departures,builtAt:'2026-11-27T09:00:00.000Z',zet})).toThrow('transit-release-zet-fetched-before-built');
+    expect(()=>assembleRelease(shared,{...input,releaseId,departures:{...departures,validUntil:'2026-12-20T00:00:00.000Z'},zet})).toThrow('transit-release-departures-valid-until');
+  });
+  it('reads the departure window off all 32 shards, and refuses shards that disagree on it',()=>{
+    const days=Array.from({length:15},(_,i)=>new Date(Date.parse('2026-11-25T12:00:00Z')+i*86_400_000).toISOString().slice(0,10));
+    const shard=(i:number,over:Record<string,unknown>={})=>({part:String(i).padStart(2,'0'),body:JSON.stringify({schema:1,operator:'zet',generatedAt:NOW,days,validUntil:'2026-12-10T00:30:00.000Z',stops:{},...over})});
+    const all=[...Array.from({length:32},(_,i)=>shard(i)),{body:'{"schema":1}'}];
+    expect(departureCoverage(all)).toEqual({from:'2026-11-25',through:'2026-12-09',validUntil:'2026-12-10T00:30:00.000Z'});
+    expect(()=>departureCoverage(all.slice(1))).toThrow('31 departure shards, 32 needed');
+    const late=[...all];late[7]=shard(7,{validUntil:'2026-12-11T00:30:00.000Z'});
+    expect(()=>departureCoverage(late)).toThrow('Shard 07');
+    const shifted=[...all];shifted[20]=shard(20,{days:days.slice(1)});
+    expect(()=>departureCoverage(shifted)).toThrow('not one release');
   });
 });

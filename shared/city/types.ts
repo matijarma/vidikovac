@@ -152,6 +152,8 @@ export interface ScheduledDeparture {
   serviceDate?: string;
   /** stop_times.txt stop_sequence: with tripId and serviceDate, names the one call even on a trip that visits the stop twice. */
   stopSequence?: number;
+  /** trips.txt direction_id, when the feed states one. */
+  directionId?: 0 | 1;
 }
 export interface DepartureBoard {
   operator: 'zet' | 'hz';

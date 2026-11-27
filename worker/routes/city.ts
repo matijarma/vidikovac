@@ -57,22 +57,24 @@ export async function handleCity(request: Request, env: Env, ctx: ExecutionConte
   if (url.pathname === '/api/city/departures') {
     const operator = url.searchParams.get('operator'), stopId = url.searchParams.get('stop') ?? '';
     if ((operator !== 'hz' && operator !== 'zet') || !/^[a-zA-Z0-9_-]{1,64}$/.test(stopId)) return json({ error: 'invalid-stop' }, 400);
+    const now = Date.now();
     const release = await loadTransitRelease(env);
-    const manifest = await readManifest(env, release);
+    const manifest = await readManifest(env, release, now);
     const source = manifest.sources.find(s => s.id === `${operator}-schedule`);
     const hash = source?.chunks.find(c => c.part === stopShard(stopId))?.hash;
     const response = hash ? await chunk(env, hash) : null;
     const body = response ? await response.text() : null;
     // Under a deployed release a ZET shard is read only if it is byte for byte
-    // the one the release names (worker/city/transit-release.ts); a malformed
-    // release has no ZET entry at all, so the board is down, never legacy.
+    // the one the release names, inside its departure window
+    // (worker/city/transit-release.ts); a missing, malformed or expired release
+    // has no ZET chunks at all, so the board is down, never legacy.
     const releaseOwned = operator === 'zet' && release.mode !== 'legacy';
     let part: SchedulePart | null = null;
     if (body !== null && hash) {
-      if (releaseOwned) part = await releaseSchedulePart(release, hash, body);
+      if (releaseOwned) part = await releaseSchedulePart(release, hash, body, now);
       else try { part = JSON.parse(body) as SchedulePart; } catch { part = null; }
     }
-    const board = departuresFrom(part, operator, stopId, Date.now());
+    const board = departuresFrom(part, operator, stopId, now);
     if (releaseOwned && release.mode === 'release') board.releaseId = release.release.releaseId;
     if (source?.status === 'stale' && board.status === 'live') board.status = 'stale';
     return json(board, 200, { 'cache-control': 'public, max-age=30' });

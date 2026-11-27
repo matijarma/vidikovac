@@ -1,104 +1,178 @@
 import {createExecutionContext,env,runInDurableObject} from 'cloudflare:test';
-import {afterEach,describe,expect,it,vi} from 'vitest';
+import {afterEach,beforeAll,describe,expect,it,vi} from 'vitest';
 import type {Env} from '../../worker/env';
 import {handleCity} from '../../worker/routes/city';
 import {catalogueStub} from '../../worker/do/catalogue-do';
 import {CITY_PREFIX,MANIFEST_KEY,emptyManifest,importSchedule,readManifest} from '../../worker/city/catalogue';
 import {contentHash} from '../../worker/city/normalize';
-import {scheduleInstant,stopShard,zagrebDay} from '../../worker/city/schedules';
+import {departuresFrom,scheduleInstant,stopShard,zagrebDay,type SchedulePart} from '../../worker/city/schedules';
 import {REFERENCE_SOURCES,type ReferenceSource} from '../../worker/city/sources';
-import {loadTransitRelease,TRANSIT_RELEASE_UNAVAILABLE,type TransitReleaseState} from '../../worker/city/transit-release';
+import {loadTransitRelease,overlayTransitRelease,releaseSchedulePart,RETAINED_RELEASES_KEY,TRANSIT_RELEASE_EXPIRED,TRANSIT_RELEASE_NOT_YET_VALID,TRANSIT_RELEASE_UNAVAILABLE,type TransitReleaseState} from '../../worker/city/transit-release';
 import {decodeTransitRelease} from '../../shared/transit-release';
 import type {CatalogueEntry,CatalogueManifest,DepartureBoard} from '../../shared/city/types';
 const testEnv=env as unknown as Env;
 afterEach(()=>vi.restoreAllMocks());
 const RELEASE_ID='000400-0123456789abcdef';
+const DAY_MS=86_400_000;
 const hex=(seed:string,n:number)=>(seed+n.toString(16)).padStart(64,'0').slice(-64);
+const shiftDay=(day:string,n:number)=>new Date(Date.parse(day+'T00:00:00Z')+n*DAY_MS).toISOString().slice(0,10);
+const utf8=(text:string)=>new TextEncoder().encode(text).length;
+/** The release clock: shards are cut now, over the Zagreb day before today and fourteen after it. */
+const NOW_MS=Date.now();
+const FETCHED=new Date(NOW_MS).toISOString();
+const BUILT=new Date(NOW_MS-DAY_MS).toISOString();
+const TODAY=zagrebDay(NOW_MS);
+const DAYS=Array.from({length:15},(_,i)=>shiftDay(TODAY,i-1));
+const WINDOW={from:DAYS[0],through:DAYS[14],validUntil:new Date(scheduleInstant(DAYS[14],0)+DAY_MS).toISOString()};
+/** The motion artefacts ASSETS serves by default: small, stating the release's feed, stamp and graph. */
+const MOTION_BODIES:Record<string,string>={
+  '/data/zet-network.json':JSON.stringify({version:3,feedVersion:'000400',graphHash:'0123456789abcdef',builtAt:BUILT}),
+  '/data/zet-trips.json':JSON.stringify({version:1,feedVersion:'000400',builtAt:BUILT}),
+  '/data/zet-expect.json':JSON.stringify({version:1,feedVersion:'000400',builtAt:BUILT}),
+};
+const MOTION={networkSha256:'',tripsSha256:'',expectSha256:''};
+beforeAll(async()=>{
+  MOTION.networkSha256=await contentHash(MOTION_BODIES['/data/zet-network.json']);
+  MOTION.tripsSha256=await contentHash(MOTION_BODIES['/data/zet-trips.json']);
+  MOTION.expectSha256=await contentHash(MOTION_BODIES['/data/zet-expect.json']);
+});
 type Shard={hash:string;bytes:number;part?:string};
 /** A decodable release whose 32 shards are `seed` hashes, with `own` laid over the parts they name. */
-function release(seed:string,own:Shard[]=[],releaseId=RELEASE_ID){
+function release(seed:string,own:Shard[]=[],motion:typeof MOTION=MOTION){
   const chunks=Array.from({length:32},(_,i):Shard=>{
     const part=String(i).padStart(2,'0'),mine=own.find(c=>c.part===part);
     return mine?{hash:mine.hash,bytes:mine.bytes,part}:{hash:hex(seed,i+1),bytes:10,part};
   });
-  return {schema:1,releaseId,feedVersion:releaseId.split('-')[0],sourceZipSha256:'d'.repeat(64),builtAt:'2026-01-01T08:00:00.000Z',
-    calendar:{start:'2026-01-01',end:'2099-12-31'},graphHash:'0123456789abcdef',
-    zet:{id:'zet-schedule',name:'ZET GTFS',url:'https://www.zet.hr/odredbe/datoteke-u-gtfs-formatu/669',licence:'OD',kind:'schedules',status:'live',count:1,fetchedAt:new Date().toISOString(),chunks}};
+  return {schema:1,releaseId:RELEASE_ID,feedVersion:'000400',sourceZipSha256:'d'.repeat(64),builtAt:BUILT,
+    calendar:{start:shiftDay(TODAY,-30),end:shiftDay(TODAY,365)},graphHash:'0123456789abcdef',motion:{...motion},departures:{...WINDOW},
+    zet:{id:'zet-schedule',name:'ZET GTFS',url:'https://www.zet.hr/odredbe/datoteke-u-gtfs-formatu/669',licence:'OD',kind:'schedules',status:'live',count:1,fetchedAt:FETCHED,chunks}};
 }
-/** An ASSETS binding that answers the release path with `body` (a 404 for null) and 404 to everything else. */
-function assets(body:string|null|(()=>Response)){
+type Body=string|null|(()=>Response);
+const answer=(body:Body)=>body===null?new Response('not found',{status:404}):typeof body==='function'?body():new Response(body,{headers:{'content-type':'application/json'}});
+/** An ASSETS binding that answers the release path with `body` (a 404 for null), the motion
+ *  paths with MOTION_BODIES unless `motion` says otherwise, and 404 to everything else. */
+function assets(body:Body,motion:Record<string,Body>={}){
   const calls:string[]=[];
   const fetcher={fetch:vi.fn(async(input:RequestInfo|URL)=>{
     const url=new URL(input instanceof Request?input.url:String(input));calls.push(url.pathname);
-    if(url.pathname!=='/data/transit-release.json'||body===null)return new Response('not found',{status:404});
-    return typeof body==='function'?body():new Response(body,{headers:{'content-type':'application/json'}});
+    if(url.pathname==='/data/transit-release.json')return answer(body);
+    if(url.pathname in motion)return answer(motion[url.pathname]);
+    return answer(MOTION_BODIES[url.pathname]??null);
   })};
   return {binding:fetcher as unknown as Fetcher,calls};
 }
+const decoded=(seed:string,own:Shard[]=[])=>decodeTransitRelease(release(seed,own));
 /** A one-run shard for `stop`, ten minutes from now, cut for `releaseId` (none: a legacy import). */
-async function shard(stop:string,releaseId?:string){
-  const now=Date.now(),day=zagrebDay(now),seconds=Math.round((now-scheduleInstant(day,0))/1000)+600;
-  const part={schema:1,operator:'zet',generatedAt:new Date(now).toISOString(),days:[day],validUntil:new Date(now+2*86_400_000).toISOString(),
-    ...(releaseId?{releaseId}:{}),stops:{[stop]:{name:'Trg bana Jelačića',lon:15.977,lat:45.813,runs:[[1,seconds,'t-'+stop,'6','6','Sopot',4]]}}};
+async function shard(stop:string,releaseId?:string,over:Partial<SchedulePart>={}){
+  const now=Date.now(),seconds=Math.round((now-scheduleInstant(TODAY,0))/1000)+600;
+  const part={schema:1,operator:'zet',generatedAt:FETCHED,days:DAYS,validUntil:WINDOW.validUntil,
+    ...(releaseId?{releaseId}:{}),stops:{[stop]:{name:'Trg bana Jelačića',lon:15.977,lat:45.813,runs:[[1<<DAYS.indexOf(TODAY),seconds,'t-'+stop,'6','6','Sopot',4]]}},...over};
   const body=JSON.stringify(part),hash=await contentHash(body);
   await testEnv.MAPS!.put(`${CITY_PREFIX}chunks/${hash}.json`,body);
-  return {hash,bytes:body.length,part:stopShard(stop),day};
+  return {hash,bytes:utf8(body),part:stopShard(stop),day:TODAY,body};
 }
 function legacyEntry(chunks:Shard[]):CatalogueEntry{
   return {id:'zet-schedule',name:'ZET GTFS',url:'https://www.zet.hr',licence:'OD',kind:'schedules',status:'live',count:1,fetchedAt:new Date().toISOString(),chunks};
 }
+function storedManifest(sources:CatalogueEntry[]):CatalogueManifest{
+  return {schema:1,version:'stored',generatedAt:new Date().toISOString(),sources};
+}
 async function storeManifest(sources:CatalogueEntry[]){
-  const manifest:CatalogueManifest={schema:1,version:'stored',generatedAt:new Date().toISOString(),sources};
-  await testEnv.MAPS!.put(MANIFEST_KEY,JSON.stringify(manifest));
+  await testEnv.MAPS!.put(MANIFEST_KEY,JSON.stringify(storedManifest(sources)));
 }
 const culture:CatalogueEntry={id:'culture',name:'Kultura',url:'https://data.zagreb.hr',licence:'OD',kind:'places',status:'live',count:1,fetchedAt:new Date().toISOString(),chunks:[{hash:'c'.repeat(64),bytes:5}]};
-async function board(binding:Fetcher,operator:'zet'|'hz',stop:string){
+const rail:CatalogueEntry={...legacyEntry([{hash:'b'.repeat(64),bytes:5,part:'00'}]),id:'hz-schedule',name:'HŽPP GTFS'};
+async function board(binding:Fetcher,operator:'zet'|'hz',stop:string,appEnv='test'){
   const url=new URL(`https://city.test/api/city/departures?operator=${operator}&stop=${stop}`);
-  const response=await handleCity(new Request(url),{...testEnv,ASSETS:binding,RL_OPEN:{limit:async()=>({success:true})}} as Env,createExecutionContext(),url);
+  const response=await handleCity(new Request(url),{...testEnv,APP_ENV:appEnv,ASSETS:binding,RL_OPEN:{limit:async()=>({success:true})}} as Env,createExecutionContext(),url);
   expect(response?.status).toBe(200);
   return await response!.json() as DepartureBoard;
 }
 describe('transit release loader',()=>{
-  it('reads no release from a 404, a release from valid JSON, and keeps both answers for the deployment',async()=>{
+  it('reads a missing manifest as no release only under APP_ENV=test, and as unavailable anywhere else',async()=>{
     const missing=assets(null);
-    expect(await loadTransitRelease({ASSETS:missing.binding})).toEqual({mode:'legacy'});
-    await loadTransitRelease({ASSETS:missing.binding});expect(missing.calls).toHaveLength(1);
+    expect(await loadTransitRelease({ASSETS:missing.binding,APP_ENV:'test'})).toEqual({mode:'legacy'});
+    await loadTransitRelease({ASSETS:missing.binding,APP_ENV:'test'});
+    expect(await loadTransitRelease({ASSETS:missing.binding})).toEqual({mode:'invalid',error:'transit-release-missing'});
+    expect(await loadTransitRelease({ASSETS:missing.binding,APP_ENV:'production'})).toEqual({mode:'invalid',error:'transit-release-missing'});
+    // The 404 is one fact of the deployment, asked once.
+    expect(missing.calls).toEqual(['/data/transit-release.json']);
+  });
+  it('reads a release whose motion artefacts are the bytes it names, once per deployment',async()=>{
     const deployed=assets(JSON.stringify(release('1')));
     const state=await loadTransitRelease({ASSETS:deployed.binding});
     expect(state.mode).toBe('release');expect(state.mode==='release'&&state.release.releaseId).toBe(RELEASE_ID);
-    await loadTransitRelease({ASSETS:deployed.binding});expect(deployed.calls).toHaveLength(1);
+    await loadTransitRelease({ASSETS:deployed.binding});
+    expect(deployed.calls).toEqual(['/data/transit-release.json','/data/zet-network.json','/data/zet-trips.json','/data/zet-expect.json']);
+  });
+  it('refuses a release whose motion artefacts are missing or not the ones it was built with',async()=>{
+    const load=async(motion:Record<string,Body>,over:typeof MOTION=MOTION)=>loadTransitRelease({ASSETS:assets(JSON.stringify(release('m',[],over)),motion).binding,APP_ENV:'test'});
+    expect(await load({'/data/zet-trips.json':null})).toEqual({mode:'invalid',error:'transit-release-motion-trips-missing'});
+    expect(await load({'/data/zet-expect.json':MOTION_BODIES['/data/zet-expect.json']+' '})).toEqual({mode:'invalid',error:'transit-release-motion-expect-sha256'});
+    // The very bytes the release names, but of another feed or another graph.
+    const otherFeed=JSON.stringify({version:1,feedVersion:'000399',builtAt:BUILT});
+    expect(await load({'/data/zet-trips.json':otherFeed},{...MOTION,tripsSha256:await contentHash(otherFeed)})).toEqual({mode:'invalid',error:'transit-release-motion-trips-feed-version'});
+    const otherGraph=JSON.stringify({version:3,feedVersion:'000400',graphHash:'fedcba9876543210',builtAt:BUILT});
+    expect(await load({'/data/zet-network.json':otherGraph},{...MOTION,networkSha256:await contentHash(otherGraph)})).toEqual({mode:'invalid',error:'transit-release-motion-network-graph-hash'});
+    const otherStamp=JSON.stringify({version:1,feedVersion:'000400',builtAt:FETCHED});
+    expect(await load({'/data/zet-expect.json':otherStamp},{...MOTION,expectSha256:await contentHash(otherStamp)})).toEqual({mode:'invalid',error:'transit-release-motion-expect-built-at'});
+    // A motion artefact that cannot be fetched right now is not remembered.
+    let busy=true;
+    const flaky=assets(JSON.stringify(release('m')),{'/data/zet-network.json':()=>busy?new Response('busy',{status:503}):new Response(MOTION_BODIES['/data/zet-network.json'])});
+    expect(await loadTransitRelease({ASSETS:flaky.binding})).toEqual({mode:'invalid',error:'transit-release-motion-http-503'});
+    busy=false;expect((await loadTransitRelease({ASSETS:flaky.binding})).mode).toBe('release');
   });
   it('reads a malformed, mis-shaped or unreachable release as unavailable, never as no release',async()=>{
-    expect(await loadTransitRelease({ASSETS:assets('{"schema":1,').binding})).toEqual({mode:'invalid',error:'transit-release-json'});
-    expect(await loadTransitRelease({ASSETS:assets(JSON.stringify({...release('2'),schema:2})).binding})).toEqual({mode:'invalid',error:'transit-release-schema'});
-    expect(await loadTransitRelease({ASSETS:assets(()=>new Response('busy',{status:503})).binding})).toEqual({mode:'invalid',error:'transit-release-http-503'});
+    expect(await loadTransitRelease({ASSETS:assets('{"schema":1,').binding,APP_ENV:'test'})).toEqual({mode:'invalid',error:'transit-release-json'});
+    expect(await loadTransitRelease({ASSETS:assets(JSON.stringify({...release('2'),schema:2})).binding,APP_ENV:'test'})).toEqual({mode:'invalid',error:'transit-release-schema'});
+    expect(await loadTransitRelease({ASSETS:assets(()=>new Response('busy',{status:503})).binding,APP_ENV:'test'})).toEqual({mode:'invalid',error:'transit-release-http-503'});
     // A failed fetch is not remembered: the next request asks again.
     let fail=true;
     const flaky=assets(()=>{if(fail)throw new Error('down');return new Response(JSON.stringify(release('3')));});
-    expect((await loadTransitRelease({ASSETS:flaky.binding})).mode).toBe('invalid');
-    fail=false;expect((await loadTransitRelease({ASSETS:flaky.binding})).mode).toBe('release');
+    expect((await loadTransitRelease({ASSETS:flaky.binding,APP_ENV:'test'})).mode).toBe('invalid');
+    fail=false;expect((await loadTransitRelease({ASSETS:flaky.binding,APP_ENV:'test'})).mode).toBe('release');
   });
 });
 describe('catalogue overlay',()=>{
-  it('lays the release over the stored ZET entry and leaves every other source and the version alone',async()=>{
+  it('lays the release over the stored ZET entry under a composite version, leaving every other source and the stored version alone',async()=>{
     const stored=legacyEntry([{hash:'a'.repeat(64),bytes:5,part:'00'}]);
     await storeManifest([culture,stored]);
     const deployed=release('4');
     const served=await readManifest({...testEnv,ASSETS:assets(JSON.stringify(deployed)).binding});
-    expect(served.version).toBe('stored');
+    expect(served.version).toBe(`stored+zet:${RELEASE_ID}`);
     expect(served.sources.find(s=>s.id==='culture')).toEqual(culture);
     const zet=served.sources.find(s=>s.id==='zet-schedule')!;
     expect(zet).toMatchObject({releaseId:RELEASE_ID,status:'live',chunks:deployed.zet.chunks});
     expect(zet.chunks.some(c=>c.hash==='a'.repeat(64))).toBe(false);
+    // The raw catalogue CatalogueDO keeps is never rewritten by the overlay.
+    expect((await (await testEnv.MAPS!.get(MANIFEST_KEY))!.json<CatalogueManifest>()).version).toBe('stored');
   });
-  it('serves the stored manifest unchanged without a release, and an unavailable ZET entry for a malformed one',async()=>{
+  it('serves the stored manifest unchanged without a release under test, and an unavailable ZET entry for a malformed or (production) missing one',async()=>{
     const stored=legacyEntry([{hash:'a'.repeat(64),bytes:5,part:'00'}]);
     await storeManifest([culture,stored]);
     const legacy=await readManifest({...testEnv,ASSETS:assets(null).binding});
-    expect(legacy.sources).toEqual([culture,stored]);
+    expect(legacy.sources).toEqual([culture,stored]);expect(legacy.version).toBe('stored');
     const broken=await readManifest({...testEnv,ASSETS:assets('not json').binding});
+    expect(broken.version).toBe('stored+zet:unavailable');
     expect(broken.sources.find(s=>s.id==='culture')).toEqual(culture);
     expect(broken.sources.find(s=>s.id==='zet-schedule')).toMatchObject({status:'down',chunks:[],count:0,note:TRANSIT_RELEASE_UNAVAILABLE});
+    const production=await readManifest({...testEnv,APP_ENV:undefined,ASSETS:assets(null).binding});
+    expect(production.sources.find(s=>s.id==='zet-schedule')).toMatchObject({status:'down',chunks:[],note:TRANSIT_RELEASE_UNAVAILABLE});
+  });
+  it('marks ZET down with no chunks outside the release\'s departure window, whatever its calendar says, and leaves HŽ alone',()=>{
+    const state:TransitReleaseState={mode:'release',release:decoded('5')};
+    const manifest=storedManifest([culture,rail,legacyEntry([])]);
+    const zet=(m:CatalogueManifest)=>m.sources.find(s=>s.id==='zet-schedule')!;
+    const live=overlayTransitRelease(manifest,state,NOW_MS);
+    expect(zet(live)).toMatchObject({status:'live',releaseId:RELEASE_ID});expect(zet(live).chunks).toHaveLength(32);
+    const expired=overlayTransitRelease(manifest,state,Date.parse(WINDOW.validUntil));
+    expect(zet(expired)).toMatchObject({status:'down',chunks:[],count:0,note:TRANSIT_RELEASE_EXPIRED,releaseId:RELEASE_ID});
+    expect(expired.version).toBe(`stored+zet:${RELEASE_ID}:expired`);
+    const early=overlayTransitRelease(manifest,state,scheduleInstant(WINDOW.from,0)-1);
+    expect(zet(early)).toMatchObject({status:'down',chunks:[],note:TRANSIT_RELEASE_NOT_YET_VALID});
+    expect(early.version).toBe(`stored+zet:${RELEASE_ID}:not-yet-valid`);
+    for(const m of [live,expired,early])expect(m.sources.filter(s=>s.id!=='zet-schedule')).toEqual([culture,rail]);
+    expect(new Set([live.version,expired.version,early.version,manifest.version]).size).toBe(4);
   });
 });
 describe('ZET departures under a release',()=>{
@@ -112,8 +186,8 @@ describe('ZET departures under a release',()=>{
     expect(zet.departures).toHaveLength(1);
     expect(zet.departures[0]).toMatchObject({tripId:'t-101_1',serviceDate:own.day,stopSequence:4});
     // HŽ is still a CatalogueDO import: no release, and its shard (cut as 'zet' here, no matter) is read as before.
-    const rail=await board(binding,'hz','hz-a');
-    expect(rail.status).toBe('live');expect(rail.releaseId).toBeUndefined();
+    const train=await board(binding,'hz','hz-a');
+    expect(train.status).toBe('live');expect(train.releaseId).toBeUndefined();
   });
   it('refuses a shard of another release and bytes that do not hash to the name the release gave them',async()=>{
     const foreign=await shard('102_1','000399-fedcba9876543210');
@@ -121,15 +195,33 @@ describe('ZET departures under a release',()=>{
     const other=await board(assets(JSON.stringify(release('6',[foreign]))).binding,'zet','102_1');
     expect(other).toMatchObject({status:'down',releaseId:RELEASE_ID,departures:[]});
     const good=await shard('103_1',RELEASE_ID);
-    await testEnv.MAPS!.put(`${CITY_PREFIX}chunks/${good.hash}.json`,JSON.stringify({schema:1,operator:'zet',releaseId:RELEASE_ID,generatedAt:new Date().toISOString(),days:[good.day],validUntil:new Date(Date.now()+86_400_000).toISOString(),stops:{}}));
+    await testEnv.MAPS!.put(`${CITY_PREFIX}chunks/${good.hash}.json`,JSON.stringify({schema:1,operator:'zet',releaseId:RELEASE_ID,generatedAt:FETCHED,days:DAYS,validUntil:WINDOW.validUntil,stops:{}}));
     const tampered=await board(assets(JSON.stringify(release('7',[good]))).binding,'zet','103_1');
     expect(tampered).toMatchObject({status:'down',releaseId:RELEASE_ID,departures:[]});
   });
-  it('serves ZET as down under a malformed release, even with a good legacy timetable stored, and as before without one',async()=>{
+  it('refuses a shard whose declared size, window or cut is not the release\'s, and any shard outside the window',async()=>{
+    const good=await shard('105_1',RELEASE_ID);
+    const state=(own:Shard):TransitReleaseState=>({mode:'release',release:decoded('8',[own])});
+    expect(await releaseSchedulePart(state(good),good.hash,good.body,NOW_MS)).not.toBeNull();
+    expect(await releaseSchedulePart(state({...good,bytes:good.bytes+1}),good.hash,good.body,NOW_MS)).toBeNull();
+    expect(await releaseSchedulePart(state(good),good.hash,good.body,Date.parse(WINDOW.validUntil))).toBeNull();
+    expect(await releaseSchedulePart(state(good),good.hash,good.body,scheduleInstant(WINDOW.from,0)-1)).toBeNull();
+    for(const over of [{validUntil:new Date(Date.parse(WINDOW.validUntil)+1000).toISOString()},{days:DAYS.slice(1)},{days:[...DAYS.slice(0,7),DAYS[8],DAYS[7],...DAYS.slice(9)]},{generatedAt:BUILT}] as Partial<SchedulePart>[]){
+      const off=await shard('105_1',RELEASE_ID,over);
+      expect(await releaseSchedulePart(state(off),off.hash,off.body,NOW_MS)).toBeNull();
+    }
+    // Through the route: a declared size the bytes do not have is a down board.
+    await storeManifest([legacyEntry([])]);
+    const sized=await board(assets(JSON.stringify(release('8',[{...good,bytes:good.bytes-1}]))).binding,'zet','105_1');
+    expect(sized).toMatchObject({status:'down',departures:[]});
+  });
+  it('serves ZET as down under a malformed release or, outside the test environment, no release, even with a good legacy timetable stored',async()=>{
     const legacy=await shard('104_1');
     await storeManifest([legacyEntry([{hash:legacy.hash,bytes:legacy.bytes,part:legacy.part}])]);
     const broken=await board(assets('{"schema":1}').binding,'zet','104_1');
     expect(broken).toMatchObject({status:'down',departures:[]});expect(broken.releaseId).toBeUndefined();
+    const production=await board(assets(null).binding,'zet','104_1','production');
+    expect(production).toMatchObject({status:'down',departures:[]});
     const before=await board(assets(null).binding,'zet','104_1');
     expect(before.status).toBe('live');expect(before.releaseId).toBeUndefined();expect(before.departures[0].serviceDate).toBe(legacy.day);
   });
@@ -151,16 +243,20 @@ describe('CatalogueDO under a release',()=>{
     await state.storage.put('attempts',Object.fromEntries(REFERENCE_SOURCES.map(s=>[s.id,s.id===id?0:Date.now()])));
   });
   const alarm=()=>runInDurableObject(stub(),instance=>instance.alarm());
+  const retire=(hashes:string[],at:number)=>runInDurableObject(stub(),async(_,s)=>{await s.storage.put('retired',hashes.map(hash=>({at,hash})));});
+  const retired=()=>runInDurableObject(stub(),async(_,s)=>(await s.storage.get<{at:number;hash:string}[]>('retired')??[]).map(r=>r.hash));
+  const stored=async(hash:string)=>(await testEnv.MAPS!.get(`${CITY_PREFIX}chunks/${hash}.json`))!==null;
+  const registry=(chunks:string[])=>JSON.stringify({schema:1,releases:[{releaseId:'000398-fedcba9876543210',createdAt:new Date(NOW_MS-40*DAY_MS).toISOString(),chunks}]});
   it('never imports ZET on its own while a release, readable or not, is deployed',async()=>{
     await testEnv.MAPS!.put(MANIFEST_KEY,JSON.stringify(emptyManifest()));
-    const state={current:{mode:'release',release:decodeTransitRelease(release('8'))} as TransitReleaseState},imported:string[]=[];
+    const state={current:{mode:'release',release:decoded('8')} as TransitReleaseState},imported:string[]=[];
     await install(state,imported);
     await due('zet-schedule');await alarm();
     state.current={mode:'invalid',error:'transit-release-json'};
     await due('zet-schedule');await alarm();
     expect(imported).toEqual([]);
-    // HŽ and the reference sources still refresh under a release.
-    state.current={mode:'release',release:decodeTransitRelease(release('8'))};
+    // HŽ and the reference sources still refresh under a release, with or without a registry.
+    state.current={mode:'release',release:decoded('8')};
     await due('hz-schedule');await alarm();
     expect(imported).toEqual(['hz-schedule']);
     // Without a release, ZET is CatalogueDO's again.
@@ -168,23 +264,45 @@ describe('CatalogueDO under a release',()=>{
     await due('zet-schedule');await alarm();
     expect(imported).toEqual(['hz-schedule','zet-schedule']);
   });
-  it('never collects a chunk the release owns, and collects nothing while the release cannot be read',async()=>{
-    const now=Date.now(),old=now-8*86_400_000;
-    const owned=hex('e',1),garbage=hex('f',1),later=hex('f',2);
-    for(const hash of [owned,garbage,later])await testEnv.MAPS!.put(`${CITY_PREFIX}chunks/${hash}.json`,'{}');
-    await testEnv.MAPS!.put(MANIFEST_KEY,JSON.stringify(emptyManifest(now)));
-    const deployed=decodeTransitRelease(release('9',[{hash:owned,bytes:2,part:'00'}]));
-    const state={current:{mode:'release',release:deployed} as TransitReleaseState};
-    await install(state,[]);
-    await runInDurableObject(stub(),async(_,s)=>{await s.storage.put('retired',[{at:old,hash:owned},{at:old,hash:garbage}]);});
+  it('never collects a chunk of the deployed release or of a retained prior release, and collects other garbage',async()=>{
+    const old=Date.now()-8*DAY_MS;
+    const owned=hex('e',1),prior=hex('e',2),garbage=hex('f',1);
+    for(const hash of [owned,prior,garbage])await testEnv.MAPS!.put(`${CITY_PREFIX}chunks/${hash}.json`,'{}');
+    await testEnv.MAPS!.put(MANIFEST_KEY,JSON.stringify(emptyManifest()));
+    await testEnv.MAPS!.put(RETAINED_RELEASES_KEY,registry([prior]));
+    await install({current:{mode:'release',release:decoded('9',[{hash:owned,bytes:2,part:'00'}])}},[]);
+    await retire([owned,prior,garbage],old);
     await due('culture');await alarm();
-    expect(await testEnv.MAPS!.get(`${CITY_PREFIX}chunks/${owned}.json`)).not.toBeNull();
-    expect(await testEnv.MAPS!.get(`${CITY_PREFIX}chunks/${garbage}.json`)).toBeNull();
+    expect(await stored(owned)).toBe(true);expect(await stored(prior)).toBe(true);expect(await stored(garbage)).toBe(false);
+    // What is kept stays on the retired list, to be looked at again.
+    expect(await retired()).toEqual([owned,prior]);
+  });
+  it('collects nothing under a release without a readable registry, nor while the release cannot be read, yet still ingests',async()=>{
+    const old=Date.now()-8*DAY_MS,garbage=hex('f',2);
+    await testEnv.MAPS!.put(`${CITY_PREFIX}chunks/${garbage}.json`,'{}');
+    await testEnv.MAPS!.put(MANIFEST_KEY,JSON.stringify(emptyManifest()));
+    const state={current:{mode:'release',release:decoded('a')} as TransitReleaseState},imported:string[]=[];
+    await install(state,imported);
+    const pass=async()=>{await retire([garbage],old);await due('culture');await alarm();expect(await stored(garbage)).toBe(true);};
+    // No registry.
+    await pass();
+    // A registry that does not decode, or is no JSON at all.
+    await testEnv.MAPS!.put(RETAINED_RELEASES_KEY,registry(['A'.repeat(64)]));
+    await pass();
+    await testEnv.MAPS!.put(RETAINED_RELEASES_KEY,'{"schema":1,');
+    await pass();
+    // A good registry, but the release itself cannot be read.
+    await testEnv.MAPS!.put(RETAINED_RELEASES_KEY,registry([hex('e',3)]));
     state.current={mode:'invalid',error:'transit-release-unreachable'};
-    await runInDurableObject(stub(),async(_,s)=>{await s.storage.put('retired',[{at:old,hash:owned},{at:old,hash:later}]);});
-    await due('culture');await alarm();
-    expect(await testEnv.MAPS!.get(`${CITY_PREFIX}chunks/${owned}.json`)).not.toBeNull();
-    expect(await testEnv.MAPS!.get(`${CITY_PREFIX}chunks/${later}.json`)).not.toBeNull();
+    await pass();
+    expect(imported).toEqual(['culture','culture','culture','culture']);
+    const manifest=await (await testEnv.MAPS!.get(MANIFEST_KEY))!.json<CatalogueManifest>();
+    expect(manifest.sources.find(s=>s.id==='culture')?.status).toBe('live');
+    // The test-only legacy mode needs no registry: garbage goes.
+    state.current={mode:'legacy'};
+    await testEnv.MAPS!.delete(RETAINED_RELEASES_KEY);
+    await retire([garbage],old);await due('culture');await alarm();
+    expect(await stored(garbage)).toBe(false);
   });
 });
 describe('release shards',()=>{
@@ -205,13 +323,14 @@ describe('release shards',()=>{
     return out;
   }
   const NOW=Date.parse('2026-11-26T09:00:00Z');
-  const archive=zip({
+  const files={
     'calendar_dates.txt':'service_id,date,exception_type\ns,20261126,1\n',
     'routes.txt':'route_id,route_short_name,route_long_name\n6,6,Črnomerec - Sopot\n',
     'trips.txt':'route_id,service_id,trip_id,trip_headsign\n6,s,t1,Sopot\n',
     'stops.txt':'stop_id,stop_name,stop_lat,stop_lon\na,Trg,45.81,15.97\nb,Sopot,45.79,15.99\n',
     'stop_times.txt':'trip_id,departure_time,stop_id,stop_sequence\nt1,10:00:00,a,3\nt1,10:20:00,b,4\n',
-  });
+  };
+  const archive=zip(files);
   const zet=REFERENCE_SOURCES.find(s=>s.id==='zet-schedule')!;
   it('are the same bytes and entry for the same archive, clock and release, each stamped and decodable',async()=>{
     const first=await importSchedule(zet,archive,NOW,{releaseId:RELEASE_ID,updatedAt:'Fri, 20 Nov 2026 08:00:00 GMT'});
@@ -221,14 +340,27 @@ describe('release shards',()=>{
       expect(await contentHash(chunk.body)).toBe(chunk.hash);
       if(chunk.part)expect(JSON.parse(chunk.body)).toMatchObject({releaseId:RELEASE_ID,operator:'zet',generatedAt:new Date(NOW).toISOString()});
     }
-    const a=JSON.parse(first.chunks.find(c=>c.part===stopShard('a'))!.body);
+    const a=JSON.parse(first.chunks.find(c=>c.part===stopShard('a'))!.body) as SchedulePart;
     expect(a.stops.a.runs[0]).toEqual([expect.any(Number),36000,'t1','6','6','Sopot',3]);
-    const decoded=decodeTransitRelease({...release('a'),builtAt:'2026-11-20T08:00:00.000Z',zet:first.entry});
-    expect(decoded.zet.chunks).toEqual(first.entry.chunks);
+    const departures={from:a.days[0],through:a.days[a.days.length-1],validUntil:a.validUntil};
+    const release0=decodeTransitRelease({...release('a'),builtAt:'2026-11-20T08:00:00.000Z',calendar:{start:'2026-11-26',end:'2030-12-31'},departures,zet:first.entry});
+    expect(release0.zet.chunks).toEqual(first.entry.chunks);
+    // Each shard the release names reads back as its own, inside the window.
+    const body=first.chunks.find(c=>c.part===stopShard('a'))!;
+    expect(await releaseSchedulePart({mode:'release',release:release0},body.hash,body.body,NOW)).not.toBeNull();
     const other=await importSchedule(zet,archive,NOW,{releaseId:'000400-fedcba9876543210'});
     expect(other.chunks.filter(c=>c.part).map(c=>c.hash)).not.toEqual(first.chunks.filter(c=>c.part).map(c=>c.hash));
     // Without a release it is the CatalogueDO import, unstamped.
     const legacy=await importSchedule(zet,archive,NOW);
     expect(JSON.parse(legacy.chunks[0].body).releaseId).toBeUndefined();
+  });
+  it('carry each call\'s stop sequence and its trip\'s direction onto the board',async()=>{
+    const directed=zip({...files,'trips.txt':'route_id,service_id,trip_id,trip_headsign,direction_id\n6,s,t1,Sopot,1\n'});
+    const imported=await importSchedule(zet,directed,NOW);
+    const a=JSON.parse(imported.chunks.find(c=>c.part===stopShard('a'))!.body) as SchedulePart;
+    expect(a.stops.a.runs[0]).toEqual([expect.any(Number),36000,'t1','6','6','Sopot',3,1]);
+    const departures=departuresFrom(a,'zet','a',Date.parse('2026-11-26T08:55:00Z')).departures;
+    expect(departures).toHaveLength(1);
+    expect(departures[0]).toMatchObject({tripId:'t1',serviceDate:'2026-11-26',stopSequence:3,directionId:1});
   });
 });

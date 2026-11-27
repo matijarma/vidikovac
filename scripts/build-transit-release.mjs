@@ -12,6 +12,11 @@
 // (outside git) with an objects.json naming the R2 key each must be uploaded
 // to; nothing is uploaded or pushed from here.
 //
+// The manifest binds the built motion artefacts (zet-network.json,
+// zet-trips.json, zet-expect.json) by their SHA-256, which the Worker checks
+// against the deployed bytes, and states the departure window the 32 shards
+// actually cover, separately from the source calendar's reach.
+//
 // app/public/data/transit-release.json is written LAST, and only after every
 // check passed: it is the commit point. A failing build leaves the previous
 // manifest untouched; the builders may have rewritten interim artefacts in the
@@ -37,8 +42,15 @@ export const MANIFEST_PATH = 'app/public/data/transit-release.json';
 export const STAGING_DIR = '.cache/transit-releases';
 /** The source calendar must have service on the release's day and on at least this many days after it. */
 export const MIN_FUTURE_SERVICE_DAYS = 7;
-/** A calendar spanning more than this is a data error, not a timetable. */
-export const MAX_CALENDAR_DAYS = 1100;
+/** A calendar spanning more than ten years is a data error, not a timetable (shared
+ *  TRANSIT_RELEASE_MAX_CALENDAR_DAYS). ZET 000398 runs 2026-11-26 to 2030-12-31. */
+export const MAX_CALENDAR_DAYS = 3660;
+/** The motion artefacts a release binds by their SHA-256 (TransitRelease.motion). */
+export const MOTION_ARTEFACTS = {
+  networkSha256: 'app/public/data/zet-network.json',
+  tripsSha256: 'app/public/data/zet-trips.json',
+  expectSha256: 'app/public/data/zet-expect.json',
+};
 /** What the builders write into the worktree: restored, not shipped, after a failed build. */
 export const INTERIM_ARTEFACTS = [
   'app/src/data/zet-routes.json', 'app/public/data/zet-network.json', 'app/src/motion/network-meta.ts', 'app/public/data/zet-trips.json',
@@ -153,11 +165,39 @@ export function releaseIdOf(shared, input) {
   return shared.transitReleaseId(input.feedVersion, sha256Hex(shared.transitReleaseIdMaterial(input)));
 }
 
+/** The SHA-256 of each built motion artefact's bytes, as deployed. */
+export async function motionIdentity(root) {
+  const out = {};
+  for (const [field, file] of Object.entries(MOTION_ARTEFACTS)) out[field] = sha256Hex(await readFile(resolve(root, file)));
+  return out;
+}
+
+/** What the generated departure shards cover, as all 32 of them state it: the
+ *  first and last day of their window and their validUntil. Shards that
+ *  disagree are not one release. */
+export function departureCoverage(chunks) {
+  const parts = chunks.filter((chunk) => chunk.part !== undefined);
+  if (parts.length !== 32) throw new Error(`${parts.length} departure shards, 32 needed`);
+  let first = null;
+  for (const chunk of parts) {
+    const part = JSON.parse(chunk.body);
+    if (!Array.isArray(part.days) || part.days.length === 0 || typeof part.validUntil !== 'string') throw new Error(`Shard ${chunk.part} states no departure window`);
+    const window = { days: JSON.stringify(part.days), validUntil: part.validUntil };
+    if (first === null) first = { ...window, from: part.days[0], through: part.days.at(-1) };
+    else if (window.days !== first.days || window.validUntil !== first.validUntil) {
+      throw new Error(`Shard ${chunk.part} covers ${window.days} until ${window.validUntil}, shard ${parts[0].part} ${first.days} until ${first.validUntil}: the shards are not one release`);
+    }
+  }
+  return { from: first.from, through: first.through, validUntil: first.validUntil };
+}
+
 /** The manifest object, decoded (so validated) by the same decoder the Worker uses. */
-export function assembleRelease(shared, { releaseId, feedVersion, sourceZipSha256, builtAt, calendar, graphHash, zet }) {
+export function assembleRelease(shared, { releaseId, feedVersion, sourceZipSha256, builtAt, calendar, graphHash, motion, departures, zet }) {
   return shared.decodeTransitRelease({
     schema: shared.TRANSIT_RELEASE_SCHEMA, releaseId, feedVersion, sourceZipSha256, builtAt,
-    calendar: { start: calendar.start, end: calendar.end }, graphHash, zet,
+    calendar: { start: calendar.start, end: calendar.end }, graphHash,
+    motion: { networkSha256: motion.networkSha256, tripsSha256: motion.tripsSha256, expectSha256: motion.expectSha256 },
+    departures: { from: departures.from, through: departures.through, validUntil: departures.validUntil }, zet,
   });
 }
 
@@ -254,11 +294,15 @@ export async function main({ argv = process.argv.slice(2), root = ROOT, log = co
   const lastrun = await (await import('./gtfs-lastrun.mjs')).main({ zipPath, cwd: root, log, now: () => new Date(args.now) });
   same('lastrun feedVersion', lastrun.feedVersion, feedVersion);
 
+  // The motion artefacts the release is bound to, byte for byte as deployed.
+  const motion = await motionIdentity(root);
+  log(`Motion: network ${motion.networkSha256}, trips ${motion.tripsSha256}, expect ${motion.expectSha256}`);
+
   // The departure shards, by the Worker's own importer, stamped with the release.
   log('-- departure shards');
   const { module: shared, builderSha256 } = await loadReleaseModules(root);
   const calendar = { start: coverage.start, end: coverage.end };
-  const releaseId = releaseIdOf(shared, { feedVersion, sourceZipSha256, builtAt: args.builtAt, generatedAt: args.now, calendar, graphHash: network.graphHash, builderSha256 });
+  const releaseId = releaseIdOf(shared, { feedVersion, sourceZipSha256, builtAt: args.builtAt, generatedAt: args.now, calendar, graphHash: network.graphHash, builderSha256, motion });
   const source = shared.REFERENCE_SOURCES.find((s) => s.id === shared.TRANSIT_RELEASE_SOURCE_ID);
   const nowMs = Date.parse(args.now);
   const imported = await shared.importSchedule(source, bytes, nowMs, { updatedAt: new Date(args.builtAt).toUTCString(), releaseId });
@@ -273,7 +317,9 @@ export async function main({ argv = process.argv.slice(2), root = ROOT, log = co
       throw new Error(`Shard ${chunk.part} is valid until ${part.validUntil}, short of ${MIN_FUTURE_SERVICE_DAYS} days past ${args.now}`);
     }
   }
-  const release = assembleRelease(shared, { releaseId, feedVersion, sourceZipSha256, builtAt: args.builtAt, calendar, graphHash: network.graphHash, zet: imported.entry });
+  const departures = departureCoverage(imported.chunks);
+  log(`Departures ${departures.from} to ${departures.through}, valid until ${departures.validUntil}`);
+  const release = assembleRelease(shared, { releaseId, feedVersion, sourceZipSha256, builtAt: args.builtAt, calendar, graphHash: network.graphHash, motion, departures, zet: imported.entry });
   const text = shared.encodeTransitRelease(release);
   same('re-encoded manifest', shared.encodeTransitRelease(shared.decodeTransitRelease(JSON.parse(text))), text);
 
@@ -293,7 +339,9 @@ export async function main({ argv = process.argv.slice(2), root = ROOT, log = co
   await stageImmutable(root, resolve(stage, 'objects.json'), JSON.stringify({ releaseId, contentType: 'application/json', cacheControl: 'public, max-age=31536000, immutable', objects }, null, 1) + '\n');
   await stageImmutable(root, resolve(stage, 'transit-release.json'), text);
 
-  // The commit point.
+  // The commit point, only while the motion artefacts are still the bytes the release names.
+  const motionNow = await motionIdentity(root);
+  for (const field of Object.keys(MOTION_ARTEFACTS)) same(`${MOTION_ARTEFACTS[field]} sha256`, motionNow[field], release.motion[field]);
   await atomicWrite(resolve(root, MANIFEST_PATH), text);
   log(`Release ${releaseId}: ${release.zet.count} stops in ${release.zet.chunks.length} chunks (${written} newly staged) -> ${relative(root, stage)}; ` +
     `graph ${release.graphHash}; manifest -> ${MANIFEST_PATH}`);

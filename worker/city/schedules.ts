@@ -6,8 +6,10 @@ import { csvRows, clean } from './normalize';
 export const SCHEDULE_DAYS = 14;
 export interface ScheduleStop {
   name: string; lon: number; lat: number;
-  /** service-day bitset, GTFS seconds, trip id, route id, route label, headsign, stop_sequence (absent in older shards) */
-  runs: [number, number, string, string, string, string, number?][];
+  /** service-day bitset, GTFS seconds, trip id, route id, route label, headsign,
+   *  stop_sequence (absent in older shards; null when unknown but a direction follows),
+   *  trips.txt direction_id (absent when the feed states none) */
+  runs: [number, number, string, string, string, string, (number | null)?, (0 | 1)?][];
 }
 export interface SchedulePart {
   schema: 1; operator: 'zet' | 'hz'; generatedAt: string; days: string[]; validUntil: string;
@@ -110,10 +112,11 @@ export async function buildSchedule(bytes: Uint8Array, operator: 'zet' | 'hz', n
   if (![...services.values()].some(Boolean)) throw new Error('gtfs-no-current-service');
   const route = new Map<string, { name: string; short: string }>();
   for await (const r of read('routes.txt')) route.set(r.route_id, { name: clean(r.route_long_name), short: clean(r.route_short_name) });
-  const trips = new Map<string, { id:string;mask: number; route: string; label: string; headsign: string; explicit: boolean }>();
+  const trips = new Map<string, { id:string;mask: number; route: string; label: string; headsign: string; explicit: boolean; direction?: 0 | 1 }>();
   for await (const r of read('trips.txt')) {
     const mask = services.get(r.service_id);
-    if (mask) trips.set(r.trip_id, { id:r.trip_id,mask, route: r.route_id, label: route.get(r.route_id)?.short || route.get(r.route_id)?.name || r.route_id, headsign: clean(r.trip_headsign) || route.get(r.route_id)?.name || '', explicit: Boolean(clean(r.trip_headsign)) });
+    const direction = r.direction_id === '0' ? 0 : r.direction_id === '1' ? 1 : undefined;
+    if (mask) trips.set(r.trip_id, { id:r.trip_id,mask, route: r.route_id, label: route.get(r.route_id)?.short || route.get(r.route_id)?.name || r.route_id, headsign: clean(r.trip_headsign) || route.get(r.route_id)?.name || '', explicit: Boolean(clean(r.trip_headsign)), ...(direction === undefined ? {} : { direction }) });
   }
   const lastActive=days.reduce((last,_,i)=>[...services.values()].some(mask=>mask&(1<<i))?i:last,0);
   const generatedAt = new Date(now).toISOString();
@@ -152,9 +155,12 @@ export async function buildSchedule(bytes: Uint8Array, operator: 'zet' | 'hz', n
     if(seconds>=48*3600)continue;
     if(trip.mask&(1<<lastActive))validUntilMs=Math.max(validUntilMs,lastActiveStart+seconds*1000+1000);
     const sequence=Number(r.stop_sequence);
-    stop.runs.push(r.stop_sequence!==''&&Number.isSafeInteger(sequence)&&sequence>=0
-      ?[trip.mask,seconds, trip.id, trip.route, trip.label, trip.headsign,sequence]
-      :[trip.mask,seconds, trip.id, trip.route, trip.label, trip.headsign]);
+    const known=r.stop_sequence!==''&&Number.isSafeInteger(sequence)&&sequence>=0;
+    stop.runs.push(trip.direction!==undefined
+      ?[trip.mask,seconds, trip.id, trip.route, trip.label, trip.headsign,known?sequence:null,trip.direction]
+      :known
+        ?[trip.mask,seconds, trip.id, trip.route, trip.label, trip.headsign,sequence]
+        :[trip.mask,seconds, trip.id, trip.route, trip.label, trip.headsign]);
   }
   for (const s of stopMap.values()) s.runs.sort((a, b) => a[1] - b[1]);
   for(const part of parts)part.validUntil=new Date(validUntilMs).toISOString();
@@ -184,12 +190,13 @@ export function departuresFrom(part: SchedulePart | null, operator: 'zet' | 'hz'
   const future: ScheduledDeparture[] = [];
   if (stop && valid) {
     const starts=part.days.map(day=>scheduleInstant(day,0));
-    for (const [mask, seconds, tripId, routeId, routeName, headsign, stopSequence] of stop.runs) {
+    for (const [mask, seconds, tripId, routeId, routeName, headsign, stopSequence, directionId] of stop.runs) {
       for (let i = 0; i < part.days.length; i++) if (mask & (1 << i)) {
         const at = starts[i]+seconds*1000;
         if (at < now - DEPARTURES_PAST_WINDOW_MS || at > now + DAY_MS) continue;
         const departure: ScheduledDeparture = { operator, tripId, routeId, routeName, headsign, at: new Date(at).toISOString(), serviceDate: part.days[i] };
         if (typeof stopSequence === 'number') departure.stopSequence = stopSequence;
+        if (directionId === 0 || directionId === 1) departure.directionId = directionId;
         (at < now ? past : future).push(departure);
       }
     }

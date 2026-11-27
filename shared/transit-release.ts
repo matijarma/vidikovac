@@ -7,6 +7,9 @@
  *  `zet` entry over the dynamically refreshed catalogue in place of an
  *  independently imported ZET timetable.
  *
+ *  The manifest also binds the deployed motion artefacts by SHA-256 and states
+ *  the generated departure window apart from the source calendar's reach.
+ *
  *  The decoder is strict on purpose: a release that does not decode is no
  *  release, and the caller serves ZET as unavailable rather than guessing at a
  *  timetable cut from some other archive. Pure, so the app, the Worker, the
@@ -22,6 +25,11 @@ export const TRANSIT_RELEASE_SHARDS = 32;
 export const GRAPH_HASH_HEX_CHARS = 16;
 /** How much of the identity digest a releaseId carries after the feed version. */
 export const RELEASE_DIGEST_HEX_CHARS = 16;
+/** A source calendar spanning more than ten years is a data error, not a timetable.
+ *  ZET publishes multi-year calendars (000398: 2026-11-26 to 2030-12-31). */
+export const TRANSIT_RELEASE_MAX_CALENDAR_DAYS = 3660;
+/** The generated departure window (worker/city/schedules.ts SCHEDULE_DAYS + 1, with room). */
+export const TRANSIT_RELEASE_MAX_DEPARTURE_DAYS = 31;
 
 export interface TransitRelease {
   schema: typeof TRANSIT_RELEASE_SCHEMA;
@@ -33,10 +41,17 @@ export interface TransitRelease {
   sourceZipSha256: string;
   /** The archive's publication time (its Last-Modified), as every artefact states it. */
   builtAt: string;
-  /** First and last service date (YYYY-MM-DD) the source calendar has any service on. */
+  /** First and last service date (YYYY-MM-DD) the source calendar has any service on.
+   *  The archive's reach, NOT what the release serves: see `departures`. */
   calendar: { start: string; end: string };
   /** zet-network.json graphHash of the same build. */
   graphHash: string;
+  /** SHA-256 of the deployed motion artefacts' bytes, as the build wrote them. */
+  motion: { networkSha256: string; tripsSha256: string; expectSha256: string };
+  /** What the generated departure shards actually cover, as all 32 of them state it:
+   *  their first and last service day and their common validUntil. Past
+   *  validUntil the release has no ZET departures, whatever the calendar says. */
+  departures: { from: string; through: string; validUntil: string };
   /** The ZET departure shards: the catalogue entry CatalogueDO would otherwise import. */
   zet: CatalogueEntry;
 }
@@ -44,9 +59,10 @@ export interface TransitRelease {
 const HEX64 = /^[a-f0-9]{64}$/;
 const FEED_VERSION = /^[A-Za-z0-9._-]{1,64}$/;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const DAY_MS = 86_400_000;
 const MAX_CHUNK_BYTES = 64_000_000;
 const MAX_EXTRA_CHUNKS = 64;
-const TOP_KEYS = ['schema', 'releaseId', 'feedVersion', 'sourceZipSha256', 'builtAt', 'calendar', 'graphHash', 'zet'];
+const TOP_KEYS = ['schema', 'releaseId', 'feedVersion', 'sourceZipSha256', 'builtAt', 'calendar', 'graphHash', 'motion', 'departures', 'zet'];
 const ENTRY_KEYS = ['id', 'name', 'url', 'licence', 'kind', 'status', 'count', 'fetchedAt', 'updatedAt', 'etag', 'lastModified', 'chunks'];
 
 function fail(field: string): never {
@@ -75,6 +91,23 @@ function day(value: unknown, field: string): string {
   // Some engines roll 02-30 over into March, others refuse it: both are refused here.
   if (!Number.isFinite(ms) || new Date(ms).toISOString().slice(0, 10) !== s) fail(field);
   return s;
+}
+/** Days from `a` to `b` (both YYYY-MM-DD, already checked). */
+function daysBetween(a: string, b: string): number {
+  return Math.round((Date.parse(b + 'T00:00:00Z') - Date.parse(a + 'T00:00:00Z')) / DAY_MS);
+}
+function shiftDay(value: string, n: number): string {
+  return new Date(Date.parse(value + 'T00:00:00Z') + n * DAY_MS).toISOString().slice(0, 10);
+}
+function sha(value: unknown, field: string): string {
+  if (typeof value !== 'string' || !HEX64.test(value)) fail(field);
+  return value;
+}
+/** `<feedVersion>-<16 hex>`, the shape every releaseId has. */
+function isReleaseId(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length > 128) return false;
+  const cut = value.lastIndexOf('-');
+  return cut > 0 && FEED_VERSION.test(value.slice(0, cut)) && new RegExp(`^[a-f0-9]{${RELEASE_DIGEST_HEX_CHARS}}$`).test(value.slice(cut + 1));
 }
 
 /** The release's zet entry, rebuilt key by key: nothing the decoder did not check reaches the catalogue. */
@@ -129,6 +162,13 @@ export function decodeTransitRelease(value: unknown): TransitRelease {
   const c = record(r.calendar, 'calendar', ['start', 'end']);
   const calendar = { start: day(c.start, 'calendar-start'), end: day(c.end, 'calendar-end') };
   if (calendar.start > calendar.end) fail('calendar-order');
+  if (daysBetween(calendar.start, calendar.end) + 1 > TRANSIT_RELEASE_MAX_CALENDAR_DAYS) fail('calendar-span');
+  const m = record(r.motion, 'motion', ['networkSha256', 'tripsSha256', 'expectSha256']);
+  const motion = { networkSha256: sha(m.networkSha256, 'motion-network-sha256'), tripsSha256: sha(m.tripsSha256, 'motion-trips-sha256'), expectSha256: sha(m.expectSha256, 'motion-expect-sha256') };
+  const d = record(r.departures, 'departures', ['from', 'through', 'validUntil']);
+  const departures = { from: day(d.from, 'departures-from'), through: day(d.through, 'departures-through'), validUntil: instant(d.validUntil, 'departures-valid-until') };
+  if (departures.from > departures.through) fail('departures-order');
+  if (daysBetween(departures.from, departures.through) + 1 > TRANSIT_RELEASE_MAX_DEPARTURE_DAYS) fail('departures-span');
   const zet = entry(r.zet);
   // The bounds a coherent build cannot break: an archive is not published after
   // its own last service day, and nothing is cut from it before it was published
@@ -136,18 +176,30 @@ export function decodeTransitRelease(value: unknown): TransitRelease {
   if (builtAt.slice(0, 10) > calendar.end) fail('built-at-after-calendar');
   if (Date.parse(zet.fetchedAt!) < Date.parse(builtAt)) fail('zet-fetched-before-built');
   if (zet.fetchedAt!.slice(0, 10) > calendar.end) fail('zet-fetched-after-calendar');
-  return { schema: TRANSIT_RELEASE_SCHEMA, releaseId, feedVersion, sourceZipSha256, builtAt, calendar, graphHash, zet };
+  // The departure window is cut at fetchedAt (from the Zagreb day before it) out
+  // of the source calendar, and stops being valid at most two days (GTFS times
+  // run to 48:00) after its last service day, which the calendar must contain.
+  if (departures.from > calendar.end || departures.through < calendar.start) fail('departures-outside-calendar');
+  const cutDay = zet.fetchedAt!.slice(0, 10);
+  if (cutDay < departures.from || cutDay > departures.through) fail('departures-not-cut-at-fetch');
+  if (Date.parse(departures.validUntil) <= Date.parse(zet.fetchedAt!)) fail('departures-valid-until');
+  const lastServed = departures.through < calendar.end ? departures.through : calendar.end;
+  if (departures.validUntil.slice(0, 10) > shiftDay(lastServed, 2) || departures.validUntil.slice(0, 10) < departures.from) fail('departures-valid-until');
+  return { schema: TRANSIT_RELEASE_SCHEMA, releaseId, feedVersion, sourceZipSha256, builtAt, calendar, graphHash, motion, departures, zet };
 }
 
 /** Everything a release is cut from, as one canonical string: the build hashes
- *  it (SHA-256) into the releaseId, so the same archive, stamps, graph and
- *  builder code always name the same release and anything else a new one. */
+ *  it (SHA-256) into the releaseId, so the same archive, stamps, graph, motion
+ *  artefact bytes and builder code always name the same release and anything
+ *  else a new one. */
 export function transitReleaseIdMaterial(input: {
   feedVersion: string; sourceZipSha256: string; builtAt: string; generatedAt: string;
   calendar: { start: string; end: string }; graphHash: string; builderSha256: string;
+  motion: { networkSha256: string; tripsSha256: string; expectSha256: string };
 }): string {
   return JSON.stringify([TRANSIT_RELEASE_SCHEMA, input.feedVersion, input.sourceZipSha256, input.builtAt, input.generatedAt,
-    input.calendar.start, input.calendar.end, input.graphHash, input.builderSha256]);
+    input.calendar.start, input.calendar.end, input.graphHash, input.builderSha256,
+    input.motion.networkSha256, input.motion.tripsSha256, input.motion.expectSha256]);
 }
 
 /** `<feedVersion>-<first 16 hex of the identity digest>`. */
@@ -161,4 +213,36 @@ export function transitReleaseId(feedVersion: string, digestHex: string): string
  *  so encoding is a function of the release alone. */
 export function encodeTransitRelease(release: TransitRelease): string {
   return JSON.stringify(decodeTransitRelease(release), null, 1) + '\n';
+}
+
+/** The retained-release registry (private R2 key transit/releases/retained.json),
+ *  maintained by the publisher: every release whose chunks must outlive the
+ *  deployed one (release 0, every release of the last 30 days, the latest 3).
+ *  CatalogueDO never collects a chunk it names. */
+export const RETAINED_RELEASES_SCHEMA = 1 as const;
+export const RETAINED_RELEASES_MAX = 512;
+/** 32 shards and at most MAX_EXTRA_CHUNKS catalogue chunks per release. */
+export const RETAINED_CHUNKS_MAX = TRANSIT_RELEASE_SHARDS + MAX_EXTRA_CHUNKS;
+export interface RetainedReleases {
+  schema: typeof RETAINED_RELEASES_SCHEMA;
+  releases: { releaseId: string; createdAt: string; chunks: string[] }[];
+}
+/** The registry, or a thrown `transit-release-retained-<field>`. */
+export function decodeRetainedReleases(value: unknown): RetainedReleases {
+  const r = record(value, 'retained', ['schema', 'releases']);
+  if (r.schema !== RETAINED_RELEASES_SCHEMA) fail('retained-schema');
+  if (!Array.isArray(r.releases) || r.releases.length > RETAINED_RELEASES_MAX) fail('retained-releases');
+  const ids = new Set<string>();
+  const releases = r.releases.map((raw: unknown) => {
+    const e = record(raw, 'retained-release', ['releaseId', 'createdAt', 'chunks']);
+    const releaseId = e.releaseId;
+    if (!isReleaseId(releaseId) || ids.has(releaseId)) fail('retained-release-id');
+    ids.add(releaseId);
+    const createdAt = instant(e.createdAt, 'retained-created-at');
+    if (!Array.isArray(e.chunks) || e.chunks.length === 0 || e.chunks.length > RETAINED_CHUNKS_MAX) fail('retained-chunks');
+    const chunks = e.chunks.map((hash: unknown) => sha(hash, 'retained-chunk-hash'));
+    if (new Set(chunks).size !== chunks.length) fail('retained-chunk-hash');
+    return { releaseId, createdAt, chunks };
+  });
+  return { schema: RETAINED_RELEASES_SCHEMA, releases };
 }

@@ -36,11 +36,12 @@ export async function readStoredManifest(env: Env): Promise<CatalogueManifest> {
   return emptyManifest();
 }
 /** The catalogue the public routes serve: the stored one with the deployed
- *  transit release laid over its ZET entry (worker/city/transit-release.ts).
- *  Without a release this is readStoredManifest, exactly as before. */
-export async function readManifest(env: Env, release?: TransitReleaseState): Promise<CatalogueManifest> {
+ *  transit release laid over its ZET entry (worker/city/transit-release.ts),
+ *  under a composite version. Only in the legacy (APP_ENV=test, no release)
+ *  mode is this readStoredManifest exactly as before. */
+export async function readManifest(env: Env, release?: TransitReleaseState, nowMs = Date.now()): Promise<CatalogueManifest> {
   const [stored, state] = await Promise.all([readStoredManifest(env), release ?? loadTransitRelease(env)]);
-  return overlayTransitRelease(stored, state);
+  return overlayTransitRelease(stored, state, nowMs);
 }
 type ImportedChunk = { body: string; hash: string; part?: string };
 async function finishImport(source: ReferenceSource, chunk: CatalogueChunk, chunks: ImportedChunk[], etag?: string, lastModified?: string): Promise<{ chunks: ImportedChunk[]; entry: CatalogueEntry }> {

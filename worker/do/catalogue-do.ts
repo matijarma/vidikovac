@@ -3,7 +3,7 @@ import type { Env } from '../env';
 import { CITY_PREFIX, importReference, MANIFEST_KEY, readStoredManifest } from '../city/catalogue';
 import { contentHash } from '../city/normalize';
 import type {ReferenceSource} from '../city/sources';
-import { loadTransitRelease, refreshableSources, releaseChunkHashes, type TransitReleaseState } from '../city/transit-release';
+import { loadRetainedReleases, loadTransitRelease, protectedReleaseHashes, refreshableSources, type TransitReleaseState } from '../city/transit-release';
 import type {CatalogueEntry} from '../../shared/city/types';
 export class CatalogueDO extends DurableObject<Env> {
   private running = false;
@@ -67,11 +67,15 @@ export class CatalogueDO extends DurableObject<Env> {
       manifest.generatedAt = new Date(now).toISOString();
       manifest.version = await contentHash(JSON.stringify(manifest.sources));
       await this.env.MAPS.put(MANIFEST_KEY, JSON.stringify(manifest), { httpMetadata: { contentType: 'application/json' } });
-      // A release that cannot be read right now cannot say which chunks it
-      // owns: delete nothing until it can.
-      if (release.mode === 'invalid') return;
+      // Never collect a chunk of the deployed release or of a release the
+      // publisher retains (transit/releases/retained.json). A release that
+      // cannot be read, an unreadable registry, or no registry under a release
+      // cannot say which chunks are kept: delete nothing until they can.
+      // Ingestion above is unaffected.
+      const kept=protectedReleaseHashes(release,await loadRetainedReleases(this.env));
+      if (!kept) return;
       const retired=await this.ctx.storage.get<{at:number;hash:string}[]>('retired')??[];
-      const active=new Set([...manifest.sources.flatMap(s=>s.chunks.map(c=>c.hash)),...releaseChunkHashes(release)]);
+      const active=new Set([...manifest.sources.flatMap(s=>s.chunks.map(c=>c.hash)),...kept]);
       const expired=retired.filter(r=>now-r.at>7*86_400_000&&!active.has(r.hash)).slice(0,100);
       for(const r of expired)await this.env.MAPS.delete(`${CITY_PREFIX}chunks/${r.hash}.json`);
       const removed=new Set(expired.map(r=>r.hash));

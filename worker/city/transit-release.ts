@@ -1,48 +1,113 @@
 import type { Env } from '../env';
 import type { CatalogueEntry, CatalogueManifest } from '../../shared/city/types';
-import { decodeTransitRelease, TRANSIT_RELEASE_SOURCE_ID, type TransitRelease } from '../../shared/transit-release';
+import { decodeRetainedReleases, decodeTransitRelease, TRANSIT_RELEASE_MAX_DEPARTURE_DAYS, TRANSIT_RELEASE_SOURCE_ID, type TransitRelease } from '../../shared/transit-release';
 import { contentHash } from './normalize';
-import type { SchedulePart } from './schedules';
+import { scheduleInstant, type SchedulePart } from './schedules';
 import { REFERENCE_SOURCES, type ReferenceSource } from './sources';
 /** The deployed manifest scripts/build-transit-release.mjs writes as app/public/data/transit-release.json. */
 export const TRANSIT_RELEASE_URL = 'https://catalogue.internal/data/transit-release.json';
+/** The deployed motion artefacts a release names by their SHA-256 (TransitRelease.motion). */
+export const TRANSIT_RELEASE_MOTION = [
+  { name: 'network', url: 'https://catalogue.internal/data/zet-network.json', sha: 'networkSha256', graph: true },
+  { name: 'trips', url: 'https://catalogue.internal/data/zet-trips.json', sha: 'tripsSha256', graph: false },
+  { name: 'expect', url: 'https://catalogue.internal/data/zet-expect.json', sha: 'expectSha256', graph: false },
+] as const;
+/** The publisher's registry of releases whose chunks are never garbage (private, MAPS). */
+export const RETAINED_RELEASES_KEY = 'transit/releases/retained.json';
+const RETAINED_RELEASES_MAX_BYTES = 4_000_000;
 /** The note an unavailable ZET entry carries in the public manifest. */
 export const TRANSIT_RELEASE_UNAVAILABLE = 'transit-release-unavailable';
-/** `legacy`: no release deployed (404), CatalogueDO imports ZET as before.
- *  `release`: a decoded release owns the ZET entry.
- *  `invalid`: a release was deployed but cannot be read; ZET is unavailable,
- *  never silently served from an independently imported timetable. */
+/** The notes of a readable release whose departure window is over, or not yet open. */
+export const TRANSIT_RELEASE_EXPIRED = 'transit-release-expired';
+export const TRANSIT_RELEASE_NOT_YET_VALID = 'transit-release-not-yet-valid';
+/** `legacy`: no release deployed (404) under APP_ENV=test only; CatalogueDO imports ZET as before.
+ *  `release`: a decoded release, its motion artefacts verified, owns the ZET entry.
+ *  `invalid`: a release is missing (production), unreadable, or not the one the
+ *  deployed motion artefacts were built with; ZET is unavailable, never
+ *  silently served from an independently imported timetable. */
 export type TransitReleaseState =
   | { mode: 'legacy' }
   | { mode: 'release'; release: TransitRelease }
   | { mode: 'invalid'; error: string };
 const LEGACY: TransitReleaseState = { mode: 'legacy' };
-/** Static assets are fixed for a deployment, and so for an isolate: a decoded
- *  answer (release, malformed or absent) is kept per ASSETS binding. A failed
- *  fetch is not, so a transient error never outlives the request it hit. */
-const settled = new WeakMap<object, TransitReleaseState>();
-export async function loadTransitRelease(env: Pick<Env, 'ASSETS'>): Promise<TransitReleaseState> {
+type TransitReleaseEnv = Pick<Env, 'ASSETS' | 'APP_ENV'>;
+/** No manifest deployed. Only the explicit test environment may fall back to the
+ *  independently imported timetable; production without a manifest has no ZET. */
+function missing(env: TransitReleaseEnv): TransitReleaseState {
+  return env.APP_ENV === 'test' ? LEGACY : { mode: 'invalid', error: 'transit-release-missing' };
+}
+/** Static assets are fixed for a deployment, and so for an isolate: a settled
+ *  answer (a verified release, a malformed or mismatched one, or none at all) is
+ *  kept per ASSETS binding. A failed fetch is not, so a transient error never
+ *  outlives the request it hit. */
+const settled = new WeakMap<object, TransitReleaseState | 'missing'>();
+async function sha256Hex(bytes: ArrayBuffer): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+/** The deployed motion artefacts must be the very bytes the release was built
+ *  with, and say so: same feed, same archive stamp, and (network) same graph. */
+async function verifyMotion(assets: Fetcher, release: TransitRelease): Promise<{ error: string; transient: boolean } | null> {
+  for (const artefact of TRANSIT_RELEASE_MOTION) {
+    const error = (what: string) => ({ error: `transit-release-motion-${artefact.name}-${what}`, transient: false });
+    let response: Response;
+    try { response = await assets.fetch(new Request(artefact.url)); }
+    catch { return { error: 'transit-release-motion-unreachable', transient: true }; }
+    if (!response.ok) {
+      await response.body?.cancel();
+      return response.status === 404 ? error('missing') : { error: `transit-release-motion-http-${response.status}`, transient: true };
+    }
+    let bytes: ArrayBuffer;
+    try { bytes = await response.arrayBuffer(); }
+    catch { return { error: 'transit-release-motion-unreachable', transient: true }; }
+    if (await sha256Hex(bytes) !== release.motion[artefact.sha]) return error('sha256');
+    let identity: unknown;
+    try { identity = JSON.parse(new TextDecoder().decode(bytes)); } catch { return error('json'); }
+    if (typeof identity !== 'object' || identity === null || Array.isArray(identity)) return error('json');
+    const stated = identity as Record<string, unknown>;
+    if (stated.feedVersion !== release.feedVersion) return error('feed-version');
+    if (stated.builtAt !== release.builtAt) return error('built-at');
+    if (artefact.graph && stated.graphHash !== release.graphHash) return error('graph-hash');
+  }
+  return null;
+}
+export async function loadTransitRelease(env: TransitReleaseEnv): Promise<TransitReleaseState> {
   const assets = env.ASSETS as Fetcher | undefined;
-  if (!assets) return LEGACY;
+  if (!assets) return missing(env);
   const known = settled.get(assets);
-  if (known) return known;
+  if (known) return known === 'missing' ? missing(env) : known;
   let response: Response;
   try { response = await assets.fetch(new Request(TRANSIT_RELEASE_URL)); }
   catch { return { mode: 'invalid', error: 'transit-release-unreachable' }; }
   if (response.status === 404) {
     await response.body?.cancel();
-    settled.set(assets, LEGACY);
-    return LEGACY;
+    settled.set(assets, 'missing');
+    return missing(env);
   }
   if (!response.ok) {
     await response.body?.cancel();
     return { mode: 'invalid', error: 'transit-release-http-' + response.status };
   }
-  let state: TransitReleaseState;
-  try { state = { mode: 'release', release: decodeTransitRelease(await response.json()) }; }
-  catch (error) { state = { mode: 'invalid', error: error instanceof Error && error.message.startsWith('transit-release-') ? error.message : 'transit-release-json' }; }
+  let release: TransitRelease;
+  try { release = decodeTransitRelease(await response.json()); }
+  catch (error) {
+    const state: TransitReleaseState = { mode: 'invalid', error: error instanceof Error && error.message.startsWith('transit-release-') ? error.message : 'transit-release-json' };
+    settled.set(assets, state);
+    return state;
+  }
+  const motion = await verifyMotion(assets, release);
+  if (motion?.transient) return { mode: 'invalid', error: motion.error };
+  const state: TransitReleaseState = motion ? { mode: 'invalid', error: motion.error } : { mode: 'release', release };
   settled.set(assets, state);
   return state;
+}
+/** Where `nowMs` falls in the release's generated departure window: from the
+ *  first shard day's Zagreb midnight up to (not including) validUntil. */
+export type DepartureWindow = 'current' | 'expired' | 'not-yet-valid';
+export function releaseDepartureWindow(release: TransitRelease, nowMs: number): DepartureWindow {
+  if (!(nowMs < Date.parse(release.departures.validUntil))) return 'expired';
+  if (nowMs < scheduleInstant(release.departures.from, 0)) return 'not-yet-valid';
+  return 'current';
 }
 /** The sources CatalogueDO refreshes. A deployed release, readable or not, owns ZET. */
 export function refreshableSources(state: TransitReleaseState): readonly ReferenceSource[] {
@@ -52,33 +117,96 @@ export function refreshableSources(state: TransitReleaseState): readonly Referen
 export function releaseChunkHashes(state: TransitReleaseState): Set<string> {
   return new Set(state.mode === 'release' ? state.release.zet.chunks.map(c => c.hash) : []);
 }
-function unavailableEntry(previous: CatalogueEntry | undefined): CatalogueEntry {
+export type RetainedReleasesState =
+  | { mode: 'retained'; hashes: Set<string> }
+  | { mode: 'missing' }
+  | { mode: 'invalid'; error: string };
+/** The publisher's retained-release registry: the chunks of every release it keeps. */
+export async function loadRetainedReleases(env: Pick<Env, 'MAPS'>): Promise<RetainedReleasesState> {
+  if (!env.MAPS) return { mode: 'missing' };
+  let object: R2ObjectBody | null;
+  try { object = await env.MAPS.get(RETAINED_RELEASES_KEY); }
+  catch { return { mode: 'invalid', error: 'transit-release-retained-unreachable' }; }
+  if (!object) return { mode: 'missing' };
+  if (object.size > RETAINED_RELEASES_MAX_BYTES) {
+    await object.body.cancel();
+    return { mode: 'invalid', error: 'transit-release-retained-size' };
+  }
+  try {
+    const registry = decodeRetainedReleases(JSON.parse(await object.text()));
+    return { mode: 'retained', hashes: new Set(registry.releases.flatMap(r => r.chunks)) };
+  } catch (error) {
+    return { mode: 'invalid', error: error instanceof Error && error.message.startsWith('transit-release-') ? error.message : 'transit-release-retained-json' };
+  }
+}
+/** Chunk hashes garbage collection must keep beyond the stored manifest's own,
+ *  or null when it must collect nothing at all: a release that cannot be read
+ *  cannot say which chunks it owns, an unreadable registry cannot say which
+ *  prior releases are kept, and under a release a missing registry is the same. */
+export function protectedReleaseHashes(state: TransitReleaseState, retained: RetainedReleasesState): Set<string> | null {
+  if (state.mode === 'invalid' || retained.mode === 'invalid') return null;
+  if (retained.mode === 'missing' && state.mode === 'release') return null;
+  const hashes = releaseChunkHashes(state);
+  if (retained.mode === 'retained') for (const hash of retained.hashes) hashes.add(hash);
+  return hashes;
+}
+function unavailableEntry(previous: CatalogueEntry | undefined, note: string): CatalogueEntry {
   const source = REFERENCE_SOURCES.find(s => s.id === TRANSIT_RELEASE_SOURCE_ID)!;
   return { id: source.id, name: previous?.name ?? source.name, url: previous?.url ?? source.catalogue, licence: previous?.licence ?? source.licence,
-    kind: 'schedules', status: 'down', count: 0, chunks: [], note: TRANSIT_RELEASE_UNAVAILABLE };
+    kind: 'schedules', status: 'down', count: 0, chunks: [], note };
 }
-/** The stored (dynamically refreshed) manifest with the release over its ZET entry.
- *  Every other source, and the version the stored manifest carries, is untouched. */
-export function overlayTransitRelease(manifest: CatalogueManifest, state: TransitReleaseState): CatalogueManifest {
+/** The stored (dynamically refreshed) manifest with the release over its ZET
+ *  entry. Every other source is untouched; the served version is the stored
+ *  one composed with what the overlay put there, so a client sees a new
+ *  catalogue when the release or its status changes, while the stored
+ *  manifest's own version is never rewritten. */
+export function overlayTransitRelease(manifest: CatalogueManifest, state: TransitReleaseState, nowMs = Date.now()): CatalogueManifest {
   if (state.mode === 'legacy') return manifest;
   const index = manifest.sources.findIndex(s => s.id === TRANSIT_RELEASE_SOURCE_ID);
-  const entry: CatalogueEntry = state.mode === 'release'
-    ? { ...state.release.zet, chunks: state.release.zet.chunks.map(c => ({ ...c })), releaseId: state.release.releaseId }
-    : unavailableEntry(index >= 0 ? manifest.sources[index] : undefined);
+  const previous = index >= 0 ? manifest.sources[index] : undefined;
+  let entry: CatalogueEntry, tag: string;
+  if (state.mode === 'release') {
+    const { release } = state, window = releaseDepartureWindow(release, nowMs);
+    if (window === 'current') {
+      entry = { ...release.zet, chunks: release.zet.chunks.map(c => ({ ...c })), releaseId: release.releaseId };
+      tag = `zet:${release.releaseId}`;
+    } else {
+      entry = { ...unavailableEntry(previous, window === 'expired' ? TRANSIT_RELEASE_EXPIRED : TRANSIT_RELEASE_NOT_YET_VALID), releaseId: release.releaseId };
+      tag = `zet:${release.releaseId}:${window}`;
+    }
+  } else {
+    entry = unavailableEntry(previous, TRANSIT_RELEASE_UNAVAILABLE);
+    tag = 'zet:unavailable';
+  }
   const sources = [...manifest.sources];
   if (index < 0) sources.push(entry); else sources[index] = entry;
-  return { ...manifest, sources };
+  return { ...manifest, version: `${manifest.version}+${tag}`, sources };
 }
-/** A ZET departure shard under a release: its bytes must hash to the name the
- *  release gave it, and it must say it was cut for that release. Anything else
- *  (a stale R2 object, a shard from another build) is no shard at all. */
-export async function releaseSchedulePart(state: TransitReleaseState, hash: string, body: string): Promise<SchedulePart | null> {
+const DAY_MS = 86_400_000;
+/** A ZET departure shard under a release: inside the release's departure
+ *  window, its bytes as many and hashing to the name the release gave them,
+ *  and itself saying it was cut for that release, at that moment, over that
+ *  window. Anything else (a stale R2 object, a shard from another build, an
+ *  expired release) is no shard at all. */
+export async function releaseSchedulePart(state: TransitReleaseState, hash: string, body: string, nowMs: number): Promise<SchedulePart | null> {
   if (state.mode !== 'release') return null;
-  if (!state.release.zet.chunks.some(c => c.hash === hash && c.part !== undefined)) return null;
+  const { release } = state;
+  if (releaseDepartureWindow(release, nowMs) !== 'current') return null;
+  const declared = release.zet.chunks.find(c => c.hash === hash && c.part !== undefined);
+  if (!declared) return null;
+  if (new TextEncoder().encode(body).byteLength !== declared.bytes) return null;
   if (await contentHash(body) !== hash) return null;
   let part: SchedulePart;
   try { part = JSON.parse(body) as SchedulePart; } catch { return null; }
-  if (typeof part !== 'object' || part === null || part.schema !== 1 || part.operator !== 'zet' || part.releaseId !== state.release.releaseId) return null;
-  if (!Array.isArray(part.days) || typeof part.stops !== 'object' || part.stops === null) return null;
+  if (typeof part !== 'object' || part === null || part.schema !== 1 || part.operator !== 'zet' || part.releaseId !== release.releaseId) return null;
+  if (part.generatedAt !== release.zet.fetchedAt || part.validUntil !== release.departures.validUntil) return null;
+  if (typeof part.stops !== 'object' || part.stops === null || Array.isArray(part.stops)) return null;
+  const { from, through } = release.departures;
+  if (!Array.isArray(part.days) || part.days.length < 1 || part.days.length > TRANSIT_RELEASE_MAX_DEPARTURE_DAYS) return null;
+  if (part.days[0] !== from || part.days[part.days.length - 1] !== through) return null;
+  const start = Date.parse(from + 'T00:00:00Z');
+  for (let i = 0; i < part.days.length; i++) {
+    if (part.days[i] !== new Date(start + i * DAY_MS).toISOString().slice(0, 10)) return null;
+  }
   return part;
 }
