@@ -562,3 +562,45 @@ it('a tram without an actual source clock prevents complete route join exposure'
     });
   });
 });
+
+it('backfills expected opportunities without dropping batches, and resumes its cursor after restart', async () => {
+  await runInDurableObject(twin(), async (_i, ctx) => {
+    const store = new TransitHistoryStore(ctx.storage, { ...options, releaseId: 'release' });
+    const expected = Array.from({ length: 1000 }, (_, n) => ({
+      key: `expected-${n}`, scope: { mode: 'tram' as const, routeId: '3', direction: 0 as const,
+        platformId: 'platform', proxy: 'arrival' as const }, serviceSpellId: 'service', serviceDate: '2026-11-23',
+      epoch: context().epoch, originalScheduledMs: START + n, eventId: null, eligibility: 'eligible' as const,
+      observedService: false, trustedActiveTripNoService: false, genericCanceled: false,
+    }));
+    for (let n = 0; n < 31; n++) store.outbox.enqueue({ ...batch(n + 1), source: store.salt });
+    expect(store.commitExpectedWindow(expected, START + 60_000)).toBe(false);
+    expect(store.expectedThrough()).toBeNull();
+    expect(ctx.storage.sql.exec("SELECT key FROM transit_observation_meta WHERE key='history-dropped-batches'").toArray()).toEqual([]);
+    for (let n = 0; n < 8; n++) await store.outbox.flush(async () => {}, START);
+    expect(store.commitExpectedWindow(expected, START + 60_000)).toBe(true);
+    const restored = new TransitHistoryStore(ctx.storage, { ...options, releaseId: 'release' });
+    expect(restored.expectedThrough()).toBe(START + 60_000);
+    const delivered: string[] = [];
+    while (restored.outbox.pendingBatches()) await restored.outbox.flush(async batch => {
+      delivered.push(...batch.expected.map(e => e.key));
+    }, START);
+    expect(delivered).toEqual(expected.map(e => e.key));
+    expect(ctx.storage.sql.exec("SELECT key FROM transit_observation_meta WHERE key='history-dropped-batches'").toArray()).toEqual([]);
+    const next = restored.transitionEpoch({ ...options, releaseId: 'next-release' });
+    expect(next.expectedThrough()).toBeNull();
+  });
+});
+
+it('a cold observation runtime continues the persisted minute window instead of replaying three hours', async () => {
+  await runInDurableObject(twin(), (_i, ctx) => {
+    new TransitHistoryStore(ctx.storage, options);
+    const windows: number[][] = [];
+    const runtime = () => createTransitObservationRuntime(ctx.storage, options, lookupOf(), () => null, {
+      expected: (from, to) => { windows.push([from, to]); return []; },
+    });
+    runtime().checkpoint(emptyState(), null, START, () => {});
+    runtime().checkpoint(emptyState(), null, START + 10_000, () => {});
+    expect(windows).toEqual([[START - HOUR_MS, START - HOUR_MS + 60_000],
+      [START - HOUR_MS + 60_000, START - HOUR_MS + 120_000]]);
+  });
+});

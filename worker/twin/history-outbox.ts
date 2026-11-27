@@ -21,6 +21,9 @@ export class HistoryOutbox {
   count(key: string, n = 1) {
     this.set(key, String(Number(this.get(key) ?? 0) + n));
   }
+  pendingBatches(): number {
+    return this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM transit_observation_meta WHERE key GLOB 'outbox:*'").one().n;
+  }
   enqueue(input: Omit<HistoryBatch, 'sequence'>): boolean {
     const sequence = Number(this.get('outbox-sequence') ?? 0) + 1;
     this.set('outbox-sequence', String(sequence));

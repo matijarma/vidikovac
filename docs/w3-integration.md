@@ -95,3 +95,13 @@ gates pass. The full suite was not repeated.
 The private replay record includes the source/receipt-clock assumption,
 counts for every crossing, and censored shares by witnessed visit length.
 Long-visit censoring remains visible and no candidate was promoted.
+
+## X4 live backfill correction
+
+The first integration run showed that enqueueing three hours of expected
+boardings at every cold start exceeded the bounded outbox. Expected opportunities
+now advance through one-minute source windows, using a release-specific cursor
+stored with the observation checkpoint. The cursor advances atomically only
+when every batch fits; backfill reserves half the queue for live episodes and
+coverage. Restarts resume the cursor, and a release change starts its own
+backfill. No extra snapshot table or forecast promotion is involved.

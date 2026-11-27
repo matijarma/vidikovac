@@ -37,8 +37,7 @@ export function createTransitObservationRuntime(
   if (services.deploymentId !== undefined) store = new TransitHistoryStore(storage, resolved, services.deploymentId);
   const learning = store.readLearning();
   contextOf = services.context?.(store.rootSalt) ?? contextOf;
-  let previousReceipt: number | null = store.lastReceipt(),
-    lastExpectedHour = -1;
+  let previousReceipt: number | null = store.lastReceipt();
   return {
     learning,
     checkpoint(state, feed, nowMs, saveState) {
@@ -98,17 +97,17 @@ export function createTransitObservationRuntime(
             from = to;
           }
         }
-        const hour = Math.floor(nowMs / HOUR_MS) * HOUR_MS;
-        const expected =
-          hour !== lastExpectedHour
-            ? (services.expected?.(hour - HOUR_MS, hour + 2 * HOUR_MS, store.rootSalt) ?? [])
-            : [];
         const failures = store.failures();
-        store.consumeFrame(frames, crossings, nowMs, undefined, undefined, coverage, expected);
+        store.consumeFrame(frames, crossings, nowMs, undefined, undefined, coverage);
+        if (services.expected && store.outbox.pendingBatches() < 16) {
+          const hour = Math.floor(nowMs / HOUR_MS) * HOUR_MS;
+          const from = store.expectedThrough() ?? hour - HOUR_MS;
+          const to = Math.min(from + 60_000, hour + 2 * HOUR_MS);
+          if (to > from) store.commitExpectedWindow(services.expected(from, to, store.rootSalt), to);
+        }
         if (store.failures() > failures) services.failure?.();
         (learning as (EpisodeLearning & { invalidate?: () => void }) | null)?.invalidate?.();
         previousReceipt = nowMs;
-        lastExpectedHour = hour;
         store.prune(nowMs);
         if (services.send) {
           const work = store.outbox.flush(services.send, nowMs);

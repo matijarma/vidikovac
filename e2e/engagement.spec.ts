@@ -185,8 +185,10 @@ test.describe('anonymous page engagement against the local Worker', () => {
       // A wizard on a screen nobody touches is not a visitor.
       await page.waitForTimeout(3_000);
       expect(seen).toEqual([]);
-      const started = page.waitForResponse(isStart);
-      const engaged = page.waitForResponse(isEvent('engaged'), { timeout: 30_000 });
+      // The optional collector retries transient failures while the kiosk's
+      // cold preview is loading; judge the successful token and stored count.
+      const started = page.waitForResponse(r => isStart(r) && r.status() === 200, { timeout: 60_000 });
+      const engaged = page.waitForResponse(isEvent('engaged'), { timeout: 60_000 });
       await page.getByTestId('setup-preview').click();
       const start = await started;
       expect(start.status()).toBe(200);

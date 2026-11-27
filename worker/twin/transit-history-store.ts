@@ -25,7 +25,7 @@ import { DAY_MS, HOUR_MS, durationCell, type HistoryVersions } from '../../share
 import type { TransitReportQuery } from '../../shared/statistika-v2';
 import { ensureTransitSchema } from './transit-schema';
 import { HistoryOutbox } from './history-outbox';
-import { historyMonth, type HistoryBatch, type HistoryCoverage } from './history-batch';
+import { HISTORY_BACKLOG_BATCHES, historyMonth, type HistoryBatch, type HistoryCoverage } from './history-batch';
 import type { ExpectedBoardingOccurrence } from '../../shared/motion/arrival-opportunities';
 
 interface StoredCheckpoint {
@@ -244,6 +244,37 @@ export class TransitHistoryStore {
       flush(batch);
     }
     for (const batch of groups.values()) this.outbox.enqueue(batch);
+  }
+  expectedThrough(): number | null {
+    const text = this.meta('expected-checkpoint');
+    if (!text) return null;
+    const checkpoint = JSON.parse(text) as { releaseId: string | null; throughMs: number };
+    return checkpoint.releaseId === this.options.releaseId ? checkpoint.throughMs : null;
+  }
+  /** Backfill is restartable, and never competes with live evidence for the
+   * last half of the outbox. Advance only after every expected item is queued. */
+  commitExpectedWindow(expected: readonly ExpectedBoardingOccurrence[], throughMs: number): boolean {
+    const batches: Omit<HistoryBatch, 'sequence'>[] = [];
+    let current: Omit<HistoryBatch, 'sequence'> | null = null, size = 0;
+    for (const occurrence of expected) {
+      const month = historyMonth(occurrence.originalScheduledMs);
+      const bytes = new TextEncoder().encode(JSON.stringify(occurrence)).length;
+      if (bytes > 100_000) throw new Error('history: expected occurrence too large');
+      if (!current || current.month !== month || size + bytes > 120_000) {
+        current = { version: 1, source: this.salt, month, cells: [], visits: [], coverage: [], expected: [] };
+        batches.push(current); size = 1024;
+      }
+      current.expected.push(occurrence); size += bytes + 1;
+    }
+    return this.storage.transactionSync(() => {
+      this.assertConfiguration();
+      if (this.outbox.pendingBatches() + batches.length > HISTORY_BACKLOG_BATCHES / 2) return false;
+      for (const batch of batches) {
+        if (!this.outbox.enqueue(batch)) throw new Error('history: expected batch not queued');
+      }
+      this.setMeta('expected-checkpoint', JSON.stringify({ releaseId: this.options.releaseId ?? null, throughMs }));
+      return true;
+    });
   }
   consumeFrame(
     frames: readonly TransitFrame[],
