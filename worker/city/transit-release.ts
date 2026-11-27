@@ -72,7 +72,13 @@ async function verifyMotion(assets: Fetcher, release: TransitRelease): Promise<{
   }
   return null;
 }
+let deployedForTest: TransitReleaseState | null = null;
+/** Tests only, in the style of worker/twin/seams.ts: every runtime of the test isolate (the front Worker and the
+ *  Durable Objects) reads `state` as the deployed release, whatever the test build's assets (app/dist) hold, so
+ *  a test about release 0 does not depend on a candidate build lying around. null restores the assets. */
+export function setDeployedTransitReleaseForTest(state: TransitReleaseState | null): void { deployedForTest = state; }
 export async function loadTransitRelease(env: TransitReleaseEnv): Promise<TransitReleaseState> {
+  if (deployedForTest) return deployedForTest;
   const assets = env.ASSETS as Fetcher | undefined;
   if (!assets) return LEGACY;
   const known = settled.get(assets);
@@ -89,8 +95,13 @@ export async function loadTransitRelease(env: TransitReleaseEnv): Promise<Transi
     await response.body?.cancel();
     return { mode: 'invalid', error: 'transit-release-http-' + response.status, transient: true };
   }
+  // Reading the body is transport: a stream that fails says nothing about the deployed bytes, so it is transient
+  // and not remembered. Bytes that were read and do not decode are the deployment's, and are remembered.
+  let text: string;
+  try { text = await response.text(); }
+  catch { return { mode: 'invalid', error: 'transit-release-body-unreadable', transient: true }; }
   let release: TransitRelease;
-  try { release = decodeTransitRelease(await response.json()); }
+  try { release = decodeTransitRelease(JSON.parse(text)); }
   catch (error) {
     const state: TransitReleaseState = { mode: 'invalid', error: error instanceof Error && error.message.startsWith('transit-release-') ? error.message : 'transit-release-json' };
     settled.set(assets, state);

@@ -1,11 +1,11 @@
 import { env, SELF } from 'cloudflare:test';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import type { Env } from '../../worker/env';
 import { CITY_PREFIX, MANIFEST_KEY } from '../../worker/city/catalogue';
 import { contentHash } from '../../worker/city/normalize';
 import { scheduleInstant, zagrebDay } from '../../worker/city/schedules';
-import { transitIdentityOf, type TransitIdentity, type TransitReleaseState } from '../../worker/city/transit-release';
-import { catalogueEntryCheck, departuresCheck, learningFields, learningOf, readinessContract, READINESS_CAPABILITIES, type ReadinessContract, type ReadinessInputs } from '../../worker/routes/transit-health';
+import { loadTransitRelease, setDeployedTransitReleaseForTest, transitIdentityOf, type TransitIdentity, type TransitReleaseState } from '../../worker/city/transit-release';
+import { catalogueEntryCheck, departuresCheck, learningFields, learningOf, readinessContract, READINESS_CAPABILITIES, transitHealthResponse, type ReadinessContract, type ReadinessInputs } from '../../worker/routes/transit-health';
 import contractFixtures from '../fixtures/transit-readiness-contract.json';
 import { deploymentReadiness } from '../../worker/twin/readiness';
 import type { TwinTransitIdentity } from '../../worker/twin/transit-identity';
@@ -60,7 +60,10 @@ function inputs(state: TransitReleaseState, over: Partial<ReadinessInputs> = {})
 const release: TransitReleaseState = { mode: 'release', release: releaseOf(Array.from({ length: 32 }, (_, i) => ({ hash: hex(i + 1), bytes: 2, part: String(i).padStart(2, '0') }))) };
 
 describe('the transit readiness contract', () => {
+  afterEach(() => setDeployedTransitReleaseForTest(null));
   it('serves deployment and collector as before, and the contract beside them, for release 0', async () => {
+    // Release 0 whatever a previous build left in app/dist: every runtime of this isolate reads no release.
+    setDeployedTransitReleaseForTest({ mode: 'legacy' });
     const response = await SELF.fetch(URL_, { headers: { 'x-e2e-admin-bypass': String(testEnv.E2E_ADMIN_BYPASS) } });
     expect(response.status).toBe(200);
     const body = await response.json() as Record<string, unknown> & ReturnType<typeof readinessContract>;
@@ -240,6 +243,14 @@ describe('the readiness contract the runner decides on', () => {
     'release-twin-identity-rejected': () => contract({}, () => ({ twin: { status: 'rejected', reason: new Error('RPC unavailable') } })),
     'release-twin-older-deployment': () => contract({}, (b) => ({ twin: fulfilled<TwinTransitIdentity>({ ...(b.twin as PromiseFulfilledResult<TwinTransitIdentity>).value, deploymentId: 'v1' }) })),
     'release-front-assets-transient': () => contract({}, () => ({}), { mode: 'invalid', error: 'transit-release-motion-http-503', transient: true }),
+    // The front's manifest body fails mid-stream (the real loader reads it), while the Durable Objects read theirs.
+    'release-front-body-unreadable': async () => {
+      const failing = { fetch: async () => new Response(new ReadableStream({ start(c) { c.error(new Error('body transport failure')); } }), { status: 200 }) };
+      const front = await loadTransitRelease({ ASSETS: failing as unknown as Fetcher });
+      const { state } = await world();
+      return contract({}, () => ({ front: transitIdentityOf('v2', front),
+        twin: fulfilled<TwinTransitIdentity>({ ...transitIdentityOf('v2', state), loaded: null, consistent: true }), catalogue: fulfilled<TransitIdentity>(transitIdentityOf('v2', state)) }), front);
+    },
     'release-shard-missing': () => contract({ missing: hex(7) }),
     'release-shard-corrupt': () => contract({ corrupt: true }),
     'release-catalogue-object-on-release-0': () => contract({}, () => ({ catalogue: fulfilled<TransitIdentity>(transitIdentityOf('v2', { mode: 'legacy' })) })),
@@ -251,5 +262,31 @@ describe('the readiness contract the runner decides on', () => {
     for (const [name, make] of Object.entries(scenarios)) got[name] = await make();
     expect(Object.keys(fixtures).sort()).toEqual(Object.keys(scenarios).sort());
     for (const [name, doc] of Object.entries(got)) expect(doc, name).toEqual(fixtures[name].contract);
+  });
+});
+
+describe('the real route when the manifest body cannot be read', () => {
+  afterEach(() => setDeployedTransitReleaseForTest(null));
+  it('answers HTTP 200 naming the release unknown, never a contradiction, and the same binding recovers', async () => {
+    // Review B2 residual through transitHealthResponse itself: ASSETS resolves, the manifest body stream errors once.
+    let broken = true;
+    const flaky = { fetch: async (request: Request) => {
+      if (broken && new URL(request.url).pathname === '/data/transit-release.json') {
+        broken = false;
+        return new Response(new ReadableStream({ start(c) { c.error(new Error('temporary body transport failure')); } }), { status: 200 });
+      }
+      return (testEnv.ASSETS as Fetcher).fetch(request);
+    } } as unknown as Fetcher;
+    const first = await transitHealthResponse({ ...testEnv, ASSETS: flaky } as Env);
+    const doc = await first.json() as ReadinessContract & { deployment: { state: string }; components: Record<string, { error?: string; mode?: string }> };
+    expect(first.status).toBe(doc.deployment.state === 'ready' ? 200 : 503);
+    expect(doc.ready).toBe(false);
+    expect(doc.unknown).toContain('transit-release');
+    expect(doc.components.front).toMatchObject({ releaseId: null, mode: 'invalid', error: 'transit-release-body-unreadable' });
+    expect(doc.capabilities['transit-release']).toMatchObject({ ok: false, unknown: true });
+    // Not remembered: the next call on the same binding reads the deployed manifest again.
+    const second = await (await transitHealthResponse({ ...testEnv, ASSETS: flaky } as Env)).json() as ReadinessContract & { components: Record<string, { mode?: string }> };
+    expect(second.components.front.mode).not.toBe('invalid');
+    expect(second.unknown).not.toContain('transit-release');
   });
 });
