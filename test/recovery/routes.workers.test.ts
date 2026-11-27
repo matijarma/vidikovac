@@ -5,6 +5,7 @@ import { twinStub, type TwinDO } from '../../worker/do/twin-do';
 import { metricsStub } from '../../worker/metrics';
 import type { MetricsDO } from '../../worker/metrics-do';
 import { recoveryName } from '../../worker/recovery/access';
+import { LEARNING_TABLE_SPECS } from '../../worker/twin/learning-schema';
 import { handleAuthorizedRecovery } from '../../worker/routes/recovery';
 
 const testEnv = env as unknown as Env;
@@ -83,6 +84,88 @@ describe('private recovery maintenance HTTP boundary', () => {
     expect(status.exported).toBe(false);
     expect(status.exports.twin).toMatchObject({ ok: false, error: 'not_found' });
   });
+
+  it('starts or continues no capture while only CatalogueDO still answers for an older deployment (the health verdict)', async () => {
+    const older = { ...testEnv, CATALOGUE_DO: {
+      idFromName: () => 'catalogue',
+      get: () => ({ runtimeIdentity: async () => ({ version: 1, deploymentId: 'older-catalogue' }) }),
+    } } as unknown as Env;
+    const id = crypto.randomUUID();
+    for (const path of [PREFIX, `${PREFIX}/${id}/step`]) {
+      const url = 'https://vidikovac.test' + path;
+      const response = await handleAuthorizedRecovery(new Request(url, { method: 'POST', headers: { 'idempotency-key': id, 'content-type': 'application/json' }, body: '{}' }), older, new URL(url));
+      expect(response!.status).toBe(503);
+      expect(await response!.json()).toMatchObject({ error: 'snapshot-runtime-updating',
+        deployment: { state: 'updating', twin: { state: 'ready' }, metrics: { state: 'ready' }, catalogue: { state: 'updating', deploymentId: 'older-catalogue' } } });
+    }
+    const status = await (await call(`${PREFIX}/${id}`)).json() as Reply;
+    expect(status.exports.twin).toMatchObject({ ok: false, error: 'not_found' });
+    expect(status.exports.metrics).toMatchObject({ ok: false, error: 'not_found' });
+  });
+
+  // Review finding A2: older (profile-1) code captured Twin under a UUID and
+  // never reached Metrics. After the upgrade that UUID must neither form a
+  // receipt nor hold the capture lock for ever.
+  async function leaveProfile1TwinCapture(id: string): Promise<void> {
+    expect((await twinStub(testEnv).recoverySnapshotStart(id)).ok).toBe(true);
+    // The exact unfinished ledger and copies profile-1 code leaves behind.
+    await runInDurableObject(twinStub(testEnv), (_instance: TwinDO, state) => {
+      state.storage.transactionSync(() => {
+        for (const spec of LEARNING_TABLE_SPECS) state.storage.sql.exec(`DROP TABLE __recovery_copy_${spec.name}`);
+        state.storage.sql.exec('DELETE FROM __recovery_export_tables WHERE job_id = ? AND table_index >= 9', id);
+        state.storage.sql.exec('UPDATE __recovery_export_jobs SET profile_version = 1, rows_total = (SELECT sum(row_count) FROM __recovery_export_tables WHERE job_id = ?) WHERE id = ?', id, id);
+      });
+    });
+  }
+  async function stepUntilSettled(id: string): Promise<Reply & { error?: string }> {
+    let body: (Reply & { error?: string }) | undefined;
+    for (let n = 0; n < 40; n++) {
+      const response = await call(`${PREFIX}/${id}/step`, { method: 'POST' });
+      body = await response.json() as Reply & { error?: string };
+      expect(response.status, JSON.stringify(body)).toBe(409);
+      expect(body).toMatchObject({ error: 'snapshot-profile-mismatch', exported: false, verified: false });
+      expect(body.receipt).toBeUndefined();
+      if (!Object.values(body.exports).some(outcome => outcome.value?.phase === 'exporting')) return body;
+    }
+    throw new Error('incompatible capture did not settle: ' + JSON.stringify(body));
+  }
+  async function captureAfterwards(): Promise<void> {
+    const next = crypto.randomUUID();
+    const created = await call(PREFIX, { method: 'POST', id: next });
+    expect(created.status, JSON.stringify(await created.clone().json())).toBe(202);
+    const done = await finishExport(next);
+    expect(done.receipt?.profileVersion).toBe(2);
+    expect((await finishVerify(next, done.receipt!)).verified).toBe(true);
+  }
+
+  it('finishes a Twin-only profile-1 capture as profile 1 through the route, opens no Metrics capture beside it, releases the lock, then captures profile 2', async () => {
+    const id = crypto.randomUUID();
+    await leaveProfile1TwinCapture(id);
+    const blocked = await call(PREFIX, { method: 'POST', id: crypto.randomUUID() });
+    expect(blocked.status).toBe(409);
+    expect(await blocked.json()).toMatchObject({ exports: { twin: { error: 'export_conflict', activeId: id } } });
+    const create = await call(PREFIX, { method: 'POST', id });
+    expect([create.status, (await create.json() as { error?: string }).error]).toEqual([409, 'snapshot-profile-mismatch']);
+    const settled = await stepUntilSettled(id);
+    expect(settled.exports.twin.value).toMatchObject({ phase: 'complete', profileVersion: 1 });
+    expect(settled.exports.metrics).toMatchObject({ ok: false, error: 'not_found' });
+    // Further steps are idempotent: the same terminal refusal, still no receipt.
+    expect((await stepUntilSettled(id)).exports.twin.value).toMatchObject({ phase: 'complete', profileVersion: 1 });
+    expect((await call(`${PREFIX}/${id}`)).status).toBe(200);
+    await captureAfterwards();
+  }, 120_000);
+
+  it('also finishes a profile-2 Metrics capture already opened beside such a Twin capture, then captures profile 2', async () => {
+    const id = crypto.randomUUID();
+    await leaveProfile1TwinCapture(id);
+    expect((await metricsStub(testEnv).recoverySnapshotStart(id)).ok).toBe(true);
+    const settled = await stepUntilSettled(id);
+    expect(settled.exports.twin.value).toMatchObject({ phase: 'complete', profileVersion: 1 });
+    expect(settled.exports.metrics.value).toMatchObject({ phase: 'complete', profileVersion: 2 });
+    const status = await call(`${PREFIX}/${id}`);
+    expect([status.status, (await status.json() as { error?: string }).error]).toEqual([409, 'snapshot-profile-mismatch']);
+    await captureAfterwards();
+  }, 120_000);
 
   it('resumes the same create after a lost response and reports an active capture on a conflicting request', async () => {
     const id = crypto.randomUUID();

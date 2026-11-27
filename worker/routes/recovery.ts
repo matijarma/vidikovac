@@ -3,7 +3,7 @@
 import type { Env } from '../env';
 import { json } from '../http';
 import { RECOVERY_UUID, ROOT_HASH, recoveryName, recoveryNamespace, sourceId, type RecoveryKind } from '../recovery/access';
-import { isSnapshotProfileVersion } from '../recovery/store';
+import { SNAPSHOT_PROFILE_VERSION, isSnapshotProfileVersion } from '../recovery/store';
 import { parseSnapshotReceipt, type SnapshotReceipt } from '../recovery/receipt';
 import { maintenanceReadiness } from '../recovery/readiness';
 import { readCappedBody } from './pairing';
@@ -61,9 +61,11 @@ function verified(result: Outcome, expectedRoot: string | null, profile: number 
 function receiptOf(value: unknown, id: string): Receipt | null {
   return parseSnapshotReceipt(value, id);
 }
+function profileOf(result: Outcome) {
+  return result.ok && record(result.value) && isSnapshotProfileVersion(result.value.profileVersion) ? result.value.profileVersion : null;
+}
 function commonProfile(exports: Record<RecoveryKind, Outcome>) {
-  const profile = (result: Outcome) => result.ok && record(result.value) && isSnapshotProfileVersion(result.value.profileVersion) ? result.value.profileVersion : null;
-  const a = profile(exports.twin), b = profile(exports.metrics);
+  const a = profileOf(exports.twin), b = profileOf(exports.metrics);
   return a !== null && a === b ? a : null;
 }
 function mixedProfiles(exports: Record<RecoveryKind, Outcome>): boolean {
@@ -119,16 +121,33 @@ export async function handleAuthorizedRecovery(request: Request, env: Env, url: 
 
   if (action === 'create' || action === 'step') {
     // A step may idempotently open a missing capture too, so it needs the
-    // same gate. Existing status/verify remain available across upgrades.
-    const deployment = await readiness(env);
+    // same gate: every object, the catalogue included, on this deployment --
+    // the verdict of /api/admin/transit/health. Status/verify stay available.
+    const deployment = await readiness(env, true);
     if (deployment.state !== 'ready') return reply({ error: 'snapshot-runtime-updating', deployment }, 503);
     // Fixed order prevents concurrent A/B requests capturing Twin under A
     // and Metrics under B. A lost response retries the saved UUID.
     const twin = await attempt(() => stub(env, 'twin').recoverySnapshotStart(id));
     if (!twin.ok) return reply(pair(id, { twin, metrics: { ok: false, error: 'not-started' } }), 409);
-    const metrics = await attempt(() => stub(env, 'metrics').recoverySnapshotStart(id));
-    if (!metrics.ok) return reply(pair(id, { twin, metrics }), 409);
-    if (mixedProfiles({ twin, metrics })) return reply(pair(id, { twin, metrics }), 409);
+    // A Twin capture of an older profile (left unfinished by older code)
+    // never gets a new Metrics capture opened beside it.
+    const twinCurrent = profileOf(twin) === SNAPSHOT_PROFILE_VERSION;
+    const metrics = await attempt(() => twinCurrent ? stub(env, 'metrics').recoverySnapshotStart(id) : stub(env, 'metrics').recoverySnapshotStatus(id));
+    if (!metrics.ok && (twinCurrent || metrics.error !== 'not_found')) return reply(pair(id, { twin, metrics }), 409);
+    if (commonProfile({ twin, metrics }) === null) {
+      // An incompatible pair can never form a receipt, and is never
+      // relabelled. Each step still finishes every unfinished source capture
+      // in its own profile, so the pair ends and releases both capture locks
+      // after a bounded number of steps; then a new UUID captures normally.
+      const outcomes: Record<RecoveryKind, Outcome> = { twin, metrics };
+      if (action === 'step') {
+        await Promise.all(KINDS.map(async kind => {
+          const current = outcomes[kind];
+          if (current.ok && record(current.value) && current.value.phase === 'exporting') outcomes[kind] = await attempt(() => stub(env, kind).recoverySnapshotStep(id));
+        }));
+      }
+      return reply({ ...pair(id, outcomes), error: 'snapshot-profile-mismatch' }, 409);
+    }
     if (action === 'create') return reply(pair(id, { twin, metrics }), 202);
     const progressed = await Promise.all(KINDS.map(kind => attempt(() => stub(env, kind).recoverySnapshotStep(id))));
     return reply(pair(id, { twin: progressed[0], metrics: progressed[1] }), progressed.every(result => result.ok) ? 200 : 503);
