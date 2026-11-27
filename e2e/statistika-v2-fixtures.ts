@@ -88,9 +88,9 @@ export function catalogueFixture(shape: CatalogueShape = 'ready'): TransitCatalo
       { id: 'p-savski-most', name: 'Savski most', platformName: null, lat: 45.78487, lon: 15.95412, routeDirections: [rd('13', 1, 'Kvaternikov trg')] },
     ],
     crossings: [
-      { id: 'x-savska-vukovarska', name: 'Savska cesta – Vukovarska ulica', lat: 45.79929, lon: 15.96409, approaches: [{ id: 'sjever', name: 'sa sjevera' }, { id: 'jug', name: 's juga' }] },
-      { id: 'x-draskoviceva-jurisiceva', name: 'Draškovićeva – Jurišićeva', lat: 45.81358, lon: 15.98395, approaches: [{ id: 'zapad', name: 'sa zapada' }] },
-      { id: 'x-frankopanska-ilica', name: 'Frankopanska – Ilica', lat: 45.81284, lon: 15.96921, approaches: [{ id: 'istok', name: 's istoka' }] },
+      { id: 'x-savska-vukovarska', name: 'Savska cesta – Vukovarska ulica', lat: 45.79929, lon: 15.96409, approaches: [{ id: 'sjever', name: 'Savska, sa sjevera' }, { id: 'jug', name: 'Savska, s juga' }] },
+      { id: 'x-draskoviceva-jurisiceva', name: 'Draškovićeva – Jurišićeva', lat: 45.81358, lon: 15.98395, approaches: [{ id: 'zapad', name: 'Jurišićeva, sa zapada' }] },
+      { id: 'x-frankopanska-ilica', name: 'Frankopanska – Ilica', lat: 45.81284, lon: 15.96921, approaches: [{ id: 'istok', name: 'Ilica, s istoka' }] },
     ],
   };
 }
@@ -357,14 +357,14 @@ function durationRows(q: FixtureQuery, withOldEpoch: boolean): DraftDurationRow[
     durationRow(q, { kind: 'stop-dwell', entityId: 'p-sopot', name: 'Sopot', samples: 12, baseSec: 20, spreadSec: 20, bracketSec: 15, serviceDates: 2, seed: 23 }),
     durationRow(q, { kind: 'stop-dwell', entityId: 'p-crnomerec-polazak', name: 'Črnomerec (polazni peron)', terminalRole: 'outbound', samples: 220, baseSec: 240, spreadSec: 300, bracketSec: 20, serviceDates: 14, seed: 24 }),
     durationRow(q, { kind: 'stop-dwell', entityId: 'p-sopot-okretiste', name: 'Sopot (okretište)', terminalRole: 'inbound', samples: 198, baseSec: 180, spreadSec: 240, bracketSec: 20, serviceDates: 14, seed: 25 }),
-    durationRow(q, { kind: 'crossing-wait', entityId: 'x-draskoviceva-jurisiceva', name: 'Draškovićeva – Jurišićeva', approachId: 'zapad', approachName: 'sa zapada', samples: 380, baseSec: 22, spreadSec: 50, bracketSec: 10, overflowEvery: 190, serviceDates: 14, seed: 31 }),
-    durationRow(q, { kind: 'crossing-wait', entityId: 'x-savska-vukovarska', name: 'Savska cesta – Vukovarska ulica', approachId: 'sjever', approachName: 'sa sjevera', samples: 340, baseSec: 48, spreadSec: 70, bracketSec: 15, unboundedEvery: 85, serviceDates: 14, seed: 32 }),
-    durationRow(q, { kind: 'crossing-wait', entityId: 'x-savska-vukovarska', name: 'Savska cesta – Vukovarska ulica', approachId: 'jug', approachName: 's juga', samples: 300, baseSec: 15, spreadSec: 25, bracketSec: 10, serviceDates: 14, seed: 33 }),
-    durationRow(q, { kind: 'crossing-wait', entityId: 'x-frankopanska-ilica', name: 'Frankopanska – Ilica', approachId: 'istok', approachName: 's istoka', samples: 18, baseSec: 30, spreadSec: 40, bracketSec: 10, serviceDates: 2, seed: 34 }),
+    durationRow(q, { kind: 'crossing-wait', entityId: 'x-draskoviceva-jurisiceva', name: 'Draškovićeva – Jurišićeva', approachId: 'zapad', approachName: 'Jurišićeva, sa zapada', samples: 380, baseSec: 22, spreadSec: 50, bracketSec: 10, overflowEvery: 190, serviceDates: 14, seed: 31 }),
+    durationRow(q, { kind: 'crossing-wait', entityId: 'x-savska-vukovarska', name: 'Savska cesta – Vukovarska ulica', approachId: 'sjever', approachName: 'Savska, sa sjevera', samples: 340, baseSec: 48, spreadSec: 70, bracketSec: 15, unboundedEvery: 85, serviceDates: 14, seed: 32 }),
+    durationRow(q, { kind: 'crossing-wait', entityId: 'x-savska-vukovarska', name: 'Savska cesta – Vukovarska ulica', approachId: 'jug', approachName: 'Savska, s juga', samples: 300, baseSec: 15, spreadSec: 25, bracketSec: 10, serviceDates: 14, seed: 33 }),
+    durationRow(q, { kind: 'crossing-wait', entityId: 'x-frankopanska-ilica', name: 'Frankopanska – Ilica', approachId: 'istok', approachName: 'Ilica, s istoka', samples: 18, baseSec: 30, spreadSec: 40, bracketSec: 10, serviceDates: 2, seed: 34 }),
   ];
   if (withOldEpoch) {
     // An earlier method whose collection ended a week ago.
-    rows.push(durationRow(q, { kind: 'crossing-wait', entityId: 'x-savska-vukovarska', name: 'Savska cesta – Vukovarska ulica', approachId: 'sjever', approachName: 'sa sjevera', samples: 150, baseSec: 60, spreadSec: 60, bracketSec: 30, serviceDates: 5, seed: 35, epoch: { compatibilityKey: 'k-dur-m0-savska-sjever', measurementVersion: 'dur-m0' }, lastMs: FIXTURE_NOW - 7 * 86_400_000 }));
+    rows.push(durationRow(q, { kind: 'crossing-wait', entityId: 'x-savska-vukovarska', name: 'Savska cesta – Vukovarska ulica', approachId: 'sjever', approachName: 'Savska, sa sjevera', samples: 150, baseSec: 60, spreadSec: 60, bracketSec: 30, serviceDates: 5, seed: 35, epoch: { compatibilityKey: 'k-dur-m0-savska-sjever', measurementVersion: 'dur-m0' }, lastMs: FIXTURE_NOW - 7 * 86_400_000 }));
   }
   return rows;
 }
@@ -374,8 +374,8 @@ function firstDaysRows(q: FixtureQuery, firstMs: number, lastMs: number, hours: 
   const thin = { serviceDates: 2, availableBuckets: hours, firstMs, lastMs };
   return [
     durationRow(q, { kind: 'stop-dwell', entityId: q.platform, name: 'Trg bana J. Jelačića (peron 2)', samples: 14, baseSec: 30, spreadSec: 30, bracketSec: 10, seed: 41, ...thin }),
-    durationRow(q, { kind: 'crossing-wait', entityId: 'x-draskoviceva-jurisiceva', name: 'Draškovićeva – Jurišićeva', approachId: 'zapad', approachName: 'sa zapada', samples: 11, baseSec: 20, spreadSec: 40, bracketSec: 10, seed: 42, ...thin }),
-    durationRow(q, { kind: 'crossing-wait', entityId: 'x-savska-vukovarska', name: 'Savska cesta – Vukovarska ulica', approachId: 'sjever', approachName: 'sa sjevera', samples: 9, baseSec: 45, spreadSec: 60, bracketSec: 15, seed: 43, ...thin }),
+    durationRow(q, { kind: 'crossing-wait', entityId: 'x-draskoviceva-jurisiceva', name: 'Draškovićeva – Jurišićeva', approachId: 'zapad', approachName: 'Jurišićeva, sa zapada', samples: 11, baseSec: 20, spreadSec: 40, bracketSec: 10, seed: 42, ...thin }),
+    durationRow(q, { kind: 'crossing-wait', entityId: 'x-savska-vukovarska', name: 'Savska cesta – Vukovarska ulica', approachId: 'sjever', approachName: 'Savska, sa sjevera', samples: 9, baseSec: 45, spreadSec: 60, bracketSec: 15, seed: 43, ...thin }),
   ];
 }
 
@@ -431,7 +431,7 @@ export function arrivalsFixture(shape: ArrivalsShape, now = FIXTURE_NOW, q: Pick
     platformId: q.platform, routeId: q.route, routeName: q.route, direction: q.direction, headsign: 'Sopot', proxy: 'arrival',
     atMs: at(min), scheduledAtMs: at(min) - 60_000, source,
     issuedAtMs: source === 'timetable' ? null : now - 20_000, sourceObservedAtMs: source === 'timetable' ? null : now - 25_000,
-    validUntilMs: validMin === null ? null : now + validMin * 60_000, minutes, reasons: [], ...extra,
+    validUntilMs: validMin === null ? null : now + validMin * 60_000, minutes, reasons: [], serviceDate: FIXTURE_TODAY, stopSequence: 7, ...extra,
   });
   const smuggle = (r: PublicArrivalRow): PublicArrivalRow => ({ ...r, tripId: 'TRIP-SECRET-0612', vehicleId: 'VEH-SECRET-2214' } as PublicArrivalRow);
   if (shape === 'timetable') return { ...base, status: 'timetable', reasons: ['no-qualified-forecast'], rows: [row(5, 'timetable', null, null), row(12, 'timetable', null, null), row(19, 'timetable', null, null)].map(smuggle) };

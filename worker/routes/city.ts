@@ -4,6 +4,7 @@ import { CITY_PREFIX, readManifest } from '../city/catalogue';
 import { cachedAirDetail, loadCityLive } from '../city/live';
 import { departuresFrom, stopShard, type SchedulePart } from '../city/schedules';
 import { loadTransitRelease, releaseSchedulePart } from '../city/transit-release';
+import { ARRIVALS_API, handleArrivals } from './arrivals';
 const IMMUTABLE = 'public, max-age=31536000, immutable';
 /** One city budget per IP (RL_OPEN, 120 per 60 s). A 429 says when to come back. */
 const RATE_LIMITED = () => json({ error: 'rate-limited' }, 429, { 'retry-after': '60' });
@@ -54,6 +55,7 @@ export async function handleCity(request: Request, env: Env, ctx: ExecutionConte
     try { return json({ pollutants: await cachedAirDetail(env,id) }, 200, { 'cache-control': 'public, max-age=600' }); }
     catch { return json({ error: 'unavailable' }, 503); }
   }
+  if (url.pathname === ARRIVALS_API) return handleArrivals(request, env, ctx, url);
   if (url.pathname === '/api/city/departures') {
     const operator = url.searchParams.get('operator'), stopId = url.searchParams.get('stop') ?? '';
     if ((operator !== 'hz' && operator !== 'zet') || !/^[a-zA-Z0-9_-]{1,64}$/.test(stopId)) return json({ error: 'invalid-stop' }, 400);

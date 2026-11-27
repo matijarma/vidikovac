@@ -480,6 +480,11 @@ export interface PublicArrivalRow {
   /** Only a fresh, registry-qualified source/horizon may have a countdown. */
   minutes: number | null;
   reasons: readonly ArrivalRowReason[];
+  /** The service occurrence without its trip: the GTFS service date (times past
+   *  24:00 keep their day) and the call's stop_sequence (null where the
+   *  timetable shard does not carry it). Added by lane X3b. */
+  serviceDate: string | null;
+  stopSequence: number | null;
 }
 export interface PublicArrivals {
   version: typeof STATISTIKA_V2;
@@ -615,11 +620,24 @@ export function transitCatalogueProblems(value: unknown): string[] {
   return reasonProblems('catalogue', value.reasons, TRANSIT_CATALOGUE_REASONS);
 }
 
+/** The fields a public arrival row has, and nothing else: a trip, vehicle or registry identity is never one of them. */
+export const PUBLIC_ARRIVAL_ROW_FIELDS = ['platformId', 'routeId', 'routeName', 'direction', 'headsign', 'proxy', 'atMs', 'scheduledAtMs',
+  'source', 'issuedAtMs', 'sourceObservedAtMs', 'validUntilMs', 'minutes', 'reasons', 'serviceDate', 'stopSequence'] as const satisfies readonly (keyof PublicArrivalRow)[];
+
 export function publicArrivalsProblems(value: unknown): string[] {
   if (!isBag(value) || value.version !== STATISTIKA_V2) return ['arrivals: not a v2 object'];
   const out = reasonProblems('arrivals', value.reasons, ARRIVALS_REASONS);
   if (!Array.isArray(value.rows)) return [...out, 'arrivals: rows must be an array'];
-  value.rows.forEach((row: unknown, i: number) => out.push(...reasonProblems(`rows[${i}]`, isBag(row) ? row.reasons : null, ARRIVAL_ROW_REASONS)));
+  value.rows.forEach((row: unknown, i: number) => {
+    out.push(...reasonProblems(`rows[${i}]`, isBag(row) ? row.reasons : null, ARRIVAL_ROW_REASONS));
+    if (!isBag(row)) return;
+    const extra = Object.keys(row).filter((k) => !(PUBLIC_ARRIVAL_ROW_FIELDS as readonly string[]).includes(k));
+    if (extra.length > 0) out.push(`rows[${i}]: fields outside the contract: ${extra.join(', ')}`);
+    // A countdown only with a forecast's provenance and expiry; a timetable row has neither.
+    if (row.minutes !== null && (row.source === 'timetable' || row.issuedAtMs === null || row.sourceObservedAtMs === null || row.validUntilMs === null)) {
+      out.push(`rows[${i}]: a countdown without forecast provenance`);
+    }
+  });
   return out;
 }
 
