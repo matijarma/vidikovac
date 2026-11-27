@@ -307,6 +307,7 @@ function errorText(error: unknown): string {
 export function inspectSchema(sql: SqlStorage, kind: SnapshotKind): string[] {
   const specs = TABLE_SPECS[kind];
   const transient = new Map(TRANSIENT_SPECS[kind].map(spec => [spec.name, spec]));
+  const seenTransient = new Set<string>(), seenTransientIndexes = new Set<string>();
   const index = new Map(specs.map((s, i) => [s.name, i] as const));
   const schemaSql: (string | null)[] = specs.map(() => null);
   let seen = 0;
@@ -317,18 +318,26 @@ export function inspectSchema(sql: SqlStorage, kind: SnapshotKind): string[] {
     if (isInternalName(row.name) || isInternalName(row.tbl_name)) continue;
     const excluded = transient.get(row.tbl_name);
     if (excluded && row.type === 'table') {
-      if (row.name !== excluded.name || !/without\s+rowid/i.test(row.sql ?? '') || /create\s+virtual/i.test(row.sql ?? '')) {
+      const table = sql.exec<{ schema: string; name: string; type: string; ncol: number; wr: number }>('PRAGMA table_list')
+        .toArray().find(t => t.schema === 'main' && t.name === row.name);
+      if (row.name !== excluded.name || !table || table.type !== 'table' || table.wr !== 1 || table.ncol !== excluded.columns.length) {
         throw new SnapshotError('schema_mismatch', 'transient engagement table layout changed');
       }
-      const columns = sql.exec<{ name: string; type: string; notnull: number; pk: number }>(`PRAGMA table_info(${ident(row.name)})`)
-        .toArray().map(c => [c.name, c.type.toUpperCase(), c.notnull ? 1 : 0, Number(c.pk)]);
+      const allColumns = sql.exec<{ name: string; type: string; notnull: number; pk: number; hidden: number }>(`PRAGMA table_xinfo(${ident(row.name)})`).toArray();
+      if (allColumns.some(c => c.hidden !== 0)) throw new SnapshotError('schema_mismatch', 'generated transient engagement column');
+      const columns = allColumns.map(c => [c.name, c.type.toUpperCase(), c.notnull ? 1 : 0, Number(c.pk)]);
       if (JSON.stringify(columns) !== JSON.stringify(excluded.columns)) throw new SnapshotError('schema_mismatch', 'transient engagement columns changed');
+      seenTransient.add(row.name);
       continue;
     }
     if (excluded && row.type === 'index') {
       if (row.name !== 'engagement_nonces_expiry') throw new SnapshotError('schema_mismatch', 'unknown transient engagement index');
+      const index = sql.exec<{ name: string; unique: number; partial: number; origin: string }>(`PRAGMA index_list(${ident(row.tbl_name)})`)
+        .toArray().find(i => i.name === row.name);
+      if (!index || index.unique !== 0 || index.partial !== 0 || index.origin !== 'c') throw new SnapshotError('schema_mismatch', 'transient engagement index constraints changed');
       const columns = sql.exec<{ name: string }>(`PRAGMA index_info(${ident(row.name)})`).toArray().map(c => c.name);
       if (JSON.stringify(columns) !== '["expires_at"]') throw new SnapshotError('schema_mismatch', 'transient engagement expiry index changed');
+      seenTransientIndexes.add(row.tbl_name);
       continue;
     }
     if (row.type === 'table') {
@@ -344,6 +353,7 @@ export function inspectSchema(sql: SqlStorage, kind: SnapshotKind): string[] {
       throw new SnapshotError('schema_unknown_table', `unexpected schema ${row.type} ${JSON.stringify(row.name.slice(0, 64))}`);
     }
   }
+  for (const table of seenTransient) if (!seenTransientIndexes.has(table)) throw new SnapshotError('schema_mismatch', 'transient engagement expiry index missing');
   specs.forEach((spec, i) => {
     if (schemaSql[i] === null) throw new SnapshotError('schema_mismatch', `table ${spec.name} is missing`);
     const actual = sql
