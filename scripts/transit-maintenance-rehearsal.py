@@ -195,7 +195,10 @@ class Rig:
                       ['build', ['npm', 'run', 'build']]],
             # Production reads the last hour of recordings from R2; the rehearsal reads a recorded private hour.
             'joinCommand': ['node', 'scripts/check-transit-joins.mjs', '--frames', str(self.root / 'frames'), '--now', doc['framesNow']],
-            'install': ['node', '-e', 'require("fs").symlinkSync(process.argv[1], "node_modules")', str(self.node_modules)],
+            # This checkout's dependencies instead of a download per scenario. A symlink is a file to git (the
+            # repository ignores node_modules/ as a directory), so the clone's own exclude file names it too.
+            'install': ['node', '-e', 'const fs=require("fs");fs.symlinkSync(process.argv[1],"node_modules");'
+                        'fs.appendFileSync(".git/info/exclude","\\n/node_modules\\n")', str(self.node_modules)],
             **over,
         }
         path = self.root / ('rehearsal.json' if not over else f'rehearsal-{over.get("fault", "variant")}.json')
@@ -237,9 +240,12 @@ class Rig:
 
     def start_wrangler(self, sha: str) -> bool:
         log = open(self.logs / f'wrangler-{sha[:12]}-{int(time.time())}.log', 'ab')
+        # X_LOCAL_EXPLORER=false: wrangler's local explorer wraps every Durable Object and adds a table of its own
+        # (__miniflare_do_name) that production never has and the snapshot profile rightly refuses.
         p = subprocess.Popen(['node', str(self.wrangler), 'dev', '--local', '--port', str(APP_PORT), '--inspector-port', str(INSPECTOR_PORT),
                               '--persist-to', str(self.persist)],
-                             cwd=self.deploy_dir, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True, env=clean_env())
+                             cwd=self.deploy_dir, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True,
+                             env={**clean_env(), 'X_LOCAL_EXPLORER': 'false'})
         (self.root / 'wrangler.pid').write_text(str(p.pid))
         deadline = time.time() + DEPLOY_WAIT
         while time.time() < deadline:
@@ -357,7 +363,7 @@ class Rig:
             shutil.rmtree(state)
         state.mkdir(mode=0o700, parents=True)
         (state / 'config.json').write_text(json.dumps({'acceptanceCommand': ['node', 'scripts/check-artefacts.mjs', '--offline']}) + '\n')
-        config = self.root / 'rehearsal.json'
+        config = self.write_config()
         steps = {'scenario': name, 'startedAt': now_iso(), 'before': self.served_summary(), 'runs': []}
         if name == 'candidate-ready':
             steps['runs'].append(self.runner(name, state, config))

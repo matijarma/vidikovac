@@ -658,6 +658,24 @@ def access_credentials(path: Path) -> dict:
     return values
 
 
+SNAPSHOT_STEPS_MAX = 2000  # the reviewed driver's limit; the production W0 verify took about 180 steps
+SNAPSHOT_RETRIES = 6
+
+
+def snapshot_errors(doc) -> str:
+    """The error codes a recovery API answer names (exports/imports outcomes), for the log; never free text."""
+    if not isinstance(doc, dict):
+        return ''
+    codes = [doc['error']] if isinstance(doc.get('error'), str) and CODE.match(doc['error'].replace('_', '-')) else []
+    for group in ('exports', 'imports'):
+        outcomes = doc.get(group) if isinstance(doc.get(group), dict) else {}
+        for kind in ('twin', 'metrics'):
+            o = outcomes.get(kind)
+            if isinstance(o, dict) and o.get('ok') is False and isinstance(o.get('error'), str) and CODE.match(o['error'].replace('_', '-')):
+                codes.append(f'{kind}:{o["error"]}')
+    return ','.join(codes)[:200]
+
+
 def snapshot_roots(value) -> dict:
     """{twin: sha256, metrics: sha256}, exactly; ValueError otherwise."""
     if not isinstance(value, dict) or set(value) != {'twin', 'metrics'}:
@@ -1268,77 +1286,79 @@ class Maintenance:
             raise Abort('acceptance-not-configured', 'root configures acceptanceCommand in config.json: fail closed')
         self.sh('acceptance', argv, cwd=self.repo, timeout=1500, code='gate-acceptance', candidate=True)
 
-    def admin(self, path, body, idempotency=None) -> dict:
+    def admin(self, path, body, idempotency=None) -> tuple:
+        """One POST to the recovery API (worker/routes/recovery.ts): (status, document). 503 and 429 are a step that
+        failed for now and are retried; a redirect, 401 or 403 is the Access gate; any other status is returned."""
         headers = {'User-Agent': USER_AGENT, 'Content-Type': 'application/json', 'Accept': 'application/json', **self.access_headers()}
         if idempotency:
             headers['Idempotency-Key'] = idempotency
-        for attempt in range(3):
+        for attempt in range(SNAPSHOT_RETRIES):
             limit = self.left(self.hold)
             if limit < MIN_STEP:
                 raise Abort('budget-exhausted', path)
             try:
                 status, _, data = self.http.request('POST', self.target.app + path, headers, json.dumps(body).encode(), timeout=min(120, limit),
                                                     max_bytes=1 << 20, follow=False)
-                self.log.line(f'POST {path} -> {status}')
             except HttpError as error:
                 self.log.line(f'POST {path} -> {error}')
-                status = 0
-            if status in (200, 201, 202):
-                try:
-                    doc = json.loads(data)
-                except ValueError:
-                    raise Abort('snapshot-response-invalid')
-                if not isinstance(doc, dict):
-                    raise Abort('snapshot-response-invalid')
-                return doc
+                status, data = 0, b''
+            try:
+                doc = json.loads(data) if data else None
+            except ValueError:
+                doc = None
+            self.log.line(f'POST {path} -> {status}' + (f' ({snapshot_errors(doc)})' if status not in (0, 200, 202) and snapshot_errors(doc) else ''))
             if status in (301, 302, 303, 307, 308, 401, 403):
                 raise Abort('access-denied')
-            if 400 <= status < 500 and status != 429:
-                raise Abort(f'snapshot-http-{status}')
-            self.clock.sleep(10 * (attempt + 1))
+            if status in (200, 201, 202, 400, 404, 409, 413):
+                if not isinstance(doc, dict):
+                    raise Abort('snapshot-response-invalid', str(status))
+                return status, doc
+            self.clock.sleep(min(30, 2 ** (attempt + 1)))
         raise Abort('snapshot-unavailable')
 
     def snapshot(self, release_id) -> dict:
+        """The reviewed recovery protocol (docs/recovery-operations.md): a saved UUIDv4 is the snapshot id and the
+        Idempotency-Key; step until exported, keep the receipt, then verify until both recovery copies say verified
+        against the receipt's roots. Every refusal aborts before anything remote changed."""
         self.credentials()
-        key = str(uuid.uuid4())
-        record = {'idempotencyKey': key, 'releaseId': release_id, 'createdAt': iso(self.now())}
+        sid = str(uuid.uuid4())
+        record = {'snapshotId': sid, 'releaseId': release_id, 'createdAt': iso(self.now())}
         folder = private_dir(self.state / 'snapshots')
-        write_private(folder / f'{key}.json', json.dumps(record, indent=1).encode())
-        doc = self.admin(SNAPSHOTS_PATH, {}, idempotency=key)
-        sid = doc.get('id')
-        if not isinstance(sid, str) or not UUID4.match(sid):
-            raise Abort('snapshot-response-invalid', 'id')
-        record['id'] = sid
+        write_private(folder / f'{sid}.json', json.dumps(record, indent=1).encode())
 
-        def phase_of(d):
-            if d.get('id', sid) != sid or not isinstance(d.get('phase'), str) or not PHASE.match(d['phase']):
-                raise Abort('snapshot-response-invalid', 'phase')
-            if d['phase'] == 'failed':
-                raise Abort('snapshot-failed', 'terminal failed phase')
-            return d['phase']
-        for _ in range(120):
-            if phase_of(doc) == 'exported':
+        def pair(status, doc, path):
+            if doc.get('snapshotId') != sid:
+                raise Abort('snapshot-response-invalid', 'names another snapshot')
+            if status == 409:
+                raise Abort('snapshot-start-refused', snapshot_errors(doc) or path)
+            if status != 200 and status != 202:
+                raise Abort(f'snapshot-http-{status}', snapshot_errors(doc) or path)
+            return doc
+
+        doc = pair(*self.admin(SNAPSHOTS_PATH, {}, idempotency=sid), 'create')
+        for _ in range(SNAPSHOT_STEPS_MAX):
+            if doc.get('exported') is True:
                 break
-            self.clock.sleep(5)
-            doc = self.admin(f'{SNAPSHOTS_PATH}/{sid}/step', {})
+            doc = pair(*self.admin(f'{SNAPSHOTS_PATH}/{sid}/step', {}), 'step')
         else:
             raise Abort('snapshot-step-limit')
-        record['receipt'] = validate_receipt(doc.get('receipt'), sid)
-        write_private(folder / f'{key}.json', json.dumps(record, indent=1).encode())
-        for _ in range(30):
-            doc = self.admin(f'{SNAPSHOTS_PATH}/{sid}/verify', {'receipt': record['receipt']})
-            if phase_of(doc) == 'verified':
-                # The private verify endpoint is reviewed, owned code; it re-derives both roots from the stored rows.
-                try:
-                    verified = snapshot_roots(doc.get('roots'))
-                except ValueError:
-                    raise Abort('snapshot-roots-mismatch', 'verified roots missing or malformed')
-                if verified != record['receipt']['roots']:
-                    raise Abort('snapshot-roots-mismatch', 'verified roots differ from the receipt')
+        receipt = validate_receipt(doc.get('receipt'), sid)
+        record['receipt'] = receipt
+        write_private(folder / f'{sid}.json', json.dumps(record, indent=1).encode())
+        for _ in range(SNAPSHOT_STEPS_MAX):
+            doc = pair(*self.admin(f'{SNAPSHOTS_PATH}/{sid}/verify', {'receipt': receipt}), 'verify')
+            if doc.get('verified') is True:
+                # The server says verified; the runner checks the two recovery copies say so against the saved roots.
+                imports = doc.get('imports') if isinstance(doc.get('imports'), dict) else {}
+                for kind in ('twin', 'metrics'):
+                    outcome = imports.get(kind) if isinstance(imports.get(kind), dict) else {}
+                    value = outcome.get('value') if isinstance(outcome.get('value'), dict) else {}
+                    if not (outcome.get('ok') is True and value.get('phase') == 'verified' and value.get('verified') is True
+                            and value.get('manifestHash') == receipt['roots'][kind] and value.get('profileVersion') == receipt['profileVersion']):
+                        raise Abort('snapshot-roots-mismatch', f'{kind} recovery copy does not verify the receipt')
                 record['verifiedAt'] = iso(self.now())
-                write_private(folder / f'{key}.json', json.dumps(record, indent=1).encode())
+                write_private(folder / f'{sid}.json', json.dumps(record, indent=1).encode())
                 return record
-            self.clock.sleep(10)
         raise Abort('snapshot-verify-limit')
 
     def release0(self, now) -> tuple:

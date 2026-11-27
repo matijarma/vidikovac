@@ -122,8 +122,11 @@ class World:
         self.calls, self.http_calls, self.pushed, self.pushed_at = [], [], [], []
         self.build_ok, self.validator, self.failing_gate, self.serve_on_success = True, True, None, True
         self.move_main_at_fetch, self.human_push_after_ours, self.corrupt_chunk_put = None, False, False
-        self.snapshot_phases, self.verify_phases = ['exporting', 'exported'], ['verified']
-        self.receipt, self.verify_roots = None, None
+        # The recovery API (worker/routes/recovery.ts): steps until exported, verify calls until verified.
+        self.snapshot_steps, self.verify_steps, self.profile = 2, 2, 1
+        self.snapshot_start_error = None   # e.g. 'schema_unknown_table': the 409 a refused capture answers
+        self.receipt, self.import_roots = None, None
+        self.snapshot_id = None
         self.candidate_bytes = None
         self.push_plan = []        # per push: ok | reject | human-then-reject | fail-after-landing | kill-before | kill-after
         self.checks = None         # commit -> list of check runs, or None for a failing gh
@@ -343,6 +346,44 @@ class World:
             return 200, readiness_doc(self.served_id(), version=f'v{self.version}', versions={'twin': f'v{self.version - 1}'})
         return 200, readiness_doc(self.served_id(), version=f'v{self.version}')
 
+    def recovery(self, tail, headers, body):
+        """worker/routes/recovery.ts as the runner sees it: `pair` documents, 202 / 200 / 409 / 503."""
+        def pair(exports, imports=None, receipt=None):
+            doc = {'snapshotId': self.snapshot_id, 'exported': receipt is not None, 'verified': False, 'exports': exports}
+            if imports is not None:
+                doc['imports'] = imports
+                doc['verified'] = all(o['ok'] and o['value'].get('verified') for o in imports.values())
+            if receipt is not None:
+                doc['receipt'] = receipt
+            return doc
+        started = {k: {'ok': True, 'value': {'phase': 'exporting'}} for k in ('twin', 'metrics')}
+        if tail == '':
+            assert tm.UUID4.match(headers['Idempotency-Key']) and body == {}
+            self.snapshot_id = headers['Idempotency-Key']
+            if self.snapshot_start_error:
+                return 409, {}, json.dumps(pair({'twin': {'ok': False, 'error': self.snapshot_start_error, 'diagnostic': 'sql-schema'},
+                                                 'metrics': {'ok': False, 'error': 'not-started'}})).encode()
+            return 202, {}, json.dumps(pair(started)).encode()
+        sid, _, action = tail[1:].partition('/')
+        assert sid == self.snapshot_id
+        if action == 'step':
+            assert body == {}
+            self.snapshot_steps -= 1
+            if self.snapshot_steps > 0:
+                return 200, {}, json.dumps(pair(started)).encode()
+            receipt = self.receipt or {'version': 1, 'profileVersion': self.profile, 'snapshotId': sid, 'roots': dict(ROOTS)}
+            exports = {k: {'ok': True, 'value': {'manifestHash': ROOTS[k], 'profileVersion': self.profile}} for k in ROOTS}
+            return 200, {}, json.dumps(pair(exports, receipt=receipt)).encode()
+        assert action == 'verify' and set(body) == {'receipt'} and body['receipt']['snapshotId'] == sid
+        receipt = body['receipt']
+        self.verify_steps -= 1
+        roots = self.import_roots if self.import_roots is not None else receipt['roots']
+        done = self.verify_steps <= 0
+        imports = {k: {'ok': True, 'value': {'role': 'import', 'kind': k, 'phase': 'verified' if done else 'importing', 'verified': done,
+                                             'manifestHash': roots.get(k), 'profileVersion': receipt['profileVersion']}} for k in ('twin', 'metrics')}
+        exports = {k: {'ok': True, 'value': {'manifestHash': receipt['roots'].get(k), 'profileVersion': receipt['profileVersion']}} for k in ('twin', 'metrics')}
+        return 200, {}, json.dumps(pair(exports, imports)).encode()
+
     def assert_access(self, headers):
         if self.bypass is None:
             assert headers['CF-Access-Client-Id'] == ACCESS_ID and headers['CF-Access-Client-Secret'] == ACCESS_SECRET
@@ -377,21 +418,7 @@ class World:
             return status, {}, b'' if doc is None else json.dumps(doc).encode()
         if method == 'POST' and url.startswith(app + tm.SNAPSHOTS_PATH):
             self.assert_access(headers)
-            if url.endswith(tm.SNAPSHOTS_PATH):
-                assert tm.UUID4.match(headers['Idempotency-Key'])
-                return 201, {}, json.dumps({'id': SNAPSHOT_ID, 'phase': 'pending'}).encode()
-            if url.endswith('/step'):
-                phase = self.snapshot_phases.pop(0)
-                doc = {'id': SNAPSHOT_ID, 'phase': phase}
-                if phase == 'exported':
-                    doc['receipt'] = self.receipt or {'version': 1, 'profileVersion': 1, 'snapshotId': SNAPSHOT_ID, 'roots': dict(ROOTS)}
-                return 200, {}, json.dumps(doc).encode()
-            if url.endswith('/verify'):
-                receipt = json.loads(body)['receipt']
-                assert receipt['snapshotId'] == SNAPSHOT_ID
-                doc = {'id': SNAPSHOT_ID, 'phase': self.verify_phases.pop(0)}
-                doc['roots'] = self.verify_roots if self.verify_roots is not None else receipt['roots']
-                return 200, {}, json.dumps(doc).encode()
+            return self.recovery(url[len(app + tm.SNAPSHOTS_PATH):], headers, json.loads(body))
         raise AssertionError(f'unexpected {method} {url}')
 
 
@@ -742,8 +769,10 @@ class Publish(Run):
                 self.assertTrue(url.startswith(tm.APP + '/api/admin/'), url)
                 self.assertFalse(follow)
         receipts = list((self.state / 'snapshots').iterdir())
-        self.assertEqual(json.loads(receipts[0].read_text())['receipt'],
-                         {'version': 1, 'profileVersion': 1, 'snapshotId': SNAPSHOT_ID, 'roots': ROOTS})
+        saved = json.loads(receipts[0].read_text())
+        self.assertEqual(receipts[0].name, f'{w.snapshot_id}.json')
+        self.assertEqual(saved['receipt'], {'version': 1, 'profileVersion': 1, 'snapshotId': w.snapshot_id, 'roots': ROOTS})
+        self.assertIn('verifiedAt', saved)
         self.assertIsNone(self.inflight())
         self.assertEqual(json.loads((self.state / 'last-good.json').read_text())['releaseId'], CANDIDATE_ID)
         self.assertFalse(any('--no-verify' in c for c in w.calls))
@@ -810,24 +839,36 @@ class Publish(Run):
         self.assertEqual(self.world.bucket[key], b'other bytes')
         self.assertEqual(self.world.pushed, [])
 
-    def test_a_terminal_failed_snapshot_aborts_before_staging(self):
-        self.world.snapshot_phases = ['exporting', 'failed']
+    def test_a_refused_snapshot_aborts_before_staging(self):
+        # What the local wrangler dev answered while miniflare's explorer added a table the profile does not know.
+        self.world.snapshot_start_error = 'schema_unknown_table'
         code, result = self.main('--publish')
-        self.assertEqual((code, result['status']['errors']), (1, ['snapshot-failed']))
+        self.assertEqual((code, result['status']['errors']), (1, ['snapshot-start-refused']))
         self.assertEqual(self.chunk_puts(), [])
         self.assertEqual(self.world.pushed, [])
+        log = next(self.state.glob('runs/*/run.log')).read_text()
+        self.assertIn('twin:schema_unknown_table', log)
+
+    def test_a_profile_2_snapshot_is_captured_and_verified(self):
+        self.world.profile = 2
+        code, result = self.main('--publish')
+        self.assertEqual((code, result['outcome']), (0, 'published'), result['status']['errors'])
+        saved = json.loads(next((self.state / 'snapshots').iterdir()).read_text())
+        self.assertEqual(saved['receipt']['profileVersion'], 2)
 
     def test_a_snapshot_whose_verified_roots_differ_aborts_before_staging(self):
         for roots, receipt, error in (({**ROOTS, 'metrics': 'ee' * 32}, None, 'snapshot-roots-mismatch'),
                                       ({'twin': ROOTS['twin']}, None, 'snapshot-roots-mismatch'),
                                       ({}, None, 'snapshot-roots-mismatch'),
                                       (None, {'version': 1, 'profileVersion': 1, 'snapshotId': SNAPSHOT_ID,
+                                              'roots': dict(ROOTS)}, 'snapshot-receipt-invalid'),
+                                      (None, {'version': 1, 'profileVersion': 1, 'snapshotId': 'self',
                                               'roots': {'twin': ROOTS['twin']}}, 'snapshot-receipt-invalid'),
                                       (None, {'snapshotId': SNAPSHOT_ID, 'objects': [{'name': 'twin', 'sha256': 'ab' * 32}]},
                                        'snapshot-receipt-invalid')):
             with self.subTest(error=error, roots=roots):
                 self.fresh()
-                self.world.verify_roots, self.world.receipt = roots, receipt
+                self.world.import_roots, self.world.receipt = roots, receipt
                 code, result = self.main('--publish')
                 self.assertEqual((code, result['status']['errors']), (1, [error]))
                 self.assertEqual(self.chunk_puts(), [])
