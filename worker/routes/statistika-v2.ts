@@ -1,0 +1,116 @@
+import { STATISTIKA_V2, type PublicTransitReport, type TransitCatalogueEnvelope, type TransitReportEnvelope,
+  type TransitReportQuery, type TransitReportRow } from '../../shared/statistika-v2';
+import type { Env } from '../env';
+import { twinStub } from '../do/twin-do';
+import { json } from '../http';
+import { logError } from '../log';
+import { cacheControl, edgeCached, openRateLimited } from '../open/http';
+import { DATA_SECURITY_HEADERS, withSecurityHeaders } from '../security-headers';
+import { loadTransitCatalogue, transitCatalogueEnvelope } from '../stats/transit-catalogue';
+import { emptyTransitReport, parseTransitQuery, TransitQueryError } from '../stats/transit-query';
+import { transitDigest } from '../stats/transit-timetable';
+
+export const STATISTIKA_V2_API = '/api/statistika/v2';
+const CATALOGUE_API = STATISTIKA_V2_API + '/catalogue';
+export const TRANSIT_REPORT_TTL_SECONDS = 300;
+const CORS = { 'access-control-allow-origin': '*', 'access-control-expose-headers': 'etag' };
+type Catalogue = Awaited<ReturnType<typeof loadTransitCatalogue>>;
+
+export interface StatistikaV2Deps {
+  now?: () => Date;
+  history?: (env: Env, query: TransitReportQuery) => Promise<TransitReportEnvelope>;
+  catalogue?: (env: Env) => Promise<Catalogue>;
+}
+
+function unavailableCatalogue(nowMs: number): TransitCatalogueEnvelope {
+  return { version: STATISTIKA_V2, status: 'unavailable', reasons: ['catalogue-unavailable'], generatedAtMs: nowMs,
+    catalogueVersion: null, releaseId: null, platforms: [], routes: [], crossings: [] };
+}
+
+function namesFromCatalogue(rows: readonly TransitReportRow[], catalogue: Catalogue): TransitReportRow[] {
+  const platforms = new Map(catalogue.platforms.map((p) => [p.id, p.name]));
+  const crossings = new Map(catalogue.crossings.map((c) => [c.id, c]));
+  return rows.map((r) => {
+    if (r.kind === 'passenger-wait') return { ...r, name: platforms.get(r.platformId) ?? r.name };
+    if (r.kind === 'stop-dwell') return { ...r, name: platforms.get(r.entityId) ?? r.name };
+    const crossing = crossings.get(r.entityId);
+    return { ...r, name: crossing?.name ?? r.name,
+      approachName: crossing?.approaches.find((a) => a.id === r.approachId)?.name ?? null };
+  });
+}
+
+async function reportResponse(body: PublicTransitReport | TransitCatalogueEnvelope): Promise<Response> {
+  if (body.status === 'unavailable') return json(body, 503, { ...CORS, 'retry-after': '60' });
+  // generatedAtMs describes serialization time; a new serialization with the
+  // same material data can revalidate the client's existing representation.
+  const etag = 'W/"' + await transitDigest(new TextEncoder().encode(JSON.stringify({ ...body, generatedAtMs: 0 }))) + '"';
+  return json(body, 200, { ...CORS, etag, 'cache-control': cacheControl(TRANSIT_REPORT_TTL_SECONDS) });
+}
+
+function finish(request: Request, response: Response): Response {
+  const tag = response.headers.get('etag');
+  const condition = request.headers.get('if-none-match');
+  if (response.ok && tag !== null && condition !== null && condition.length <= 2_048
+    && condition.split(',').some((value) => value.trim() === '*' || value.trim().replace(/^W\//, '') === tag.replace(/^W\//, ''))) {
+    return new Response(null, { status: 304, headers: response.headers });
+  }
+  return request.method === 'HEAD' ? new Response(null, response) : response;
+}
+
+export async function handleStatistikaV2(request: Request, env: Env, ctx: ExecutionContext, url: URL,
+  deps: StatistikaV2Deps = {}): Promise<Response | null> {
+  if (url.pathname !== STATISTIKA_V2_API && url.pathname !== CATALOGUE_API) return null;
+  const respond = (response: Response) => withSecurityHeaders(finish(request, response), DATA_SECURITY_HEADERS);
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return respond(json({ error: 'method-not-allowed' }, 405, { ...CORS, allow: 'GET, HEAD' }));
+  }
+  if (await openRateLimited(env, 'statistika', request)) {
+    return respond(json({ error: 'rate-limited' }, 429, { ...CORS, 'retry-after': '60' }));
+  }
+
+  const now = (deps.now ?? (() => new Date()))();
+  const loadCatalogue = deps.catalogue ?? loadTransitCatalogue;
+  if (url.pathname === CATALOGUE_API) {
+    if (url.search) return respond(json({ error: 'unknown-parameter' }, 400, CORS));
+    const { response } = await edgeCached(ctx, new Request(url.origin + CATALOGUE_API), async () => {
+      try { return await reportResponse(transitCatalogueEnvelope(await loadCatalogue(env), now.getTime())); }
+      catch (error) {
+        logError('statistika-v2-catalogue-failed', error);
+        return reportResponse(unavailableCatalogue(now.getTime()));
+      }
+    });
+    return respond(response);
+  }
+
+  let parsed: ReturnType<typeof parseTransitQuery>;
+  try { parsed = parseTransitQuery(url, now); }
+  catch (error) {
+    if (!(error instanceof TransitQueryError)) throw error;
+    return respond(json({ error: error.message }, 400, CORS));
+  }
+  const key = new Request(`${url.origin}${STATISTIKA_V2_API}?${parsed.cacheParams}`);
+  const { response } = await edgeCached(ctx, key, async () => {
+    try {
+      const history = await (deps.history ?? ((e, query) => twinStub(e).transitHistory(query)))(env, parsed.query);
+      if (history.version !== STATISTIKA_V2) throw new Error('transit history: version mismatch');
+      if (history.status === 'unavailable' && history.reasons.includes('query-too-large')) {
+        return json({ error: 'query-too-large', message: 'Odaberi kraće razdoblje, stajalište, liniju ili raskrižje.' }, 422, CORS);
+      }
+      let rows = history.rows;
+      const reasons = [...history.reasons];
+      if (rows.length) {
+        try { rows = namesFromCatalogue(rows, await loadCatalogue(env)); }
+        catch { reasons.push('catalogue-names-unavailable'); }
+      }
+      return await reportResponse({
+        version: STATISTIKA_V2, status: history.status, reasons, generatedAtMs: now.getTime(),
+        collected: history.collected, completeness: history.completeness, activeProvenance: history.activeProvenance, rows,
+        requested: parsed.query, window: parsed.window, selection: parsed.selection,
+      });
+    } catch (error) {
+      logError('statistika-v2-history-failed', error);
+      return reportResponse(emptyTransitReport(parsed, now.getTime(), 'unavailable', 'history-unavailable'));
+    }
+  });
+  return respond(response);
+}

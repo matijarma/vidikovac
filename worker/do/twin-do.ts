@@ -75,7 +75,7 @@ import { twinExpectSource, twinIndexSource, twinNetworkSource, twinOverridesSour
 import { emptyState, type TwinState } from '../twin/state';
 import { runTick } from '../twin/tick';
 import type { TransitReportEnvelope, TransitReportQuery } from '../../shared/statistika-v2';
-import { readTransitHistoryCells, transitRetainedBounds } from '../twin/transit-history-store';
+import { readTransitHistoryCells, TRANSIT_REPORT_LIMIT, transitRetainedBounds } from '../twin/transit-history-store';
 import { buildTransitReport } from '../twin/transit-report';
 import { TWIN_DO_NAME } from '../twin/twin-name';
 import { newTrack, pushFix } from '../../shared/motion/track';
@@ -891,11 +891,19 @@ export class TwinDO extends DurableObject<Env> {
    * activation; old node/dwell tables can never appear as historical data. */
   async transitHistory(query: TransitReportQuery): Promise<TransitReportEnvelope> {
     const sql = this.ctx.storage.sql;
-    return buildTransitReport(readTransitHistoryCells(sql, query), query, this.now(), transitRetainedBounds(sql), {
-      platform: (id) => this.net?.stops.find((s) => s.id === id)?.name ?? id,
-      crossing: (id) => id,
-      approach: (id) => id,
-    });
+    const nowMs = this.now();
+    const names = {
+      platform: (id: string) => this.net?.stops.find((s) => s.id === id)?.name ?? id,
+      crossing: (id: string) => id,
+      approach: (id: string) => id,
+    };
+    try {
+      return buildTransitReport(readTransitHistoryCells(sql, query), query, nowMs, transitRetainedBounds(sql), names);
+    } catch (error) {
+      if (!(error instanceof RangeError) || error.message !== TRANSIT_REPORT_LIMIT) throw error;
+      const report = buildTransitReport([], query, nowMs, { fromMs: null, toMs: null, persistedThroughMs: null }, names);
+      return { ...report, status: 'unavailable', reasons: ['query-too-large'] };
+    }
   }
 
   // Private maintenance: export fixed live SQL; import only UUID-derived inert objects.

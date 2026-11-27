@@ -1,7 +1,7 @@
-import { gatePassengerWaitSummary } from '../../shared/passenger-wait';
+import { gatePassengerWaitSummary, poolPassengerWait } from '../../shared/passenger-wait';
 import { HOUR_MS, historyCellKey, mergeHistoryCells, type DurationCell, type HistoryCell } from '../../shared/motion/transit-history';
 import type { CollectedBounds, ReportCompleteness, TransitProvenance, TransitReportEnvelope, TransitReportQuery, TransitReportRow, ValueBounds } from '../../shared/statistika-v2';
-import { publicHistoryQuery, validateHistoryQuery } from './transit-history-store';
+import { publicHistoryQuery, TRANSIT_REPORT_LIMIT, validateHistoryQuery } from './transit-history-store';
 
 export interface TransitNames {
   platform(id: string): string;
@@ -39,9 +39,23 @@ export function buildTransitReport(cells: readonly HistoryCell[], query: Transit
     group.push(cell);
     groups.set(key, group);
   }
+  if (groups.size > 160) throw new RangeError(TRANSIT_REPORT_LIMIT);
   const rows: TransitReportRow[] = [];
-  for (const group of groups.values()) {
-    const merged = group.reduce(mergeHistoryCells);
+  for (const [, group] of [...groups].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {
+    // Waiting masks grow as hours are pooled. A single pool pass avoids
+    // repeatedly validating/copying the accumulated masks for each hour.
+    const first = group[0];
+    const merged = first.kind === 'passenger-wait' ? (() => {
+      if (group.length === 1) return first;
+      const result = poolPassengerWait(group.map((c) => {
+        if (c.kind !== 'passenger-wait') throw new TypeError('transit history: incompatible cells');
+        return c.summary;
+      }));
+      if (!result.ok) throw new TypeError(`transit history: ${result.reason}`);
+      return { ...first, bucketEndMs: Math.max(...group.map((c) => c.bucketEndMs)),
+        persistedThroughMs: Math.max(...group.map((c) => c.persistedThroughMs)),
+        releaseIds: [...result.summary.releaseIds], summary: result.summary };
+    })() : group.reduce(mergeHistoryCells);
     const complete = completeness(group);
     const base = {
       mode: merged.mode, routeId: merged.routeId, direction: merged.direction, provenance: provenanceOf(merged),
@@ -52,9 +66,10 @@ export function buildTransitReport(cells: readonly HistoryCell[], query: Transit
     if (merged.kind === 'passenger-wait') {
       const s = merged.summary;
       const publication = gatePassengerWaitSummary(s);
-      rows.push({ ...base, kind: 'passenger-wait', status: publication.status !== 'insufficient' ? 'ready' : 'collecting',
-        reasons, platformId: s.scope.platformId, name: names.platform(s.scope.platformId), proxy: s.scope.proxy,
-        summary: s, publication, coverage: {
+      const missing = complete.unknownBuckets > 0 || complete.provisionalBuckets > 0;
+      rows.push({ ...base, kind: 'passenger-wait', status: !missing && publication.status !== 'insufficient' ? 'ready' : 'collecting',
+        reasons: [...reasons, ...publication.reasons], platformId: s.scope.platformId, name: names.platform(s.scope.platformId), proxy: s.scope.proxy,
+        summary: s, publication: missing ? { ...publication, status: 'insufficient' } : publication, coverage: {
           exposureMs: s.whole.exposureMs, freshMs: null, joinedMs: null, freshJoinedMs: s.whole.freshJoinedMs,
           supportedMs: s.supported.exposureMs, unknownMs: s.whole.unknownMs, unboundedMs: s.whole.unboundedMs,
         } });
@@ -80,7 +95,7 @@ export function buildTransitReport(cells: readonly HistoryCell[], query: Transit
   return {
     version: 2, status: rows.some((r) => r.status === 'ready') ? 'ready' : 'collecting',
     reasons: rows.length ? overall.unknownBuckets ? ['missing-hourly-evidence'] : [] : ['no-collected-evidence'],
-    generatedAtMs: nowMs, requested: publicHistoryQuery(query), activeProvenance: groups.size === 1 ? provenanceOf(cells[0]) : null,
+    generatedAtMs: nowMs, requested: publicHistoryQuery(query), activeProvenance: null,
     collected, completeness: overall, rows,
   };
 }

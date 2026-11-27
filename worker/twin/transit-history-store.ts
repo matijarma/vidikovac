@@ -4,10 +4,19 @@ import { emptyEpisodeLearning, episodeLearningKey, learnEpisode, trimEpisodeLear
 import { DAY_MS, HOUR_MS, durationCell, historyCellKey, mergeHistoryCells, passengerWaitCell, type HistoryCell, type HistoryVersions } from '../../shared/motion/transit-history';
 import type { WaitPartitionInput } from '../../shared/passenger-wait';
 import type { TransitReportQuery } from '../../shared/statistika-v2';
+import type { Env } from '../env';
+import { loadOriginalBoardings, type OriginalTimetable } from '../stats/transit-timetable';
+import type { TimeWindow } from '../../shared/transit-observations';
+import { scheduledWaitPartition, type ScheduledWaitSource } from './scheduled-wait';
 import { ensureTransitSchema } from './transit-schema';
 
 const MAX_BATCH_REPORTS = 10_000;
-const MAX_READ_CELLS = 100_000;
+const MAX_READ_CELLS = 100_000; // internal daily archive
+export const MAX_REPORT_CELLS = 2_400;
+const MAX_REPORT_CHARS = 4_000_000;
+const MAX_REPORT_CELL_CHARS = 32_000;
+export const TRANSIT_REPORT_LIMIT = 'transit history: query too large';
+export const MAX_REPORT_WINDOWS = 180;
 const MAX_CHECKPOINT_BYTES = 128_000;
 interface StoredCheckpoint { checkpoint: EpisodeCheckpoint; throughOrdinal: number }
 export interface TransitFrame {
@@ -191,6 +200,17 @@ export class TransitHistoryStore {
     return result;
   }
 
+  /** Collection entry point after resolving original service spells and
+   * associating source evidence to the release's exact trip/date/sequence. */
+  async commitScheduledWaitHour(env: Pick<Env, 'ASSETS' | 'MAPS'>, original: OriginalTimetable,
+    source: Omit<ScheduledWaitSource, 'plan'>, guardRange: TimeWindow, persistedThroughMs: number): Promise<boolean> {
+    if (original.releaseId !== source.epoch.releaseId || guardRange.fromMs > source.query.fromMs || guardRange.toMs < source.query.toMs) {
+      throw new TypeError('transit wait: original release and complete hour required');
+    }
+    const plan = await loadOriginalBoardings(env, original, source.scope, guardRange);
+    return this.commitWaitHour(scheduledWaitPartition({ ...source, plan }), persistedThroughMs);
+  }
+
   /** Complete-hour waiting summaries are immutable. A retry of identical
    * evidence is a no-op; a conflicting revision fails instead of double
    * counting opportunities or silently changing the frozen measurement. */
@@ -264,12 +284,51 @@ export function transitHistoryExists(sql: SqlStorage): boolean {
 export function readTransitHistoryCells(sql: SqlStorage, query: TransitReportQuery): HistoryCell[] {
   validateHistoryQuery(query);
   if (!transitHistoryExists(sql)) return [];
-  const rows = sql.exec<{ bucket: number; body: string }>(
-    'SELECT bucket, body FROM transit_history_hourly WHERE bucket >= ? AND bucket < ? ORDER BY bucket, cell LIMIT ?',
-    query.fromMs, query.toMs, MAX_READ_CELLS + 1).toArray();
-  if (rows.length > MAX_READ_CELLS) throw new RangeError('transit history: query too large');
-  return rows.filter((r) => query.windows.some((w) => r.bucket >= w.fromMs && r.bucket < w.toMs))
-    .map((r) => JSON.parse(r.body) as HistoryCell).filter((c) => matchesSelection(c, query));
+  if (query.windows.length > MAX_REPORT_WINDOWS) throw new RangeError(TRANSIT_REPORT_LIMIT);
+  const expr = (i: number) => `json_extract(cell, '$[${i}]')`;
+  type Clause = [string, (number | string)?];
+  const equal = (key: number, value: number | string): Clause => [expr(key) + ' = ?', value];
+  const kind = expr(0);
+  const base: Clause[] = [];
+  if (query.routeId !== undefined) base.push(equal(2, query.routeId));
+  if (query.mode !== undefined) base.push(equal(1, query.mode));
+  if (query.direction !== undefined) base.push(equal(3, query.direction));
+  const proxy: Clause[] = query.proxy === undefined ? []
+    : [[`(${kind} <> 'passenger-wait' OR ${expr(5)} = ?)`, query.proxy]];
+
+  // The three measurements have different entity dimensions. In a stop +
+  // route report, compare crossing rows for that route and direction; a
+  // crossing filter narrows only that section. A crossing-only report stays
+  // restricted to that crossing. Proxy filters only passenger waiting.
+  const selects: Clause[][] = [];
+  if (query.platformId !== undefined) {
+    selects.push([...base, equal(4, query.platformId), [`${kind} <> 'crossing-wait'`], ...proxy]);
+  } else if (query.crossingId === undefined) {
+    selects.push([...base, ...proxy]);
+  }
+  if (query.crossingId !== undefined || (query.platformId !== undefined && query.routeId !== undefined)) {
+    selects.push([...base, [`${kind} = 'crossing-wait'`],
+      ...(query.crossingId === undefined ? [] : [equal(4, query.crossingId)])]);
+  }
+
+  const cells: HistoryCell[] = [];
+  let chars = 0;
+  for (const terms of selects) {
+    const where = terms.length ? ' AND ' + terms.map(([clause]) => clause).join(' AND ') : '';
+    const args = terms.flatMap(([, arg]) => arg === undefined ? [] : [arg]);
+    for (const w of query.windows) {
+      for (const row of sql.exec<{ body: string | null }>(
+        `SELECT CASE WHEN length(body) <= ? THEN body END AS body FROM transit_history_hourly
+         WHERE bucket >= ? AND bucket < ?${where} ORDER BY bucket LIMIT ?`,
+        MAX_REPORT_CELL_CHARS, w.fromMs, w.toMs, ...args, MAX_REPORT_CELLS - cells.length + 1)) {
+        if (row.body === null || cells.length >= MAX_REPORT_CELLS || (chars += row.body.length) > MAX_REPORT_CHARS) {
+          throw new RangeError(TRANSIT_REPORT_LIMIT);
+        }
+        cells.push(JSON.parse(row.body) as HistoryCell);
+      }
+    }
+  }
+  return cells;
 }
 export function transitRetainedBounds(sql: SqlStorage): { fromMs: number | null; toMs: number | null; persistedThroughMs: number | null } {
   if (!transitHistoryExists(sql)) return { fromMs: null, toMs: null, persistedThroughMs: null };
@@ -307,13 +366,4 @@ export function publicHistoryQuery(query: TransitReportQuery): TransitReportQuer
     ...(query.platformId === undefined ? {} : { platformId: query.platformId }),
     ...(query.routeId === undefined ? {} : { routeId: query.routeId }),
     ...(query.crossingId === undefined ? {} : { crossingId: query.crossingId }) };
-}
-function matchesSelection(cell: HistoryCell, query: TransitReportQuery): boolean {
-  if (query.mode !== undefined && query.mode !== cell.mode || query.routeId !== undefined && query.routeId !== cell.routeId
-    || query.direction !== undefined && query.direction !== cell.direction) return false;
-  if (query.crossingId !== undefined && (cell.kind !== 'crossing-wait' || cell.entityId !== query.crossingId)) return false;
-  if (query.platformId !== undefined && (cell.kind === 'crossing-wait'
-    || (cell.kind === 'passenger-wait' ? cell.summary.scope.platformId : cell.entityId) !== query.platformId)) return false;
-  if (query.proxy !== undefined && (cell.kind !== 'passenger-wait' || cell.summary.scope.proxy !== query.proxy)) return false;
-  return true;
 }

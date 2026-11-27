@@ -21,6 +21,10 @@ export function ensureTransitSchema(sql: SqlStorage): void {
     sql.exec(`CREATE TABLE IF NOT EXISTS ${table} (cell TEXT NOT NULL, bucket INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY (cell, bucket))`);
     sql.exec(`CREATE INDEX IF NOT EXISTS ${table}_bucket ON ${table} (bucket)`);
   }
+  // These are derived from the fixed public cell key; no snapshot schema or
+  // private observation data changes. Selectivity matters at 90-day scale.
+  sql.exec("CREATE INDEX IF NOT EXISTS transit_hourly_entity ON transit_history_hourly (json_extract(cell, '$[4]'), bucket)");
+  sql.exec("CREATE INDEX IF NOT EXISTS transit_hourly_route ON transit_history_hourly (json_extract(cell, '$[2]'), bucket)");
   sql.exec('CREATE TABLE IF NOT EXISTS transit_episode_learning (cell TEXT NOT NULL PRIMARY KEY, body TEXT NOT NULL)');
   sql.exec('CREATE TABLE IF NOT EXISTS transit_observation_meta (key TEXT NOT NULL PRIMARY KEY, value TEXT NOT NULL)');
 }

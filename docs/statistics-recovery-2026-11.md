@@ -54,3 +54,5 @@ Freeze ten pickup-enabled platform/direction selections at Trg bana J. Jelačić
 - No corrected predictor or passenger-wait performance has been promoted. Fresh qualification and production observation gates remain mandatory.
 
 - Deployment readiness includes Durable Objects: Cloudflare defaults to deferred object code updates for up to 300 seconds. The first new `/stats` RPCs temporarily reached the previous MetricsDO version; after adoption the live export checks passed. A successful Workers Build alone is not the readiness gate.
+
+- Lane F's [public v2 API](statistika-v2-api.md) reads completed Zagreb days from TwinDO and keeps the existing v1 payload explicitly legacy. Collection and publication still depend on verified releases and finalized observations.
