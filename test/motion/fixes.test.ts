@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { ModuleSnapshot } from '../../worker/feed/schema';
 import { routeDelayMap, vehicleFixes } from '../../app/src/motion/fixes';
 import type { VehicleMotion } from '../../shared/motion/wire';
+import { arrivalsAt } from '../../shared/city/arrivals';
+import type { DepartureBoard } from '../../shared/city/types';
 
 const NOW = Date.parse('2026-09-12T10:00:00Z');
 const snapshot = (items: ModuleSnapshot['items'], sourceUpdatedAt?: string): ModuleSnapshot => ({
@@ -107,5 +109,29 @@ describe('vehicleFixes and routeDelayMap', () => {
       id: 'vehicle:2', module: 'zet-rt', kind: 'vehicle', tier: 'session', title: '6',
       geo: { type: 'Point', coordinates: [15.9792, 45.8132] }, data: { routeId: '6', nextStopId: '231_2' },
     }]), NOW)[0]).not.toHaveProperty('nextStopEtaMs');
+  });
+});
+
+// Wave 2: the trip occurrence under the deployed transit release rides from the
+// twin's wire to arrivalsAt, which a release-tagged board requires before it
+// takes a vehicle's time.
+describe('the trip occurrence on the wire', () => {
+  it('carries releaseId, serviceDate and nextStopSequence into the fix, and a release-tagged board takes the live time with them only', () => {
+    const at = NOW - 5_000, due = NOW + 6 * 60_000;
+    const item = (data: Record<string, string | number>): ModuleSnapshot['items'][number] => ({
+      id: 'vehicle:1', module: 'zet-rt', kind: 'vehicle', tier: 'session', title: '6', at: new Date(at).toISOString(),
+      geo: { type: 'Point', coordinates: [15.98, 45.82] },
+      data: { routeId: '6', tripId: 't6', nextStopId: '101_1', nextStopEtaSec: Math.floor((NOW + 2 * 60_000) / 1000), delaySeconds: 60, ...data },
+    });
+    const tagged = vehicleFixes(snapshot([item({ releaseId: '000398-0123456789abcdef', serviceDate: '2026-09-12', nextStopSequence: 4 })], new Date(NOW).toISOString()), NOW);
+    expect(tagged[0]).toMatchObject({ releaseId: '000398-0123456789abcdef', serviceDate: '2026-09-12', nextStopSequence: 4 });
+    const bare = vehicleFixes(snapshot([item({})], new Date(NOW).toISOString()), NOW);
+    expect(bare[0]).not.toHaveProperty('releaseId');expect(bare[0]).not.toHaveProperty('nextStopSequence');
+    const board: DepartureBoard = { operator: 'zet', stopId: '101_1', stopName: 'Trg', status: 'live', generatedAt: new Date(NOW).toISOString(), releaseId: '000398-0123456789abcdef',
+      departures: [{ operator: 'zet', tripId: 't6', routeId: '6', routeName: '6', headsign: 'Sopot', at: new Date(due).toISOString(), serviceDate: '2026-09-12', stopSequence: 4 }] };
+    const live = arrivalsAt([board], tagged, NOW, { stopIds: ['101_1'] }).rows[0];
+    expect(live).toMatchObject({ live: true, minutes: 2 });
+    // The same vehicle without its occurrence (an older twin, or no release deployed) keeps the timetable.
+    expect(arrivalsAt([board], bare, NOW, { stopIds: ['101_1'] }).rows[0]).toMatchObject({ live: false, minutes: 6 });
   });
 });

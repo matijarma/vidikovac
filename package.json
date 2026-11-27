@@ -34,6 +34,7 @@
     "build:trips": "node scripts/gtfs-trips.mjs",
     "build:expect": "node scripts/gtfs-expect.mjs",
     "build:crossings": "node scripts/build-crossings.mjs",
+    "build:transit-release": "node scripts/build-transit-release.mjs",
     "check:artefacts": "node scripts/check-artefacts.mjs",
     "check:izvori": "node scripts/check-plan-links.mjs"
   },

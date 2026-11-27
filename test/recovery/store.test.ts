@@ -150,6 +150,19 @@ describe('snapshot consistency, integrity and bounded recovery', () => {
     expect(r2.data.size).toBe(0);
   });
 
+  it('leaves the table local wrangler dev adds to every Durable Object out of the capture, on both sides', async () => {
+    const source = database('metrics'), target = database('metrics'), r2 = bucket(), id = crypto.randomUUID(); seedMetrics(source.sql, 3);
+    for (const db of [source, target]) {
+      db.sql.exec('CREATE TABLE IF NOT EXISTS __miniflare_do_name (id INTEGER PRIMARY KEY, name TEXT)');
+      db.sql.exec("INSERT INTO __miniflare_do_name (id, name) VALUES (1, 'metrics')");
+    }
+    const store = new SnapshotStore(source.ctx, r2.binding, 'metrics', 'source'); await store.start(id);
+    const done = await exported(store, id);
+    expect((await imported(new SnapshotStore(target.ctx, r2.binding, 'metrics', 'source'), id, done.manifestHash!)).verified).toBe(true);
+    expect(target.sql.exec<{ n: number }>('SELECT SUM(count) AS n FROM metrics_hourly').one().n).toBe(6);
+    expect(target.sql.exec<{ name: string }>('SELECT name FROM __miniflare_do_name').toArray()).toEqual([{ name: 'metrics' }]);
+  });
+
   it('refuses nonempty destinations and a manifest or chunk changed after the trusted receipt', async () => {
     const source = database('metrics'), r2 = bucket(), id = crypto.randomUUID(); seedMetrics(source.sql, 5);
     const store = new SnapshotStore(source.ctx, r2.binding, 'metrics', 'source'); await store.start(id);

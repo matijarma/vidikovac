@@ -627,11 +627,13 @@ describe('the full map draws the model, never the report (R-P2)', () => {
 
   it('carries the trip, the reported delay and the twin’s next-stop ETA through to the lists (WP5 arrivals)', async () => {
     const eta = T0 + 120_000;
-    const joined: MapPoint = { ...B, tripId: 'T-118', delaySeconds: 95, nextStopId: '231_2', nextStopEtaMs: eta };
+    const joined: MapPoint = { ...B, tripId: 'T-118', delaySeconds: 95, nextStopId: '231_2', nextStopEtaMs: eta,
+      releaseId: '000398-0123456789abcdef', serviceDate: '2026-11-27', nextStopSequence: 12 };
     const { handle, frame } = await harness({ points: [{ ...joined, lon: A.lon, at: A.at }] });
     handle.update([joined], [CLOSURE]);
     for (let i = 0; i < 10; i++) frame();
-    expect(handle.vehicles!()[0]).toMatchObject({ id: 'vehicle:1', tripId: 'T-118', delaySeconds: 95, nextStopId: '231_2', nextStopEtaMs: eta });
+    expect(handle.vehicles!()[0]).toMatchObject({ id: 'vehicle:1', tripId: 'T-118', delaySeconds: 95, nextStopId: '231_2', nextStopEtaMs: eta,
+      releaseId: '000398-0123456789abcdef', serviceDate: '2026-11-27', nextStopSequence: 12 });
     // A vehicle the twin joined to nothing carries none of the three keys at all.
     handle.update([B], [CLOSURE]);
     for (let i = 0; i < 10; i++) frame();
@@ -639,6 +641,8 @@ describe('the full map draws the model, never the report (R-P2)', () => {
     expect(bare).not.toHaveProperty('tripId');
     expect(bare).not.toHaveProperty('delaySeconds');
     expect(bare).not.toHaveProperty('nextStopEtaMs');
+    expect(bare).not.toHaveProperty('releaseId');
+    expect(bare).not.toHaveProperty('serviceDate');
   });
 });
 

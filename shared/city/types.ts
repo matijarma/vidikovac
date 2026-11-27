@@ -77,6 +77,8 @@ export interface CatalogueEntry extends CitySource {
   chunks: { hash: string; bytes: number; part?: string }[];
   etag?: string;
   lastModified?: string;
+  /** Set when the entry is the deployed transit release's (shared/transit-release.ts), not a CatalogueDO import. */
+  releaseId?: string;
 }
 export interface CatalogueManifest {
   schema: typeof CITY_SCHEMA;
@@ -146,6 +148,12 @@ export interface ScheduledDeparture {
   routeName: string;
   headsign: string;
   at: string;
+  /** The GTFS service date (YYYY-MM-DD) the run belongs to; `at` may fall on the next calendar day. */
+  serviceDate?: string;
+  /** stop_times.txt stop_sequence: with tripId and serviceDate, names the one call even on a trip that visits the stop twice. */
+  stopSequence?: number;
+  /** trips.txt direction_id, when the feed states one. */
+  directionId?: 0 | 1;
 }
 export interface DepartureBoard {
   operator: 'zet' | 'hz';
@@ -154,5 +162,7 @@ export interface DepartureBoard {
   status: CityStatus;
   generatedAt: string;
   validUntil?: string;
+  /** The transit release the board was read from (shared/transit-release.ts); absent for a legacy import. */
+  releaseId?: string;
   departures: ScheduledDeparture[];
 }

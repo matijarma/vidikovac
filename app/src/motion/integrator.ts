@@ -98,6 +98,13 @@ export interface Fix {
    *  where the id beside it is ZET's stop rather than the twin's own. */
   nextStopEtaMs?: number;
   delaySeconds?: number;
+  /** The trip occurrence under the deployed transit release (worker/twin/publish.ts):
+   *  the release the trip was joined in, its GTFS service date and the
+   *  stop_sequence of `nextStopId`. A release-tagged departure board takes this
+   *  vehicle's times only when they match (shared/city/arrivals.ts). */
+  releaseId?: string;
+  serviceDate?: string;
+  nextStopSequence?: number;
   /** The geometry the plan runs on: a graph path id or a bus shape id. */
   path?: string;
   plan?: FixPlan;
@@ -153,6 +160,9 @@ export interface Drawn {
   delaySeconds?: number;
   /** The twin's own planned arrival at that stop, epoch ms. */
   nextStopEtaMs?: number;
+  releaseId?: string;
+  serviceDate?: string;
+  nextStopSequence?: number;
 }
 
 export interface Model {
@@ -234,6 +244,9 @@ interface VehicleState {
   nextStopId?: string;
   delaySeconds?: number;
   nextStopEtaMs?: number;
+  releaseId?: string;
+  serviceDate?: string;
+  nextStopSequence?: number;
   geom: Geometry | null;
   plan: FixPlan | null;
   /** Producer time, or first receipt of unversioned evidence, epoch ms. */
@@ -368,7 +381,7 @@ export function createIntegrator(net: Network | GraphNetwork | null): Model {
     // or a title changed by repainting in another locale.
     const evidenceKey = JSON.stringify([fix.at, fix.path, fix.plan, fix.lon, fix.lat,
       fix.tripId, fix.routeId, fix.speed, fix.confidence, fix.held, fix.behind,
-      fix.nextStopId, fix.nextStopEtaMs]);
+      fix.nextStopId, fix.nextStopEtaMs, fix.releaseId, fix.serviceDate, fix.nextStopSequence]);
     if (v && ((generatedAt !== undefined && v.generatedAt !== undefined && generatedAt <= v.generatedAt)
       || (generatedAt === undefined && (v.generatedAt !== undefined || evidenceKey === v.evidenceKey)))) return v;
     const planAt = Math.min(now, generatedAt ?? now);
@@ -411,6 +424,9 @@ export function createIntegrator(net: Network | GraphNetwork | null): Model {
         nextStopId: fix.nextStopId,
         delaySeconds: fix.delaySeconds,
         nextStopEtaMs: fix.nextStopEtaMs,
+        releaseId: fix.releaseId,
+        serviceDate: fix.serviceDate,
+        nextStopSequence: fix.nextStopSequence,
         geom: onPath ? geom : null,
         plan: fix.plan ?? null,
         planAt,
@@ -444,6 +460,9 @@ export function createIntegrator(net: Network | GraphNetwork | null): Model {
     v.nextStopId = fix.nextStopId;
     v.delaySeconds = fix.delaySeconds;
     v.nextStopEtaMs = fix.nextStopEtaMs;
+    v.releaseId = fix.releaseId;
+    v.serviceDate = fix.serviceDate;
+    v.nextStopSequence = fix.nextStopSequence;
     v.speed = fix.speed ?? 0;
     v.confidence = fix.confidence ?? CONFIDENCE_FREE_CAP;
     const wasHeld = v.held;
@@ -856,6 +875,9 @@ export function createIntegrator(net: Network | GraphNetwork | null): Model {
         if (v.nextStopId !== undefined) drawn.nextStopId = v.nextStopId;
         if (v.delaySeconds !== undefined) drawn.delaySeconds = v.delaySeconds;
         if (v.nextStopEtaMs !== undefined) drawn.nextStopEtaMs = v.nextStopEtaMs;
+        if (v.releaseId !== undefined) drawn.releaseId = v.releaseId;
+        if (v.serviceDate !== undefined) drawn.serviceDate = v.serviceDate;
+        if (v.nextStopSequence !== undefined) drawn.nextStopSequence = v.nextStopSequence;
         out.push(drawn);
       }
       return out;

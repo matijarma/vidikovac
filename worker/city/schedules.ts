@@ -10,14 +10,19 @@ export interface ScheduleStop {
   name: string; lon: number; lat: number;
   /** False if a potential boarding row was omitted for an invalid clock. */
   boardingComplete?: boolean;
-  /** Service mask, departure seconds, trip/route, names, sequence, direction,
-   * then optional exact boarding metadata (ZET). The board ignores the tail. */
+  /** Service-day bitset, GTFS seconds, trip id, route id, route label, headsign,
+   *  stop_sequence (absent in older shards; null when unknown but more follows),
+   *  trips.txt direction_id (absent when the feed states none and nothing follows;
+   *  null when it states none but the boarding tail follows), then the optional
+   *  exact boarding metadata (ZET). The board reads sequence and direction and
+   *  ignores the tail. */
   runs: ScheduleRun[];
 }
 export interface SchedulePart {
   schema: 1; operator: 'zet' | 'hz'; generatedAt: string; days: string[]; validUntil: string;
-  stops: Record<string, ScheduleStop>;
+  /** The transit release the shard was cut for (shared/transit-release.ts); absent in a CatalogueDO import. */
   releaseId?: string;
+  stops: Record<string, ScheduleStop>;
 }
 interface ZipEntry { name: string; start: number; size: number; unpacked: number; method: number }
 function zipEntries(bytes: Uint8Array): ZipEntry[] {
@@ -170,17 +175,19 @@ export async function buildSchedule(bytes: Uint8Array, operator: 'zet' | 'hz', n
     }
     if(trip.mask&(1<<lastActive))validUntilMs=Math.max(validUntilMs,lastActiveStart+seconds*1000+1000);
     const row: ScheduleRun = [trip.mask, seconds, trip.id, trip.route, trip.label, trip.headsign];
+    const sequence = Number(r.stop_sequence);
+    const known = r.stop_sequence !== '' && Number.isSafeInteger(sequence) && sequence >= 0;
     if (operator === 'zet' && uncertainSequence.has(trip.id)) stop.boardingComplete = false;
     if (operator === 'zet' && !uncertainSequence.has(trip.id)) {
-      const sequence = Number(r.stop_sequence);
       const first = sequence === firstSequences.get(trip.id);
       const arrival = gtfsSeconds(r.arrival_time);
       // Empty pickup_type means regular pickup in GTFS. Conditional pickup
       // is neither an ordinary opportunity nor evidence of non-operation.
       const pickup = !r.pickup_type || r.pickup_type === '0' ? true : null;
-      row.push(Number.isSafeInteger(sequence) && r.stop_sequence !== '' ? sequence : null, trip.direction,
+      row.push(known ? sequence : null, trip.direction,
         [first ? seconds : arrival !== null && arrival <= seconds ? arrival : null, first ? 'terminal-departure' : 'arrival', pickup]);
-    }
+    } else if (trip.direction !== null) row.push(known ? sequence : null, trip.direction);
+    else if (known) row.push(sequence);
     stop.runs.push(row);
   }
   for (const s of stopMap.values()) s.runs.sort((a, b) => a[1] - b[1]);
@@ -211,16 +218,21 @@ export function departuresFrom(part: SchedulePart | null, operator: 'zet' | 'hz'
   const future: ScheduledDeparture[] = [];
   if (stop && valid) {
     const starts=part.days.map(day=>scheduleInstant(day,0));
-    for (const [mask, seconds, tripId, routeId, routeName, headsign] of stop.runs) {
+    for (const [mask, seconds, tripId, routeId, routeName, headsign, stopSequence, directionId] of stop.runs) {
       for (let i = 0; i < part.days.length; i++) if (mask & (1 << i)) {
         const at = starts[i]+seconds*1000;
         if (at < now - DEPARTURES_PAST_WINDOW_MS || at > now + DAY_MS) continue;
-        (at < now ? past : future).push({ operator, tripId, routeId, routeName, headsign, at: new Date(at).toISOString() });
+        const departure: ScheduledDeparture = { operator, tripId, routeId, routeName, headsign, at: new Date(at).toISOString(), serviceDate: part.days[i] };
+        if (typeof stopSequence === 'number') departure.stopSequence = stopSequence;
+        if (directionId === 0 || directionId === 1) departure.directionId = directionId;
+        (at < now ? past : future).push(departure);
       }
     }
   }
   const byTime = (a: ScheduledDeparture, b: ScheduledDeparture): number => a.at.localeCompare(b.at);
   past.sort(byTime); future.sort(byTime);
-  return { operator, stopId, stopName: stop?.name ?? stopId, status: valid && stop ? 'live' : 'down',
+  const board: DepartureBoard = { operator, stopId, stopName: stop?.name ?? stopId, status: valid && stop ? 'live' : 'down',
     generatedAt: part?.generatedAt ?? new Date(now).toISOString(), validUntil: part?.validUntil, departures: [...past, ...future.slice(0, DEPARTURES_ROWS)] };
+  if (part?.releaseId) board.releaseId = part.releaseId;
+  return board;
 }

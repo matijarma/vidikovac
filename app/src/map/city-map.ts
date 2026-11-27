@@ -355,6 +355,10 @@ export interface VehicleInfo {
   /** The twin's own planned arrival at that stop, epoch ms. It refines the
    *  arrivals row for the platform the vehicle is actually approaching. */
   nextStopEtaMs?: number;
+  /** The trip occurrence under the deployed transit release (shared/city/arrivals.ts LiveVehicleRef). */
+  releaseId?: string;
+  serviceDate?: string;
+  nextStopSequence?: number;
 }
 
 export interface MapCamera {
@@ -2162,6 +2166,9 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
         ...(v.nextStopId !== undefined ? { nextStopId: v.nextStopId } : {}),
         ...(v.delaySeconds !== undefined ? { delaySeconds: v.delaySeconds } : {}),
         ...(v.nextStopEtaMs !== undefined ? { nextStopEtaMs: v.nextStopEtaMs } : {}),
+        ...(v.releaseId !== undefined ? { releaseId: v.releaseId } : {}),
+        ...(v.serviceDate !== undefined ? { serviceDate: v.serviceDate } : {}),
+        ...(v.nextStopSequence !== undefined ? { nextStopSequence: v.nextStopSequence } : {}),
       };
     });
   }

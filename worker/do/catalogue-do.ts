@@ -1,17 +1,26 @@
 import { DurableObject } from 'cloudflare:workers';
 import type { Env } from '../env';
-import { CITY_PREFIX, importReference, MANIFEST_KEY, readManifest } from '../city/catalogue';
+import { CITY_PREFIX, importReference, MANIFEST_KEY, readStoredManifest } from '../city/catalogue';
 import { contentHash } from '../city/normalize';
-import { REFERENCE_SOURCES } from '../city/sources';
 import type {ReferenceSource} from '../city/sources';
+import { loadRetainedReleases, loadTransitRelease, protectedReleaseHashes, refreshableSources, transitIdentityOf, type TransitIdentity, type TransitReleaseState } from '../city/transit-release';
 import type {CatalogueEntry} from '../../shared/city/types';
 export class CatalogueDO extends DurableObject<Env> {
   private running = false;
   runtimeIdentity(): { apiVersion: 1; deploymentId: string | null } {
     return { apiVersion: 1, deploymentId: this.env.CF_VERSION_METADATA?.id ?? null };
   }
+  /** The transit release this object's own deployment serves (its ASSETS), for
+   *  the readiness contract: during a deferred update it names the old one. */
+  async transitIdentity(): Promise<TransitIdentity> {
+    return transitIdentityOf(this.env.CF_VERSION_METADATA?.id ?? null, await this.transitRelease());
+  }
   private importSource(source:ReferenceSource,now:number,previous?:CatalogueEntry){
     return importReference(source,now,undefined,previous);
+  }
+  /** The deployed transit release (a seam, as importSource is, for the tests). */
+  private transitRelease():Promise<TransitReleaseState>{
+    return loadTransitRelease(this.env);
   }
   async ensureRunning(): Promise<void> {
     if (await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(Date.now() + 1000);
@@ -24,12 +33,17 @@ export class CatalogueDO extends DurableObject<Env> {
       if (!this.env.MAPS) return;
       const now = Date.now();
       const attempts = await this.ctx.storage.get<Record<string, number>>('attempts') ?? {};
-      const source = REFERENCE_SOURCES.find(s => now - (attempts[s.id] ?? 0) >= 86_400_000);
+      // ZET's timetable is never refreshed here: it is the deployed transit
+      // release's, cut with the network and trips from one archive, or with no
+      // release deployed the stored entry (release 0), left as it is.
+      const release = await this.transitRelease();
+      const sources = refreshableSources();
+      const source = sources.find(s => now - (attempts[s.id] ?? 0) >= 86_400_000);
       if (!source) {
-        nextAlarm=Math.max(now+60_000,Math.min(...REFERENCE_SOURCES.map(s=>(attempts[s.id]??now)+86_400_000)));
+        nextAlarm=Math.max(now+60_000,Math.min(...sources.map(s=>(attempts[s.id]??now)+86_400_000)));
         return;
       }
-      const manifest = await readManifest(this.env);
+      const manifest = await readStoredManifest(this.env);
       attempts[source.id] = now;
       await this.ctx.storage.put('attempts', attempts);
       const index = manifest.sources.findIndex(s => s.id === source.id);
@@ -59,8 +73,15 @@ export class CatalogueDO extends DurableObject<Env> {
       manifest.generatedAt = new Date(now).toISOString();
       manifest.version = await contentHash(JSON.stringify(manifest.sources));
       await this.env.MAPS.put(MANIFEST_KEY, JSON.stringify(manifest), { httpMetadata: { contentType: 'application/json' } });
+      // Never collect a chunk of the deployed release or of a release the
+      // publisher retains (transit/releases/retained.json). A release that
+      // cannot be read, an unreadable registry, or no registry under a release
+      // cannot say which chunks are kept: delete nothing until they can.
+      // Ingestion above is unaffected.
+      const kept=protectedReleaseHashes(release,await loadRetainedReleases(this.env));
+      if (!kept) return;
       const retired=await this.ctx.storage.get<{at:number;hash:string}[]>('retired')??[];
-      const active=new Set(manifest.sources.flatMap(s=>s.chunks.map(c=>c.hash)));
+      const active=new Set([...manifest.sources.flatMap(s=>s.chunks.map(c=>c.hash)),...kept]);
       const expired=retired.filter(r=>now-r.at>7*86_400_000&&!active.has(r.hash)).slice(0,100);
       for(const r of expired)await this.env.MAPS.delete(`${CITY_PREFIX}chunks/${r.hash}.json`);
       const removed=new Set(expired.map(r=>r.hash));
