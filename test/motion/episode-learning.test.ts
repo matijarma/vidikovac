@@ -134,7 +134,7 @@ it('the extractor supplies the real Wilson denominator, including witnessed pass
   const stood = extract([report(0, 80), ...[10, 20, 30, 40, 50].map(t => report(t, 140)), report(60, 220)])[0].episode;
   const passed = extract([report(0, 80), report(10, 140), report(20, 220)])[0].episode;
   const shortStand = extract([report(0, 80), report(10, 140), report(20, 140), report(30, 220)])[0].episode;
-  expect(passed).toMatchObject({ stopped: false, wait: { lowerSec: 0, upperSec: 0 } });
+  expect(passed).toMatchObject({ stopped: false, wait: { lowerSec: 0, upperSec: 10 } });
   expect(shortStand).toMatchObject({ stopped: null });
   for (let i = 0; i < 30; i++) learnEpisode(state, i < 18 ? stood : passed);
   for (let i = 0; i < 100; i++) learnEpisode(state, shortStand);

@@ -47,15 +47,18 @@ at the reviewed 2 m/s creep proxy, including same-place gaps up to the
 five-minute resume bound. This retains the conservative bound for a short stop
 whose edge fixes are still moving. Crossing stands retain the discounted
 edge intervals: two or three fixes remain unknown stop status, and four are
-needed for a positive lower bound. Crossing upper durations are the union of
-stand brackets only, so adjacent stands do not count a shared interval twice.
+needed for a positive lower bound. The upper bound for observed stands uses the
+union of their brackets, so adjacent stands do not count a shared interval twice.
 Platform-owned intervals are excluded. A crossing passage with both endpoints
 witnessed, no moving gap over 30 seconds, and no consecutive non-platform
-fixes within the dead zone is recorded as `stopped: false`, with a zero wait
-proxy. Other unwitnessed stop status remains unknown. These remain GPS proxy bounds,
-not exact physical stopping times. A stand retains one crossing owner across
-adjacent windows. The catalogue adapter uses D1's `standOwner`, windows and
-`betweenTrips` role; terminal loop layover is excluded from signal learning.
+fixes within the dead zone is recorded as `stopped: false`. Its wait is bounded
+from zero to the largest gap between reports that witness movement through the
+window, including its entry and exit. A stationary platform interval does not
+count toward that bound. Other unwitnessed stop status remains unknown. These
+remain GPS proxy bounds, not exact physical stopping times. A stand retains
+one crossing owner across adjacent windows. The catalogue adapter uses D1's
+`standOwner`, windows and `betweenTrips` role; terminal loop layover is excluded
+from signal learning.
 That role includes windows touching a line's first/last platform and loop
 windows on a side whose terminal platform falls off the clipped path. Neither
 an entry nor an exit is carried across a trip change for crossing learning.
@@ -67,6 +70,12 @@ to the new trip's expected occurrence; an already witnessed intermediate
 arrival keeps its original occurrence. Platform arcs preserve real endpoint
 witnesses when the matcher changes between a loop and the outbound path.
 Presence at a platform window clipped to the path end is never a departure.
+For the same crossing approach on two paths, the stop line aligns the prior
+witness with the new window. If the tram is past the window, the crossing closes
+in the hour of the exit witness when the two reports bracket the exit. If the
+new path cannot supply an exit or continuing presence, the passage is censored
+in the hour of the last old-path witness. A layover remains a layover across the
+change.
 
 After 60 seconds without receipt of a **new source report**, a visit is
 suspended/censored in private processing state. It can resume within five

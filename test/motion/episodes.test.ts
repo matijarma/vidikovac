@@ -25,7 +25,7 @@ describe('source passage episodes', () => {
     const out = extract([report(0, 80, ctx), report(10, 140, ctx), report(50, 140, ctx), report(60, 220, ctx)]);
     expect(out).toHaveLength(2);
     expect(out.find((v) => v.episode.kind === 'stop')!.episode).toMatchObject({ dwell: { lowerSec: 40, upperSec: 60 } });
-    expect(out.find((v) => v.episode.kind === 'crossing')!.episode).toMatchObject({ stopped: false, wait: { lowerSec: 0, upperSec: 0 } });
+    expect(out.find((v) => v.episode.kind === 'crossing')!.episode).toMatchObject({ stopped: false, wait: { lowerSec: 0, upperSec: 10 } });
   });
   it.each(['outbound', 'inbound'] as const)('classifies %s terminal layover separately', (terminal) => {
     const ctx = stopContext();

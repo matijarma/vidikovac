@@ -110,6 +110,38 @@ describe('Twin extraction and isolated month archive', () => {
         expect(JSON.stringify(result.cells)).not.toContain(forbidden);
     });
   });
+  it.each(['witnessed', 'unwitnessed', 'missing'] as const)(
+    'closes a layover on a path change and archives the %s exit in the source hour', async (exit) => {
+      const id = history().id.toString();
+      await runInDurableObject(twin(), async (_i, ctx) => {
+        const h = e.HISTORY_DO!.get(e.HISTORY_DO!.idFromString(id)) as DurableObjectStub<HistoryDO>;
+        const store = new TransitHistoryStore(ctx.storage, options);
+        const loop = { ...lookupOf().traversalsOnPath(0)[0], terminal: true };
+        const line = { ...loop, terminal: false, entryS: 390, stopLineS: 410, exitS: exit === 'witnessed' ? 450 : 415 };
+        const onPath = (path: number) => lookupOf(path === 0 ? [loop] : exit === 'missing' ? [] : [line]);
+        const lookup = {
+          traversalsOnPath: (p: number) => onPath(p).traversalsOnPath(p),
+          traversalAt: (p: number, s: number) => onPath(p).traversalAt(p, s),
+          traversalsBetween: (p: number, a: number, b: number) => onPath(p).traversalsBetween(p, a, b),
+        };
+        const consume = (...fixes: ReturnType<typeof report>[]) =>
+          store.consumeFrame([{ streamKey: key, reports: fixes }], lookup, fixes.at(-1)!.receivedAtMs).episodes;
+        expect(consume(report(3540, 80), ...[3550, 3560, 3570, 3590].map(t => report(t, 170)))).toBe(0);
+        expect(consume(report(3610, 510, context({ pathIdx: 1 })))).toBe(1);
+        expect(store.readCheckpoint(key).checkpoint.pending).toHaveLength(0);
+        expect(consume(report(3620, 170), report(3630, 220))).toBe(0);
+        await store.outbox.flush((b) => h.ingest(b), START + 3_640_000);
+        const result = await h.read(query(START, START + 2 * HOUR_MS));
+        const witnessed = exit === 'witnessed';
+        expect(result.cells).toHaveLength(1);
+        expect(result.cells[0]).toMatchObject({
+          classification: 'terminal-layover', samples: 1, counts: { censored: witnessed ? 0 : 1 },
+          bucketStartMs: START + (witnessed ? HOUR_MS : 0),
+          persistedThroughMs: START + (witnessed ? 3_610_000 : 3_590_000),
+        });
+      });
+    },
+  );
   it('S1 measures 60 seconds of silence after receipt and resumes a 45-second source gap', async () => {
     const outer = history(),
       id = outer.id.toString();

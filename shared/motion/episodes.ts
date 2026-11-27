@@ -107,6 +107,8 @@ interface PendingVisit {
   expectedKey?: string;
   /** False after an unwitnessed moving gap or a short non-platform stand. */
   witnessedPass?: boolean;
+  /** Longest interval between moving witnesses, excluding platform stands. */
+  maxMovingGapMs?: number;
 }
 export interface EpisodeCheckpoint {
   version: 1;
@@ -224,13 +226,14 @@ function finish(
   const standUpper = visit.stand && visit.stand.n >= 2
     ? Math.max(0, (exit?.upperMs ?? visit.stand.last) - Math.max(visit.stand.before, visit.waitThroughMs ?? 0)) : 0;
   const hasStand = visit.waitUpperMs > 0 || standUpper > 0;
-  const passed = finite && visit.witnessedPass === true && !hasStand;
+  const movingGapMs = visit.maxMovingGapMs ?? 0;
+  const passed = finite && visit.witnessedPass === true && !hasStand && movingGapMs > 0;
   const upperSec =
     finite && (visit.window.stop || hasStand)
       ? (visit.window.stop
           ? exit.upperMs - visit.entry!.lowerMs
           : Math.max(visit.stationaryMs, visit.waitUpperMs + standUpper)) / 1000
-      : passed ? 0 : null;
+      : passed ? movingGapMs / 1000 : null;
   const common = {
     version: 1 as const,
     eventId: `${streamKey}:${visit.ordinal}`,
@@ -355,24 +358,35 @@ export function extractEpisodeStep(
   }
   if (prev && prev.context.pathIdx !== report.context.pathIdx) {
     // Rebase open windows by physical identity; path choice is not a run.
+    const retained: PendingVisit[] = [];
     for (const pending of next.pending) {
       const replacement = candidates.find((w) => w.key === pending.window.key);
-      if (replacement) {
-        const shift = replacement.stop?.anchorS !== undefined && pending.window.stop?.anchorS !== undefined
-          ? replacement.stop.anchorS - pending.window.stop.anchorS : replacement.entryS - pending.window.entryS;
-        // A platform fixes the physical origin on both paths. Preserve the
-        // prior real witness there; replacing it with the new position loses
-        // departures as the matcher moves from a terminal loop onto a line.
-        if (replacement.stop?.anchorS !== undefined && pending.window.stop?.anchorS !== undefined)
-          priorByWindow.set(pending.window.key, { ...prev, alongM: prev.alongM + shift });
-        pending.window = replacement;
-        if (pending.stand) pending.stand.anchor += shift;
+      const oldAnchor = pending.window.stop?.anchorS ?? pending.window.crossing?.stopLineS;
+      const newAnchor = replacement?.stop?.anchorS ?? replacement?.crossing?.stopLineS;
+      const shift = !replacement ? 0 : oldAnchor !== undefined && newAnchor !== undefined
+        ? newAnchor - oldAnchor : replacement.entryS - pending.window.entryS;
+      const priorAlong = prev.alongM + shift;
+      if (!replacement || (replacement.crossing && (report.alongM < replacement.entryS ||
+        (report.alongM >= replacement.exitS && priorAlong >= replacement.exitS)))) {
+        // The new path cannot witness departure. Close at the last source
+        // stamp in the old window and do not reopen it on matcher scatter.
+        finalized.push(finish(streamKey, pending, prev.context, null));
+        if (pending.window.crossing) (next.completed ??= []).push(pending.window.key);
+        continue;
       }
-      else finalized.push(finish(streamKey, pending, prev.context, null));
+      // A platform or stop line fixes the physical origin on both paths.
+      if (oldAnchor !== undefined && newAnchor !== undefined)
+        priorByWindow.set(pending.window.key, { ...prev, alongM: priorAlong });
+      // Leaving a layover window on another path does not turn the same
+      // passage into a signal wait.
+      pending.window = pending.window.crossing?.terminal && replacement.crossing && !replacement.crossing.terminal
+        ? { ...replacement, crossing: { ...replacement.crossing, terminal: true } } : replacement;
+      if (pending.stand) pending.stand.anchor += shift;
       pending.uncertain = true;
       pending.witnessedPass = false;
+      retained.push(pending);
     }
-    next.pending = next.pending.filter(p => candidates.some(w => w.key === p.window.key));
+    next.pending = retained;
     next.passedAlongM = -1;
     next.owner = undefined;
     prev = { ...prev, alongM: report.alongM };
@@ -431,6 +445,7 @@ export function extractEpisodeStep(
         touchedPlatform: false,
         expectedKey: w.stop?.stopOccurrence != null ? report.context.expectedKeys?.[w.stop.stopOccurrence] : undefined,
         witnessedPass: crossed,
+        ...(w.crossing ? { maxMovingGapMs: 0 } : {}),
       };
       next.pending.push(pending);
     } else {
@@ -441,11 +456,20 @@ export function extractEpisodeStep(
       pending.lastAtMs = at;
     }
     const inside = insideWindow(w, report.alongM);
-    if (w.crossing && prev && (prev.context.pathIdx !== report.context.pathIdx ||
-      (at - prev.sourceAtMs > 30_000 && Math.abs(report.alongM - prev.alongM) >= DEAD_ZONE_M) ||
-      (!atPlatform(prev.alongM) && !atPlatform(report.alongM) && Math.abs(report.alongM - prev.alongM) < DEAD_ZONE_M)))
-      pending.witnessedPass = false;
     const platform = atPlatform(report.alongM);
+    // Older checkpoints lack the movement gaps needed to bound a pass.
+    if (w.crossing && prior && pending.witnessedPass && pending.maxMovingGapMs !== undefined) {
+      const distance = Math.abs(report.alongM - prior.alongM);
+      const gap = at - prior.sourceAtMs;
+      // Crossing either window edge witnesses movement even at a clipped
+      // boundary; a same-place platform interval does not.
+      const moved = distance >= DEAD_ZONE_M ||
+        (prior.alongM < w.entryS && report.alongM >= w.entryS) ||
+        (prior.alongM < w.exitS && report.alongM >= w.exitS);
+      if (moved) pending.maxMovingGapMs = Math.max(pending.maxMovingGapMs, gap);
+      if ((moved && gap > 30_000) || (distance < DEAD_ZONE_M && !platform && !atPlatform(prior.alongM)))
+        pending.witnessedPass = false;
+    }
     if (platform && w.crossing) pending.touchedPlatform = true;
     const eligible = inside && (w.stop !== null || (!platform && next.owner.key === w.key));
     if (transferred && w.key === ownerKey) {

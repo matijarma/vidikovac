@@ -112,7 +112,7 @@ describe('extractor', () => {
     const out = extract(reports);
     expect(out.find((v) => v.episode.kind === 'crossing')!.episode).toMatchObject({
       stopped: false,
-      wait: { lowerSec: 0, upperSec: 0 },
+      wait: { lowerSec: 0, upperSec: 10 },
     });
   });
   it('R7: first sighting inside a window (cold start, new trip id at a terminus) can never be complete', () => {

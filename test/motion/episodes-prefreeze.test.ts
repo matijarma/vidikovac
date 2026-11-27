@@ -11,13 +11,16 @@ describe('pre-freeze source measurement regressions', () => {
   });
   it('does not certify a pass across a moving gap over 30 seconds', () => {
     expect(extract([report(0, 80), report(31, 140), report(40, 220)])[0].episode).toMatchObject({ stopped: null });
-    expect(extract([report(0, 80), report(30, 140), report(40, 220)])[0].episode).toMatchObject({ stopped: false });
+    expect(extract([report(0, 80), report(5, 120), report(35, 160), report(45, 220)])[0].episode)
+      .toMatchObject({ stopped: false, wait: { lowerSec: 0, upperSec: 30 } });
   });
   it('counts a platform-owned stand only as dwell, with no signal wait', () => {
     const c = stopContext();
     const finals = extract([report(0, 80, c), report(10, 140, c), report(130, 140, c), report(140, 220, c)]);
     expect(finals.find(f => f.episode.kind === 'stop')?.episode).toMatchObject({ dwell: { lowerSec: 120, upperSec: 140 } });
-    expect(finals.find(f => f.episode.kind === 'crossing')?.episode).toMatchObject({ stopped: false, wait: { lowerSec: 0, upperSec: 0 } });
+    expect(finals.find(f => f.episode.kind === 'crossing')?.episode).toMatchObject({
+      stopped: false, maxObservationGapMs: 120_000, wait: { lowerSec: 0, upperSec: 10 },
+    });
   });
   it('does not turn slow creep through a platform into one anchored stand', () => {
     const c = stopContext();
