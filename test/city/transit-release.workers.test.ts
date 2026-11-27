@@ -119,13 +119,16 @@ describe('transit release loader',()=>{
     // A motion artefact that cannot be fetched right now is not remembered.
     let busy=true;
     const flaky=assets(JSON.stringify(release('e')),{'/data/zet-network.json':()=>busy?new Response('busy',{status:503}):new Response(MOTION_BODIES['/data/zet-network.json'])});
-    expect(await loadTransitRelease({ASSETS:flaky.binding})).toEqual({mode:'invalid',error:'transit-release-motion-http-503'});
+    // A motion artefact that cannot be fetched right now is transient: not remembered, and unknown to the readiness contract.
+    expect(await loadTransitRelease({ASSETS:flaky.binding})).toEqual({mode:'invalid',error:'transit-release-motion-http-503',transient:true});
     busy=false;expect((await loadTransitRelease({ASSETS:flaky.binding})).mode).toBe('release');
   });
   it('reads a malformed, mis-shaped or unreachable release as unavailable, never as no release',async()=>{
     expect(await loadTransitRelease({ASSETS:assets('{"schema":1,').binding})).toEqual({mode:'invalid',error:'transit-release-json'});
     expect(await loadTransitRelease({ASSETS:assets(JSON.stringify({...release('2'),schema:2})).binding})).toEqual({mode:'invalid',error:'transit-release-schema'});
-    expect(await loadTransitRelease({ASSETS:assets(()=>new Response('busy',{status:503})).binding})).toEqual({mode:'invalid',error:'transit-release-http-503'});
+    expect(await loadTransitRelease({ASSETS:assets(()=>new Response('busy',{status:503})).binding})).toEqual({mode:'invalid',error:'transit-release-http-503',transient:true});
+    // A manifest that was read and is wrong is not transient.
+    expect(await loadTransitRelease({ASSETS:assets('{"schema":1,').binding})).not.toHaveProperty('transient');
     // A failed fetch is not remembered: the next request asks again.
     let fail=true;
     const flaky=assets(()=>{if(fail)throw new Error('down');return new Response(JSON.stringify(release('3')));});

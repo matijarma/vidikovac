@@ -532,6 +532,8 @@ def readiness_verdict(doc, release_id: str | None) -> tuple:
     """The readiness contract, strictly; the single place that knows its wire shape (see READINESS_*).
 
     ValueError when `doc` is not a readiness document. Otherwise one of
+      ('unknown', names)    the Worker could not observe those capabilities just now (a transient R2, ASSETS or
+                            RPC failure: `unknown`, or `unknown: true` on a capability); never a contradiction;
       ('converging', _)     the component versions differ (a deploy is still reaching the Durable Objects), or the
                             Worker could not reach a component (its version is null);
       ('other-release', n)  every component runs one version, but n serve another release than `release_id`;
@@ -557,11 +559,17 @@ def readiness_verdict(doc, release_id: str | None) -> tuple:
         else:
             versions.add(c['version'])
         identities.append((name, _release_identity(c)))
+    unobserved = doc.get('unknown', [])
+    if not isinstance(unobserved, list) or not all(isinstance(n, str) for n in unobserved):
+        raise ValueError('readiness-unknown')
     for name in READINESS_CAPABILITIES:
         c = capabilities.get(name)
-        if not isinstance(c, dict) or not isinstance(c.get('ok'), bool):
+        if not isinstance(c, dict) or not isinstance(c.get('ok'), bool) or c.get('unknown', False) not in (True, False):
             raise ValueError(f'readiness-capability-{name}')
         identities.append((name, _release_identity(c)))
+    unobserved = sorted(set(unobserved) | {name for name in READINESS_CAPABILITIES if capabilities[name].get('unknown') is True})
+    if unobserved:
+        return 'unknown', ','.join(unobserved)
     if silent:
         return 'converging', 'unavailable:' + ','.join(silent)
     if len(versions) != 1:
@@ -1679,6 +1687,9 @@ class Maintenance:
             return 'unknown', 'readiness-invalid'
         if verdict == 'converging':
             return 'unknown', 'readiness-converging'
+        if verdict == 'unknown':
+            self.log.line(f'readiness unknown: {detail}')
+            return 'unknown', 'readiness-unknown'
         if verdict != 'ready':
             self.log.line(f'readiness {verdict}: {detail}')
             return 'bad', f'readiness-{verdict}'

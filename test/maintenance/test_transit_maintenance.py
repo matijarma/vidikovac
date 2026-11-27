@@ -1398,6 +1398,65 @@ class SnapshotRecovery(Run):
         self.assertNotIn(('verify', mine), self.world.snapshot_calls)
 
 
+CONTRACTS = {name: f for name, f in json.loads((SCRIPT.parents[1] / 'test' / 'fixtures' / 'transit-readiness-contract.json').read_text()).items()
+             if not name.startswith('_')}
+
+
+class ReadinessContractJoin(Run):
+    """Review B2: the Worker's actual contract (test/fixtures/transit-readiness-contract.json, pinned on the Worker
+    side by test/city/transit-health.workers.test.ts) decides the activation. An observation the Worker could not
+    make keeps it pending; only a proven missing or corrupt shard, or another release served, reverts."""
+
+    def serve_after_push(self, name):
+        doc = CONTRACTS[name]['contract']
+        self.assertEqual(CONTRACTS[name]['release'], CANDIDATE_ID)
+        # Before the push the live release answers healthy; from the push on, the candidate's scenario document.
+        self.world.readiness = lambda w: (200, doc) if w.origin_main.startswith('c') else (200, readiness_doc(w.served_id(), version=f'v{w.version}'))
+
+    def test_the_runner_reaches_the_pinned_verdict_on_every_worker_scenario(self):
+        self.assertGreaterEqual(len(CONTRACTS), 10)
+        for name, f in CONTRACTS.items():
+            with self.subTest(scenario=name):
+                self.assertEqual(tm.readiness_verdict(f['contract'], f['release'])[0], f['verdict'])
+
+    def test_a_transient_store_failure_keeps_a_healthy_activation_pending_and_never_reverts(self):
+        # The reviewer's reproduction: R2 throws inside the readiness endpoint; manifest, catalogue and chunks are fine.
+        self.serve_after_push('release-departures-store-unavailable')
+        code, result = self.main('--publish')
+        self.assertEqual((code, result['outcome'], result['status']['errors']), (3, 'activation-pending', ['activation-readiness-unknown']))
+        self.assertEqual(self.world.pushed, [OURS])
+        self.assertEqual(self.reverts(), [])
+        self.assertNotIn(FINGERPRINT, self.failed())
+        # The store answers again: the next run resumes and publishes the same commit.
+        self.serve_after_push('release-ready')
+        code, result = self.main('--publish')
+        self.assertEqual((code, result['outcome']), (0, 'published'), result['status']['errors'])
+        self.assertEqual(self.world.pushed, [OURS])
+
+    def test_no_unobservable_scenario_ever_reverts(self):
+        for name, f in CONTRACTS.items():
+            if f['verdict'] not in ('unknown', 'converging'):
+                continue
+            with self.subTest(scenario=name):
+                self.fresh()
+                self.serve_after_push(name)
+                code, result = self.main('--publish')
+                self.assertEqual((code, result['outcome']), (3, 'activation-pending'), result['status']['errors'])
+                self.assertEqual(self.reverts(), [])
+
+    def test_proven_missing_or_corrupt_shards_and_another_release_still_revert(self):
+        for name, error in (('release-shard-missing', 'activation-readiness-not-ready'), ('release-shard-corrupt', 'activation-readiness-not-ready'),
+                            ('release-catalogue-object-on-release-0', 'activation-readiness-other-release')):
+            with self.subTest(scenario=name):
+                self.fresh()
+                self.serve_after_push(name)
+                code, result = self.main('--publish')
+                self.assertEqual((code, result['outcome'], result['status']['errors']), (1, 'reverted', [error]))
+                self.assertEqual(len(self.world.pushed), 2)
+                # Only after the Durable Object deferral and three confirmations.
+                self.assertGreaterEqual((self.world.pushed_at[1] - self.world.pushed_at[0]).total_seconds(), tm.READY_DEFER)
+
+
 class PendingExpiry(Run):
     def test_a_resume_that_keeps_failing_becomes_manual_after_24_hours_without_reverting(self):
         # Review S2: the push landed, the run was killed; a day later the resume's fetch fails.

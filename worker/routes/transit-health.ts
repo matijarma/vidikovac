@@ -13,12 +13,22 @@
 //   (lane A's baseline identity) or null for legacy learning, replaced by
 //   `learningError` when the Twin cannot say.
 //
-// Component versions are the same deployment ids `deployment` compares, so the
-// runner sees a deploy still reaching the Durable Objects as versions that
-// differ. Each component's `releaseId` is the transit release that runtime
-// serves (worker/city/transit-release.ts): null with no release deployed
-// (release 0) and for an unreadable one. MetricsDO consumes no transit data:
-// its releaseId is the front Worker's, which equal versions make its own.
+// Each component's `version` is the deployment id carried by the very
+// observation its release identity comes from (TwinDO's and CatalogueDO's
+// transitIdentity, MetricsDO's runtimeIdentity), so a deploy still reaching a
+// Durable Object shows as versions that differ, and a runtime that did not
+// answer has a null version. Each component's `releaseId` is the transit
+// release that runtime serves (worker/city/transit-release.ts): null with no
+// release deployed (release 0) and for an unreadable one. MetricsDO consumes
+// no transit data: its releaseId is the front Worker's, which equal versions
+// make its own.
+//
+// Unknown is not wrong. A check that could not observe what it checks (a
+// transient R2, ASSETS or RPC failure) is `{ok: false, unknown: true}` and is
+// named in the top-level `unknown` list; the runner keeps such an activation
+// pending and never reverts on it. Only what was observed and found wrong (a
+// shard missing or corrupt in the store, another release served, an
+// unreadable manifest) is a plain `{ok: false}`.
 import { CITY_PREFIX, readManifest } from '../city/catalogue';
 import { loadTransitRelease, releaseDepartureWindow, releaseSchedulePart, transitIdentityOf, type TransitIdentity, type TransitReleaseState } from '../city/transit-release';
 import { catalogueStub } from '../do/catalogue-do';
@@ -62,13 +72,17 @@ export const READINESS_COMPONENTS = ['front', 'twin', 'metrics', 'catalogue'] as
 export const READINESS_CAPABILITIES = ['transit-release', 'catalogue', 'departures', 'twin', 'metrics'] as const;
 
 export interface ReadinessComponent { version: string | null; releaseId: string | null; mode?: TransitReleaseState['mode']; error?: string }
-export interface ReadinessCapability { ok: boolean; releaseId: string | null; reason?: string }
+export interface ReadinessCapability { ok: boolean; releaseId: string | null; reason?: string; unknown?: true }
 export interface ReadinessContract {
   schema: typeof READINESS_SCHEMA;
   ready: boolean;
+  /** The capabilities that could not be observed just now; empty when every check saw what it checks. */
+  unknown: (typeof READINESS_CAPABILITIES)[number][];
   components: Record<(typeof READINESS_COMPONENTS)[number], ReadinessComponent>;
   capabilities: Record<(typeof READINESS_CAPABILITIES)[number], ReadinessCapability>;
 }
+/** A check's result: ok, proven wrong (`reason`), or not observable just now (`unknown`). */
+export interface CheckResult { ok: boolean; reason?: string; unknown?: true }
 
 /** What the route gathered: each runtime's answer, settled. */
 export interface ReadinessInputs {
@@ -76,10 +90,10 @@ export interface ReadinessInputs {
   front: TransitIdentity;
   twin: PromiseSettledResult<TwinTransitIdentity>;
   catalogue: PromiseSettledResult<TransitIdentity>;
-  /** The served catalogue's ZET entry check, or a failure reason. */
-  catalogueEntry: { ok: boolean; releaseId: string | null; reason?: string };
-  /** The deployed release's departure shards, or a failure reason. */
-  departures: { ok: boolean; reason?: string };
+  /** The served catalogue's ZET entry check. */
+  catalogueEntry: CheckResult & { releaseId: string | null };
+  /** The deployed release's departure shards. */
+  departures: CheckResult;
 }
 
 function failed(result: PromiseSettledResult<unknown>): string | undefined {
@@ -88,9 +102,15 @@ function failed(result: PromiseSettledResult<unknown>): string | undefined {
   return /does not implement|not implemented|no such method|method.*not.*found/i.test(message) ? 'runtime-api-updating' : 'runtime-unavailable';
 }
 
-function component(version: string | null, identity: TransitIdentity | null, error?: string): ReadinessComponent {
-  if (!identity) return { version, releaseId: null, error: error ?? 'runtime-unavailable' };
-  return { version, releaseId: identity.releaseId, mode: identity.mode, ...(identity.error ? { error: identity.error } : {}) };
+function component(result: PromiseSettledResult<TransitIdentity>): ReadinessComponent {
+  if (result.status === 'rejected') return { version: null, releaseId: null, error: failed(result) ?? 'runtime-unavailable' };
+  const identity = result.value;
+  return { version: identity.deploymentId, releaseId: identity.releaseId, mode: identity.mode, ...(identity.error ? { error: identity.error } : {}) };
+}
+
+function capability(ok: boolean, releaseId: string | null, problem?: { reason?: string; unknown?: boolean }): ReadinessCapability {
+  if (ok) return { ok: true, releaseId };
+  return { ok: false, releaseId, ...(problem?.reason ? { reason: problem.reason } : {}), ...(problem?.unknown ? { unknown: true as const } : {}) };
 }
 
 /** The contract, from what the route gathered. Pure, for the tests. */
@@ -100,25 +120,38 @@ export function readinessContract(input: ReadinessInputs): ReadinessContract {
   const catalogue = input.catalogue.status === 'fulfilled' ? input.catalogue.value : null;
   const releaseId = front.releaseId;
   const frontOk = front.mode !== 'invalid';
+  const frontUnknown = front.transient === true;
   // A Durable Object agrees with the front when it serves the same mode and release.
   const agrees = (identity: TransitIdentity | null): boolean => identity !== null && identity.mode === front.mode && identity.releaseId === releaseId;
+  // What a Durable Object's identity leaves unobservable: an RPC that failed, or its own transient asset read.
+  const unobserved = (result: PromiseSettledResult<TransitIdentity>): boolean => result.status === 'rejected' || result.value.transient === true;
+  const frontProblem = { reason: front.error ?? 'transit-release-invalid', unknown: frontUnknown };
+  const catalogueProblem = !frontOk ? frontProblem
+    : !input.catalogueEntry.ok ? input.catalogueEntry
+    : { reason: catalogue?.error ?? failed(input.catalogue) ?? 'catalogue-other-release', unknown: unobserved(input.catalogue) };
+  const twinProblem = !frontOk ? frontProblem
+    : { reason: twin?.error ?? failed(input.twin) ?? 'twin-other-release', unknown: unobserved(input.twin) };
   const capabilities: ReadinessContract['capabilities'] = {
-    'transit-release': { ok: frontOk, releaseId, ...(frontOk ? {} : { reason: front.error ?? 'transit-release-invalid' }) },
-    catalogue: { ok: frontOk && input.catalogueEntry.ok && agrees(catalogue), releaseId: input.catalogueEntry.releaseId,
-      ...(input.catalogueEntry.reason ? { reason: input.catalogueEntry.reason } : !agrees(catalogue) ? { reason: catalogue?.error ?? failed(input.catalogue) ?? 'catalogue-other-release' } : {}) },
-    departures: { ok: frontOk && input.departures.ok, releaseId, ...(input.departures.reason ? { reason: input.departures.reason } : {}) },
-    twin: { ok: frontOk && agrees(twin) && twin!.consistent, releaseId: twin?.releaseId ?? null,
-      ...(agrees(twin) && twin!.consistent ? {} : { reason: twin?.error ?? failed(input.twin) ?? 'twin-other-release' }) },
-    metrics: { ok: deployment.metrics.state === 'ready', releaseId, ...(deployment.metrics.state === 'ready' ? {} : { reason: deployment.metrics.reason ?? deployment.metrics.state }) },
+    'transit-release': capability(frontOk, releaseId, frontProblem),
+    catalogue: capability(frontOk && input.catalogueEntry.ok && agrees(catalogue), input.catalogueEntry.releaseId, catalogueProblem),
+    departures: capability(frontOk && input.departures.ok, releaseId, !frontOk ? frontProblem : input.departures),
+    twin: capability(frontOk && agrees(twin) && twin!.consistent, twin?.releaseId ?? null, twinProblem),
+    // MetricsDO on another version, or not answering, is unknown; on this version with the wrong capabilities, wrong.
+    metrics: capability(deployment.metrics.state === 'ready', releaseId, { reason: deployment.metrics.reason ?? deployment.metrics.state,
+      unknown: deployment.metrics.reason !== 'runtime-capability-mismatch' && deployment.metrics.reason !== 'runtime-identity-invalid' }),
   };
   const components: ReadinessContract['components'] = {
     front: { version: deployment.expectedDeploymentId, releaseId, mode: front.mode, ...(front.error ? { error: front.error } : {}) },
-    twin: component(deployment.twin.deploymentId, twin, failed(input.twin)),
+    twin: component(input.twin),
     metrics: { version: deployment.metrics.deploymentId, releaseId },
-    catalogue: component(deployment.catalogue?.deploymentId ?? null, catalogue, failed(input.catalogue)),
+    catalogue: component(input.catalogue),
   };
-  const ready = deployment.state === 'ready' && READINESS_CAPABILITIES.every((name) => capabilities[name].ok);
-  return { schema: READINESS_SCHEMA, ready, components, capabilities };
+  const unknown = READINESS_CAPABILITIES.filter((name) => capabilities[name].unknown === true);
+  // Ready needs one deployment everywhere, as the identities themselves report it, not only as `deployment` saw it.
+  const versions = new Set(READINESS_COMPONENTS.map((name) => components[name].version));
+  const oneVersion = versions.size === 1 && !versions.has(null);
+  const ready = deployment.state === 'ready' && oneVersion && READINESS_CAPABILITIES.every((name) => capabilities[name].ok);
+  return { schema: READINESS_SCHEMA, ready, unknown, components, capabilities };
 }
 
 /** The served catalogue's ZET entry: under a release, live and naming it;
@@ -126,7 +159,7 @@ export function readinessContract(input: ReadinessInputs): ReadinessContract {
 export async function catalogueEntryCheck(env: Env, state: TransitReleaseState, nowMs: number): Promise<ReadinessInputs['catalogueEntry']> {
   let entry;
   try { entry = (await readManifest(env, state, nowMs)).sources.find((s) => s.id === TRANSIT_RELEASE_SOURCE_ID); }
-  catch { return { ok: false, releaseId: null, reason: 'catalogue-unreadable' }; }
+  catch { return { ok: false, releaseId: null, reason: 'catalogue-store-unavailable', unknown: true }; }
   const releaseId = entry?.releaseId ?? null;
   if (state.mode !== 'release') return { ok: state.mode === 'legacy', releaseId };
   if (!entry || entry.status !== 'live' || releaseId !== state.release.releaseId) return { ok: false, releaseId, reason: entry?.note ?? 'catalogue-entry-not-live' };
@@ -137,22 +170,27 @@ export async function catalogueEntryCheck(env: Env, state: TransitReleaseState, 
  *  declared size, and one shard read through the same check the departures
  *  route applies. Release 0's shards are the stored catalogue's business. */
 export async function departuresCheck(env: Env, state: TransitReleaseState, nowMs: number): Promise<ReadinessInputs['departures']> {
-  if (state.mode !== 'release') return state.mode === 'legacy' ? { ok: true } : { ok: false, reason: 'transit-release-invalid' };
+  if (state.mode !== 'release') return state.mode === 'legacy' ? { ok: true } : { ok: false, reason: 'transit-release-invalid', ...(state.transient ? { unknown: true as const } : {}) };
   const { release } = state;
   const window = releaseDepartureWindow(release, nowMs);
   if (window !== 'current') return { ok: false, reason: `departures-${window}` };
-  if (!env.MAPS) return { ok: false, reason: 'departures-store-unavailable' };
-  const parts = release.zet.chunks.filter((c) => c.part !== undefined);
+  if (!env.MAPS) return { ok: false, reason: 'departures-store-unbound' };
+  // Distinct objects once, whatever the number of partitions that share one content address.
+  const objects = [...new Map(release.zet.chunks.filter((c) => c.part !== undefined).map((c) => [c.hash, c])).values()];
+  // A store that does not answer says nothing about the shards: unknown. One that answers without the object, or
+  // with other bytes than the release names, has proven the release's shards are not there: not ready.
+  let heads: (R2Object | null)[];
+  try { heads = await Promise.all(objects.map((c) => env.MAPS!.head(`${CITY_PREFIX}chunks/${c.hash}.json`))); }
+  catch { return { ok: false, reason: 'departures-store-unavailable', unknown: true }; }
+  if (heads.some((head, i) => head === null || head.size !== objects[i].bytes)) return { ok: false, reason: 'departures-shard-missing' };
+  const probe = objects[0];
+  let body: string | null;
   try {
-    const heads = await Promise.all(parts.map((c) => env.MAPS!.head(`${CITY_PREFIX}chunks/${c.hash}.json`)));
-    if (heads.some((head, i) => head === null || head.size !== parts[i].bytes)) return { ok: false, reason: 'departures-shard-missing' };
-    const probe = parts[0];
     const object = await env.MAPS.get(`${CITY_PREFIX}chunks/${probe.hash}.json`);
-    const part = object ? await releaseSchedulePart(state, probe.hash, await object.text(), nowMs) : null;
-    return part ? { ok: true } : { ok: false, reason: 'departures-shard-invalid' };
-  } catch {
-    return { ok: false, reason: 'departures-store-unavailable' };
-  }
+    body = object ? await object.text() : null;
+  } catch { return { ok: false, reason: 'departures-store-unavailable', unknown: true }; }
+  if (body === null) return { ok: false, reason: 'departures-shard-missing' };
+  return await releaseSchedulePart(state, probe.hash, body, nowMs) ? { ok: true } : { ok: false, reason: 'departures-shard-invalid' };
 }
 
 export async function transitHealthResponse(env: Env): Promise<Response> {
