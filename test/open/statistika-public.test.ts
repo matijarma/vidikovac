@@ -169,7 +169,7 @@ describe('the public report: system', () => {
       { module: 'zet-rt', ok: 8639, partial: 0, stale: 0, error: 1 },
       { module: 'dhmz-now', ok: 0, partial: 0, stale: 3, error: 0 },
     ]);
-    expect(stats.system.ticks).toEqual({ ok: 900, unchanged: 80, error: 7, stale_index: 0, overrides_unreadable: 0 });
+    expect(stats.system.ticks).toEqual({ ok: 900, unchanged: 80, error: 7, stale_index: 0, overrides_unreadable: 0, deferred: 0 });
     expect(stats.system.coldTicks).toBe(7);
     expect(stats.system.ticksAll).toEqual([0, 0, 0, 505, 0, 0, 0]);
     expect(stats.system.ticksGood).toEqual([0, 0, 0, 500, 0, 0, 0]);

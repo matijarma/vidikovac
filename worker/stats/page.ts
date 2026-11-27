@@ -16,10 +16,37 @@ import { HITNO_FILTER_METHOD } from '../../shared/statistika';
 import type { TwinTables } from '../do/twin-do';
 import { escapeHtml } from '../open/html';
 import { civilDays } from '../open/time';
+import type { CollectorHealth } from '../../shared/collector-health';
 
 export const MAX_DAYS = 365;
 export const DEFAULT_DAYS = 30;
 const RANGE_OPTIONS: readonly number[] = [7, 30, 90, 365];
+
+function collectorTable(health: CollectorHealth | undefined): string {
+  if (!health) return '<p class="empty">Još nema dijagnostike kolektora nove metode.</p>';
+  const at = (ms: number | null): string => ms === null || !Number.isFinite(new Date(ms).getTime()) ? 'nije zabilježeno'
+    : new Intl.DateTimeFormat('hr-HR', { timeZone: 'Europe/Zagreb', dateStyle: 'short', timeStyle: 'medium' }).format(ms);
+  const states: Record<CollectorHealth['state'], string> = { fresh: 'svježi podaci', stale: 'zastarjeli podaci', unavailable: 'podaci nisu dostupni', backoff: 'dohvat je odgođen', 'processing-error': 'obrada nije uspjela' };
+  const rows: [string, string][] = [
+    ['Stanje pri ovom čitanju', `${states[health.state]} · ${at(health.sampledAtMs)}`],
+    ['Zadnji pokušaj dohvata', at(health.lastAttemptAtMs)],
+    ['Posljednji HTTP odgovor', `${health.lastHttpStatus ?? 'nema odgovora'} · ${at(health.lastResponseAtMs)}`],
+    ['Zadnji HTTP uspjeh', at(health.lastHttpSuccessAtMs)],
+    ['Zadnji zaprimljeni sadržaj', at(health.lastReceivedAtMs)],
+    ['Zadnje prihvaćeno vrijeme izvora', at(health.lastAcceptedHeaderSec === null ? null : health.lastAcceptedHeaderSec * 1000)],
+    ['Zadnja uspješna obrada', at(health.lastGoodProcessingAtMs)],
+    ['Zadnja objava modela', at(health.lastPublishedAtMs)],
+    ['Sljedeći dohvat najranije', at(health.nextFetchAtMs)],
+    ['Uzastopni neuspjesi dohvata', String(health.consecutiveFailures)],
+    ['Vožnje bez podudaranja u voznom redu', `${health.unknownTripCount} od ${health.tripCount}`],
+    ['Zadnja greška obrade', health.lastProcessingError ?? 'nema zabilježene greške'],
+    ['Zadnji ishod obrade', health.lastProcessingOutcome],
+    ['Pohrana snimaka', health.recordingIssue ?? `${health.rawRecording} / ${health.receiptRecording}`],
+  ];
+  return '<p class="lede">Trenutačna dijagnostika, odvojena od odabranog razdoblja. HTTP uspjeh ne znači svjež podatak ni uspješnu obradu.</p>'
+    + '<div class="scroll" tabindex="0" role="region" aria-label="Trenutačno prikupljanje ZET podataka"><table class="tbl"><thead><tr><th scope="col">Mjera</th><th scope="col">Stanje</th></tr></thead><tbody>'
+    + rows.map(([label, value]) => `<tr><th scope="row">${escapeHtml(label)}</th><td>${escapeHtml(value)}</td></tr>`).join('') + '</tbody></table></div>';
+}
 
 /** Rows of the two live twin tables /stats shows: enough to read the shape
  *  of the fleet's platforms without turning the page into a thousand-row
@@ -513,7 +540,10 @@ export function renderStatsPage(view: StatsView): string {
     matrixTable('Dohvati izvora po ishodu', 'Izvor', pivot(rows, 'source_fetch', 'dim1', 'dim2'), 'još nema dohvata') +
     matrixTable('Zasloni online po četvrti', 'Četvrt', pivot(rows, 'kiosk_online', 'dim1', null), 'nijedan zaslon se još nije prijavio') +
     `</section>` +
-    `<section><h2>Blizanac</h2><p class="lede">Promatrač ZET-ova feeda u stvarnom vremenu, jedan otkucaj svakih 10 s: <em>ok</em> je novi okvir, <em>unchanged</em> isti okvir ili 304, <em>error</em> izvor koji nije odgovorio, <em>stale_index</em> okvir čije vožnje ugrađeni statični GTFS većinom ne poznaje, <em>overrides_unreadable</em> pokušaj čitanja ručne tablice zadržavanja koji nije uspio (tada nema nijedne ručne vrijednosti); <em>cold</em> znači da se objekt probudio iz pohrane.</p>` +
+    `<section><h2>Blizanac</h2><h3>Prikupljanje ZET podataka sada</h3>` + collectorTable(view.twin?.collector) +
+    matrixTable('Stvarni pokušaji dohvata ZET-a', 'Ishod', pivot(rows, 'twin_acquisition', 'dim1', 'dim2'), 'još nema pokušaja po novoj metodi') +
+    matrixTable('Obrada ZET podataka', 'Ishod', pivot(rows, 'twin_processing', 'dim1', null), 'još nema obrade po novoj metodi') +
+    `<p class="lede">Otkucaj održava model i kad dohvat nije dopušten. <em>deferred</em> znači odgođen dohvat; nije uspješan dohvat niti isto očitanje. <em>ok</em> je novi okvir, <em>unchanged</em> isti okvir ili 304, <em>error</em> neuspjeh dohvata ili obrade, <em>stale_index</em> okvir čije vožnje ugrađeni statični GTFS većinom ne poznaje; <em>overrides_unreadable</em> označuje nečitljive ručne postavke; <em>cold</em> znači da se objekt probudio iz pohrane.</p>` +
     matrixTable('Otkucaji blizanca po ishodu i startu', 'Ishod', pivot(rows, 'twin_tick', 'dim1', 'dim2'), 'blizanac se još nije oglasio') +
     `<h3>Ocjena unatrag</h3><p class="lede">Naslijeđena dijagnostika starog modela uspoređuje planove s kasnijim očitanjima vozila, uz horizonte označene s 10, 30 i 60 s. ` +
     `Podaci miješaju tramvaje i autobuse, a horizonte računaju prema vremenu zaglavlja feeda uz plan, a ne trenutku objave. Ovo nije provjerena točnost procjene samo za tramvaje 30 s unaprijed.</p>` +

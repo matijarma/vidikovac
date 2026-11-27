@@ -204,6 +204,7 @@ describe('renderStatsPage: the twin', () => {
     expect(html).toContain('npm run build:network &amp;&amp; npm run build:trips');
     // Hindsight: the histogram and the percentiles stated against the bucket bounds (80 % under 25 m, 95 % under 50 m).
     expect(html).toContain('<h3>Ocjena unatrag</h3>');
+    expect(html).toContain('miješaju tramvaje i autobuse');
     expect(html).toContain('>lt25<');
     expect(html).toContain('30 s: p50 ispod 25 m, p95 ispod 50 m');
     // F7: the signed histogram beside it, and the share it shows (12 of 100 graded fixes ahead at 30 s).

@@ -1,3 +1,4 @@
+import type { CollectorHealth } from '../../shared/collector-health';
 // Internal feed contract. Every upstream source (GTFS-RT protobuf, CAP XML,
 // DHMZ XML, CKAN JSON, EMSC GeoJSON, gazette JSON, RSS) is normalised into
 // ModuleSnapshot so panels, the kiosk teaser and the /open exports share one
@@ -93,6 +94,8 @@ export interface FeedItem {
 export type SnapshotStatus = 'live' | 'stale' | 'down';
 
 export interface SourceAvailability {
+  /** Actual acquisition/processing clocks, separate from this source's evidence age. */
+  collector?: CollectorHealth;
   status: SnapshotStatus;
   itemCount: number;
   fetchedAt?: string;

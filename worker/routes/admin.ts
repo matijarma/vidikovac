@@ -17,6 +17,11 @@ import { readCappedBody } from './pairing';
 import { parseFrame } from '../pairing/place';
 import { provisionScreen } from '../pairing/provision';
 import { handleAuthorizedRecovery } from './recovery';
+import { twinStub } from '../do/twin-do';
+import { MetricsDO } from '../metrics-do';
+import { metricsStub } from '../metrics';
+import { deploymentReadiness } from '../twin/readiness';
+import { catalogueStub } from '../do/catalogue-do';
 
 /** The kiosk URL is minted for production; e2e rebases the fragment onto its own origin. */
 export const PROVISION_ORIGIN = 'https://zagreb.aningfilm.hr';
@@ -96,6 +101,18 @@ export const handleAdmin: RouteHandler = async (request, env, _ctx, url) => {
     if (!(await verifyAccess(env, request))) return notFound();
     const recovery = await handleAuthorizedRecovery(request, env, url);
     if (recovery !== null) return recovery;
+    if (url.pathname === '/api/admin/transit/health') {
+      if (request.method !== 'GET') return json({ error: 'method-not-allowed' }, 405, { allow: 'GET', 'cache-control': 'no-store' });
+      const [twin, metrics, catalogue] = await Promise.allSettled([
+        Promise.resolve().then(() => twinStub(env).health()),
+        Promise.resolve().then(() => metricsStub(env).runtimeIdentity()),
+        Promise.resolve().then(() => { const stub = catalogueStub(env); if (!stub) throw new Error('catalogue-binding-unavailable'); return stub.runtimeIdentity(); }),
+      ]);
+      const requiredPaging = typeof (MetricsDO.prototype as unknown as { page?: unknown }).page === 'function';
+      const deployment = deploymentReadiness(env.CF_VERSION_METADATA?.id ?? null, twin, metrics, requiredPaging, catalogue);
+      return json({ deployment, collector: twin.status === 'fulfilled' ? twin.value : null }, deployment.state === 'ready' ? 200 : 503,
+        { 'cache-control': 'no-store', 'x-robots-tag': 'noindex', ...(deployment.state === 'ready' ? {} : { 'retry-after': '5' }) });
+    }
     if (url.pathname === '/api/admin/beacons') {
       if (request.method === 'POST') return await createBeacon(request, env);
       if (request.method === 'GET') return await listBeacons(env);

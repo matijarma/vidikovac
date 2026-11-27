@@ -7,6 +7,9 @@ import type {ReferenceSource} from '../city/sources';
 import type {CatalogueEntry} from '../../shared/city/types';
 export class CatalogueDO extends DurableObject<Env> {
   private running = false;
+  runtimeIdentity(): { apiVersion: 1; deploymentId: string | null } {
+    return { apiVersion: 1, deploymentId: this.env.CF_VERSION_METADATA?.id ?? null };
+  }
   private importSource(source:ReferenceSource,now:number,previous?:CatalogueEntry){
     return importReference(source,now,undefined,previous);
   }

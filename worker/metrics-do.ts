@@ -136,6 +136,13 @@ export class MetricsDO extends DurableObject<Env> {
   /** The Zagreb day the retention sweep last ran on, in this instance's life. */
   private prunedDay = '';
 
+  /** Read-only deployment/capability identity; does not touch counter rows. */
+  runtimeIdentity(): { apiVersion: 1; deploymentId: string | null; statsPaging: boolean } {
+    this.recovery.assertRuntimeActive();
+    return { apiVersion: 1, deploymentId: this.env.CF_VERSION_METADATA?.id ?? null,
+      statsPaging: typeof (this as unknown as { page?: unknown }).page === 'function' };
+  }
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.recovery = new RecoveryMaintenance(ctx, env, 'metrics');

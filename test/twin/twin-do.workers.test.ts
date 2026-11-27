@@ -91,7 +91,7 @@ describe('TwinDO', () => {
     const payload = await stub.publish();
     expect(seen).toEqual([null]);
     expect(payload.sourceUpdatedAt).toBe(new Date(T0 * 1000).toISOString());
-    expect(payload.validUntil).toBe(new Date(T0 * 1000 + FEED_TICK_MS + TICK_CUSHION_MS).toISOString());
+    expect(payload.validUntil).toBe(new Date(T0 * 1000 + 2_000 + FEED_TICK_MS).toISOString());
     expect(payload.sources?.zet.status).toBe('live');
     const a = pin(payload, 'a')!;
     expect(a.data).toMatchObject({ routeId: '1', tripId: 't1a', direction: 0, headsign: 'Kraj 1_0', shapeId: '1_0' });
@@ -144,7 +144,7 @@ describe('TwinDO', () => {
     expect(after.every((r) => ['10s', '30s', '60s'].includes(r.dim1) && ['lt25', 'lt50', 'lt100', 'lt200', 'ge200'].includes(r.dim2))).toBe(true);
     // A retried alarm inside the floor is a no-op, not a second fetch.
     await pinClock(stub, (T0 + 30) * 1000 + 2_000 + TICK_MIN_DELAY_MS - 1);
-    expect(await stub.tick()).toMatchObject({ outcome: 'unchanged' });
+    expect(await stub.tick()).toMatchObject({ outcome: 'deferred' });
     expect(calls()).toBe(4);
   });
 
@@ -185,7 +185,7 @@ describe('TwinDO', () => {
     const stub = freshTwin();
     await pinClock(stub, T0 * 1000 + 2_000);
     await stub.publish();
-    const recordedBefore = (await testEnv.RECORDINGS!.list({ prefix: 'zet-rt/' })).objects.length;
+    const recordedBefore = (await testEnv.RECORDINGS!.list({ prefix: recordingKey(T0).slice(0, recordingKey(T0).lastIndexOf('/') + 1) })).objects.length;
     await pinClock(stub, T0 * 1000 + 12_000);
     expect(await stub.tick()).toMatchObject({ outcome: 'unchanged', headerTs: T0, newFixes: 0 });
     await pinClock(stub, T0 * 1000 + 22_000);
@@ -193,7 +193,7 @@ describe('TwinDO', () => {
     let payload = await stub.publish();
     expect(payload.validUntil).toBe(new Date(nextTickAt(T0, T0 * 1000 + 22_000)).toISOString());
     expect((pin(payload, 'a')!.motion as PathMotion).path).toBe('1_0');
-    expect((await testEnv.RECORDINGS!.list({ prefix: 'zet-rt/' })).objects.length).toBe(recordedBefore);
+    expect((await testEnv.RECORDINGS!.list({ prefix: recordingKey(T0).slice(0, recordingKey(T0).lastIndexOf('/') + 1) })).objects.length).toBe(recordedBefore);
     await pinClock(stub, T0 * 1000 + 32_000);
     expect(await stub.tick()).toMatchObject({ outcome: 'error' });
     payload = await stub.publish();
@@ -206,7 +206,7 @@ describe('TwinDO', () => {
     const stub = freshTwin();
     await pinClock(stub, T0 * 1000 + 2_000);
     await stub.publish();
-    const alarmNow = T0 * 1000 + FEED_TICK_MS + TICK_CUSHION_MS;
+    const alarmNow = T0 * 1000 + 2_000 + FEED_TICK_MS;
     await pinClock(stub, alarmNow);
     expect(await runDurableObjectAlarm(stub)).toBe(true);
     expect(await armedAlarm(stub)).toBe(nextTickAt(T0 + 10, alarmNow));
@@ -239,7 +239,7 @@ describe('TwinDO', () => {
     expect(a.data).toMatchObject({ direction: 0, headsign: 'Kraj 1_0' });
     expect(evalPathPlan((a.motion as PathMotion).plan as [number, number][], 0)).toBeGreaterThan(450);
     await pinClock(stub, (T0 + 20) * 1000 + 2_000);
-    expect(await stub.tick()).toMatchObject({ cold: true });
+    expect(await stub.tick()).toMatchObject({ cold: false }); // the restore/deferred wake was this life's cold tick
   });
 
   // F8: a shapeless pattern runs the synthetic path built from its own stop

@@ -292,6 +292,9 @@ export const SERVER_EVENTS = [
   // outcome of the tick but a fault of the same object, and every hand-written
   // dwell default is out of the planner for as long as it counts.
   'twin_tick',
+  // Actual acquisition attempts and independent model-processing outcomes.
+  'twin_acquisition',
+  'twin_processing',
   'twin_hindsight',
   // Round F: the same graded fixes by sign (dim1 horizon, dim2
   // ahead_ge50|within50|behind_ge50): the plan ahead of the tram is the
@@ -326,7 +329,7 @@ export type ServerEvent = (typeof SERVER_EVENTS)[number];
  *  default is out of the planner (I3). `regressed` (a header older than the
  *  last) and `future` (a header more than 30 s ahead of the clock) were
  *  appended in October 2026: frames the twin does not take as new. */
-export const TWIN_TICK_DIMS = ['ok', 'unchanged', 'error', 'stale_index', 'overrides_unreadable', 'regressed', 'future'] as const;
+export const TWIN_TICK_DIMS = ['ok', 'unchanged', 'error', 'stale_index', 'overrides_unreadable', 'regressed', 'future', 'deferred'] as const;
 export type TwinTickDim = (typeof TWIN_TICK_DIMS)[number];
 
 // ---- Data token (stateless, verified by the Worker) -------------------------

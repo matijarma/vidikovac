@@ -32,7 +32,7 @@ export const CITY_EXCLUDED_EVENTS: ReadonlySet<string> = new Set([
   'over_cap',
   'source_fetch',
   'evaluation',
-  'twin_tick',
+  'twin_tick', 'twin_acquisition', 'twin_processing',
   'twin_hindsight',
   'twin_hindsight_sign',
   'twin_order',

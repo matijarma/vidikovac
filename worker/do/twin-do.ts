@@ -30,11 +30,10 @@ import type { TripIndex } from '../../shared/motion/trips';
 import type { Env } from '../env';
 import type { TwinTickDim } from '../protocol';
 import type { FeedPayload } from '../feed/payload';
-import { loadZetRoutes, type ZetRoutes } from '../feed/modules/zet-routes';
+import { type ZetRoutes } from '../feed/modules/zet-routes';
 import { logError, logInfo } from '../log';
 import { metricsStub, recordMetric } from '../metrics';
 import type { MetricsEntry } from '../metrics-do';
-import { TICK_MIN_DELAY_MS, nextTickAt } from '../twin/clock';
 import { createEngine, type Engine } from '../twin/engine';
 import { shapeLive } from '../stats/public';
 import type { LiveTables } from '../../shared/statistika';
@@ -66,8 +65,13 @@ import {
   saveState,
 } from '../twin/persist';
 import { buildPayload, type TripJoin } from '../twin/publish';
-import { recordFrame, type RecordOutcome } from '../twin/record';
-import { twinExpectSource, twinIndexSource, twinNetworkSource, twinOverridesSource, twinUpstream } from '../twin/seams';
+import { recordFrame, recordAcquisition, recordProcessing, RecordingBudget, type AcquisitionReceipt, type RecordOutcome } from '../twin/record';
+import { UpstreamError, parseRetryAfter } from '../feed/http';
+import { AGE_INTERVAL_MS, beginPoll, nextCollectorWakeAt, pollDue, pollFailed, pollSucceeded } from '../twin/poll';
+import { collectorHealth, emptyCollectorState, loadCollectorState, saveCollectorState, type CollectorState, type ProcessingOutcome } from '../twin/collector-state';
+import type { CollectorHealth } from '../../shared/collector-health';
+import { FEED_VERSION } from '../../app/src/motion/network-meta';
+import { twinExpectSource, twinIndexSource, twinNetworkSource, twinOverridesSource, twinUpstream, twinRecordingBucket, twinRoutes } from '../twin/seams';
 import { emptyState, type TwinState } from '../twin/state';
 import { runTick } from '../twin/tick';
 import { TWIN_DO_NAME } from '../twin/twin-name';
@@ -107,6 +111,7 @@ export interface TwinTables {
    *  a typo. Shown rather than thrown, so a rebuilt artefact cannot take the
    *  twin down over one stale line of a hand-edited file. */
   unmatched: { stop: string; route: string | null }[];
+  collector?: CollectorHealth;
 }
 
 export interface TickReport {
@@ -215,7 +220,13 @@ export class TwinDO extends DurableObject<Env> {
   private state: TwinState | null = null;
   private payload: FeedPayload | null = null;
   private warm = false;
-  private lastTickMs = 0;
+  private collector: CollectorState = emptyCollectorState();
+  private collectorLoaded = false;
+  private tickInFlight: Promise<TickReport> | null = null;
+  private requestActive = false;
+  private readonly recordingBudget = new RecordingBudget();
+  private restoreInFlight: Promise<void> | null = null;
+  private ageInFlight: Promise<ReturnType<TwinDO['advance']> | null> | null = null;
   private lastReport: TickReport | null = null;
   private assetsReady: Promise<void> | null = null;
   private assetsCheckedMs = 0;
@@ -249,6 +260,7 @@ export class TwinDO extends DurableObject<Env> {
     ctx.blockConcurrencyWhile(async () => {
       if (this.recovery.preserveImportedStorage) return;
       ensureSchema(ctx.storage.sql);
+      this.loadCollector();
     });
   }
 
@@ -262,138 +274,268 @@ export class TwinDO extends DurableObject<Env> {
   async publish(): Promise<FeedPayload> {
     this.recovery.assertRuntimeActive();
     await this.ensureRunning();
-    if (!this.payload) await this.restore();
     if (!this.payload) await this.tick();
-    if (this.payload) return this.payload;
-    const now = this.now();
-    return buildPayload(emptyState(), new Map(), await loadZetRoutes(), now, nextTickAt(null, now), null);
+    else if (this.now() - (this.collector.lastPublishedAtMs ?? 0) >= AGE_INTERVAL_MS) await this.ageSafely();
+    if (!this.payload) this.emptyPayload();
+    return this.decoratePayload(this.payload!);
   }
 
-  /** Arms the alarm chain when none is pending; a no-op otherwise. Called on
-   *  every read and by the cron as a watchdog, so a chain that died (an
-   *  isolate reset mid-alarm) restarts within one read or five minutes. */
+  /** Read-only: no source request, alarm write, restore or model execution. */
+  health(): CollectorHealth {
+    this.recovery.assertRuntimeActive();
+    this.loadCollector();
+    return collectorHealth(this.collector, this.now(), this.requestActive, this.env.CF_VERSION_METADATA?.id ?? null);
+  }
+
+  private loadCollector(): void {
+    if (this.collectorLoaded) return;
+    this.collector = loadCollectorState(this.ctx.storage.sql, this.now());
+    this.collectorLoaded = true;
+  }
+
+  private persistCollector(): void { saveCollectorState(this.ctx.storage.sql, this.collector); }
+
+  private decoratePayload(payload: FeedPayload): FeedPayload {
+    const health = collectorHealth(this.collector, this.now(), this.requestActive, this.env.CF_VERSION_METADATA?.id ?? null);
+    const source = payload.sources?.zet;
+    if (!source) return payload;
+    const { fetchedAt: _oldTickClock, ...rest } = source;
+    return { ...payload, sources: { ...payload.sources, zet: { ...rest, collector: health,
+      ...(health.lastHttpSuccessAtMs === null ? {} : { fetchedAt: new Date(health.lastHttpSuccessAtMs).toISOString() }) } } };
+  }
+
+  /** The watchdog only restores the ageing alarm; the persisted poll deadline remains authoritative. */
   async ensureRunning(): Promise<void> {
     this.recovery.assertRuntimeActive();
-    if ((await this.ctx.storage.getAlarm()) === null) {
-      await this.ctx.storage.setAlarm(nextTickAt(this.state?.headerTs ?? null, this.now()));
-    }
+    this.loadCollector();
+    this.persistCollector();
+    if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(nextCollectorWakeAt(this.collector.poll, this.now()));
   }
 
   async alarm(): Promise<void> {
     if (this.recovery.inert) return;
-    // Provisional re-arm first: whatever happens below, the chain survives.
-    await this.ctx.storage.setAlarm(nextTickAt(this.state?.headerTs ?? null, this.now()));
+    this.loadCollector();
+    await this.ctx.storage.setAlarm(this.now() + AGE_INTERVAL_MS);
     try {
-      await this.tick();
+      // A slow acquisition/storage write must not stop expiry of old pins.
+      if (this.tickInFlight) await this.ageSafely();
+      else await this.tick();
     } catch (error) {
+      this.processingFailure('engine_error', error);
+      this.emptyPayload();
+      this.persistCollector();
       logError('twin_tick_failed', error);
-      recordMetric(this.env, 'twin_tick', 'error', this.warm ? 'warm' : 'cold');
     }
   }
 
-  /** One observation of the feed. Exposed for tests and for the alarm. */
+  /** All acquisition entrypoints share one in-flight request and one persisted reservation. */
   async tick(): Promise<TickReport> {
     this.recovery.assertRuntimeActive();
+    if (this.tickInFlight) return this.tickInFlight;
+    const work = this.tickOnce();
+    this.tickInFlight = work;
+    try { return await work; }
+    finally { if (this.tickInFlight === work) this.tickInFlight = null; }
+  }
+
+  private baseline(outcome: TickOutcome, cold: boolean): TickReport {
+    return { outcome, headerTs: this.state?.headerTs ?? this.collector.lastAcceptedHeaderSec, newFixes: 0, evicted: 0,
+      unknownTrips: this.collector.unknownTripCount, vehicles: Object.keys(this.state?.tracks ?? {}).length, cold,
+      indexLoaded: this.index !== null, networkLoaded: this.net !== null, recorded: 'unchanged', order: null,
+      hindsightSamples: 0, stateBytes: 0, learned: { edges: 0, dwells: 0, waits: 0, passes: 0 }, learnedFlushed: false,
+      plan: emptyPlanCountsByKind() };
+  }
+
+  private async finish(report: TickReport): Promise<TickReport> {
+    this.lastReport = report;
+    this.persistCollector();
+    if (this.payload) this.payload = this.decoratePayload(this.payload);
+    await this.ctx.storage.setAlarm(nextCollectorWakeAt(this.collector.poll, this.now()));
+    recordMetric(this.env, 'twin_tick', report.outcome, report.cold ? 'cold' : 'warm');
+    return report;
+  }
+
+  private processingFailure(outcome: 'decode_error' | 'engine_error', error: unknown): void {
+    this.collector.lastProcessingOutcome = outcome;
+    this.collector.lastProcessingError = outcome;
+    this.collector.forceUnconditional = true;
+    this.persistCollector();
+    recordMetric(this.env, 'twin_processing', outcome);
+    logError(`twin_${outcome}`, error);
+  }
+
+  private emptyPayload(): void {
     const now = this.now();
+    this.payload = { items: [], validUntil: new Date(nextCollectorWakeAt(this.collector.poll, now)).toISOString(),
+      ...(this.collector.lastAcceptedHeaderSec === null ? {} : { sourceUpdatedAt: new Date(this.collector.lastAcceptedHeaderSec * 1000).toISOString() }),
+      sources: { zet: { status: 'down', itemCount: 0 } } };
+    this.collector.lastPublishedAtMs = now;
+  }
+
+  /** Restore/age never fetches ZET. Failure becomes unavailable, never a frozen last-good payload. */
+  private async ageSafely(): Promise<ReturnType<TwinDO['advance']> | null> {
+    if (this.ageInFlight) return this.ageInFlight;
+    const work = this.ageOnce();
+    this.ageInFlight = work;
+    try { return await work; }
+    finally { if (this.ageInFlight === work) this.ageInFlight = null; }
+  }
+
+  private async ageOnce(): Promise<ReturnType<TwinDO['advance']> | null> {
+    try {
+      if (!this.state) await this.restore();
+      await this.ensureAssets(this.now(), !this.warm);
+      const routes = await twinRoutes();
+      const result = this.advance(this.state ?? emptyState(), null, this.now(), routes);
+      this.collector.lastPublishedAtMs = this.now();
+      this.collector.lastProcessingOutcome = 'aged';
+      this.persistCollector();
+      return result;
+    } catch (error) {
+      this.processingFailure('engine_error', error);
+      this.emptyPayload();
+      this.persistCollector();
+      return null;
+    }
+  }
+
+  private async capture(receipt: AcquisitionReceipt, bytes?: Uint8Array): Promise<string> {
+    const result = await recordAcquisition(twinRecordingBucket(this.env), receipt, bytes, this.recordingBudget, promise => this.ctx.waitUntil(promise));
+    this.collector.rawRecording = result.raw;
+    this.collector.receiptRecording = result.receipt;
+    this.collector.recordingIssue = result.issue;
+    this.persistCollector();
+    return result.base;
+  }
+
+  private async tickOnce(): Promise<TickReport> {
+    this.loadCollector();
     const cold = !this.warm;
     this.warm = true;
-    if (!this.state) await this.restore();
-    const prev = this.state ?? emptyState();
+    if (!pollDue(this.collector.poll, this.now())) {
+      const aged = await this.ageSafely();
+      return this.finish({ ...this.baseline('deferred', cold), ...(aged ? { evicted: aged.evicted, vehicles: Object.keys(aged.state.tracks).length } : {}) });
+    }
 
-    const finish = async (report: TickReport): Promise<TickReport> => {
-      this.lastReport = report;
-      await this.ctx.storage.setAlarm(nextTickAt(this.state?.headerTs ?? null, this.now()));
-      return report;
-    };
-    const baseline = (outcome: TickOutcome): TickReport => ({
-      outcome,
-      headerTs: prev.headerTs,
-      newFixes: 0,
-      evicted: 0,
-      unknownTrips: 0,
-      vehicles: Object.keys(prev.tracks).length,
-      cold,
-      indexLoaded: this.index !== null,
-      networkLoaded: this.net !== null,
-      recorded: 'unchanged',
-      order: null,
-      hindsightSamples: 0,
-      stateBytes: 0,
-      learned: { edges: 0, dwells: 0, waits: 0, passes: 0 },
-      learnedFlushed: false,
-      plan: emptyPlanCountsByKind(),
-    });
-
-    // A retried or early alarm inside the floor: no second fetch (R-TE8).
-    if (this.lastTickMs > 0 && now - this.lastTickMs < TICK_MIN_DELAY_MS) return finish(baseline('unchanged'));
-    this.lastTickMs = now;
-
+    // Read only the validator before acquisition. Asset loading/model restore
+    // happens AFTER raw capture, so a broken engine cannot stop the archive.
+    const saved = this.state === null
+      ? this.ctx.storage.sql.exec<{ etag: string | null }>('SELECT etag FROM state ORDER BY tick_at DESC LIMIT 1').toArray()[0]
+      : null;
+    const etag = this.collector.forceUnconditional ? null : this.state?.etag ?? saved?.etag ?? null;
+    const attemptedAt = this.now();
+    this.collector.poll = beginPoll(this.collector.poll, attemptedAt);
+    // There is no await between the durable reservation and request start.
+    this.persistCollector();
     let response: Response;
+    let bytes: Uint8Array | undefined;
+    let responseAt: number | null = null;
+    let receivedAt: number | null = null;
+    let status: number | null = null;
     try {
-      response = await twinUpstream()(prev.etag);
+      this.requestActive = true;
+      response = await twinUpstream()(etag);
+      responseAt = this.now();
+      status = response.status;
+      if (!response.ok && status !== 304) throw new UpstreamError(`upstream ${status} ${response.statusText}`, {
+        kind: 'http', status, retryAfterAtMs: parseRetryAfter(response.headers.get('retry-after'), responseAt), attemptedAtMs: attemptedAt, receivedAtMs: responseAt });
+      // A header is not a complete response. Body failures must continue
+      // the existing failure streak rather than reset it to30s each time.
+      this.collector.poll = { ...this.collector.poll, lastResponseAtMs: responseAt, lastHttpStatus: status };
+      if (status !== 304) {
+        bytes = new Uint8Array(await response.arrayBuffer());
+        receivedAt = this.now();
+        this.collector.lastReceivedAtMs = receivedAt;
+      }
+      this.collector.poll = pollSucceeded(this.collector.poll, status, receivedAt ?? responseAt);
+      this.requestActive = false;
     } catch (error) {
-      logError('twin_fetch_failed', error);
-      recordMetric(this.env, 'twin_tick', 'error', cold ? 'cold' : 'warm');
-      return finish(baseline('error'));
+      this.requestActive = false;
+      const at = this.now();
+      const failure = error instanceof UpstreamError ? error : null;
+      const outcome = failure?.kind === 'http' ? failure.status === 429 ? 'rate_limited' : 'http_error'
+        : failure?.kind === 'timeout' || (error instanceof Error && error.name === 'TimeoutError') ? 'timeout' : 'network_error';
+      const httpStatus = failure?.kind === 'http' ? failure.status : null;
+      this.collector.poll = pollFailed(this.collector.poll, outcome, at, httpStatus, failure?.retryAfterAtMs ?? null, Math.random());
+      this.persistCollector();
+      recordMetric(this.env, 'twin_acquisition', outcome, String(httpStatus ?? status ?? 'none'));
+      const base = await this.capture({ version: 1, sourceObjectId: this.ctx.id.toString(), sequence: this.collector.poll.sequence,
+        attemptedAtMs: attemptedAt, responseAtMs: httpStatus === null ? responseAt : at, receivedAtMs: null, httpStatus: httpStatus ?? status,
+        outcome, nextFetchAtMs: this.collector.poll.nextFetchAtMs, retryAfterAtMs: this.collector.poll.retryAfterAtMs, artifactFeedVersion: FEED_VERSION });
+      const aged = await this.ageSafely();
+      await recordProcessing(twinRecordingBucket(this.env), base, { headerSec: this.state?.headerTs ?? null, outcome: aged ? 'aged' : 'engine_error', processedAtMs: this.now(), publishedAtMs: this.collector.lastPublishedAtMs, accepted: false }, this.recordingBudget, promise => this.ctx.waitUntil(promise));
+      return this.finish({ ...this.baseline('error', cold), ...(aged ? { evicted: aged.evicted, vehicles: Object.keys(aged.state.tracks).length } : {}) });
     }
 
-    await this.ensureAssets(now, cold);
-    const routes = await loadZetRoutes();
-
-    if (response.status === 304) {
-      // Nothing new from ZET: the plans still move on (D2), validUntil moves.
-      const result = this.advance(prev, null, now, routes);
-      recordMetric(this.env, 'twin_tick', 'unchanged', cold ? 'cold' : 'warm');
-      return finish({ ...baseline('unchanged'), vehicles: Object.keys(result.state.tracks).length, evicted: result.evicted, order: result.order, stateBytes: result.stateBytes, learnedFlushed: result.learnedFlushed, plan: result.plan });
+    this.persistCollector();
+    recordMetric(this.env, 'twin_acquisition', status === 304 ? 'not_modified' : 'http_success', String(status));
+    const base = await this.capture({ version: 1, sourceObjectId: this.ctx.id.toString(), sequence: this.collector.poll.sequence,
+      attemptedAtMs: attemptedAt, responseAtMs: responseAt, receivedAtMs: receivedAt, httpStatus: status,
+      outcome: this.collector.poll.lastOutcome, nextFetchAtMs: this.collector.poll.nextFetchAtMs, retryAfterAtMs: null, artifactFeedVersion: FEED_VERSION }, bytes);
+    let decoded: ReturnType<typeof decodeFeed> | null = null;
+    if (bytes) {
+      try {
+        decoded = decodeFeed(bytes);
+        if (decoded.headerTs === null) throw new Error('missing-feed-header-timestamp');
+        this.collector.lastObservedHeaderSec = decoded.headerTs;
+      } catch (error) {
+        this.processingFailure('decode_error', error);
+        await this.ageSafely();
+        await recordProcessing(twinRecordingBucket(this.env), base, { headerSec: null, outcome: 'decode_error', processedAtMs: this.now(), publishedAtMs: this.collector.lastPublishedAtMs, accepted: false }, this.recordingBudget, promise => this.ctx.waitUntil(promise));
+        return this.finish(this.baseline('error', cold));
+      }
     }
 
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    const decoded = decodeFeed(bytes);
-    const etag = response.headers.get('etag') ?? prev.etag;
-    // A header older than the last one, or one lying in the future, is not
-    // a new frame: the plans move on from the old evidence exactly as for a
-    // repeat, and nothing is recorded. No recorded day has had either (every
-    // header advanced), so these are guards, counted where /stats reads the
-    // tick outcomes; the public statistics keep their own list and count
-    // such ticks in the total only (worker/stats/public.ts).
-    const refused: TickOutcome | null = decoded.headerTs === null ? null
-      : prev.headerTs !== null && decoded.headerTs < prev.headerTs ? 'regressed'
-        : decoded.headerTs * 1000 > now + FUTURE_TOLERANCE_S * 1000 ? 'future'
-          : null;
-    if (refused !== null) {
-      const result = this.advance({ ...prev, etag }, null, now, routes);
-      recordMetric(this.env, 'twin_tick', refused, cold ? 'cold' : 'warm');
-      return finish({ ...baseline(refused), vehicles: Object.keys(result.state.tracks).length, evicted: result.evicted, order: result.order, stateBytes: result.stateBytes, learnedFlushed: result.learnedFlushed, plan: result.plan });
+    let recorded: RecordOutcome | 'unchanged' = 'unchanged';
+    try {
+      if (!this.state) await this.restore();
+      await this.ensureAssets(this.now(), cold);
+      const header = decoded?.headerTs ?? null;
+      // Only the archival eligibility uses this earlier header value. Never
+      // retain a TwinState across an R2 or dependency await.
+      const priorHeader = this.state?.headerTs ?? null;
+      if (decoded !== null && header !== null && bytes && header !== priorHeader
+        && (priorHeader === null || header >= priorHeader) && header * 1000 <= this.now() + FUTURE_TOLERANCE_S * 1000) {
+        recorded = await recordFrame(twinRecordingBucket(this.env), header, bytes, this.recordingBudget, promise => this.ctx.waitUntil(promise));
+      }
+      const routes = await twinRoutes();
+      // Dependencies are settled. Select the newest state/clock and decide
+      // and advance synchronously, so an ageing tick cannot be overwritten.
+      const previous = this.state ?? emptyState();
+      const nowMs = this.now();
+      const refused: TickOutcome | null = header === null ? null
+        : previous.headerTs !== null && header < previous.headerTs ? 'regressed'
+          : header * 1000 > nowMs + FUTURE_TOLERANCE_S * 1000 ? 'future' : null;
+      const unchanged = decoded === null || header === previous.headerTs;
+      const result = this.advance({ ...previous, etag: refused ? previous.etag : response.headers.get('etag') ?? previous.etag },
+        refused || unchanged ? null : decoded, nowMs, routes);
+      const publishedAt = this.now();
+      const accepted = decoded !== null && refused === null && !unchanged;
+      const processing: ProcessingOutcome = refused ?? (accepted ? 'accepted' : 'unchanged');
+      this.collector.lastProcessingOutcome = processing;
+      this.collector.lastPublishedAtMs = publishedAt;
+      this.collector.lastGoodProcessingAtMs = publishedAt;
+      this.collector.tripCount = result.tripIds;
+      this.collector.unknownTripCount = result.unknownTrips;
+      if (accepted) {
+        this.collector.lastAcceptedHeaderSec = header;
+        this.collector.lastProcessingError = null;
+        this.collector.forceUnconditional = false;
+        this.collector.metadataInvalid = false;
+      }
+      recordMetric(this.env, 'twin_processing', processing);
+      this.persistCollector();
+      await recordProcessing(twinRecordingBucket(this.env), base, { headerSec: header, outcome: processing, processedAtMs: publishedAt, publishedAtMs: publishedAt, accepted }, this.recordingBudget, promise => this.ctx.waitUntil(promise));
+      const outcome: TickOutcome = refused ?? (unchanged ? 'unchanged' : this.index !== null && result.tripIds > 0 && result.unknownTrips / result.tripIds > STALE_INDEX_SHARE ? 'stale_index' : 'ok');
+      return this.finish({ ...this.baseline(outcome, cold), headerTs: result.state.headerTs, vehicles: Object.keys(result.state.tracks).length,
+        newFixes: result.newFixes, evicted: result.evicted, unknownTrips: result.unknownTrips, recorded, order: result.order,
+        hindsightSamples: result.hindsightSamples, stateBytes: result.stateBytes, learned: result.learned, learnedFlushed: result.learnedFlushed, plan: result.plan });
+    } catch (error) {
+      this.processingFailure('engine_error', error);
+      this.emptyPayload();
+      await recordProcessing(twinRecordingBucket(this.env), base, { headerSec: decoded?.headerTs ?? null, outcome: 'engine_error', processedAtMs: this.now(), publishedAtMs: this.collector.lastPublishedAtMs, accepted: false }, this.recordingBudget, promise => this.ctx.waitUntil(promise));
+      return this.finish({ ...this.baseline('error', cold), recorded });
     }
-    if (decoded.headerTs !== null && decoded.headerTs === prev.headerTs) {
-      // The same frame again (the cushion beat ZET's publish): nothing new.
-      const result = this.advance({ ...prev, etag }, null, now, routes);
-      recordMetric(this.env, 'twin_tick', 'unchanged', cold ? 'cold' : 'warm');
-      return finish({ ...baseline('unchanged'), vehicles: Object.keys(result.state.tracks).length, evicted: result.evicted, order: result.order, stateBytes: result.stateBytes, learnedFlushed: result.learnedFlushed, plan: result.plan });
-    }
-
-    const result = this.advance({ ...prev, etag }, decoded, now, routes);
-    const recorded = decoded.headerTs !== null ? await recordFrame(this.env.RECORDINGS, decoded.headerTs, bytes) : 'skipped';
-    const outcome: TickOutcome = this.index !== null && result.tripIds > 0 && result.unknownTrips / result.tripIds > STALE_INDEX_SHARE ? 'stale_index' : 'ok';
-    recordMetric(this.env, 'twin_tick', outcome, cold ? 'cold' : 'warm');
-    return finish({
-      outcome,
-      headerTs: result.state.headerTs,
-      newFixes: result.newFixes,
-      evicted: result.evicted,
-      unknownTrips: result.unknownTrips,
-      vehicles: Object.keys(result.state.tracks).length,
-      cold,
-      indexLoaded: this.index !== null,
-      networkLoaded: this.net !== null,
-      recorded,
-      order: result.order,
-      hindsightSamples: result.hindsightSamples,
-      stateBytes: result.stateBytes,
-      learned: result.learned,
-      learnedFlushed: result.learnedFlushed,
-      plan: result.plan,
-    });
   }
 
   /** Runs the engine's tick over a frame (or none), publishes, persists,
@@ -439,7 +581,7 @@ export class TwinDO extends DurableObject<Env> {
       }
       prev = { ...prev, tracks, published: {}, pendingLearned: { ...emptyAggregates(), stops: prev.pendingLearned.stops } };
     }
-    const result = runTick({ state: prev, feed, nowMs, joins, routes, engine: this.engine, validUntilMs: nextTickAt(headerTs, nowMs), expect: this.expect });
+    const result = runTick({ state: prev, feed, nowMs, joins, routes, engine: this.engine, validUntilMs: nextCollectorWakeAt(this.collector.poll, nowMs), expect: this.expect });
     // Reports stamped a day ahead (ZET's midnight defect) are a feed fault,
     // not a planner decision, so they stay out of `twin_plan` and its public
     // shares: one line per tick that refused any.
@@ -575,11 +717,23 @@ export class TwinDO extends DurableObject<Env> {
   /** Cold start: the last state row becomes memory, and the payload follows
    *  from a re-plan on it (the assets load on the way). */
   private async restore(): Promise<void> {
+    if (this.state) return;
+    if (this.restoreInFlight) return this.restoreInFlight;
+    const work = this.restoreOnce();
+    this.restoreInFlight = work;
+    try { await work; }
+    finally { if (this.restoreInFlight === work) this.restoreInFlight = null; }
+  }
+
+  private async restoreOnce(): Promise<void> {
     const saved = loadLatestState(this.ctx.storage.sql);
     if (!saved) return;
-    const now = this.now();
+    const loadAt = this.now();
     // A restore IS the cold start, whatever the tick that reached it thought.
-    await this.ensureAssets(now, true);
+    await this.ensureAssets(loadAt, true);
+    const routes = await twinRoutes();
+    if (this.state) return;
+    const now = this.now();
     const stateNetwork = (saved as TwinState & { motionNetwork?: string | null }).motionNetwork;
     // Legacy rows have no identity. Re-derive them once rather than assume
     // that the independently committed learned-table marker dates the arcs.
@@ -613,7 +767,7 @@ export class TwinDO extends DurableObject<Env> {
     Object.assign(this.dwellRecent, trimDwellRecent(restored, nowSec));
     const forState: DwellRecent = {};
     for (const [stopId, samples] of Object.entries(this.dwellRecent)) forState[stopId] = [...samples];
-    this.advance({ ...fromRow, dwellRecent: forState }, null, now, await loadZetRoutes());
+    this.advance({ ...fromRow, dwellRecent: forState }, null, now, routes);
   }
 
   /** Loads the trip index and the network once, re-checks them hourly, and
@@ -705,9 +859,10 @@ export class TwinDO extends DurableObject<Env> {
   async tables(nowSec?: number): Promise<TwinTables> {
     const at = nowSec ?? Math.floor(this.now() / 1000);
     const bands = zagrebBands(at);
-    if (!this.engine) return { at, dwell: [], junctions: [], overrides: 0, overridesError: this.dwellOverridesError, unmatched: [] };
+    if (!this.engine) return { at, dwell: [], junctions: [], overrides: 0, overridesError: this.dwellOverridesError, unmatched: [], collector: this.health() };
     return {
       at,
+      collector: this.health(),
       dwell: this.engine.dwell.rows(at, bands.hourBand, bands.dayType),
       junctions: this.engine.junctions.rows(bands.hourBand, bands.dayType),
       overrides: this.dwellOverrides.length,
@@ -757,7 +912,11 @@ export class TwinDO extends DurableObject<Env> {
     this.state = null;
     this.payload = null;
     this.warm = false;
-    this.lastTickMs = 0;
+    this.collectorLoaded = false;
+    this.tickInFlight = null;
+    this.requestActive = false;
+    this.restoreInFlight = null;
+    this.ageInFlight = null;
     this.lastReport = null;
     this.assetsReady = null;
     this.assetsCheckedMs = 0;

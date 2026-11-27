@@ -17,7 +17,7 @@ export const TICK_CUSHION_MS = 1_500;
 /** Never two fetches closer than this: a retried alarm (they are at-least-
  *  once) or a frame that landed late must not turn into a burst against a
  *  feed whose terms are still under query (docs/izvori.md, M2 letter). */
-export const TICK_MIN_DELAY_MS = 3_000;
+export const TICK_MIN_DELAY_MS = 10_000;
 
 /** Never wait longer than this: a header with a skewed clock, or one lost
  *  to a bad decode, must not push the loop out; the ceiling is one tick

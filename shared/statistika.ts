@@ -1,3 +1,4 @@
+import type { CollectorHealth } from './collector-health';
 // The wire shape of /api/statistika, the public report behind /statistika/.
 // Built by worker/stats/public.ts, drawn by app/src/statistika/. Two kinds of
 // numbers, never mixed:
@@ -101,6 +102,7 @@ export interface LiveJunction {
 }
 
 export interface LiveTables {
+  collector?: CollectorHealth;
   /** Epoch seconds the tables were read at. */
   at: number;
   stops: LiveStop[];
@@ -111,6 +113,9 @@ export interface LiveTables {
 }
 
 export interface SystemStats {
+  acquisition?: Record<string, number>;
+  processing?: Record<string, number>;
+  hindsightMethod?: 'legacy-v0-mixed-mode-feed-clock';
   sources: SourceStats[];
   /** Tick outcomes over the window: ok, unchanged, error, stale_index, overrides_unreadable. */
   ticks: Record<string, number>;

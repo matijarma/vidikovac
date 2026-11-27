@@ -12,6 +12,7 @@ import type { TripIndex } from '../../shared/motion/trips';
 import type { Env } from '../env';
 import { upstreamFetchConditional } from '../feed/http';
 import { ZET_RT_URL } from '../feed/modules/zet-rt';
+import { loadZetRoutes, type ZetRoutes } from '../feed/modules/zet-routes';
 import { fetchDwellOverrides, fetchExpectIndex, fetchNetwork, fetchTripIndex, type DwellOverridesResult } from './index-load';
 
 /** Fetches the feed, sending `If-None-Match` when an ETag is known; resolves
@@ -37,6 +38,12 @@ let indexOverride: TwinIndexSource | null = null;
 let networkOverride: TwinNetworkSource | null = null;
 let overridesOverride: TwinOverridesSource | null = null;
 let expectOverride: TwinExpectSource | null = null;
+let recordingOverride: R2Bucket | null = null;
+let routesOverride: (() => Promise<ZetRoutes>) | null = null;
+export function setTwinRecordingBucketForTest(bucket: R2Bucket | null): void { recordingOverride = bucket; }
+export function twinRecordingBucket(env: Env): R2Bucket | undefined { return recordingOverride ?? env.RECORDINGS; }
+export function setTwinRoutesSourceForTest(source: (() => Promise<ZetRoutes>) | null): void { routesOverride = source; }
+export function twinRoutes(): Promise<ZetRoutes> { return routesOverride ? routesOverride() : loadZetRoutes(); }
 
 export function setTwinUpstreamForTest(upstream: TwinUpstream | null): void {
   upstreamOverride = upstream;

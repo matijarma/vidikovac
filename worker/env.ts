@@ -3,6 +3,7 @@ export interface RateLimiter {
 }
 
 export interface Env {
+  CF_VERSION_METADATA?: { id: string; tag?: string; timestamp?: string };
   ASSETS: Fetcher;
   FEED: KVNamespace;
   BEACON_DO: DurableObjectNamespace;

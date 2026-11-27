@@ -50,6 +50,7 @@ export default {
       return json({
         ok: true,
         version: VERSION,
+        deploymentId: env.CF_VERSION_METADATA?.id ?? null,
         networkCheck: networkCheck(env),
         time: new Date().toISOString(),
       });

@@ -191,7 +191,7 @@ describe('TwinDO on a rebuilt rail graph', () => {
     await runInDurableObject(stub, (instance: TwinDO) => instance.forgetForTest());
     await pinClock(stub, (T0 + 2) * 1000 + LEARN_FLUSH_MS + 1000);
     await stub.publish();
-    expect(await runInDurableObject(stub, (instance: TwinDO) => instance.lastReportForTest())).toBeNull(); // restore(), not tick()
+    expect(await runInDurableObject(stub, (instance: TwinDO) => instance.lastReportForTest())).toMatchObject({ outcome: 'unchanged', cold: true }); // restore(), not tick()
 
     // The edge and node tables adoptGraph emptied stay empty; the stop dwells
     // -- keyed by a platform id no rebuild renumbers -- keep the table's row

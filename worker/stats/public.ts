@@ -1,3 +1,4 @@
+import type { CollectorHealth } from '../../shared/collector-health';
 // The public report behind /statistika/: counter rows in, the PublicStats
 // wire shape out (shared/statistika.ts). Pure, so the unit project pins it.
 //
@@ -43,6 +44,8 @@ export const PUBLIC_USAGE_EVENTS = [...PEOPLE_EVENTS, 'hitno_view', 'evaluation'
 export const PUBLIC_SYSTEM_EVENTS = [
   'source_fetch',
   'twin_tick',
+  'twin_acquisition',
+  'twin_processing',
   'twin_hindsight',
   'twin_hindsight_sign',
   'twin_order',
@@ -56,7 +59,7 @@ export const SOURCE_ORDER = [
   'kultura-zg', 'programi', 'dhmz-hourly', 'hak', 'prekidi', 'dhmz-radar', 'dhmz-bio', 'dhmz-waves',
 ] as const;
 
-const TICK_DIMS = ['ok', 'unchanged', 'error', 'stale_index', 'overrides_unreadable'] as const;
+const TICK_DIMS = ['ok', 'unchanged', 'error', 'stale_index', 'overrides_unreadable', 'deferred'] as const;
 const ORDER_DIMS = ['established', 'dropped', 'hold', 'push', 'concession', 'swap'] as const;
 const WATCH_DIMS = ['current', 'newer', 'unknown', 'error'] as const;
 
@@ -228,6 +231,9 @@ function system(input: PublicStatsInput, days: readonly string[]): SystemStats {
 
   return {
     sources,
+    acquisition: counts(totals, 'twin_acquisition', []),
+    processing: counts(totals, 'twin_processing', []),
+    hindsightMethod: 'legacy-v0-mixed-mode-feed-clock',
     ticks: counts(totals, 'twin_tick', TICK_DIMS),
     coldTicks: sumWhere(totals, (r) => r.event === 'twin_tick' && r.dim2 === 'cold'),
     ticksGood,
@@ -315,7 +321,7 @@ function nearestStop(net: LiveGraph, p: XY, radius: number): string | null {
  * and named after the nearest stop. No override text, no unmatched entries.
  */
 export function shapeLive(
-  tables: { at: number; dwell: readonly DwellRow[]; junctions: readonly JunctionRow[] },
+  tables: { at: number; dwell: readonly DwellRow[]; junctions: readonly JunctionRow[]; collector?: CollectorHealth },
   net: LiveGraph | null,
 ): LiveTables {
   const stops = tables.dwell
@@ -344,6 +350,7 @@ export function shapeLive(
   }
   return {
     at: tables.at,
+    ...(tables.collector ? { collector: tables.collector } : {}),
     stops,
     junctions,
     stopsKnown: tables.dwell.filter((r) => r.samples > 0).length,

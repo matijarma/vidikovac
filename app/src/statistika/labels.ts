@@ -78,7 +78,8 @@ export const ORDER_EVENTS: Record<string, string> = {
 export const TICK_OUTCOMES: Record<string, string> = {
   ok: 'Novo očitanje',
   unchanged: 'Isto očitanje',
-  error: 'Izvor nije odgovorio',
+  error: 'Dohvat ili obrada nisu uspjeli',
+  deferred: 'Dohvat je odgođen',
   stale_index: 'Vožnje nepoznate voznom redu',
   overrides_unreadable: 'Ručna tablica nečitljiva',
 };

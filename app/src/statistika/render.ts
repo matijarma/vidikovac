@@ -502,7 +502,7 @@ function strip(s: PublicStats): HTMLElement {
 function healthCard(s: PublicStats): HTMLElement {
   const t = s.system.ticks;
   const good = (t.ok ?? 0) + (t.unchanged ?? 0);
-  const all = good + (t.error ?? 0) + (t.stale_index ?? 0);
+  const all = Object.entries(t).reduce((sum, [key, value]) => key === 'overrides_unreadable' ? sum : sum + value, 0);
   const body: (HTMLElement | string)[] = [];
   if (all === 0) body.push(empty('Model se u ovom razdoblju još nije oglasio.'));
   else {
@@ -513,7 +513,34 @@ function healthCard(s: PublicStats): HTMLElement {
       tableDetails('Otkucaji modela po ishodu', ['Ishod', 'Otkucaji'], Object.entries(t).map(([k, v]) => [TICK_OUTCOMES[k] ?? k, v])),
     );
   }
-  return card({ title: 'Model radi dan i noć', lede: 'Otkucaj je jedno buđenje modela: pročita feed, pomakne tramvaje i objavi procjene. Svaki kvadratić je jedan dan.', body, method: 'U redu: novo ili isto očitanje. Ostalo: izvor nije odgovorio ili je voznom redu većina vožnji bila nepoznata.' });
+  return card({ title: 'Otkucaji modela', lede: 'Buđenje modela može osvježiti procjene i bez novog dohvata. Svaki kvadratić je jedan dan.', body, method: 'Novo ili isto očitanje je uspješan otkucaj ove starije mjere. Odgođeni dohvat, greške i nepoznate vožnje ostaju zasebni ishodi; ovo nije dostupnost ZET-ova izvora.' });
+}
+
+function collectorCard(s: PublicStats): HTMLElement {
+  const h = s.system.live?.collector;
+  if (!h) return card({ title: 'Prikupljanje ZET podataka', lede: 'Stvarni dohvat izvora i obrada mjere se odvojeno.',
+    body: [empty('Još nema dijagnostike nove metode prikupljanja.')] });
+  const stamp = (ms: number | null): string => ms === null || !Number.isFinite(new Date(ms).getTime()) ? 'nije zabilježeno'
+    : new Intl.DateTimeFormat('hr-HR', { timeZone: 'Europe/Zagreb', dateStyle: 'short', timeStyle: 'medium' }).format(ms);
+  const states = { fresh: 'svježi podaci', stale: 'zastarjeli podaci', unavailable: 'podaci nisu dostupni', backoff: 'dohvat je privremeno odgođen', 'processing-error': 'obrada nije uspjela' };
+  const attempts = Object.values(s.system.acquisition ?? {}).reduce((sum, n) => sum + n, 0);
+  const throttled = s.system.acquisition?.rate_limited ?? 0;
+  return card({ title: 'Prikupljanje ZET podataka',
+    lede: `${states[h.state]}; stanje zabilježeno ${stamp(h.sampledAtMs)}.`,
+    body: [
+      `U odabranom razdoblju: ${num(attempts)} stvarnih pokušaja dohvata, ${num(throttled)} odgovora 429 (previše zahtjeva).`,
+      tableDetails('Dijagnostika kolektora', ['Mjera', 'Vrijednost'], [
+        ['Zadnji HTTP odgovor', `${h.lastHttpStatus ?? 'nema'} · ${stamp(h.lastResponseAtMs)}`],
+        ['Zadnji zaprimljeni sadržaj', stamp(h.lastReceivedAtMs)],
+        ['Prihvaćeno vrijeme izvora', stamp(h.lastAcceptedHeaderSec === null ? null : h.lastAcceptedHeaderSec * 1000)],
+        ['Zadnja uspješna obrada', stamp(h.lastGoodProcessingAtMs)],
+        ['Sljedeći dohvat najranije', stamp(h.nextFetchAtMs)],
+        ['Vožnje bez podudaranja u voznom redu', `${num(h.unknownTripCount)} od ${num(h.tripCount)}`],
+      ]),
+    ],
+    method: 'HTTP uspjeh ne potvrđuje svježinu podatka. Otkucaji bez dohvata i starije ocjene položaja nisu mjera uspješnosti prikupljanja. Dijagnostika je snimka pri osvježavanju izvještaja.',
+    wide: true,
+  });
 }
 
 function accuracyCard(s: PublicStats): HTMLElement {
@@ -658,7 +685,7 @@ function timetableCard(s: PublicStats): HTMLElement {
 }
 
 export function renderTrams(s: PublicStats): void {
-  fill('trams', healthCard(s), timetableCard(s), accuracyCard(s), signCard(s), dwellCard(s), junctionsCard(s));
+  fill('trams', collectorCard(s), healthCard(s), timetableCard(s), accuracyCard(s), signCard(s), dwellCard(s), junctionsCard(s));
 }
 
 // ---- lazy work ---------------------------------------------------------------------
