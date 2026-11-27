@@ -99,6 +99,26 @@ export async function loadTransitRelease(env: TransitReleaseEnv): Promise<Transi
   settled.set(assets, state);
   return state;
 }
+/** What one runtime (the front Worker or a Durable Object) says about the
+ *  transit release its own deployment serves: read by the readiness contract
+ *  (worker/routes/transit-health.ts). `releaseId` is null with no release
+ *  deployed (release 0) and for an unreadable one; `error` names the latter. */
+export interface TransitIdentity {
+  apiVersion: 1;
+  deploymentId: string | null;
+  mode: TransitReleaseState['mode'];
+  releaseId: string | null;
+  feedVersion: string | null;
+  graphHash: string | null;
+  error?: string;
+}
+export function transitIdentityOf(deploymentId: string | null, state: TransitReleaseState): TransitIdentity {
+  if (state.mode === 'release') {
+    const { release } = state;
+    return { apiVersion: 1, deploymentId, mode: 'release', releaseId: release.releaseId, feedVersion: release.feedVersion, graphHash: release.graphHash };
+  }
+  return { apiVersion: 1, deploymentId, mode: state.mode, releaseId: null, feedVersion: null, graphHash: null, ...(state.mode === 'invalid' ? { error: state.error } : {}) };
+}
 /** Where `nowMs` falls in the release's generated departure window: from the
  *  first shard day's Zagreb midnight up to (not including) validUntil. */
 export type DepartureWindow = 'current' | 'expired' | 'not-yet-valid';

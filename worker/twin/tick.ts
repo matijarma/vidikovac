@@ -54,6 +54,10 @@ export interface TickInput {
   /** The declared expectation (shared/motion/expect.ts), or null when the
    *  artefact has not loaded: the service state then reads unknown. */
   expect?: ExpectIndex | null;
+  /** The deployed transit release the loaded index and network belong to
+   *  (worker/twin/transit-identity.ts), stamped on every joined vehicle; null
+   *  or absent with no release deployed. */
+  releaseId?: string | null;
 }
 
 export interface TickResult {
@@ -388,7 +392,7 @@ export function runTick(input: TickInput): TickResult {
     operator,
     service,
   };
-  const payload = buildPayload(state, joins, routes, nowMs, input.validUntilMs, engine?.net ?? null);
+  const payload = buildPayload(state, joins, routes, nowMs, input.validUntilMs, engine?.net ?? null, input.releaseId ?? null);
   return { state, payload, newFixes, evicted, order, hindsight, hindsightSign, learned, plan: planCounts, rejectedFuture, hidden, operator: operator.counts };
 }
 

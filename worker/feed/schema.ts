@@ -203,7 +203,13 @@ export const DATA_KEYS: Record<ItemKind, readonly string[]> = {
   // 'tripStatus' is 'canceled' when ZET's own TripUpdate marks the trip so
   // (U1): ZET's marker, which on 21 and 24 Sep marked 114 of 143 trips its
   // vehicles drove on schedule, never a reason to hide or restyle anything.
-  vehicle: ['routeId', 'tripId', 'vehicleId', 'routeShortName', 'routeType', 'medianDelaySeconds', 'vehicles', 'direction', 'headsign', 'shapeId', 'nextStopId', 'nextStopEtaSec', 'delaySeconds', 'speed', 'confidence', 'held', 'behind', 'tripStatus'],
+  // 'releaseId', 'serviceDate' and 'nextStopSequence' name the trip occurrence
+  // under the deployed transit release (Wave 2, worker/twin/publish.ts): the
+  // release the trip was joined in, its GTFS service date, and the
+  // stop_sequence of 'nextStopId' when ZET's update names that stop. A
+  // release-tagged departure board takes a vehicle's times only when these
+  // match its own (shared/city/arrivals.ts); absent with no release deployed.
+  vehicle: ['routeId', 'tripId', 'vehicleId', 'routeShortName', 'routeType', 'medianDelaySeconds', 'vehicles', 'direction', 'headsign', 'shapeId', 'nextStopId', 'nextStopEtaSec', 'delaySeconds', 'speed', 'confidence', 'held', 'behind', 'tripStatus', 'releaseId', 'serviceDate', 'nextStopSequence'],
   closure: ['type', 'subtype', 'direction', 'street', 'district'],
   observation: ['temp', 'humidity', 'pressure', 'windDir', 'windSpeed', 'weather'],
   // 'tmin', 'tmax' and 'text' are the daily forecast; 'temp', 'precip' (mm), 'prob' (%) and
