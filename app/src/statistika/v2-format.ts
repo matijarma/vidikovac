@@ -299,6 +299,7 @@ export const REASON_TEXT: Readonly<Record<TransitPublicReason, string>> = {
 export const REASON_SHORT: Readonly<Partial<Record<TransitPublicReason, string>>> = {
   'missing-hourly-evidence': 'dio sati bez podataka',
   'provisional-hourly-evidence': 'dio sati nije zaključen',
+  'insufficient-qualified-episodes': 'premalo prolazaka',
 };
 
 /**

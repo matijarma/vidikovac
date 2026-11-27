@@ -374,7 +374,8 @@ describe('drawing', () => {
     expect([...details.querySelectorAll('.sv-table-crossings th[scope="col"]')].map((th) => text(th))).toContain('Medijan');
     expect(text(details.querySelector('.sv-table-crossings caption'))).toContain('Medijan: polovica prolazaka trajala je kraće, polovica dulje');
     expect(text(details.querySelector('.sv-table-crossings caption'))).toContain('prikazan raspon u kojem ta vrijednost sigurno leži');
-    expect(text(details.querySelector('tr[data-kind="crossing-wait"][data-rank="none"]'))).toContain('premalo provjerenih prolazaka');
+    expect(text(details.querySelector('tr[data-kind="crossing-wait"][data-rank="none"]'))).toContain('premalo prolazaka');
+    expect(details.querySelector('tr[data-kind="crossing-wait"][data-rank="none"]')!.getAttribute('data-reasons')).toContain('insufficient-qualified-episodes');
     // Every data table is captioned and sits in a named, focusable region.
     for (const region of details.querySelectorAll('.sv-table')) {
       expect(region.getAttribute('role')).toBe('region');
@@ -399,6 +400,8 @@ describe('drawing', () => {
       const short = table.querySelectorAll('tr[data-reasons~="missing-hourly-evidence"][data-status="insufficient"]').length;
       expect(said, text(table.querySelector('caption'))).toBe(short > 0 ? 1 : 0);
     }
+    // The episode threshold, repeated on every insufficient row, is said once too.
+    expect(text(details)).toContain('„premalo prolazaka” znači: premalo provjerenih prolazaka (treba najmanje 30 u najmanje 3 dana).');
   });
   it('a report with one method per kind of row shows no epoch letters at all', () => {
     const details = document.querySelector<HTMLElement>('[data-sv="details"]')!;

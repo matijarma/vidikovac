@@ -389,7 +389,7 @@ function cellReason(code: string): string {
 /** The full sentence for each short form the table's cells use, said once. */
 function reasonNote(rows: readonly DurationReportRow[]): string {
   const used = new Set(rows.filter((r) => r.publication.status === 'insufficient' || r.publication.lowerSec === null).flatMap(rowReasons));
-  const lines = Object.entries(REASON_SHORT).filter(([code]) => used.has(code)).map(([code, short]) => `„${short}”: ${reasonText(code)}.`);
+  const lines = Object.entries(REASON_SHORT).filter(([code]) => used.has(code)).map(([code, short]) => `„${short}” znači: ${reasonText(code)}.`);
   return lines.join(' ');
 }
 
