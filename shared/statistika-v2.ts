@@ -2,7 +2,7 @@
 // UTC windows are resolved by the Worker. No private observation identifiers
 // may be copied from ArrivalEvidenceEnvelope into public report/arrival JSON.
 import type { PassengerWaitSummary, PublicationDecision } from './passenger-wait';
-import type { BoardingProxyKind, BoardingScope, EpisodeCounts, TimeWindow, TransitDirection, TransitMode } from './transit-observations';
+import type { BoardingProxyKind, BoardingScope, EpisodeCounts, OperationOutcome, TimeWindow, TransitDirection, TransitMode } from './transit-observations';
 
 export const STATISTIKA_V2 = 2 as const;
 export const TRANSIT_REPORT_DAYS = [7, 14, 30, 90] as const;
@@ -269,10 +269,13 @@ export interface ArrivalOccurrenceEvidence {
   routeId: string;
   mode: TransitMode;
   direction: TransitDirection;
+  headsign: string | null;
   terminalRole: TerminalRole;
   pickupAllowed: boolean | null;
   revenue: boolean | null;
   compatibilityKey: string | null;
+  /** Linked expected occurrence outcome; generic CANCELED cannot prove this. */
+  operationOutcome: OperationOutcome;
   scheduledArrivalMs: number | null;
   scheduledDepartureMs: number;
   passage: 'upcoming' | 'passed' | 'unknown';
