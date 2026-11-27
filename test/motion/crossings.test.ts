@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
   APPROACH_ZONE_M,
@@ -10,14 +11,17 @@ import {
   touchIndex,
   traversalGapM,
   type CrossingsWire,
+  type CrossingTraversal,
 } from '../../shared/motion/crossings';
-import type { GraphNetwork } from '../../shared/motion/network';
+import { nodeDegrees } from '../../shared/motion/junction';
+import { decodeNetwork, type GraphNetwork } from '../../shared/motion/network';
 import { straight, syntheticNetwork, type SynthSpec } from './synthetic-network';
 
 // Lane D1: one record per physical crossing, and a lookup from a place on a
 // path to the one traversal of a crossing it belongs to (what lets a learner
-// count at most one wait per crossing traversal), held to hand-built
-// geometry.
+// count at most one wait per crossing traversal). These tests hold the
+// lookup to hand-built geometry first, then to the deployed network and the
+// artefact built from it.
 
 /** A street running east (edges 0 -> 1 -> 2) with a junction at x = 500
  *  (node 1, a branch north: edge 3) and a second one 30 m on at x = 530
@@ -156,5 +160,75 @@ describe('crossing traversals on hand-built geometry', () => {
     expect((await loadCrossings(net, ok as typeof fetch))?.crossings.length).toBe(2);
     expect(await loadCrossings(net, (async () => new Response('', { status: 404 })) as typeof fetch)).toBeNull();
     expect(await loadCrossings(net, (async () => new Response(JSON.stringify({ ...wire, graphHash: 'other' }))) as typeof fetch)).toBeNull();
+  });
+});
+
+describe('crossing traversals on the deployed network', () => {
+  const read = (path: string) => JSON.parse(readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8'));
+  const net = decodeNetwork(read('app/public/data/zet-network.json'));
+  const index = decodeCrossings(read('app/public/data/zet-crossings.json'), net);
+
+  it('is cut from the network it is served beside', () => {
+    expect(index.graphHash).toBe(net.graphHash);
+    expect(index.feedVersion).toBe(net.feedVersion);
+  });
+
+  it('puts every junction node in exactly one crossing', () => {
+    for (const [node, degree] of nodeDegrees(net)) {
+      const holders = index.crossings.filter((c) => c.nodes.includes(node));
+      expect(holders.length, `node ${node}`).toBe(degree > 2 ? 1 : 0);
+    }
+  });
+
+  it('keeps every path\'s windows ordered and disjoint, each holding its stop line', () => {
+    net.paths.forEach((path, p) => {
+      const list = index.traversalsOnPath(p);
+      list.forEach((t, k) => {
+        expect(t.entryS).toBeGreaterThanOrEqual(0);
+        expect(t.exitS).toBeLessThanOrEqual(path.len);
+        expect(t.entryS).toBeLessThanOrEqual(t.stopLineS);
+        expect(t.stopLineS).toBeLessThanOrEqual(t.clearS);
+        expect(t.clearS).toBeLessThanOrEqual(t.exitS);
+        if (k > 0) expect(t.entryS).toBeGreaterThanOrEqual(list[k - 1].exitS);
+      });
+    });
+  });
+
+  it('names the approach and the exit of every traversal that does not start or end on the crossing', () => {
+    // Within a decimetre of a path's end is on it: wire positions are whole decimetres.
+    net.paths.forEach((path, p) => {
+      for (const t of index.traversalsOnPath(p)) {
+        if (t.stopLineS > 0.1) expect(t.approachId, `${path.id} ${t.crossingId}`).not.toBeNull();
+        if (t.clearS < path.len - 0.1) expect(t.exitId, `${path.id} ${t.crossingId}`).not.toBeNull();
+      }
+    });
+  });
+
+  it('answers a lookup exactly as a scan of the windows does', () => {
+    const scan = (list: readonly CrossingTraversal[], s: number, len: number) =>
+      list.find((t) => (s >= t.entryS && s < t.exitS) || (s === t.exitS && t.exitS >= len && s >= t.entryS)) ?? null;
+    let seed = 7;
+    const rand = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+    let hits = 0;
+    for (let k = 0; k < 5000; k++) {
+      const p = Math.floor(rand() * net.paths.length);
+      const s = rand() * net.paths[p].len;
+      const found = index.traversalAt(p, s);
+      expect(found).toBe(scan(index.traversalsOnPath(p), s, net.paths[p].len));
+      if (found) hits++;
+    }
+    expect(hits).toBeGreaterThan(200);
+  });
+
+  it('finds every junction node a path runs through inside a window of that node\'s crossing', () => {
+    const degrees = nodeDegrees(net);
+    net.paths.forEach((path, p) => {
+      path.edges.forEach((e, k) => {
+        const node = net.edges[e].to;
+        if ((degrees.get(node) ?? 0) <= 2) return;
+        const s = k + 1 < path.edges.length ? path.offsets[k + 1] : path.len;
+        expect(index.traversalAt(p, s)?.crossingId, `${path.id} node ${node}`).toBe(index.crossingOfNode(node)?.id);
+      });
+    });
   });
 });
