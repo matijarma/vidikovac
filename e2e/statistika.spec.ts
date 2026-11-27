@@ -4,15 +4,16 @@
 // last one reads the local Worker's own (empty) counters end to end.
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
-import type { StatistikaWindow } from '../shared/statistika';
+import { statistikaWindow } from '../shared/statistika';
 import { statistikaFixture, type FixtureShape } from './statistika-fixtures';
 
 async function serve(page: Page, shape: FixtureShape, fail = 0): Promise<{ calls: string[] }> {
   const calls: string[] = [];
   let failures = fail;
   await page.route('**/api/statistika**', async (route) => {
-    const days = Number(new URL(route.request().url()).searchParams.get('dani') ?? 30) as StatistikaWindow;
-    calls.push(String(days));
+    const raw = new URL(route.request().url()).searchParams.get('dani');
+    const days = statistikaWindow(raw);
+    calls.push(raw ?? '');
     if (failures > 0) {
       failures -= 1;
       await route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"unavailable"}' });
@@ -32,19 +33,20 @@ test.describe('/statistika/', () => {
     await page.setViewportSize({ width: 1366, height: 900 });
     const { calls } = await serve(page, 'busy');
     await page.goto('/statistika/');
-    await expect(page.locator('[data-st="window"]')).toContainText('Zadnjih 30 dana');
+    await expect(page.locator('[data-st="window"]')).toContainText('Zadnjih 90 dana');
+    await expect(page.locator('[data-st="range"] [data-days="90"]')).toHaveAttribute('aria-current', 'true');
     await expect(page.locator('.st-kpi-value').first()).not.toHaveText('');
     await expect(page.locator('[data-st="usage"] .st-card')).toHaveCount(8);
     await expect(page.locator('[data-st="sources"] .st-stack')).toHaveCount(9);
-    await expect(page.locator('[data-st="trams"] .st-card')).toHaveCount(6);
-    // Temporary screens outnumber venues in the busy month, so they open first.
+    await expect(page.locator('[data-st="trams"] .st-card')).toHaveCount(7);
+    // Temporary screens outnumber venues in the busy fixture, so they open first.
     await expect(page.locator('[data-scope="evaluation"]')).toHaveAttribute('aria-pressed', 'true');
 
     await page.locator('[data-st="range"] [data-days="7"]').click();
     await expect(page.locator('[data-st="window"]')).toContainText('Zadnjih 7 dana');
     await expect(page).toHaveURL(/dani=7/);
     await expect(page.locator('[data-st="range"] [data-days="7"]')).toHaveAttribute('aria-current', 'true');
-    expect(calls).toEqual(['30', '7']);
+    expect(calls).toEqual(['90', '7']);
 
     await page.locator('[data-scope="venue"]').click();
     await expect(page).toHaveURL(/opseg=lokacije/);
@@ -73,7 +75,7 @@ test.describe('/statistika/', () => {
     await expect(readout).toContainText('Ukupno');
     const table = page.locator('[data-st="usage"] .st-table').first();
     await table.locator('summary').click();
-    await expect(table.locator('tbody tr')).toHaveCount(30);
+    await expect(table.locator('tbody tr')).toHaveCount(90);
   });
 
   test('the district map draws the seventeen četvrti when it comes near', async ({ page }) => {
@@ -90,6 +92,7 @@ test.describe('/statistika/', () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await serve(page, 'empty');
     await page.goto('/statistika/');
+    await expect(page.locator('[data-st="range-select"]')).toHaveValue('90');
     await expect(page.locator('.st-kpi-sub').first()).toHaveText('nijedan dan nije prešao prag od 10');
     await expect(page.locator('[data-st="usage"] .st-empty').first()).toContainText('nijedan dan nije prešao prag od 10 sesija');
     await expect(page.locator('[data-st="sources"]')).toContainText('nema zapisanih dohvata');
@@ -102,7 +105,7 @@ test.describe('/statistika/', () => {
     const retry = page.locator('.st-retry').first();
     await expect(retry).toBeVisible();
     await retry.click();
-    await expect(page.locator('[data-st="window"]')).toContainText('Zadnjih 30 dana');
+    await expect(page.locator('[data-st="window"]')).toContainText('Zadnjih 90 dana');
     await expect(page.locator('.st-retry')).toHaveCount(0);
   });
 
@@ -136,7 +139,7 @@ test.describe('/statistika/', () => {
         await page.emulateMedia({ colorScheme: scheme });
         await serve(page, 'busy');
         await page.goto('/statistika/');
-        await expect(page.locator('[data-st="trams"] .st-card')).toHaveCount(6);
+        await expect(page.locator('[data-st="trams"] .st-card')).toHaveCount(7);
         // Open one table so its markup is checked too.
         await page.locator('.st-table summary').first().click();
         const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
@@ -162,7 +165,7 @@ test.describe('/prijava/ opens the live statistics in a dialog', () => {
     await expect(page.getByTestId('prijava-stats-tab')).toHaveAttribute('href', '/statistika/');
     await expect(page.getByTestId('prijava-stats-tab')).toHaveAttribute('target', '_blank');
     const frame = page.frameLocator('[data-testid="prijava-stats-frame"]');
-    await expect(frame.locator('[data-st="window"]')).toContainText('Zadnjih 30 dana');
+    await expect(frame.locator('[data-st="window"]')).toContainText('Zadnjih 90 dana');
     await expect(frame.locator('.st-top')).toBeHidden();
     await page.keyboard.press('Escape');
     await expect(dialog).toBeHidden();
