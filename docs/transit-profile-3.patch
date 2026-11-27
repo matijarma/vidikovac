@@ -1,0 +1,186 @@
+--- a/worker/recovery/store.ts
++++ b/worker/recovery/store.ts
+@@ -27,6 +27,7 @@
+ import { Buffer } from 'node:buffer';
+ import { createHash } from 'node:crypto';
+ import { LEARNING_TABLE_SPECS } from '../twin/learning-schema';
++import { TRANSIT_TABLE_SPECS } from '../twin/transit-schema';
+
+ // ---- constants --------------------------------------------------------------
+
+@@ -36,9 +37,9 @@
+ export const R2_ROOT = 'private/recovery/snapshots';
+ export const MANIFEST_FORMAT = 'kajima-recovery-snapshot/1';
+ /** Every table/column profile this code can continue, serialize, import and verify. */
+-export type SnapshotProfileVersion = 1 | 2;
++export type SnapshotProfileVersion = 1 | 2 | 3;
+ /** The profile NEW captures use. Existing jobs and manifests keep their own; receipts pin it. */
+-export const SNAPSHOT_PROFILE_VERSION = 2 as const;
++export const SNAPSHOT_PROFILE_VERSION = 3 as const;
+ /** The first profile whose Twin capture includes the learning tables (a learning baseline needs one). */
+ export const FIRST_LEARNING_PROFILE: SnapshotProfileVersion = 2;
+ /** Largest R2 chunk body, and largest bookkeeping BLOB row on import. */
+@@ -47,8 +48,8 @@
+ export const ROWS_PER_CHUNK = 256;
+ /** Chunks written (export) or applied (import) per call, at most. */
+ export const CHUNKS_PER_STEP = 4;
+-export const MANIFEST_MAX_BYTES = 1024 * 1024;
+-export const MAX_CHUNKS = 4096;
++export const MANIFEST_MAX_BYTES = 16 * 1024 * 1024;
++export const MAX_CHUNKS = 65536;
+ /** Largest single serialized record ever assembled in memory. */
+ export const RECORD_MAX_BYTES = 16 * 1024 * 1024;
+ /** Rows read back per verification call, at most. */
+@@ -148,9 +149,10 @@
+ export const SNAPSHOT_PROFILES: Readonly<Record<SnapshotProfileVersion, ProfileTableSpecs>> = Object.freeze({
+   1: Object.freeze({ twin: freezeSpecs(PROFILE_1_SPECS.twin), metrics: freezeSpecs(PROFILE_1_SPECS.metrics) }),
+   2: Object.freeze({ twin: freezeSpecs([...PROFILE_1_SPECS.twin, ...LEARNING_TABLE_SPECS]), metrics: freezeSpecs(PROFILE_1_SPECS.metrics) }),
++  3: Object.freeze({ twin: freezeSpecs([...PROFILE_1_SPECS.twin, ...LEARNING_TABLE_SPECS, ...TRANSIT_TABLE_SPECS]), metrics: freezeSpecs(PROFILE_1_SPECS.metrics) }),
+ });
+
+-const PROFILE_VERSIONS: readonly SnapshotProfileVersion[] = Object.freeze([1, 2] as const);
++const PROFILE_VERSIONS: readonly SnapshotProfileVersion[] = Object.freeze([1, 2, 3] as const);
+
+ export function isSnapshotProfileVersion(value: unknown): value is SnapshotProfileVersion {
+   return typeof value === 'number' && Number.isInteger(value) && Object.prototype.hasOwnProperty.call(SNAPSHOT_PROFILES, value);
+--- a/worker/twin/persist.ts
++++ b/worker/twin/persist.ts
+@@ -8,6 +8,7 @@
+ import { toPlane } from '../../shared/motion/geo';
+ import { emptyAggregates, emptyHistogram, histogramCount, isEmptyAggregates, mergeHistograms, parseHistogram, parseKey, serializeHistogram, type LearnedAggregates } from '../../shared/motion/learn';
+ import { ensureLearningSchema } from './learning-schema';
++import { ensureTransitSchema } from './transit-schema';
+ import { newOrderState, type PlaneFix, type Track } from '../../shared/motion/track';
+ import { emptyOperator } from './operator';
+ import type { TripJoin } from './publish';
+@@ -180,6 +181,7 @@
+   );
+   // W2.1: learning epochs and the quarantine archive (snapshot profile 2).
+   ensureLearningSchema(sql);
++  ensureTransitSchema(sql);
+ }
+
+ // ---- tick state -------------------------------------------------------------
+--- /dev/null
++++ b/test/recovery/transit-profile.test.ts
+@@ -0,0 +1,120 @@
++import { DatabaseSync } from 'node:sqlite';
++import { expect, it } from 'vitest';
++import { SnapshotStore, TABLE_SPECS, SNAPSHOT_PROFILES, SNAPSHOT_PROFILE_VERSION, sha256Hex, type ExportStatus, type ImportStatus } from '../../worker/recovery/store';
++import { TRANSIT_TABLE_SPECS } from '../../worker/twin/transit-schema';
++function database(kind: 'twin' | 'metrics') {
++  const db = new DatabaseSync(':memory:');
++  for (const table of TABLE_SPECS[kind]) {
++    const keys = table.columns.filter(column => column[3] > 0).sort((a, b) => a[3] - b[3]).map(column => column[0]);
++    const columns = table.columns.map(([name, type, notnull]) => `${name} ${type}${notnull ? ' NOT NULL' : ''}`);
++    db.exec(`CREATE TABLE ${table.name} (${columns.join(', ')}, PRIMARY KEY (${keys.join(', ')}))`);
++  }
++  if (kind === 'twin') db.exec("INSERT INTO meta VALUES ('index_schema_version', '0')");
++  const convert = (value: unknown): SqlStorageValue => value instanceof Uint8Array
++    ? value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength) as ArrayBuffer : value as SqlStorageValue;
++  const sql = {
++    exec(query: string, ...bindings: unknown[]) {
++      const stmt = db.prepare(query);
++      const names = stmt.columns().map(column => column.name);
++      const args = bindings.map(value => value instanceof ArrayBuffer ? new Uint8Array(value) : value) as (string | number | null | Uint8Array)[];
++      let values: SqlStorageValue[][] = [];
++      let changes = 0;
++      if (names.length) {
++        stmt.setReturnArrays(true);
++        values = (stmt.all(...args) as unknown as unknown[][]).map(row => row.map(convert));
++      } else changes = Number(stmt.run(...args).changes);
++      const rows = values.map(row => Object.fromEntries(names.map((name, i) => [name, row[i]])));
++      return { columnNames: names, rowsRead: rows.length, rowsWritten: changes,
++        toArray: () => rows, one: () => { if (rows.length !== 1) throw new Error('expected-one-row'); return rows[0]; },
++        raw: () => values[Symbol.iterator](), [Symbol.iterator]: () => rows[Symbol.iterator]() };
++    },
++  } as unknown as SqlStorage;
++  const kv = new Map<string, unknown>();
++  const state = { alarm: 123456, resets: 0, alarmsWritten: 0 };
++  const storage = { sql, kv: { get: (key: string) => kv.get(key), put: (key: string, value: unknown) => kv.set(key, value) },
++    getAlarm: async () => state.alarm,
++    getCurrentBookmark: async () => { throw new Error('unsupported in local test'); },
++    setAlarm: async () => { state.alarmsWritten++; }, deleteAlarm: async () => { state.alarmsWritten++; },
++    transactionSync<T>(work: () => T) { db.exec('BEGIN IMMEDIATE'); try { const value = work(); db.exec('COMMIT'); return value; } catch (error) { db.exec('ROLLBACK'); throw error; } },
++  } as unknown as DurableObjectStorage;
++  const ctx = { storage,
++    id: { equals: (other: { toString(): string }) => other.toString() === 'source', toString: () => 'source' },
++    async blockConcurrencyWhile<T>(work: () => Promise<T>) { try { return await work(); } catch (error) { state.resets++; throw error; } },
++  } as unknown as DurableObjectState;
++  return { db, sql, ctx, state };
++}
++function bucket() {
++  const data = new Map<string, Uint8Array>();
++  const attempts: { key: string; sha: string }[] = [];
++  let fail = false, lostAcknowledgement = false;
++  const binding = {
++    async put(key: string, body: Uint8Array, options?: { sha256?: string; onlyIf?: { etagDoesNotMatch?: string } }) {
++      const bytes = new Uint8Array(body); attempts.push({ key, sha: sha256Hex(bytes) });
++      if (fail) { fail = false; throw new Error('temporary storage failure'); }
++      if (options?.onlyIf?.etagDoesNotMatch === '*' && data.has(key)) return null;
++      if (options?.sha256 && sha256Hex(bytes) !== options.sha256) throw new Error('R2 checksum mismatch');
++      data.set(key, bytes);
++      if (lostAcknowledgement) { lostAcknowledgement = false; throw new Error('write succeeded but acknowledgement was lost'); }
++      return {};
++    },
++    async get(key: string) {
++      const bytes = data.get(key);
++      return bytes ? { size: bytes.length, arrayBuffer: async () => bytes.slice().buffer } : null;
++    },
++    async head(key: string) { const bytes = data.get(key); return bytes ? { size: bytes.length } : null; },
++  } as unknown as R2Bucket;
++  return { binding, data, attempts, failNextPut: () => { fail = true; }, loseNextAcknowledgement: () => { lostAcknowledgement = true; } };
++}
++function seedMetrics(sql: SqlStorage, rows: number) {
++  for (let i = 0; i < rows; i++) sql.exec('INSERT INTO metrics_hourly VALUES (?, ?, ?, ?, ?, ?)', '2026-11-26', i % 24, 'twin_tick', 'ok', String(i), i + 1);
++}
++async function exported(store: SnapshotStore, id: string): Promise<ExportStatus> {
++  for (let i = 0; i < 100; i++) { const status = await store.step(id); if (status.phase === 'complete') return status; }
++  throw new Error('export-timeout');
++}
++async function imported(store: SnapshotStore, id: string, root: string): Promise<ImportStatus> {
++  for (let i = 0; i < 100; i++) { const status = await store.importStep(id, root); if (status.verified) return status; }
++  throw new Error('import-timeout');
++}
++
++
++it('profile 3 preserves older immutable registries and appends all transit tables', () => {
++ expect(SNAPSHOT_PROFILE_VERSION).toBe(3);
++ expect(Object.keys(SNAPSHOT_PROFILES)).toEqual(['1','2','3']);
++ expect(SNAPSHOT_PROFILES[3].twin).toEqual([...SNAPSHOT_PROFILES[2].twin,...TRANSIT_TABLE_SPECS]);
++ expect(SNAPSHOT_PROFILES[3].metrics).toEqual(SNAPSHOT_PROFILES[1].metrics);
++ expect(Object.isFrozen(SNAPSHOT_PROFILES[3].twin)).toBe(true);
++});
++it('profile 3 captures and restores private processing and public aggregate rows coherently', async () => {
++ const src=database('twin'), dst=database('twin'), r2=bucket(), id=crypto.randomUUID();
++ src.sql.exec('INSERT INTO transit_episode_checkpoint VALUES (?, ?, ?)', 'opaque', 123, '{"cursor":123}');
++ src.sql.exec('INSERT INTO transit_history_hourly VALUES (?, ?, ?)', 'scope', 100, '{"samples":3}');
++ src.sql.exec('INSERT INTO transit_history_daily VALUES (?, ?, ?)', 'scope', 0, '{"samples":3}');
++ src.sql.exec('INSERT INTO transit_episode_learning VALUES (?, ?)', 'scope', '{"planner":true}');
++ src.sql.exec('INSERT INTO transit_observation_meta VALUES (?, ?)', 'configuration', '{}');
++ const store=new SnapshotStore(src.ctx,r2.binding,'twin','source');
++ expect((await store.start(id)).profileVersion).toBe(3);
++ const done=await exported(store,id);
++ const restored=await imported(new SnapshotStore(dst.ctx,r2.binding,'twin','source'),id,done.manifestHash!);
++ expect(restored.verified).toBe(true);
++ for(const table of TRANSIT_TABLE_SPECS) expect(dst.sql.exec('SELECT * FROM '+table.name).toArray()).toEqual(src.sql.exec('SELECT * FROM '+table.name).toArray());
++});
++it.each([1,2] as const)('continues a captured profile %s and restores it into profile 3', async profile => {
++ const src=database('twin'), dst=database('twin'), r2=bucket(), id=crypto.randomUUID();
++ src.sql.exec("INSERT INTO state VALUES (1,1,NULL,'legacy')");
++ const store=new SnapshotStore(src.ctx,r2.binding,'twin','source');
++ await store.start(id);
++ const keep=SNAPSHOT_PROFILES[profile].twin.length;
++ src.ctx.storage.transactionSync(()=>{
++   for(const spec of SNAPSHOT_PROFILES[3].twin.slice(keep)){
++     src.sql.exec('DROP TABLE __recovery_copy_'+spec.name);
++     src.sql.exec('DROP TABLE '+spec.name);
++   }
++   src.sql.exec('DELETE FROM __recovery_export_tables WHERE job_id=? AND table_index>=?',id,keep);
++   src.sql.exec('UPDATE __recovery_export_jobs SET profile_version=?,rows_total=(SELECT sum(row_count) FROM __recovery_export_tables WHERE job_id=?) WHERE id=?',profile,id,id);
++ });
++ const done=await exported(store,id);
++ expect(done.profileVersion).toBe(profile);
++ expect((await imported(new SnapshotStore(dst.ctx,r2.binding,'twin','source'),id,done.manifestHash!)).verified).toBe(true);
++ for(const spec of TRANSIT_TABLE_SPECS) expect(dst.sql.exec('SELECT * FROM '+spec.name).toArray()).toEqual([]);
++});
