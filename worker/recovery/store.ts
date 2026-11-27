@@ -729,39 +729,17 @@ export class SnapshotStore {
     const parts: Uint8Array[] = [];
     let size = 0;
     let rows = 0;
-    outer: while (next.tableIndex < this.specs.length && size < CHUNK_MAX_BYTES && rows < ROWS_PER_CHUNK) {
+    while (next.tableIndex < this.specs.length && size < CHUNK_MAX_BYTES && rows < ROWS_PER_CHUNK) {
       const spec = this.specs[next.tableIndex];
-      let any = false;
-      // Lazy cursor, bounded by LIMIT; never toArray over a table that may hold 2 MiB rows.
-      const select = `SELECT rowid, ${columnList(spec)} FROM ${copyTable(spec.name)}`;
-      const cursor = next.rowId === null
-        ? this.sql.exec(`${select} ORDER BY rowid LIMIT ?`, ROWS_PER_CHUNK - rows)
-        : this.sql.exec(`${select} WHERE rowid ${next.byteOffset > 0 ? '>=' : '>'} ? ORDER BY rowid LIMIT ?`, next.rowId, ROWS_PER_CHUNK - rows);
-      for (const raw of cursor.raw()) {
-        any = true;
-        if (next.byteOffset > 0 && raw[0] !== next.rowId) throw new SnapshotError('bookkeeping_corrupt', `partial row of ${spec.name} is missing`);
-        next.rowId = raw[0] as number;
-        const line = encodeRecord(spec.name, raw.slice(1));
-        if (next.byteOffset === 0) {
-          next.chain = chainStep(next.chain, line.subarray(0, line.length - 1));
-          next.tableRows++;
-          next.rowsEmitted++;
-        } else if (next.byteOffset >= line.length) {
-          throw new SnapshotError('bookkeeping_corrupt', 'byte offset past the end of its record');
-        }
-        rows++;
-        const take = Math.min(line.length - next.byteOffset, CHUNK_MAX_BYTES - size);
-        parts.push(line.subarray(next.byteOffset, next.byteOffset + take));
-        size += take;
-        if (next.byteOffset + take === line.length) {
-          next.byteOffset = 0;
-        } else {
-          next.byteOffset += take;
-          break outer;
-        }
-        if (size >= CHUNK_MAX_BYTES || rows >= ROWS_PER_CHUNK) break outer;
-      }
-      if (!any) {
+      const select = `SELECT rowid AS __recovery_rowid, ${columnList(spec)} FROM ${copyTable(spec.name)}`;
+      // A fully consumed LIMIT 1 cursor is important here: breaking raw()
+      // iteration on a large partial record can leave a SQLite statement
+      // alive until GC, which prevents dropping completed capture tables.
+      // Reading one row also bounds memory even when every row is near2MiB.
+      const row = next.rowId === null
+        ? this.sql.exec(`${select} ORDER BY rowid LIMIT 1`).toArray()[0]
+        : this.sql.exec(`${select} WHERE rowid ${next.byteOffset > 0 ? '>=' : '>'} ? ORDER BY rowid LIMIT 1`, next.rowId).toArray()[0];
+      if (!row) {
         if (next.byteOffset !== 0 || next.tableRows !== tables[next.tableIndex].row_count) {
           throw new SnapshotError('count_mismatch', `${spec.name}: emitted ${next.tableRows} of ${tables[next.tableIndex].row_count} rows`);
         }
@@ -771,7 +749,24 @@ export class SnapshotStore {
         next.byteOffset = 0;
         next.chain = CHAIN_SEED;
         next.tableRows = 0;
+        continue;
       }
+      if (next.byteOffset > 0 && row.__recovery_rowid !== next.rowId) throw new SnapshotError('bookkeeping_corrupt', `partial row of ${spec.name} is missing`);
+      next.rowId = row.__recovery_rowid as number;
+      const line = encodeRecord(spec.name, spec.columns.map(([name]) => row[name]));
+      if (next.byteOffset === 0) {
+        next.chain = chainStep(next.chain, line.subarray(0, line.length - 1));
+        next.tableRows++;
+        next.rowsEmitted++;
+      } else if (next.byteOffset >= line.length) {
+        throw new SnapshotError('bookkeeping_corrupt', 'byte offset past the end of its record');
+      }
+      rows++;
+      const take = Math.min(line.length - next.byteOffset, CHUNK_MAX_BYTES - size);
+      parts.push(line.subarray(next.byteOffset, next.byteOffset + take));
+      size += take;
+      if (next.byteOffset + take === line.length) next.byteOffset = 0;
+      else { next.byteOffset += take; break; }
     }
     return { body: concatBytes(parts, size), next, finished };
   }
@@ -1306,26 +1301,20 @@ export class SnapshotStore {
     let byteBudget = VERIFY_BYTES_PER_CALL;
     while (t < this.specs.length && budget > 0 && byteBudget > 0) {
       const spec = this.specs[t];
-      const select = `SELECT rowid, ${columnList(spec)} FROM ${ident(spec.name)}`;
-      const cursor = after === null ? this.sql.exec(`${select} ORDER BY rowid LIMIT ?`, budget) : this.sql.exec(`${select} WHERE rowid > ? ORDER BY rowid LIMIT ?`, after, budget);
-      const asked = budget;
-      let got = 0;
-      let stoppedEarly = false;
-      for (const raw of cursor.raw()) {
-        const line = encodeRecord(spec.name, raw.slice(1));
+      const select = `SELECT rowid AS __recovery_rowid, ${columnList(spec)} FROM ${ident(spec.name)}`;
+      const row = after === null
+        ? this.sql.exec(`${select} ORDER BY rowid LIMIT 1`).toArray()[0]
+        : this.sql.exec(`${select} WHERE rowid > ? ORDER BY rowid LIMIT 1`, after).toArray()[0];
+      if (row) {
+        const line = encodeRecord(spec.name, spec.columns.map(([name]) => row[name]));
         chain = chainStep(chain, line.subarray(0, line.length - 1));
-        after = raw[0] as number;
+        after = row.__recovery_rowid as number;
         rows++;
         verified++;
-        got++;
         budget--;
         byteBudget -= line.length;
-        if (byteBudget <= 0) {
-          stoppedEarly = true;
-          break;
-        }
+        continue;
       }
-      if (stoppedEarly || got === asked) break;
       // Table exhausted: count and chain must equal the capture.
       const stored = this.sql.exec<{ c: number }>(`SELECT count(*) AS c FROM ${ident(spec.name)}`).one().c;
       if (stored !== tables[t].row_count || rows !== tables[t].row_count) throw new SnapshotError('count_mismatch', `${spec.name} holds ${stored} rows, capture had ${tables[t].row_count}`, id);
