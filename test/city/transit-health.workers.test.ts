@@ -5,7 +5,7 @@ import { CITY_PREFIX, MANIFEST_KEY } from '../../worker/city/catalogue';
 import { contentHash } from '../../worker/city/normalize';
 import { scheduleInstant, zagrebDay } from '../../worker/city/schedules';
 import { transitIdentityOf, type TransitIdentity, type TransitReleaseState } from '../../worker/city/transit-release';
-import { catalogueEntryCheck, departuresCheck, readinessContract, READINESS_CAPABILITIES, type ReadinessInputs } from '../../worker/routes/transit-health';
+import { catalogueEntryCheck, departuresCheck, learningFields, learningOf, readinessContract, READINESS_CAPABILITIES, type ReadinessInputs } from '../../worker/routes/transit-health';
 import { deploymentReadiness } from '../../worker/twin/readiness';
 import type { TwinTransitIdentity } from '../../worker/twin/transit-identity';
 import { decodeTransitRelease } from '../../shared/transit-release';
@@ -69,6 +69,24 @@ describe('the transit readiness contract', () => {
     expect(versions.size).toBe(1);expect([...versions][0]).toEqual(expect.any(String));
     for (const c of Object.values(body.components)) expect(c.releaseId).toBeNull();
     for (const name of READINESS_CAPABILITIES) expect(body.capabilities[name]).toMatchObject({ ok: true, releaseId: null });
+    // The learning epoch for /stats: until lane A's TwinDO.learningBaseline is on this base the Twin cannot say,
+    // and that is reported as such, never as legacy learning.
+    if ('learning' in body) expect(body.learning === null || typeof body.learning === 'object').toBe(true);
+    else expect(body.learningError).toBe('runtime-api-updating');
+  });
+
+  it('carries the learning epoch as lane A\'s Twin reports it, null for legacy learning, and an error when it cannot say', () => {
+    expect(learningOf({ status: 'legacy' })).toBeNull();
+    expect(learningOf({ status: 'active', epoch: 1, method: 'learn-histograms-v1', activatedAt: 1795780000000, snapshotId: null, quarantines: 1 }))
+      .toEqual({ epoch: 1, method: 'learn-histograms-v1', activatedAt: 1795780000000 });
+    expect(learningOf({ status: 'active', epoch: 2, method: 'm', activatedAt: 1, checkpointAtMs: 2 })).toEqual({ epoch: 2, method: 'm', activatedAt: 1, checkpointAtMs: 2 });
+    for (const bad of [null, 'legacy', {}, { status: 'active', epoch: 0, method: 'm', activatedAt: 1 }, { status: 'active', epoch: 1, activatedAt: 1 }])
+      expect(learningOf(bad)).toBeUndefined();
+    expect(learningFields(fulfilled({ status: 'legacy' }))).toEqual({ learning: null });
+    expect(learningFields(fulfilled({ status: 'active', epoch: 1, method: 'm', activatedAt: 5 }))).toEqual({ learning: { epoch: 1, method: 'm', activatedAt: 5 } });
+    expect(learningFields(fulfilled({ status: 'weird' }))).toEqual({ learningError: 'learning-baseline-invalid' });
+    expect(learningFields({ status: 'rejected', reason: new Error('The RPC receiver does not implement the method "learningBaseline".') })).toEqual({ learningError: 'runtime-api-updating' });
+    expect(learningFields({ status: 'rejected', reason: new Error('boom') })).toEqual({ learningError: 'runtime-unavailable' });
   });
 
   it('is ready under a release only when every runtime serves it, and says which one does not', () => {

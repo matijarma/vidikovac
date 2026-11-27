@@ -8,7 +8,10 @@
 //   deployment is ready, 503 (retry-after 5) while it is not.
 // - the transit maintenance runner reads the readiness contract
 //   (docs/maintenance/transit-maintenance.md, "Readiness contract"): `schema`,
-//   `ready`, `components` and `capabilities`, added beside them.
+//   `ready`, `components` and `capabilities`, added beside them;
+// - the /stats dashboard also reads `learning`: the Twin's learning epoch
+//   (lane A's baseline identity) or null for legacy learning, replaced by
+//   `learningError` when the Twin cannot say.
 //
 // Component versions are the same deployment ids `deployment` compares, so the
 // runner sees a deploy still reaching the Durable Objects as versions that
@@ -27,6 +30,32 @@ import { metricsStub } from '../metrics';
 import { deploymentReadiness, type DeploymentReadiness } from '../twin/readiness';
 import type { TwinTransitIdentity } from '../twin/transit-identity';
 import { TRANSIT_RELEASE_SOURCE_ID } from '../../shared/transit-release';
+
+/** The learning epoch for /stats (lane H): lane A's baseline identity, or null
+ *  while the Twin still learns as it always has (legacy learning). */
+export interface LearningBaseline { epoch: number; method: string; activatedAt: number; checkpointAtMs?: number }
+
+/** TwinDO.learningBaseline() (lane A, worker/twin/learning-baseline.ts:
+ *  `{status: 'legacy'}` or `{status: 'active', epoch, method, activatedAt, ...}`)
+ *  as the health document carries it. Undefined when the answer is not one of
+ *  those: unknown stays unknown, it is never reported as legacy learning. */
+export function learningOf(value: unknown): LearningBaseline | null | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const v = value as Record<string, unknown>;
+  if (v.status === 'legacy') return null;
+  if (v.status !== 'active' || !Number.isSafeInteger(v.epoch) || (v.epoch as number) < 1 || typeof v.method !== 'string'
+    || !Number.isSafeInteger(v.activatedAt)) return undefined;
+  const out: LearningBaseline = { epoch: v.epoch as number, method: v.method, activatedAt: v.activatedAt as number };
+  if (Number.isSafeInteger(v.checkpointAtMs)) out.checkpointAtMs = v.checkpointAtMs as number;
+  return out;
+}
+
+/** The health document's `learning` field, or `learningError` when the Twin could not say. */
+export function learningFields(result: PromiseSettledResult<unknown>): { learning: LearningBaseline | null } | { learningError: string } {
+  const learning = result.status === 'fulfilled' ? learningOf(result.value) : undefined;
+  if (learning !== undefined) return { learning };
+  return { learningError: result.status === 'fulfilled' ? 'learning-baseline-invalid' : failed(result) ?? 'runtime-unavailable' };
+}
 
 export const READINESS_SCHEMA = 1 as const;
 export const READINESS_COMPONENTS = ['front', 'twin', 'metrics', 'catalogue'] as const;
@@ -128,12 +157,15 @@ export async function departuresCheck(env: Env, state: TransitReleaseState, nowM
 
 export async function transitHealthResponse(env: Env): Promise<Response> {
   const nowMs = Date.now();
-  const [twin, metrics, catalogue, twinTransit, catalogueTransit] = await Promise.allSettled([
+  const [twin, metrics, catalogue, twinTransit, catalogueTransit, learning] = await Promise.allSettled([
     Promise.resolve().then(() => twinStub(env).health()),
     Promise.resolve().then(() => metricsStub(env).runtimeIdentity()),
     Promise.resolve().then(() => { const stub = catalogueStub(env); if (!stub) throw new Error('catalogue-binding-unavailable'); return stub.runtimeIdentity(); }),
     Promise.resolve().then(() => twinStub(env).transitIdentity()),
     Promise.resolve().then(() => { const stub = catalogueStub(env); if (!stub) throw new Error('catalogue-binding-unavailable'); return stub.transitIdentity(); }),
+    // Lane A's RPC, reached through a structural adapter until both lanes share a base: a Twin without it
+    // answers "does not implement", reported as learningError, never as legacy learning.
+    Promise.resolve().then(() => (twinStub(env) as unknown as { learningBaseline(): Promise<unknown> }).learningBaseline()),
   ]);
   const requiredPaging = typeof (MetricsDO.prototype as unknown as { page?: unknown }).page === 'function';
   const deployment = deploymentReadiness(env.CF_VERSION_METADATA?.id ?? null, twin, metrics, requiredPaging, catalogue);
@@ -143,7 +175,7 @@ export async function transitHealthResponse(env: Env): Promise<Response> {
     deployment, front: transitIdentityOf(env.CF_VERSION_METADATA?.id ?? null, state),
     twin: twinTransit as PromiseSettledResult<TwinTransitIdentity>, catalogue: catalogueTransit as PromiseSettledResult<TransitIdentity>, catalogueEntry, departures,
   });
-  // `deployment` and `collector` first and unchanged; the contract's fields beside them.
-  return json({ deployment, collector: twin.status === 'fulfilled' ? twin.value : null, ...contract }, deployment.state === 'ready' ? 200 : 503,
+  // `deployment` and `collector` first and unchanged; the contract's fields and the learning epoch beside them.
+  return json({ deployment, collector: twin.status === 'fulfilled' ? twin.value : null, ...contract, ...learningFields(learning) }, deployment.state === 'ready' ? 200 : 503,
     { 'cache-control': 'no-store', 'x-robots-tag': 'noindex', ...(deployment.state === 'ready' ? {} : { 'retry-after': '5' }) });
 }
