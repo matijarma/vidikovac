@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { expect, it } from 'vitest';
 import { SnapshotStore, TABLE_SPECS, SNAPSHOT_PROFILES, SNAPSHOT_PROFILE_VERSION, sha256Hex, type ExportStatus, type ImportStatus } from '../../worker/recovery/store';
-import { FORECAST_TABLE_SPECS } from '../../worker/twin/forecast-schema';
+import { FORECAST_TABLE_SPECS, ensureForecastSchema } from '../../worker/twin/forecast-schema';
 import { TRANSIT_TABLE_SPECS } from '../../worker/twin/transit-schema';
 function database(kind: 'twin' | 'metrics') {
   const db = new DatabaseSync(':memory:');
@@ -30,6 +30,7 @@ function database(kind: 'twin' | 'metrics') {
         raw: () => values[Symbol.iterator](), [Symbol.iterator]: () => rows[Symbol.iterator]() };
     },
   } as unknown as SqlStorage;
+  if(kind==='twin')ensureForecastSchema(sql);
   const kv = new Map<string, unknown>();
   const state = { alarm: 123456, resets: 0, alarmsWritten: 0 };
   const storage = { sql, kv: { get: (key: string) => kv.get(key), put: (key: string, value: unknown) => kv.set(key, value) },
@@ -82,15 +83,13 @@ async function imported(store: SnapshotStore, id: string, root: string): Promise
 it('profile 3 preserves older immutable registries and appends all transit tables', () => {
  expect(SNAPSHOT_PROFILE_VERSION).toBe(3);
  expect(Object.keys(SNAPSHOT_PROFILES)).toEqual(['1','2','3']);
- expect(SNAPSHOT_PROFILES[3].twin).toEqual([...SNAPSHOT_PROFILES[2].twin,...TRANSIT_TABLE_SPECS,...FORECAST_TABLE_SPECS]);
+ expect(SNAPSHOT_PROFILES[3].twin).toEqual([...SNAPSHOT_PROFILES[2].twin,...TRANSIT_TABLE_SPECS,...FORECAST_TABLE_SPECS.filter(s=>s.name==='forecast_daily')]);
  expect(SNAPSHOT_PROFILES[3].metrics).toEqual(SNAPSHOT_PROFILES[1].metrics);
  expect(Object.isFrozen(SNAPSHOT_PROFILES[3].twin)).toBe(true);
 });
 it('profile 3 captures and restores private processing and public aggregate rows coherently', async () => {
  const src=database('twin'), dst=database('twin'), r2=bucket(), id=crypto.randomUUID();
- src.sql.exec('INSERT INTO transit_episode_checkpoint VALUES (?, ?, ?)', 'opaque', 123, '{"cursor":123}');
- src.sql.exec('INSERT INTO transit_history_hourly VALUES (?, ?, ?)', 'scope', 100, '{"samples":3}');
- src.sql.exec('INSERT INTO transit_history_daily VALUES (?, ?, ?)', 'scope', 0, '{"samples":3}');
+ src.sql.exec('INSERT INTO transit_episode_checkpoint VALUES (?, ?, ?, ?)', 'opaque', 123, 999, '{"cursor":123}');
  src.sql.exec('INSERT INTO transit_episode_learning VALUES (?, ?)', 'scope', '{"planner":true}');
  src.sql.exec('INSERT INTO transit_observation_meta VALUES (?, ?)', 'configuration', '{}');
  src.sql.exec("INSERT INTO forecast_issues VALUES (1, 1000, '{\"issuedAtMs\":1000}')");
@@ -102,7 +101,7 @@ it('profile 3 captures and restores private processing and public aggregate rows
  const done=await exported(store,id);
  const restored=await imported(new SnapshotStore(dst.ctx,r2.binding,'twin','source'),id,done.manifestHash!);
  expect(restored.verified).toBe(true);
- for(const table of [...TRANSIT_TABLE_SPECS, ...FORECAST_TABLE_SPECS]) expect(dst.sql.exec('SELECT * FROM '+table.name).toArray()).toEqual(src.sql.exec('SELECT * FROM '+table.name).toArray());
+ for(const table of [...TRANSIT_TABLE_SPECS, ...FORECAST_TABLE_SPECS]) expect(dst.sql.exec('SELECT * FROM '+table.name).toArray()).toEqual(['forecast_issues','forecast_truth','forecast_grades'].includes(table.name)?[]:src.sql.exec('SELECT * FROM '+table.name).toArray());
 });
 it.each([1,2] as const)('continues a captured profile %s and restores it into profile 3', async profile => {
  const src=database('twin'), dst=database('twin'), r2=bucket(), id=crypto.randomUUID();
@@ -139,7 +138,7 @@ it.each(['nonempty', 'altered', 'unknown'] as const)('refuses profile-2 import w
   src.sql.exec('DELETE FROM __recovery_export_tables WHERE job_id=? AND table_index>=?', id, keep);
   src.sql.exec('UPDATE __recovery_export_jobs SET profile_version=2 WHERE id=?', id);
   const done = await exported(store, id);
-  if (fault === 'nonempty') dst.sql.exec("INSERT INTO forecast_truth VALUES (1, '{}')");
+  if (fault === 'nonempty') dst.sql.exec("INSERT INTO forecast_daily VALUES ('tram','2026-11-23',30,'p','{}')");
   if (fault === 'altered') dst.sql.exec('ALTER TABLE forecast_truth ADD COLUMN unexpected TEXT');
   if (fault === 'unknown') dst.sql.exec('CREATE TABLE future_authoritative_history (body TEXT)');
   await expect(new SnapshotStore(dst.ctx, r2.binding, 'twin', 'source').importStep(id, done.manifestHash!))

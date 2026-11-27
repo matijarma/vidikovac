@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs';
 import { defineConfig } from 'vitest/config';
 import { cloudflareTest } from '@cloudflare/vitest-pool-workers';
 
@@ -16,6 +17,9 @@ export default defineConfig({
   test: {
     projects: [
       {
+        // Worktrees may share dependencies through a symlink. Vite must be
+        // allowed to transform the real worker-URL module, not just the link.
+        server: { fs: { allow: [import.meta.dirname, realpathSync(new URL('./node_modules', import.meta.url))] } },
         test: {
           name: 'unit',
           environment: 'node',

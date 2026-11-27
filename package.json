@@ -33,6 +33,8 @@
     "build:schema": "node scripts/zet-schema.mjs",
     "build:trips": "node scripts/gtfs-trips.mjs",
     "build:expect": "node scripts/gtfs-expect.mjs",
+    "build:observations": "node scripts/build-observation-timetable.mjs",
+    "replay:observations": "node scripts/replay-observations.mjs",
     "check:artefacts": "node scripts/check-artefacts.mjs",
     "check:izvori": "node scripts/check-plan-links.mjs"
   },

@@ -78,3 +78,5 @@ export default {
     ]);
   },
 } satisfies ExportedHandler<Env>;
+
+export { HistoryDO } from './do/history-do';

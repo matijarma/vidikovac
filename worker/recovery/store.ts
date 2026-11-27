@@ -126,7 +126,7 @@ const PROFILE_1_SPECS: ProfileTableSpecs = {
  * not a general exemption for unknown tables: layout and indexes stay pinned.
  * The authoritative profile/format is unchanged, so older receipts remain usable. */
 export const TRANSIENT_SPECS: Readonly<Record<SnapshotKind, readonly TableSpec[]>> = {
-  twin: [],
+  twin: FORECAST_TABLE_SPECS.filter(s => s.name !== 'forecast_daily'),
   metrics: [{ name: 'engagement_nonces', columns: [
     ['nonce_hash', 'TEXT', 1, 1], ['milestone_bits', 'INTEGER', 1, 0], ['expires_at', 'INTEGER', 1, 0],
   ] }],
@@ -145,13 +145,13 @@ function freezeSpecs(specs: readonly TableSpec[]): readonly TableSpec[] {
  * Every registered profile, immutable. A persisted export job, an import job
  * and a manifest each carry their own profile, and every stage derives its
  * table list from it, never from SNAPSHOT_PROFILE_VERSION. Profile 2 appends
- * the Twin learning quarantine tables; profile 3 appends episode history and
- * forecast evidence. Metrics is unchanged.
+ * the Twin learning quarantine tables; profile 3 appends small episode
+ * processing state and daily forecast aggregates. Metrics is unchanged.
  */
 export const SNAPSHOT_PROFILES: Readonly<Record<SnapshotProfileVersion, ProfileTableSpecs>> = Object.freeze({
   1: Object.freeze({ twin: freezeSpecs(PROFILE_1_SPECS.twin), metrics: freezeSpecs(PROFILE_1_SPECS.metrics) }),
   2: Object.freeze({ twin: freezeSpecs([...PROFILE_1_SPECS.twin, ...LEARNING_TABLE_SPECS]), metrics: freezeSpecs(PROFILE_1_SPECS.metrics) }),
-  3: Object.freeze({ twin: freezeSpecs([...PROFILE_1_SPECS.twin, ...LEARNING_TABLE_SPECS, ...TRANSIT_TABLE_SPECS, ...FORECAST_TABLE_SPECS]), metrics: freezeSpecs(PROFILE_1_SPECS.metrics) }),
+  3: Object.freeze({ twin: freezeSpecs([...PROFILE_1_SPECS.twin, ...LEARNING_TABLE_SPECS, ...TRANSIT_TABLE_SPECS, ...FORECAST_TABLE_SPECS.filter(s => s.name === 'forecast_daily')]), metrics: freezeSpecs(PROFILE_1_SPECS.metrics) }),
 });
 
 const PROFILE_VERSIONS: readonly SnapshotProfileVersion[] = Object.freeze([1, 2, 3] as const);
@@ -406,23 +406,23 @@ function inspectProfileSchema(sql: SqlStorage, kind: SnapshotKind, profile: Snap
     if (excluded && row.type === 'table') {
       const table = sql.exec<{ schema: string; name: string; type: string; ncol: number; wr: number }>('PRAGMA table_list')
         .toArray().find(t => t.schema === 'main' && t.name === row.name);
-      if (row.name !== excluded.name || !table || table.type !== 'table' || table.wr !== 1 || table.ncol !== excluded.columns.length) {
-        throw new SnapshotError('schema_mismatch', 'transient engagement table layout changed');
+      if (row.name !== excluded.name || !table || table.type !== 'table' || table.wr !== (row.name === 'engagement_nonces' ? 1 : 0) || table.ncol !== excluded.columns.length) {
+        throw new SnapshotError('schema_mismatch', 'transient table layout changed');
       }
       const allColumns = sql.exec<{ name: string; type: string; notnull: number; pk: number; hidden: number }>(`PRAGMA table_xinfo(${ident(row.name)})`).toArray();
-      if (allColumns.some(c => c.hidden !== 0)) throw new SnapshotError('schema_mismatch', 'generated transient engagement column');
+      if (allColumns.some(c => c.hidden !== 0)) throw new SnapshotError('schema_mismatch', 'generated transient column');
       const columns = allColumns.map(c => [c.name, c.type.toUpperCase(), c.notnull ? 1 : 0, Number(c.pk)]);
-      if (JSON.stringify(columns) !== JSON.stringify(excluded.columns)) throw new SnapshotError('schema_mismatch', 'transient engagement columns changed');
+      if (JSON.stringify(columns) !== JSON.stringify(excluded.columns)) throw new SnapshotError('schema_mismatch', 'transient columns changed');
       seenTransient.add(row.name);
       continue;
     }
     if (excluded && row.type === 'index') {
-      if (row.name !== 'engagement_nonces_expiry') throw new SnapshotError('schema_mismatch', 'unknown transient engagement index');
+      if (row.name !== ({ engagement_nonces: 'engagement_nonces_expiry', forecast_grades: 'forecast_grades_slot' } as Record<string,string>)[row.tbl_name]) throw new SnapshotError('schema_mismatch', 'unknown transient index');
       const index = sql.exec<{ name: string; unique: number; partial: number; origin: string }>(`PRAGMA index_list(${ident(row.tbl_name)})`)
         .toArray().find(i => i.name === row.name);
-      if (!index || index.unique !== 0 || index.partial !== 0 || index.origin !== 'c') throw new SnapshotError('schema_mismatch', 'transient engagement index constraints changed');
+      if (!index || index.unique !== 0 || index.partial !== 0 || index.origin !== 'c') throw new SnapshotError('schema_mismatch', 'transient index constraints changed');
       const columns = sql.exec<{ name: string }>(`PRAGMA index_info(${ident(row.name)})`).toArray().map(c => c.name);
-      if (JSON.stringify(columns) !== '["expires_at"]') throw new SnapshotError('schema_mismatch', 'transient engagement expiry index changed');
+      if (JSON.stringify(columns) !== JSON.stringify(row.tbl_name === 'forecast_grades' ? ['slot'] : ['expires_at'])) throw new SnapshotError('schema_mismatch', 'transient index changed');
       seenTransientIndexes.add(row.tbl_name);
       continue;
     }
@@ -441,7 +441,7 @@ function inspectProfileSchema(sql: SqlStorage, kind: SnapshotKind, profile: Snap
       throw new SnapshotError('schema_unknown_table', `unexpected schema ${row.type} ${JSON.stringify(row.name.slice(0, 64))}`);
     }
   }
-  for (const table of seenTransient) if (!seenTransientIndexes.has(table)) throw new SnapshotError('schema_mismatch', 'transient engagement expiry index missing');
+  for (const table of seenTransient) if (['engagement_nonces','forecast_grades'].includes(table) && !seenTransientIndexes.has(table)) throw new SnapshotError('schema_mismatch', 'transient index missing');
   specs.forEach((spec, i) => {
     if (schemaSql[i] === null) throw new SnapshotError('schema_mismatch', `table ${spec.name} is missing`);
     columnsMatch(sql, spec);

@@ -2,14 +2,21 @@
 // belong here. The owner supplies an opaque stream key and resolved service
 // context; this small checkpoint is PRIVATE processing state, never a report.
 import {
-  epochsCompatible, validateTransitEpisode, type ObservationEpoch, type TimeBounds,
-  type TransitEpisode, type TransitMode, type TransitDirection, type StopVisit,
+  epochsCompatible,
+  validateTransitEpisode,
+  type ObservationEpoch,
+  type TimeBounds,
+  type TransitEpisode,
+  type TransitMode,
+  type TransitDirection,
+  type StopVisit,
 } from '../transit-observations';
 import { DEAD_ZONE_M } from './speed';
 
 export const EPISODE_METHOD = 'transit-episodes-v1';
 export const BLOCKAGE_SEC = 300;
 export const SOURCE_GAP_MS = 60_000;
+export const RESUME_GAP_MS = 300_000;
 
 /** Structurally matches D1 CrossingIndex; unresolved approaches stay unknown. */
 export interface CrossingTraversal {
@@ -18,8 +25,11 @@ export interface CrossingTraversal {
   entryS: number;
   stopLineS: number;
   exitS: number;
+  terminal?: boolean;
 }
 export interface CrossingTraversalLookup {
+  /** D1 ownership adapter; older catalogues use traversalAt. */
+  waitOwnerAt?(pathIdx: number, alongM: number): CrossingTraversal | null;
   traversalsOnPath(pathIdx: number): readonly CrossingTraversal[];
   traversalAt(pathIdx: number, alongM: number): CrossingTraversal | null;
   traversalsBetween(pathIdx: number, fromM: number, toM: number): readonly CrossingTraversal[];
@@ -35,6 +45,8 @@ export interface PlatformWindow {
 export interface EpisodeContext {
   /** Opaque run identity, changed on trip/service-date/pattern changes. */
   runKey: string;
+  /** Private continuity proof across a deployment pseudonym rotation. */
+  continuityKey?: string;
   mode: TransitMode | null;
   routeId: string;
   direction: TransitDirection | null;
@@ -47,6 +59,7 @@ export interface EpisodeContext {
   depot: boolean;
   pathIdx: number;
   platforms: readonly PlatformWindow[];
+  expectedKeys?: readonly string[];
 }
 export interface EpisodeReport {
   sourceAtMs: number;
@@ -71,6 +84,17 @@ interface PendingVisit {
   maxGapMs: number;
   stationaryMs: number;
   uncertain: boolean;
+  stand: {
+    anchor: number;
+    before: number;
+    first: number;
+    second: number;
+    last: number;
+    n: number;
+    lower: number;
+  } | null;
+  waitUpperMs: number;
+  touchedPlatform: boolean;
 }
 export interface EpisodeCheckpoint {
   version: 1;
@@ -81,10 +105,22 @@ export interface EpisodeCheckpoint {
   /** Highest observed arc in this run. Prevents GPS backtracking from
    * reopening a completed occurrence; a real new run changes runKey. */
   passedAlongM: number;
+  suspended?: boolean;
+  /** A stand owns at most one crossing, including boundary scatter. */
+  owner?: { anchor: number; key: string | null };
+  completed?: string[];
 }
 export type EpisodeClass = 'ordinary-dwell' | 'terminal-layover' | 'crossing-wait' | 'blockage' | 'uncertain-long';
-export interface FinalEpisode { episode: TransitEpisode; classification: EpisodeClass }
-export interface EpisodeStep { checkpoint: EpisodeCheckpoint; finalized: FinalEpisode[]; accepted: boolean }
+export interface FinalEpisode {
+  episode: TransitEpisode;
+  classification: EpisodeClass;
+  expectedKey?: string;
+}
+export interface EpisodeStep {
+  checkpoint: EpisodeCheckpoint;
+  finalized: FinalEpisode[];
+  accepted: boolean;
+}
 
 export function emptyEpisodeCheckpoint(): EpisodeCheckpoint {
   return { version: 1, cursorMs: 0, sequence: 0, previous: null, pending: [], passedAlongM: -1 };
@@ -99,20 +135,31 @@ export function gtfsServiceDate(value: string | null | undefined): string | null
 }
 
 function sameRun(a: EpisodeContext, b: EpisodeContext): boolean {
-  return a.runKey === b.runKey && a.pathIdx === b.pathIdx && a.routeId === b.routeId
-    && a.mode === b.mode && a.direction === b.direction && a.serviceDate === b.serviceDate
-    && a.serviceSpellId === b.serviceSpellId && a.revenue === b.revenue
-    && a.serviceMatched === b.serviceMatched && a.depot === b.depot
-    && a.epoch.continuityId === b.epoch.continuityId && epochsCompatible(a.epoch, b.epoch)
-    // Do not certify across a geometry/permissions/occurrence revision.
-    && JSON.stringify(a.platforms) === JSON.stringify(b.platforms);
+  return (
+    (a.runKey === b.runKey || (!!a.continuityKey && a.continuityKey === b.continuityKey)) &&
+    a.routeId === b.routeId &&
+    a.mode === b.mode &&
+    a.direction === b.direction &&
+    a.serviceDate === b.serviceDate &&
+    a.serviceSpellId === b.serviceSpellId &&
+    a.revenue === b.revenue &&
+    a.serviceMatched === b.serviceMatched &&
+    a.depot === b.depot &&
+    a.epoch.continuityId === b.epoch.continuityId &&
+    epochsCompatible(a.epoch, b.epoch)
+  );
 }
 
 function windows(context: EpisodeContext, lookup: CrossingTraversalLookup): VisitWindow[] {
-  const stops = context.platforms.map((stop): VisitWindow => ({
-    key: JSON.stringify(['stop', stop.platformId, stop.stopOccurrence, stop.entryS]),
-    entryS: stop.entryS, exitS: stop.exitS, stop, crossing: null,
-  }));
+  const stops = context.platforms.map(
+    (stop): VisitWindow => ({
+      key: JSON.stringify(['stop', stop.platformId, stop.stopOccurrence]),
+      entryS: stop.entryS,
+      exitS: stop.exitS,
+      stop,
+      crossing: null,
+    }),
+  );
   let previousPlatformExit = -Infinity;
   for (const stop of stops) {
     if (stop.entryS < previousPlatformExit) throw new TypeError('episode: overlapping platform windows');
@@ -125,11 +172,17 @@ function windows(context: EpisodeContext, lookup: CrossingTraversalLookup): Visi
     previousExit = crossing.exitS;
     // An unresolved approach cannot be assigned a made-up identity.
     if (crossing.approachId === null) continue;
-    crossings.push({ key: JSON.stringify(['crossing', crossing.crossingId, crossing.approachId, crossing.entryS]),
-      entryS: crossing.entryS, exitS: crossing.exitS, stop: null, crossing });
+    crossings.push({
+      key: JSON.stringify(['crossing', crossing.crossingId, crossing.approachId]),
+      entryS: crossing.entryS,
+      exitS: crossing.exitS,
+      stop: null,
+      crossing,
+    });
   }
   for (const w of [...stops, ...crossings]) {
-    if (!Number.isFinite(w.entryS) || !Number.isFinite(w.exitS) || w.exitS <= w.entryS) throw new TypeError('episode: invalid window');
+    if (!Number.isFinite(w.entryS) || !Number.isFinite(w.exitS) || w.exitS <= w.entryS)
+      throw new TypeError('episode: invalid window');
   }
   return [...stops, ...crossings];
 }
@@ -142,54 +195,131 @@ export function classifyEpisode(e: TransitEpisode): EpisodeClass {
   return e.kind === 'stop' ? 'ordinary-dwell' : 'crossing-wait';
 }
 
-function finish(streamKey: string, visit: PendingVisit, context: EpisodeContext, exit: TimeBounds | null): FinalEpisode {
+function finish(
+  streamKey: string,
+  visit: PendingVisit,
+  context: EpisodeContext,
+  exit: TimeBounds | null,
+): FinalEpisode {
   const finite = visit.entry !== null && exit !== null;
   const lowerSec = visit.stationaryMs / 1000;
-  const upperSec = finite ? (exit.upperMs - visit.entry!.lowerMs) / 1000 : null;
+  const standUpper = visit.stand && visit.stand.n >= 2 ? (exit?.upperMs ?? visit.stand.last) - visit.stand.before : 0;
+  const hasStand = visit.waitUpperMs > 0 || standUpper > 0;
+  const upperSec =
+    finite && (visit.window.stop || hasStand)
+      ? (visit.window.stop
+          ? exit.upperMs - visit.entry!.lowerMs
+          : Math.max(visit.stationaryMs, visit.waitUpperMs + standUpper)) / 1000
+      : null;
   const common = {
-    version: 1 as const, eventId: `${streamKey}:${visit.ordinal}`, mode: context.mode,
-    routeId: context.routeId, direction: context.direction, serviceDate: context.serviceDate,
-    serviceSpellId: context.serviceSpellId, epoch: context.epoch, serviceMatched: context.serviceMatched,
-    evidenceThroughMs: visit.lastAtMs, observations: visit.observations, maxObservationGapMs: visit.maxGapMs,
-    status: !finite ? 'censored' as const : visit.uncertain || lowerSec === 0 ? 'ambiguous' as const : 'complete' as const,
+    version: 1 as const,
+    eventId: `${streamKey}:${visit.ordinal}`,
+    mode: context.mode,
+    routeId: context.routeId,
+    direction: context.direction,
+    serviceDate: context.serviceDate,
+    serviceSpellId: context.serviceSpellId,
+    epoch: { ...context.epoch, methodVersion: EPISODE_METHOD },
+    serviceMatched: context.serviceMatched,
+    evidenceThroughMs: visit.lastAtMs,
+    observations: visit.observations,
+    maxObservationGapMs: visit.maxGapMs,
+    status: !finite
+      ? ('censored' as const)
+      : visit.uncertain || lowerSec === 0 || upperSec === null
+        ? ('ambiguous' as const)
+        : ('complete' as const),
   };
   const stop = visit.window.stop;
   const crossing = visit.window.crossing;
-  const episode = validateTransitEpisode(stop ? {
-    ...common, kind: 'stop', platformId: stop.platformId, stopOccurrence: stop.stopOccurrence,
-    arrival: visit.entry, departure: exit, dwell: { lowerSec, upperSec },
-    pickupAllowed: stop.pickupAllowed, revenue: context.revenue, terminal: stop.terminal,
-  } : {
-    ...common, kind: 'crossing', canonicalCrossingId: crossing!.crossingId, approachId: crossing!.approachId,
-    enter: visit.entry, exit, wait: { lowerSec, upperSec }, stopped: lowerSec > 0 ? true : null,
-  });
-  return { episode, classification: classifyEpisode(episode) };
+  const episode = validateTransitEpisode(
+    stop
+      ? {
+          ...common,
+          kind: 'stop',
+          platformId: stop.platformId,
+          stopOccurrence: stop.stopOccurrence,
+          arrival: visit.entry,
+          departure: exit,
+          dwell: { lowerSec, upperSec },
+          pickupAllowed: stop.pickupAllowed,
+          revenue: context.revenue,
+          terminal: stop.terminal,
+        }
+      : {
+          ...common,
+          kind: 'crossing',
+          canonicalCrossingId: crossing!.crossingId,
+          approachId: crossing!.approachId,
+          enter: visit.entry,
+          exit,
+          wait: { lowerSec, upperSec },
+          stopped: lowerSec > 0 ? true : null,
+        },
+  );
+  return {
+    episode,
+    classification: crossing?.terminal ? 'terminal-layover' : classifyEpisode(episode),
+    ...(stop?.stopOccurrence != null && context.expectedKeys?.[stop.stopOccurrence]
+      ? { expectedKey: context.expectedKeys[stop.stopOccurrence] }
+      : {}),
+  };
 }
 
 /** One monotonically newer actual report. Every output is FINAL: open visits
  * remain checkpointed until departure, context loss or explicit timeout.
- * Upper bounds include all unobserved time; they never subtract an estimated
- * cruise or pretend a short visit was an exact midpoint measurement. */
+ * Stop bounds include unobserved visit time. Crossing bounds describe stand
+ * brackets, excluding platform-owned time; no cruise estimate is subtracted. */
 export function extractEpisodeStep(
-  checkpoint: EpisodeCheckpoint, report: EpisodeReport, lookup: CrossingTraversalLookup, streamKey: string,
+  checkpoint: EpisodeCheckpoint,
+  report: EpisodeReport,
+  lookup: CrossingTraversalLookup,
+  streamKey: string,
 ): EpisodeStep {
   if (!streamKey || streamKey.length > 150) throw new TypeError('episode: invalid stream key');
   const at = report.sourceAtMs;
-  if (!Number.isSafeInteger(at) || at <= 0 || !Number.isSafeInteger(report.receivedAtMs)
-    || at > report.receivedAtMs + 30_000 || report.receivedAtMs - at > 180_000 || !Number.isFinite(report.alongM)) {
+  if (
+    !Number.isSafeInteger(at) ||
+    at <= 0 ||
+    !Number.isSafeInteger(report.receivedAtMs) ||
+    at > report.receivedAtMs + 30_000 ||
+    report.receivedAtMs - at > 180_000 ||
+    !Number.isFinite(report.alongM)
+  ) {
     return { checkpoint, finalized: [], accepted: false };
   }
   if (at <= checkpoint.cursorMs) return { checkpoint, finalized: [], accepted: false };
   const next = structuredClone(checkpoint);
   const finalized: FinalEpisode[] = [];
   let prev = next.previous;
-  if (prev && (!sameRun(prev.context, report.context)
-    || report.alongM < prev.alongM - DEAD_ZONE_M)) {
+  if (prev && (!sameRun(prev.context, report.context) || report.receivedAtMs - prev.receivedAtMs > RESUME_GAP_MS)) {
     for (const pending of next.pending) finalized.push(finish(streamKey, pending, prev.context, null));
     const closedThrough = Math.max(next.passedAlongM, ...next.pending.map((p) => p.window.exitS));
     next.pending = [];
     next.passedAlongM = sameRun(prev.context, report.context) ? closedThrough : -1;
     prev = null;
+    next.owner = undefined;
+    next.completed = [];
+  }
+  const candidates = windows(report.context, lookup);
+  if (prev && prev.context.pathIdx !== report.context.pathIdx) {
+    // Rebase open windows by physical identity; path choice is not a run.
+    for (const pending of next.pending) {
+      const replacement = candidates.find((w) => w.key === pending.window.key);
+      if (replacement) {
+        const shift = replacement.entryS - pending.window.entryS;
+        pending.window = replacement;
+        if (pending.stand) pending.stand.anchor += shift;
+      }
+      pending.uncertain = true;
+    }
+    next.passedAlongM = -1;
+    next.owner = undefined;
+    prev = { ...prev, alongM: report.alongM };
+  }
+  if (next.suspended) {
+    for (const pending of next.pending) pending.uncertain = true;
+    next.suspended = false;
   }
   next.cursorMs = at;
   next.previous = structuredClone(report);
@@ -197,19 +327,36 @@ export function extractEpisodeStep(
     next.pending = [];
     return { checkpoint: next, finalized, accepted: true };
   }
-  const candidates = windows(report.context, lookup);
   const atPlatform = (s: number) => report.context.platforms.some((p) => s >= p.entryS && s < p.exitS);
+  if (!next.owner || Math.abs(report.alongM - next.owner.anchor) >= DEAD_ZONE_M) {
+    const owner = (lookup.waitOwnerAt ?? lookup.traversalAt).call(lookup, report.context.pathIdx, report.alongM);
+    next.owner = {
+      anchor: report.alongM,
+      key: owner ? JSON.stringify(['crossing', owner.crossingId, owner.approachId]) : null,
+    };
+  }
   for (const w of candidates) {
     let pending = next.pending.find((p) => p.window.key === w.key);
     if (!pending) {
-      if (next.passedAlongM >= w.exitS) continue;
+      if (next.completed?.includes(w.key) || next.passedAlongM >= w.exitS) continue;
       const inside = report.alongM >= w.entryS && report.alongM < w.exitS;
       const crossed = prev !== null && prev.alongM < w.entryS && report.alongM >= w.entryS;
       if (!inside && !crossed) continue;
       const entry = crossed ? { lowerMs: prev!.sourceAtMs, upperMs: at } : null;
-      pending = { window: w, ordinal: ++next.sequence, entry,
-        firstAtMs: entry?.lowerMs ?? at, lastAtMs: at, observations: crossed ? 2 : 1,
-        maxGapMs: crossed ? at - prev!.sourceAtMs : 0, stationaryMs: 0, uncertain: !crossed };
+      pending = {
+        window: w,
+        ordinal: ++next.sequence,
+        entry,
+        firstAtMs: entry?.lowerMs ?? at,
+        lastAtMs: at,
+        observations: crossed ? 2 : 1,
+        maxGapMs: crossed ? at - prev!.sourceAtMs : 0,
+        stationaryMs: 0,
+        uncertain: !crossed,
+        stand: null,
+        waitUpperMs: 0,
+        touchedPlatform: false,
+      };
       next.pending.push(pending);
     } else {
       const gap = at - pending.lastAtMs;
@@ -217,25 +364,60 @@ export function extractEpisodeStep(
       pending.maxGapMs = Math.max(pending.maxGapMs, gap);
       if (gap > SOURCE_GAP_MS) pending.uncertain = true;
       pending.lastAtMs = at;
-      const bothInside = prev !== null && prev.alongM >= w.entryS && prev.alongM < w.exitS
-        && report.alongM >= w.entryS && report.alongM < w.exitS;
-      if (bothInside && gap <= SOURCE_GAP_MS && Math.abs(report.alongM - prev!.alongM) < DEAD_ZONE_M
-        && (w.stop !== null || (!atPlatform(prev!.alongM) && !atPlatform(report.alongM)))) pending.stationaryMs += gap;
+    }
+    const inside = report.alongM >= w.entryS && report.alongM < w.exitS;
+    const platform = atPlatform(report.alongM);
+    if (platform && w.crossing) pending.touchedPlatform = true;
+    const eligible = inside && (w.stop !== null || (!platform && next.owner.key === w.key));
+    const stand = pending.stand;
+    const extendsStand =
+      eligible && stand && at - stand.last <= SOURCE_GAP_MS && Math.abs(report.alongM - stand.anchor) < DEAD_ZONE_M;
+    if (extendsStand) {
+      // Anchor prevents slow creep becoming a stop; remove both edge
+      // intervals before claiming a witnessed lower duration.
+      if (stand.n === 1) stand.second = at;
+      const lower = stand.n >= 3 ? Math.max(0, stand.last - stand.second) : 0;
+      pending.stationaryMs += lower - stand.lower;
+      stand.lower = lower;
+      stand.last = at;
+      stand.n++;
+    } else {
+      if (stand && stand.n >= 2) {
+        // Platform-owned intervals cannot also be crossing waiting.
+        pending.waitUpperMs += (platform && w.crossing ? stand.last : at) - stand.before;
+      }
+      pending.stand = eligible
+        ? {
+            anchor: report.alongM,
+            before: prev && (!w.crossing || !atPlatform(prev.alongM)) ? prev.sourceAtMs : at,
+            first: at,
+            second: at,
+            last: at,
+            n: 1,
+            lower: 0,
+          }
+        : null;
     }
     if (prev !== null && report.alongM >= w.exitS && prev.alongM < w.exitS) {
       const exit = { lowerMs: prev.sourceAtMs, upperMs: at };
       finalized.push(finish(streamKey, pending, report.context, exit));
       next.pending = next.pending.filter((p) => p !== pending);
+      (next.completed ??= []).push(w.key);
     }
   }
   next.passedAlongM = Math.max(next.passedAlongM, report.alongM);
   return { checkpoint: next, finalized, accepted: true };
 }
 
-/** A timeout closes evidence at its LAST SOURCE stamp, never at the timer. */
+/** At 60 s silence suspend privately; after the resume bound close at the
+ * LAST SOURCE stamp. No provisional record enters additive history. */
 export function censorEpisodeCheckpoint(checkpoint: EpisodeCheckpoint, nowMs: number, streamKey: string): EpisodeStep {
-  if (!checkpoint.previous || nowMs - checkpoint.cursorMs <= SOURCE_GAP_MS || !checkpoint.pending.length) {
+  if (!checkpoint.previous || nowMs - checkpoint.previous.receivedAtMs <= SOURCE_GAP_MS || !checkpoint.pending.length) {
     return { checkpoint, finalized: [], accepted: false };
+  }
+  if (nowMs - checkpoint.previous.receivedAtMs <= RESUME_GAP_MS) {
+    if (checkpoint.suspended) return { checkpoint, finalized: [], accepted: false };
+    return { checkpoint: { ...checkpoint, suspended: true }, finalized: [], accepted: true };
   }
   return closeEpisodeCheckpoint(checkpoint, streamKey);
 }
@@ -244,8 +426,14 @@ export function censorEpisodeCheckpoint(checkpoint: EpisodeCheckpoint, nowMs: nu
 export function closeEpisodeCheckpoint(checkpoint: EpisodeCheckpoint, streamKey: string): EpisodeStep {
   if (!checkpoint.previous || !checkpoint.pending.length) return { checkpoint, finalized: [], accepted: false };
   return {
-    checkpoint: { ...checkpoint, pending: [],
-      passedAlongM: Math.max(checkpoint.passedAlongM, ...checkpoint.pending.map((p) => p.window.exitS)) }, accepted: true,
+    checkpoint: {
+      ...checkpoint,
+      pending: [],
+      suspended: false,
+      completed: [...(checkpoint.completed ?? []), ...checkpoint.pending.map((p) => p.window.key)],
+      passedAlongM: Math.max(checkpoint.passedAlongM, ...checkpoint.pending.map((p) => p.window.exitS)),
+    },
+    accepted: true,
     finalized: checkpoint.pending.map((p) => finish(streamKey, p, checkpoint.previous!.context, null)),
   };
 }

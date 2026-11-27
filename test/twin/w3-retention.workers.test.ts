@@ -30,33 +30,23 @@ it('rolls episode cleanup back with a failed activation marker and clears it on 
   });
 });
 
-it('bounds retained history and planner days, compacts checkpoints and retains replay cursors', async () => {
+it('bounds planner days and deletes inactive cursors without accepting ancient replays', async () => {
   await runInDurableObject(twinStub(env as unknown as Env, 'w3-history-retention'), (_instance, ctx) => {
     const baseline = activateLearningBaseline(ctx.storage, kvMarker(ctx.storage), START - 1000, { receipt: '{}', requestKey: 'test' }).identity;
     const options = { learningVersion: '1/transit-episodes-v1', catalogueVersion: 'cat',
       learningEpoch: { baselineEpoch: baseline.epoch, method: 'transit-episodes-v1' as const, activatedAtMs: baseline.activatedAt, catalogueVersion: 'cat' } };
     const store = new TransitHistoryStore(ctx.storage, options);
     const key = transitStreamKey('retention-test');
-    const batch = [{ streamKey: key, reports: [report(0, 80), report(10, 140), report(50, 140), report(60, 220)] }];
+    const batch = [{ streamKey: key, reports: [report(0,80),...Array.from({length:5},(_,i)=>report(10+i*10,140)),report(60,220)] }];
     store.consumeFrame(batch, lookupOf(), START + 60_000);
-    expect(Object.keys(store.readLearning()!.cells)).toHaveLength(1);
+    expect(ctx.storage.sql.exec('SELECT * FROM transit_episode_learning').toArray()).toHaveLength(1);
+    expect(store.readLearning()!.cells).toEqual({});
     store.prune(START + 29 * DAY_MS);
     expect(store.readLearning()!.cells).toEqual({});
-    expect(store.readCheckpoint(key).checkpoint).toMatchObject({ cursorMs: START + 60_000, previous: null, pending: [] });
+    expect(store.readCheckpoint(key).checkpoint).toMatchObject({ cursorMs: 0, previous: null, pending: [] });
     expect(store.consumeFrame(batch, lookupOf(), START + 29 * DAY_MS)).toEqual({ episodes: 0, acceptedReports: 0 });
 
-    // Strict cutoff: the boundary bucket stays; the immediately older one goes.
-    const now = START + 1000 * DAY_MS;
-    for (const [table, cutoff] of [
-      ['transit_history_hourly', Math.floor(now / HOUR_MS) * HOUR_MS - 90 * DAY_MS],
-      ['transit_history_daily', Math.floor(now / DAY_MS) * DAY_MS - 730 * DAY_MS],
-    ] as const) {
-      ctx.storage.sql.exec(`INSERT INTO ${table} VALUES ('before', ?, '{}'), ('boundary', ?, '{}')`, cutoff - 1, cutoff);
-    }
-    store.prune(now);
-    for (const table of ['transit_history_hourly', 'transit_history_daily']) {
-      expect(ctx.storage.sql.exec<{ cell: string }>(`SELECT cell FROM ${table}`).toArray()).toEqual([{ cell: 'boundary' }]);
-    }
+
   });
 });
 
@@ -70,11 +60,11 @@ it('re-quarantines restored episode learning and pending visits while preserving
     const key = transitStreamKey('restored-test');
     store.consumeFrame([{ streamKey: key, reports: [report(0, 80), report(10, 140)] }], lookupOf(), START + 10_000);
     sql.exec("INSERT INTO transit_episode_learning VALUES ('old', '{}')");
-    sql.exec("INSERT INTO transit_history_hourly VALUES ('history', ?, '{}')", START);
+    sql.exec("INSERT INTO transit_observation_meta VALUES ('outbox:0000000000000001', '{}')");
     sql.exec('DELETE FROM meta WHERE key = ?', BASELINE_KEY);
     reconcileLearningEpoch(ctx.storage, marker, START + 20_000);
     expect(sql.exec('SELECT * FROM transit_episode_learning').toArray()).toEqual([]);
-    expect(sql.exec('SELECT * FROM transit_history_hourly').toArray()).toHaveLength(1);
+    expect(sql.exec("SELECT * FROM transit_observation_meta WHERE key GLOB 'outbox:*'").toArray()).toHaveLength(1);
     expect(store.readCheckpoint(key).checkpoint).toMatchObject({ cursorMs: START + 10_000, previous: null, pending: [] });
   });
 });

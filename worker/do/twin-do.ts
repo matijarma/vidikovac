@@ -77,12 +77,10 @@ import { FEED_VERSION } from '../../app/src/motion/network-meta';
 import { twinExpectSource, twinIndexSource, twinNetworkSource, twinOverridesSource, twinUpstream, twinRecordingBucket, twinRoutes } from '../twin/seams';
 import { emptyState, type TwinState } from '../twin/state';
 import { runTick } from '../twin/tick';
-import type { TransitReportEnvelope, TransitReportQuery } from '../../shared/statistika-v2';
-import { readTransitHistoryCells, transitRetainedBounds } from '../twin/transit-history-store';
-import { buildTransitReport } from '../twin/transit-report';
 import { collectForecasts, readForecastAccuracy } from '../twin/forecast-store';
 import type { ForecastAccuracy, ForecastMode } from '../../shared/forecast-measurement';
 import { transitReleaseId } from '../twin/transit-release';
+import { wireProductionObservations } from '../twin/transit-production';
 import { TWIN_DO_NAME } from '../twin/twin-name';
 import { newTrack, pushFix } from '../../shared/motion/track';
 
@@ -416,7 +414,7 @@ export class TwinDO extends DurableObject<Env> {
     if (this.engine?.transitObservation?.learning) this.engine.transitObservation.learning.cells = {};
     if (this.engine) {
       this.engine.episodePlanning = undefined;
-      this.engine.transitObservation = undefined;
+      if (this.engine.transitObservation) this.engine.transitObservation.learning = null;
     }
     if (this.state) this.state = cleanLearningState(this.state, identity.epoch);
   }
@@ -757,8 +755,15 @@ export class TwinDO extends DurableObject<Env> {
     Object.assign(result.state, { motionNetwork: this.engine?.net.graphHash ?? null });
     let stateBytes = 0;
     const commitState = () => { stateBytes = saveState(this.ctx.storage.sql, result.state); };
-    if (this.engine?.transitObservation) this.engine.transitObservation.checkpoint(result.state, feed, receivedAtMs ?? nowMs, commitState);
-    else commitState();
+    // Delivery commits independently. Measurement transactions may roll back,
+    // throw, or stall their remote outbox without rolling back this state.
+    commitState();
+    try {
+      this.engine?.transitObservation?.checkpoint(result.state, feed, receivedAtMs ?? nowMs, () => {});
+    } catch (error) {
+      recordMetric(this.env, 'twin_measurement', 'episodes', 'failed');
+      logError('twin_episode_measurement_failed', error);
+    }
     this.state = result.state;
     this.payload = result.payload;
     const publishedAtMs = this.now();
@@ -774,6 +779,7 @@ export class TwinDO extends DurableObject<Env> {
         deploymentId: this.env.CF_VERSION_METADATA?.id ?? null,
       });
     } catch (error) {
+      recordMetric(this.env, 'twin_measurement', 'forecasts', 'failed');
       logError('twin_forecast_measurement_failed', error);
     }
     // An unavailable engine leaves reports unplaced; retry the rematch when
@@ -1009,6 +1015,11 @@ export class TwinDO extends DurableObject<Env> {
       // message itself beside the dwell table.
       if (overrides.error !== null) recordMetric(this.env, 'twin_tick', 'overrides_unreadable', coldStart ? 'cold' : 'warm');
       this.engine = createEngine(this.net, this.index, this.learned, { overrides: this.dwellOverrides, dwellRecent: this.dwellRecent });
+      try { await wireProductionObservations(this.ctx, this.env, this.engine); }
+      catch (error) {
+        recordMetric(this.env, 'twin_measurement', 'setup', 'failed');
+        logError('twin_observation_setup_failed', error);
+      }
       this.coldLoad = cold;
       logInfo('twin_assets_loaded', { networkMs: cold.networkMs, indexMs: cold.indexMs, edges: this.net.edges.length, trips: this.index.tripsById.size });
     }
@@ -1057,17 +1068,6 @@ export class TwinDO extends DurableObject<Env> {
    */
   async publicLive(nowSec?: number): Promise<LiveTables> {
     return shapeLive(await this.tables(nowSec), this.engine?.net ?? null);
-  }
-
-  /** W3 measured history for the v2 route. Read-only even before collection
-   * activation; old node/dwell tables can never appear as historical data. */
-  async transitHistory(query: TransitReportQuery): Promise<TransitReportEnvelope> {
-    const sql = this.ctx.storage.sql;
-    return buildTransitReport(readTransitHistoryCells(sql, query), query, this.now(), transitRetainedBounds(sql), {
-      platform: (id) => this.net?.stops.find((s) => s.id === id)?.name ?? id,
-      crossing: (id) => id,
-      approach: (id) => id,
-    });
   }
 
   // Private maintenance: export fixed live SQL; import only UUID-derived inert objects.

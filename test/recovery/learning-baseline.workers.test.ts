@@ -236,9 +236,9 @@ describe('learning baseline activation (W2.1)', () => {
     expect(await (await call(BASELINE_PATH)).json()).toMatchObject({ status: 'active', epoch: 1, quarantines: 1 });
   }, 120_000);
 
-  it('captures and verifies profile 3 after activation with real history, learning, issues, truth, grades and daily rows', async () => {
+  it('captures and verifies profile 3 after activation with checkpoints, learning and daily rows; forecast working rows are transient', async () => {
     expect(activation).not.toBeNull();
-    const tables = [...TRANSIT_TABLE_SPECS, ...FORECAST_TABLE_SPECS].map(spec => spec.name);
+    const tables = [...TRANSIT_TABLE_SPECS, ...FORECAST_TABLE_SPECS.filter(s=>s.name==='forecast_daily')].map(spec => spec.name);
     const before = await runInDurableObject(live(), (_i: TwinDO, ctx) => {
       const time = Math.ceil((activation!.activatedAt + 1000) / 10_000) * 10_000;
       const history = new TransitHistoryStore(ctx.storage, {
@@ -246,7 +246,7 @@ describe('learning baseline activation (W2.1)', () => {
         learningEpoch: { baselineEpoch: activation!.epoch, activatedAtMs: activation!.activatedAt,
           method: 'transit-episodes-v1', catalogueVersion: 'test-catalogue' },
       });
-      const reports = [report(0, 80), report(10, 140), report(50, 140), report(60, 220)]
+      const reports = [report(0,80),...Array.from({length:5},(_,i)=>report(10+i*10,140)),report(60,220)]
         .map(r => ({ ...r, sourceAtMs: r.sourceAtMs - START + time, receivedAtMs: r.receivedAtMs - START + time }));
       history.consumeFrame([{ streamKey: transitStreamKey('profile3-vehicle'), reports }], lookupOf(), time + 60_000);
       const feed = decodeFeed(frame(time / 1000, [{ vehicleId: 'profile3-tram', tripId: 't1a', routeId: '1', at: time / 1000,
@@ -277,7 +277,7 @@ describe('learning baseline activation (W2.1)', () => {
     // The verified isolated copy holds the world as it was before activation.
     const tables = ['state', 'meta', 'edge_time', 'stop_dwell', 'node_wait', 'stop_dwell_recent', 'learning_epochs', 'learning_quarantines',
       'legacy_learning_state', 'legacy_learning_state_refs', 'legacy_learning_stop_dwell', 'legacy_learning_node_wait', 'legacy_learning_dwell_recent',
-      ...TRANSIT_TABLE_SPECS.map(spec => spec.name), ...FORECAST_TABLE_SPECS.map(spec => spec.name)];
+      ...TRANSIT_TABLE_SPECS.map(spec => spec.name), ...FORECAST_TABLE_SPECS.filter(s=>s.name==='forecast_daily').map(spec => spec.name)];
     const copy = await runInDurableObject(restored, (_i: TwinDO, state) => Object.fromEntries(tables.map(table => [table, state.storage.sql.exec(`SELECT * FROM ${table}`).toArray()])));
     expect(copy.stop_dwell).toHaveLength(1);
     expect(copy.learning_epochs).toHaveLength(0);

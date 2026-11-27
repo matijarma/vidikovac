@@ -2,214 +2,563 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import type { Env } from '../../worker/env';
 import { twinStub } from '../../worker/do/twin-do';
-import { TransitHistoryStore, transitStreamKey, type TransitStoreOptions } from '../../worker/twin/transit-history-store';
-import { TRANSIT_TABLE_SPECS, transitSnapshotProfile } from '../../worker/twin/transit-schema';
-import { SNAPSHOT_PROFILES } from '../../worker/recovery/store';
-import { buildTransitReport } from '../../worker/twin/transit-report';
-import { DAY_MS, HOUR_MS } from '../../shared/motion/transit-history';
-import type { TransitReportQuery } from '../../shared/statistika-v2';
-import type { WaitPartitionInput } from '../../shared/passenger-wait';
-import { context, lookupOf, report, START } from '../motion/episode-fixture';
+import type { HistoryDO } from '../../worker/do/history-do';
+import {
+  TransitHistoryStore,
+  transitStreamKey,
+  type TransitStoreOptions,
+} from '../../worker/twin/transit-history-store';
+import { HistoryArchive } from '../../worker/twin/history-archive';
+import { HistoryOutbox } from '../../worker/twin/history-outbox';
+import { HISTORY_BACKLOG_BATCHES, historyMonths, type HistoryBatch } from '../../worker/twin/history-batch';
 import { createTransitObservationRuntime } from '../../worker/twin/transit-runtime';
+import { buildTransitReport } from '../../worker/twin/transit-report';
+import { durationCell, DAY_MS, HOUR_MS, historyCellKey } from '../../shared/motion/transit-history';
 import { emptyState } from '../../worker/twin/state';
+import { context, extract, lookupOf, report, START, stopContext } from '../motion/episode-fixture';
+import type { TransitReportQuery } from '../../shared/statistika-v2';
+import { TRANSIT_TABLE_SPECS } from '../../worker/twin/transit-schema';
 import { newTrack } from '../../shared/motion/track';
+import { createEngine, type Engine } from '../../worker/twin/engine';
+import { corridorSpec, syntheticNetwork } from '../motion/synthetic-network';
+import { corridorIndex } from './engine-fixture';
 
-const options: TransitStoreOptions = { learningVersion: '2/transit-episodes-v1', catalogueVersion: 'catalogue', learningEpoch: null };
+const e = env as unknown as Env;
+const twin = () => twinStub(e, `history-test-${crypto.randomUUID()}`);
+const history = () =>
+  e.HISTORY_DO!.get(e.HISTORY_DO!.idFromName(`history-test-${crypto.randomUUID()}`)) as DurableObjectStub<HistoryDO>;
+const options: TransitStoreOptions = {
+  learningVersion: 'restored',
+  catalogueVersion: 'catalogue',
+  learningEpoch: null,
+};
 const key = transitStreamKey('private-vehicle');
-const reports = () => [report(0, 80), report(10, 140), report(50, 140), report(60, 220)];
-const query = (fromMs = START, toMs = START + HOUR_MS): TransitReportQuery => ({ fromMs, toMs, windows: [{ fromMs, toMs }], resolution: 'hour' });
-const stub = () => twinStub(env as unknown as Env, `transit-history-${crypto.randomUUID()}`);
+const reports = () => [
+  report(0, 80),
+  ...Array.from({ length: 5 }, (_, i) => report(10 + i * 10, 140)),
+  report(60, 220),
+];
+const query = (fromMs = START, toMs = START + HOUR_MS): TransitReportQuery => ({
+  fromMs,
+  toMs,
+  windows: [{ fromMs, toMs }],
+  resolution: 'hour',
+});
 const names = { platform: (id: string) => id, crossing: (id: string) => id, approach: (id: string) => id };
-const waiting = (fromMs = START): WaitPartitionInput => ({
-  scope: { mode: 'tram', platformId: 'platform', routeId: '3', direction: 0, proxy: 'arrival' },
-  methodVersion: 'transit-episodes-v1', compatibilityKey: 'physical-v1', query: { fromMs, toMs: fromMs + HOUR_MS },
-  exposure: [{ fromMs, toMs: fromMs + HOUR_MS, epoch: context().epoch, serviceSpellId: 'service' }],
-  guaranteed: [], possible: [], coverage: [], schedule: { complete: false, times: [] },
+const cell = () => durationCell(extract(reports())[0].episode, options)!;
+const batch = (sequence = 1): HistoryBatch => ({
+  version: 1,
+  source: 'a'.repeat(64),
+  sequence,
+  month: '2026-11',
+  cells: [cell()],
+  visits: [],
+  expected: [],
+  coverage: [],
 });
 
-describe('Twin-owned transit history transactions', () => {
-  it('v2 RPC is read-only before activation and does not echo unknown private query fields', async () => {
-    const object = stub();
-    const q = { ...query(), tripId: 'private-query' };
-    const result = await object.transitHistory(q);
-    expect(result.rows).toEqual([]);
-    expect(result.completeness.unknownBuckets).toBe(1);
-    expect(JSON.stringify(result)).not.toContain('private-query');
-    await runInDurableObject(object, (_instance, ctx) => {
-      for (const spec of TRANSIT_TABLE_SPECS) expect(ctx.storage.sql.exec<{ n: number }>('SELECT count(*) AS n FROM ' + spec.name).one().n).toBe(0);
+// S1-S5 are the independent Fable store reproductions, inverted for D2R.
+describe('Twin extraction and isolated month archive', () => {
+  it('archives once across lost acknowledgements, retry and cold constructors', async () => {
+    const outer = history(),
+      id = outer.id.toString();
+    await runInDurableObject(twin(), async (_instance, ctx) => {
+      const h = e.HISTORY_DO!.get(e.HISTORY_DO!.idFromString(id)) as DurableObjectStub<HistoryDO>;
+      const store = new TransitHistoryStore(ctx.storage, options),
+        frames = [{ streamKey: key, reports: reports() }];
+      expect(store.consumeFrame(frames, lookupOf(), START + 60000)).toEqual({ episodes: 1, acceptedReports: 7 });
+      expect(
+        new TransitHistoryStore(ctx.storage, options).consumeFrame(frames, lookupOf(), START + 65000).episodes,
+      ).toBe(0);
+      await store.outbox.flush(async (b) => {
+        await h.ingest(b);
+        throw new Error('lost ack');
+      }, START + 60000);
+      await store.outbox.flush((b) => h.ingest(b), START + 70000);
+      const result = await h.read(query());
+      expect(result.cells).toHaveLength(1);
+      expect(result.cells[0]).toMatchObject({ samples: 1 });
+      expect(
+        ctx.storage.sql.exec("SELECT name FROM sqlite_master WHERE name LIKE 'transit_history_%'").toArray(),
+      ).toEqual([]);
+      for (const forbidden of ['private-vehicle', 'eventId', 'serviceSpellId', 'continuityId', 'tripId', 'vehicleId'])
+        expect(JSON.stringify(result.cells)).not.toContain(forbidden);
     });
   });
-  it('commits episodes and cursor exactly once across retries, delayed reports and cold constructors', async () => {
-    await runInDurableObject(stub(), (_instance, ctx) => {
+  it('S1 measures 60 seconds of silence after receipt and resumes a 45-second source gap', async () => {
+    const outer = history(),
+      id = outer.id.toString();
+    await runInDurableObject(twin(), async (_i, ctx) => {
+      const h = e.HISTORY_DO!.get(e.HISTORY_DO!.idFromString(id)) as DurableObjectStub<HistoryDO>;
+      const store = new TransitHistoryStore(ctx.storage, options),
+        fixes = [
+          report(0, 80),
+          report(10, 140),
+          report(20, 140),
+          report(65, 140),
+          report(75, 140),
+          report(85, 140),
+          report(95, 220),
+        ];
+      let next = 0;
+      for (let wall = 25000; wall <= 130000; wall += 10000) {
+        const due = [];
+        while (next < fixes.length && fixes[next].sourceAtMs - START + 25000 <= wall)
+          due.push({ ...fixes[next++], receivedAtMs: START + wall });
+        store.consumeFrame(due.length ? [{ streamKey: key, reports: due }] : [], lookupOf(), START + wall);
+      }
+      await store.outbox.flush((b) => h.ingest(b), START + 140000);
+      expect((await h.read(query())).cells[0]).toMatchObject({
+        samples: 1,
+        counts: { censored: 0 },
+        histogram: { unbounded: 0 },
+      });
+    });
+  });
+  it('suspends at 60 seconds, resumes within five minutes, then finalizes exactly once', async () => {
+    const outer = history(),
+      id = outer.id.toString();
+    await runInDurableObject(twin(), async (_i, ctx) => {
+      const h = e.HISTORY_DO!.get(e.HISTORY_DO!.idFromString(id)) as DurableObjectStub<HistoryDO>;
       const store = new TransitHistoryStore(ctx.storage, options);
-      const batch = [{ streamKey: key, reports: reports() }];
-      expect(store.consumeFrame(batch, lookupOf(), START + 60_000)).toEqual({ episodes: 1, acceptedReports: 4 });
-      expect(new TransitHistoryStore(ctx.storage, options).consumeFrame(batch, lookupOf(), START + 65_000)).toEqual({ episodes: 0, acceptedReports: 0 });
-      store.consumeFrame([{ streamKey: key, reports: [report(20, 150)] }], lookupOf(), START + 70_000);
-      const cells = store.readCells(query());
-      expect(cells).toHaveLength(1);
-      expect(cells[0]).toMatchObject({ samples: 1, lowerDurationSumSec: 40, finiteUpperDurationSumSec: 60 });
-      expect(cells[0].releaseIds).toEqual([]);
-      expect(JSON.parse(ctx.storage.sql.exec<{ value: string }>("SELECT value FROM transit_observation_meta WHERE key = 'configuration'").one().value).releaseId).toBeNull();
-      const serialized = JSON.stringify(cells);
-      for (const forbidden of ['private-vehicle', key, 'eventId', 'serviceSpellId', 'continuityId', 'tripId', 'vehicleId', 'learningEpoch']) expect(serialized).not.toContain(forbidden);
+      store.consumeFrame([{ streamKey: key, reports: reports().slice(0, 3) }], lookupOf(), START + 20000);
+      expect(store.consumeFrame([], lookupOf(), START + 90000).episodes).toBe(0);
+      expect(store.readCheckpoint(key).checkpoint.suspended).toBe(true);
+      expect(
+        store.consumeFrame(
+          [{ streamKey: key, reports: [report(120, 140), report(130, 220)] }],
+          lookupOf(),
+          START + 130000,
+        ).episodes,
+      ).toBe(1);
+      await store.outbox.flush((b) => h.ingest(b), START + 140000);
+      expect((await h.read(query())).cells[0]).toMatchObject({ counts: { ambiguous: 1, censored: 0 } });
     });
   });
-  it('rolls history and source checkpoint back together when engine state persistence fails', async () => {
-    await runInDurableObject(stub(), (_instance, ctx) => {
+  it('final timeout closes only at the last source witness and inactivity deletes cursors', async () => {
+    await runInDurableObject(twin(), (_i, ctx) => {
       const store = new TransitHistoryStore(ctx.storage, options);
-      store.consumeFrame([{ streamKey: key, reports: reports().slice(0, 2) }], lookupOf(), START + 10_000);
-      expect(() => store.consumeFrame([{ streamKey: key, reports: reports().slice(2) }], lookupOf(), START + 60_000, () => {
-        ctx.storage.sql.exec("INSERT INTO meta VALUES ('transit-test-state', 'new')");
-        throw new Error('simulated process failure');
-      })).toThrow('simulated process failure');
-      const cold = new TransitHistoryStore(ctx.storage, options);
-      expect(cold.readCells(query())).toEqual([]);
-      expect(cold.readCheckpoint(key).checkpoint.cursorMs).toBe(START + 10_000);
-      expect(ctx.storage.sql.exec("SELECT * FROM meta WHERE key = 'transit-test-state'").toArray()).toEqual([]);
-      cold.consumeFrame([{ streamKey: key, reports: reports().slice(2) }], lookupOf(), START + 60_000);
-      expect(cold.readCells(query())[0]).toMatchObject({ samples: 1 });
+      store.consumeFrame([{ streamKey: key, reports: reports().slice(0, 3) }], lookupOf(), START + 20000);
+      expect(store.consumeFrame([], lookupOf(), START + 321000).episodes).toBe(1);
+      expect(store.consumeFrame([], lookupOf(), START + 322000).episodes).toBe(0);
+      store.prune(START + 2 * DAY_MS);
+      expect(ctx.storage.sql.exec('SELECT * FROM transit_episode_checkpoint').toArray()).toEqual([]);
+      expect(
+        store.consumeFrame([{ streamKey: key, reports: reports() }], lookupOf(), START + 2 * DAY_MS).acceptedReports,
+      ).toBe(0);
     });
   });
-  it('outages censor pending observations once and do not reopen that traversal on return', async () => {
-    await runInDurableObject(stub(), (_instance, ctx) => {
+  it('S2 saves live state even when one context throws and counts the failure', async () => {
+    await runInDurableObject(twin(), (_i, ctx) => {
+      let saves = 0,
+        failures = 0;
+      const runtime = createTransitObservationRuntime(
+        ctx.storage,
+        options,
+        lookupOf(),
+        () => {
+          throw new Error('broken adapter');
+        },
+        { failure: () => failures++ },
+      );
+      const state = emptyState(),
+        track = newTrack('v', '3', 't', 'tram');
+      track.fixes = [
+        { x: 0, y: 0, lon: 16, lat: 45.8, atSec: START / 1000, arc: { key: 'p0', s: 140, atStop: false } },
+      ];
+      state.tracks.v = track;
+      runtime.checkpoint(
+        state,
+        {
+          headerTs: START / 1000,
+          tripUpdates: [],
+          vehicles: [{ vehicleId: 'v', tripId: 't', routeId: '3', lon: 16, lat: 45.8, atSec: START / 1000 }],
+        },
+        START,
+        () => saves++,
+      );
+      expect(saves).toBe(1);
+      expect(failures).toBe(1);
+    });
+  });
+  it('isolates a malformed vehicle window while accepting the healthy vehicle', async () => {
+    await runInDurableObject(twin(), (_i, ctx) => {
+      const bad = stopContext();
+      bad.platforms = [...bad.platforms, ...bad.platforms];
       const store = new TransitHistoryStore(ctx.storage, options);
-      store.consumeFrame([{ streamKey: key, reports: reports().slice(0, 3) }], lookupOf(), START + 50_000);
-      expect(store.consumeFrame([], lookupOf(), START + 120_000).episodes).toBe(1);
-      expect(new TransitHistoryStore(ctx.storage, options).consumeFrame([], lookupOf(), START + 130_000).episodes).toBe(0);
-      store.consumeFrame([{ streamKey: key, reports: [report(140, 140), report(150, 220)] }], lookupOf(), START + 150_000);
-      expect(store.readCells(query())).toHaveLength(1);
-      expect(store.readCells(query())[0]).toMatchObject({ samples: 1, counts: { censored: 1 }, histogram: { unbounded: 1 } });
+      const result = store.consumeFrame(
+        [
+          { streamKey: key, reports: reports().map((r) => ({ ...r, context: bad })) },
+          { streamKey: 'b'.repeat(64), reports: reports() },
+        ],
+        lookupOf(),
+        START + 60000,
+      );
+      expect(result.episodes).toBe(1);
+      expect(
+        ctx.storage.sql
+          .exec<{ value: string }>("SELECT value FROM transit_observation_meta WHERE key='measurement-failures'")
+          .one().value,
+      ).toBe('1');
     });
   });
-  it('atomically teaches only the active new namespace and refuses absent/changed A baseline', async () => {
-    await runInDurableObject(stub(), (_instance, ctx) => {
-      const configured: TransitStoreOptions = { ...options, learningEpoch: { baselineEpoch: 2, method: 'transit-episodes-v1', activatedAtMs: START, catalogueVersion: 'catalogue' } };
-      expect(() => new TransitHistoryStore(ctx.storage, configured)).toThrow('active learning baseline');
-      ctx.storage.sql.exec("INSERT INTO meta VALUES ('learning:baseline:v1', ?)", JSON.stringify({ epoch: 2, activatedAt: START }));
+  it('actual Twin advance publishes and saves when all episode measurement throws', async () => {
+    await runInDurableObject(twin(), (instance, ctx) => {
+      const net = syntheticNetwork(corridorSpec()),
+        engine = createEngine(net, corridorIndex(net, [{ tripId: 't', pathId: '1_0' }]));
+      engine.transitObservation = {
+        learning: null,
+        checkpoint() {
+          throw new Error('all measurement broken');
+        },
+      };
+      const live = instance as unknown as {
+        engine: Engine;
+        advance: (
+          s: ReturnType<typeof emptyState>,
+          f: null,
+          n: number,
+          r: Record<string, never>,
+        ) => { stateBytes: number };
+        payload: unknown;
+      };
+      live.engine = engine;
+      const result = live.advance(emptyState(), null, START, {});
+      expect(result.stateBytes).toBeGreaterThan(0);
+      expect(live.payload).not.toBeNull();
+      expect(ctx.storage.sql.exec('SELECT * FROM state').toArray().length).toBeGreaterThan(0);
+    });
+  });
+  it('a changed A baseline stops teaching without stopping collection; planner reads are lazy', async () => {
+    await runInDurableObject(twin(), (_i, ctx) => {
+      const configured = {
+        ...options,
+        learningVersion: '2/transit-episodes-v1',
+        learningEpoch: {
+          baselineEpoch: 2,
+          method: 'transit-episodes-v1' as const,
+          activatedAtMs: START,
+          catalogueVersion: 'catalogue',
+        },
+      };
       const store = new TransitHistoryStore(ctx.storage, configured);
-      const frame = [{ streamKey: key, reports: reports() }];
-      expect(() => store.consumeFrame(frame, lookupOf(), START + 60_000, () => { throw new Error('failure'); })).toThrow();
-      expect(store.readLearning()!.cells).toEqual({});
-      store.consumeFrame(frame, lookupOf(), START + 60_000);
-      expect(Object.values(store.readLearning()!.cells)[0].days['2026-11-23'].passages).toBe(1);
-      new TransitHistoryStore(ctx.storage, configured).consumeFrame(frame, lookupOf(), START + 60_000);
-      expect(Object.values(store.readLearning()!.cells)[0].days['2026-11-23'].passages).toBe(1);
-      ctx.storage.sql.exec("UPDATE meta SET value = ? WHERE key = 'learning:baseline:v1'", JSON.stringify({ epoch: 3, activatedAt: START + 70_000 }));
-      expect(() => store.consumeFrame([], lookupOf(), START + 80_000)).toThrow('active learning baseline');
-      expect(() => store.readLearning()).toThrow('active learning baseline');
-      const cold = new TransitHistoryStore(ctx.storage, configured);
-      expect(() => cold.readLearning()).toThrow('active learning baseline');
-      const next = cold.transitionEpoch({ ...configured, learningVersion: '3/transit-episodes-v1',
-        learningEpoch: { ...configured.learningEpoch!, baselineEpoch: 3, activatedAtMs: START + 70_000 } });
-      expect(next.readLearning()!.cells).toEqual({});
-      expect(next.readCells(query())[0]).toMatchObject({ samples: 1 });
-      expect(() => cold.consumeFrame([], lookupOf(), START + 80_000)).toThrow('stale configuration');
+      expect(store.readLearning()).toBeNull();
+      ctx.storage.sql.exec(
+        "INSERT INTO meta VALUES ('learning:baseline:v1',?)",
+        JSON.stringify({ epoch: 2, activatedAt: START }),
+      );
+      store.consumeFrame([{ streamKey: key, reports: reports() }], lookupOf(), START + 60000);
+      const learning = store.readLearning()!;
+      expect(learning.cells).toEqual({});
+      expect(learning.loadCell).toBeTypeOf('function');
+      ctx.storage.sql.exec(
+        "UPDATE meta SET value=? WHERE key='learning:baseline:v1'",
+        JSON.stringify({ epoch: 3, activatedAt: START + 70000 }),
+      );
+      expect(() => store.consumeFrame([], lookupOf(), START + 80000)).not.toThrow();
+      expect(store.readLearning()).toBeNull();
     });
   });
-  it('connects matched raw frames, private cursor, history and live planner learning through the runtime hook', async () => {
-    await runInDurableObject(stub(), (_instance, ctx) => {
-      ctx.storage.sql.exec("INSERT INTO meta VALUES ('learning:baseline:v1', ?)", JSON.stringify({ epoch: 2, activatedAt: START }));
-      const configured: TransitStoreOptions = { ...options, learningEpoch: { baselineEpoch: 2, method: 'transit-episodes-v1', activatedAtMs: START, catalogueVersion: 'catalogue' } };
-      const runtime = createTransitObservationRuntime(ctx.storage, configured, lookupOf(), () => context());
-      const state = emptyState();
-      const track = newTrack('private-vehicle', '3', 'private-trip', 'tram');
-      state.tracks[track.id] = track;
-      let saved = 0;
-      for (const r of reports()) {
-        track.fixes.push({ x: 0, y: 0, lon: 16, lat: 45.8, atSec: r.sourceAtMs / 1000, arc: { key: 'p0', s: r.alongM, atStop: false } });
-        runtime.checkpoint(state, { headerTs: r.sourceAtMs / 1000, vehicles: [{ vehicleId: track.id, tripId: track.tripId!, routeId: '3',
-          startDate: '20261123', atSec: r.sourceAtMs / 1000, lon: 16, lat: 45.8 }], tripUpdates: [] }, r.receivedAtMs, () => { saved++; });
-      }
-      expect(saved).toBe(4);
-      expect(Object.values(runtime.learning!.cells)[0].days['2026-11-23'].passages).toBe(1);
-      expect(new TransitHistoryStore(ctx.storage, configured).readCells(query())[0]).toMatchObject({ samples: 1 });
-    });
+  it('S4 changes learning/catalogue provenance without splitting a compatible measurement cell', () => {
+    const original = cell(),
+      changed = { ...original, learningVersion: '3/new', catalogueVersion: 'submetre-redraw' };
+    expect(historyCellKey(changed)).toBe(historyCellKey(original));
   });
-  it('keeps missing hours unknown and leaves fresh/join exposure null when absent', async () => {
-    await runInDurableObject(stub(), (_instance, ctx) => {
-      const store = new TransitHistoryStore(ctx.storage, options);
-      store.consumeFrame([{ streamKey: key, reports: reports() }], lookupOf(), START + 60_000);
-      const q = query(START - HOUR_MS, START + 2 * HOUR_MS);
-      const report = buildTransitReport(store.readCells(q), q, START + 3 * HOUR_MS, store.retainedBounds(), names);
-      expect(report.completeness).toEqual({ expectedBuckets: 3, availableBuckets: 1, unknownBuckets: 2, provisionalBuckets: 0, truncated: false });
-      expect(report.rows[0].coverage).toBeNull();
-      expect(report.rows[0]).toMatchObject({ mean: { lowerSec: 40, upperSec: 60 }, reasons: ['missing-hourly-evidence', 'insufficient-qualified-episodes'] });
+  it('S5 outages cannot advance the source watermark; partly observed hours stay unknown', async () => {
+    const h = history();
+    await h.ingest({
+      ...batch(),
+      coverage: [{ fromMs: START, toMs: START + 60000, fresh: true, joined: true, sourceThroughMs: START + 40000 }],
     });
-  });
-  it('an explicit catalogue transition preserves history and cursors while closing pending evidence', async () => {
-    await runInDurableObject(stub(), (_instance, ctx) => {
-      const store = new TransitHistoryStore(ctx.storage, options);
-      store.consumeFrame([{ streamKey: key, reports: reports().slice(0, 3) }], lookupOf(), START + 50_000);
-      const nextOptions = { ...options, catalogueVersion: 'catalogue-next' };
-      const next = store.transitionEpoch(nextOptions);
-      expect(next.readCells(query())[0]).toMatchObject({ catalogueVersion: 'catalogue', samples: 1, counts: { censored: 1 } });
-      expect(next.readCheckpoint(key).checkpoint.cursorMs).toBe(START + 50_000);
-      expect(() => store.consumeFrame([], lookupOf(), START + 60_000)).toThrow('stale configuration');
-      next.transitionEpoch(nextOptions);
-      expect(next.readCells(query())[0]).toMatchObject({ samples: 1 });
+    await h.ingest({
+      ...batch(2),
+      cells: [],
+      coverage: [
+        { fromMs: START + 60000, toMs: START + 50 * 60000, fresh: false, joined: false, sourceThroughMs: null },
+      ],
     });
+    const data = await h.read(query()),
+      result = buildTransitReport(data.cells, query(), START + HOUR_MS, data.collected, names);
+    expect(result.collected.persistedThroughMs).toBe(START + 40000);
+    expect(result.completeness.availableBuckets).toBe(0);
+    expect(result.completeness.unknownBuckets).toBe(1);
+    expect(result.rows[0].coverage).toMatchObject({ freshMs: 60000, joinedMs: 60000, unknownMs: HOUR_MS - 60000 });
   });
-  it('persists unknown waiting exposure, idempotent final hours, and daily additive rollups', async () => {
-    await runInDurableObject(stub(), (_instance, ctx) => {
-      const store = new TransitHistoryStore(ctx.storage, options);
-      expect(store.commitWaitHour(waiting(), START + HOUR_MS)).toBe(true);
-      expect(store.commitWaitHour(waiting(), START + HOUR_MS + 10)).toBe(false);
-      expect(() => store.commitWaitHour({ ...waiting(), schedule: { complete: true, times: [] } }, START + HOUR_MS)).toThrow('conflicting');
-      store.commitWaitHour(waiting(START + HOUR_MS), START + 2 * HOUR_MS);
-      const cells = store.readCells(query(START, START + 2 * HOUR_MS));
-      const report = buildTransitReport(cells, query(START, START + 2 * HOUR_MS), START + 3 * HOUR_MS, store.retainedBounds(), names);
-      expect(report.rows[0]).toMatchObject({ kind: 'passenger-wait', coverage: { exposureMs: 2 * HOUR_MS, freshMs: null,
-        joinedMs: null, freshJoinedMs: 0, unknownMs: 2 * HOUR_MS, unboundedMs: 2 * HOUR_MS },
-        summary: { whole: { meanLowerSec: 0, meanUpperSec: null } } });
-      const day = Math.floor(START / DAY_MS) * DAY_MS;
-      expect(store.readDailyArchive(day, day + DAY_MS)).toHaveLength(1);
-      expect(JSON.stringify(cells)).not.toContain('serviceSpellId');
-    });
-  });
-  it('retains 90 days hourly and 730 days daily and never resurrects pruned waits on replay', async () => {
-    await runInDurableObject(stub(), (_instance, ctx) => {
-      const store = new TransitHistoryStore(ctx.storage, options);
-      store.commitWaitHour(waiting(), START + HOUR_MS);
-      store.prune(START + 91 * DAY_MS);
-      expect(store.readCells(query())).toEqual([]);
-      const day = Math.floor(START / DAY_MS) * DAY_MS;
-      expect(store.readDailyArchive(day, day + DAY_MS)).toHaveLength(1);
-      expect(() => store.commitWaitHour(waiting(), START + 92 * DAY_MS)).toThrow('delayed');
-      store.prune(START + 731 * DAY_MS);
-      expect(store.readDailyArchive(day, day + DAY_MS)).toEqual([]);
-    });
-  });
-  it('stores both DST repeated hours separately and reads selected UTC windows exactly', async () => {
-    await runInDurableObject(stub(), (_instance, ctx) => {
-      const store = new TransitHistoryStore(ctx.storage, options);
-      const from = Date.parse('2026-10-25T00:00:00Z');
-      store.commitWaitHour(waiting(from), from + HOUR_MS);
-      store.commitWaitHour(waiting(from + HOUR_MS), from + 2 * HOUR_MS);
-      expect(store.readCells(query(from, from + 2 * HOUR_MS))).toHaveLength(2);
-      expect(store.readCells({ ...query(from, from + 2 * HOUR_MS), windows: [{ fromMs: from + HOUR_MS, toMs: from + 2 * HOUR_MS }] })).toHaveLength(1);
-      expect(() => store.readDailyArchive(from + HOUR_MS, from + DAY_MS)).toThrow('whole UTC days');
-    });
-  });
-  it('rejects oversized or overlapping reads instead of silently truncating', async () => {
-    await runInDurableObject(stub(), (_instance, ctx) => {
-      const store = new TransitHistoryStore(ctx.storage, options);
-      expect(() => store.readCells(query(START, START + 92 * DAY_MS))).toThrow('invalid query');
-      expect(() => store.readCells({ ...query(), windows: [query().windows[0], query().windows[0]] })).toThrow('invalid windows');
-    });
-  });
-  it('pins every new persistent layout for the profile-3 extension without changing older specs', async () => {
-    await runInDurableObject(stub(), (_instance, ctx) => {
+  it('counts dropped episodes and bounds the backlog while remote history fails', async () => {
+    await runInDurableObject(twin(), async (_i, ctx) => {
       new TransitHistoryStore(ctx.storage, options);
-      for (const spec of TRANSIT_TABLE_SPECS) {
-        const columns = ctx.storage.sql.exec<{ name: string; type: string; notnull: number; pk: number }>(`PRAGMA table_info(${spec.name})`).toArray()
-          .map((c) => [c.name, c.type, c.notnull, c.pk]);
-        expect(columns).toEqual(spec.columns);
+      const outbox = new HistoryOutbox(ctx.storage.sql);
+      for (let i = 0; i < HISTORY_BACKLOG_BATCHES + 10; i++) outbox.enqueue(batch(i + 1));
+      expect(
+        ctx.storage.sql
+          .exec<{ n: number }>("SELECT count(*) AS n FROM transit_observation_meta WHERE key GLOB 'outbox:*'")
+          .one().n,
+      ).toBe(HISTORY_BACKLOG_BATCHES);
+      expect(
+        ctx.storage.sql
+          .exec<{ value: string }>("SELECT value FROM transit_observation_meta WHERE key='history-dropped-episodes'")
+          .one().value,
+      ).toBe('10');
+      let calls = 0;
+      await outbox.flush(async () => {
+        calls++;
+        throw new Error('unavailable');
+      }, START);
+      await outbox.flush(async () => calls++, START + 1000);
+      expect(calls).toBe(1);
+    });
+  });
+  it('a stalled RPC cannot create more concurrent work or block local extraction', async () => {
+    await runInDurableObject(twin(), async (_i, ctx) => {
+      const store = new TransitHistoryStore(ctx.storage, options);
+      store.outbox.enqueue(batch());
+      let calls = 0,
+        release!: () => void;
+      const pending = new Promise<void>((r) => (release = r)),
+        send = () => {
+          calls++;
+          return pending;
+        };
+      const a = store.outbox.flush(send, START),
+        b = store.outbox.flush(send, START + 10000);
+      expect(a).toBe(b);
+      expect(calls).toBe(1);
+      expect(store.consumeFrame([{ streamKey: key, reports: reports() }], lookupOf(), START + 60000).episodes).toBe(1);
+      release();
+      await a;
+    });
+  });
+  it('persists a salt across construction and pins only the small profile tables', async () => {
+    await runInDurableObject(twin(), (_i, ctx) => {
+      const a = new TransitHistoryStore(ctx.storage, options),
+        b = new TransitHistoryStore(ctx.storage, options);
+      expect(a.salt).toBe(b.salt);
+      expect(a.salt).toHaveLength(64);
+      expect(transitStreamKey('v', a.salt)).not.toBe(transitStreamKey('v', 'another-deployment'));
+      expect(TRANSIT_TABLE_SPECS.map((s) => s.name)).toEqual([
+        'transit_episode_checkpoint',
+        'transit_episode_learning',
+        'transit_observation_meta',
+      ]);
+    });
+  });
+});
+
+describe('HistoryDO', () => {
+  it('deduplicates batches, rejects conflicting retries and wrong months', async () => {
+    const h = history();
+    expect(await h.ingest(batch())).toEqual({ duplicate: false });
+    expect(await h.ingest(batch())).toEqual({ duplicate: true });
+    await expect(Promise.resolve(h.ingest({ ...batch(), cells: [] }))).rejects.toThrow('conflicting');
+    await expect(Promise.resolve(h.ingest({ ...batch(2), month: '2026-12' }))).rejects.toThrow('wrong shard');
+  });
+  it('S3 indexes a ninety-day selection without scanning unrelated cells', async () => {
+    await runInDurableObject(history(), (_i, ctx) => {
+      const archive = new HistoryArchive(ctx.storage),
+        q = { ...query(START, START + 90 * DAY_MS), platformId: 'wanted' };
+      const base = durationCell(
+        extract(
+          [report(0, 80, stopContext()), report(10, 140, stopContext()), report(20, 220, stopContext())],
+          lookupOf([]),
+        )[0].episode,
+        options,
+      )!;
+      ctx.storage.transactionSync(() => {
+        for (let hour = 0; hour < 90 * 24; hour++) {
+          const row = { ...base, bucketStartMs: START + hour * HOUR_MS, bucketEndMs: START + (hour + 1) * HOUR_MS };
+          archive.add({ ...row, entityId: 'wanted' } as typeof base);
+          // 100001 unrelated rows reproduce the rejected whole-range scan.
+          for (let n = 0; n < 47; n++)
+            ctx.storage.sql.exec(
+              'INSERT INTO history_cells VALUES (?,?,?,?,?,?,?,?,?,?)',
+              `other-${n}`,
+              row.bucketStartMs,
+              '2026-11-23',
+              'stop-dwell',
+              `other-${n}`,
+              '3',
+              0,
+              'tram',
+              '',
+              '{}',
+            );
+        }
+      });
+      const start = performance.now(),
+        result = archive.readCells(q);
+      expect(result.cells).toHaveLength(1);
+      expect(result.cells[0].observedBuckets).toHaveLength(2160);
+      expect(result.rowsRead).toBeLessThan(10000);
+      expect(performance.now() - start).toBeLessThan(5000);
+    });
+  }, 30000);
+  it('routes civil months correctly at Zagreb midnight and DST', () => {
+    expect(historyMonths(Date.parse('2026-10-31T23:00:00Z'), Date.parse('2026-11-01T01:00:00Z'))).toEqual(['2026-11']);
+    expect(historyMonths(Date.parse('2026-08-31T22:00:00Z'), Date.parse('2026-11-29T23:00:00Z'))).toEqual([
+      '2026-09',
+      '2026-10',
+      '2026-11',
+    ]);
+  });
+  it('exports a closed Zagreb day once using immutable conditional R2 writes', async () => {
+    const h = history();
+    await h.ingest(batch());
+    const at = Date.parse('2026-11-25T12:00:00Z');
+    expect(await h.exportDay('2026-11-23', at)).toBe(true);
+    // R2 succeeded but the durable acknowledgement was lost: recompress and
+    // verify the same immutable bytes before accepting the retry.
+    await runInDurableObject(h, (_i, ctx) => {
+      ctx.storage.sql.exec("UPDATE history_exports SET state='sealed' WHERE day='2026-11-23'");
+    });
+    expect(await h.exportDay('2026-11-23', at)).toBe(false);
+    expect(await e.RECORDINGS!.head('private/history/2026-11-23.jsonl.gz')).not.toBeNull();
+    expect(await h.ingest(batch(2))).toMatchObject({ rejected: 'sealed-day' });
+    await expect(Promise.resolve(h.exportDay('2026-11-25', at))).rejects.toThrow('not closed');
+  });
+  it('retains boarding bounds as actual passenger-wait kernel input and original expectations', async () => {
+    const h = history(),
+      ctx = stopContext(),
+      visits = extract([report(0, 80, ctx), report(10, 140, ctx), report(20, 220, ctx)], lookupOf([]))
+        .map((f) => ({ ...f.episode, expectedKey: 'original' }))
+        .filter((v) => v.kind === 'stop');
+    const scope = {
+      platformId: 'platform',
+      routeId: '3',
+      direction: 0 as const,
+      mode: 'tram' as const,
+      proxy: 'arrival' as const,
+    };
+    await h.ingest({
+      ...batch(),
+      cells: [],
+      visits,
+      expected: [
+        {
+          key: 'original',
+          scope,
+          serviceSpellId: 'service',
+          serviceDate: '2026-11-23',
+          epoch: context().epoch,
+          originalScheduledMs: START + 10000,
+          eventId: null,
+          eligibility: 'eligible',
+          observedService: false,
+          trustedActiveTripNoService: false,
+          genericCanceled: true,
+        },
+      ],
+    });
+    await runInDurableObject(h, (_i, ctx) => {
+      const archive = new HistoryArchive(ctx.storage);
+      expect(archive.finalizeWait(scope, START, options)).toBe(true);
+      expect(archive.finalizeWait(scope, START, options)).toBe(false);
+      const c = archive.readCells({ ...query(), platformId: 'platform' }).cells[0];
+      expect(c.kind).toBe('passenger-wait');
+      if (c.kind === 'passenger-wait') {
+        expect(c.summary.whole.unknownMs).toBe(HOUR_MS);
+        expect(c.summary.whole.meanUpperSec).toBeNull();
       }
-      const extended = transitSnapshotProfile(SNAPSHOT_PROFILES[2]);
-      expect(extended.twin).toEqual([...SNAPSHOT_PROFILES[2].twin, ...TRANSIT_TABLE_SPECS]);
-      expect(extended.metrics).toEqual(SNAPSHOT_PROFILES[3].metrics);
-      expect(SNAPSHOT_PROFILES[3].twin.slice(0, extended.twin.length)).toEqual(extended.twin);
+    });
+  });
+});
+
+it('rotates deployment pseudonyms while keeping the private source cursor', async () => {
+  await runInDurableObject(twin(), (_i, ctx) => {
+    const a = new TransitHistoryStore(ctx.storage, options, 'deployment-a'),
+      old = a.streamKey('vehicle');
+    a.consumeFrame([{ streamKey: old, reports: reports().slice(0, 3) }], lookupOf(), START + 20000);
+    const b = new TransitHistoryStore(ctx.storage, options, 'deployment-b'),
+      next = b.streamKey('vehicle');
+    expect(next).not.toBe(old);
+    expect(b.rootSalt).toBe(a.rootSalt);
+    expect(b.readCheckpoint(next).checkpoint.cursorMs).toBe(START + 20000);
+    expect(
+      b.consumeFrame([{ streamKey: next, reports: reports().slice(0, 3) }], lookupOf(), START + 25000).acceptedReports,
+    ).toBe(0);
+    b.prune(START + 2 * DAY_MS);
+    expect(
+      ctx.storage.sql.exec("SELECT key FROM transit_observation_meta WHERE key GLOB 'cursoralias:*'").toArray(),
+    ).toEqual([]);
+  });
+});
+it('closed-day rollups retain exact DST hours and use indexed selected reads', async () => {
+  await runInDurableObject(history(), (_i, ctx) => {
+    const archive = new HistoryArchive(ctx.storage),
+      start = Date.parse('2026-10-24T22:00:00Z');
+    for (let i = 0; i < 25; i++)
+      archive.add({ ...cell(), bucketStartMs: start + i * HOUR_MS, bucketEndMs: start + (i + 1) * HOUR_MS });
+    archive.rollupDay('2026-10-25');
+    const result = archive.readCells({ ...query(start, start + 25 * HOUR_MS), crossingId: 'crossing' });
+    expect(result.cells).toHaveLength(1);
+    expect(result.cells[0].observedBuckets).toHaveLength(25);
+    expect(result.rowsRead).toBeLessThan(5);
+  });
+});
+
+it('the Worker reader fans out over the real month objects using the same query contract', async () => {
+  const { historyStub } = await import('../../worker/do/history-do');
+  const { readTransitHistory } = await import('../../worker/twin/history-reader');
+  const from = Date.parse('2026-08-31T22:00:00Z'),
+    to = Date.parse('2026-11-29T22:00:00Z');
+  for (const [month, at] of [
+    ['2026-09', Date.parse('2026-09-10T08:00:00Z')],
+    ['2026-10', Date.parse('2026-10-10T08:00:00Z')],
+    ['2026-11', Date.parse('2026-11-10T08:00:00Z')],
+  ] as const) {
+    await historyStub(e, month).ingest({
+      ...batch(),
+      month,
+      cells: [{ ...cell(), bucketStartMs: at, bucketEndMs: at + HOUR_MS }],
+    });
+  }
+  const result = await readTransitHistory(e, { ...query(from, to), crossingId: 'crossing' }, to);
+  expect(result.rows).toHaveLength(1);
+  expect(result.rows[0]).toMatchObject({ samples: 3 });
+});
+
+it('does not accept a conflicting existing immutable export', async () => {
+  const h = history(),
+    at = Date.parse('2026-11-25T12:00:00Z');
+  await h.ingest(batch());
+  await e.RECORDINGS!.put('private/history/2026-11-23.jsonl.gz', 'conflicting bytes');
+  await expect(Promise.resolve(h.exportDay('2026-11-23', at))).rejects.toThrow('conflicting immutable export');
+});
+
+it('a tram without an actual source clock prevents complete route join exposure', async () => {
+  await runInDurableObject(twin(), async (_i, ctx) => {
+    const batches: HistoryBatch[] = [],
+      tasks: Promise<void>[] = [];
+    const runtime = createTransitObservationRuntime(ctx.storage, options, lookupOf(), () => context(), {
+      send: async (batch) => {
+        batches.push(batch);
+      },
+      background: (task) => tasks.push(task),
+    });
+    const state = emptyState();
+    state.tracks.good = newTrack('good', '3', 'good-trip', 'tram');
+    state.tracks.blind = newTrack('blind', '3', 'blind-trip', 'tram');
+    for (const ms of [START, START + 10000]) {
+      state.tracks.good.fixes = [
+        { x: 0, y: 0, lon: 16, lat: 45.8, atSec: ms / 1000, arc: { key: 'p0', s: 80, atStop: false } },
+      ];
+      runtime.checkpoint(
+        state,
+        {
+          headerTs: ms / 1000,
+          tripUpdates: [],
+          vehicles: [
+            { vehicleId: 'good', tripId: 'good-trip', routeId: '3', lon: 16, lat: 45.8, atSec: ms / 1000 },
+            { vehicleId: 'blind', tripId: 'blind-trip', routeId: '3', lon: 16, lat: 45.8, atSec: null },
+          ],
+        },
+        ms,
+        () => {},
+      );
+      await Promise.all(tasks.splice(0));
+    }
+    expect(batches.flatMap((b) => b.coverage).find((c) => c.routeId === '3')).toMatchObject({
+      fresh: true,
+      joined: false,
     });
   });
 });

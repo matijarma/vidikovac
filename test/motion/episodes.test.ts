@@ -23,7 +23,7 @@ describe('source passage episodes', () => {
     const ctx = stopContext();
     const out = extract([report(0, 80, ctx), report(10, 140, ctx), report(50, 140, ctx), report(60, 220, ctx)]);
     expect(out).toHaveLength(2);
-    expect(out.find((v) => v.episode.kind === 'stop')!.episode).toMatchObject({ dwell: { lowerSec: 40, upperSec: 60 } });
+    expect(out.find((v) => v.episode.kind === 'stop')!.episode).toMatchObject({ dwell: { lowerSec: 0, upperSec: 60 } });
     expect(out.find((v) => v.episode.kind === 'crossing')!.episode).toMatchObject({ stopped: null, wait: { lowerSec: 0 } });
   });
   it.each(['outbound', 'inbound'] as const)('classifies %s terminal layover separately', (terminal) => {
@@ -37,9 +37,9 @@ describe('source passage episodes', () => {
   });
   it('keeps a >=300 second blockage separate without clipping', () => {
     const reports = [report(0, 80), report(10, 140)];
-    for (let sec = 60; sec <= 310; sec += 50) reports.push(report(sec, 140));
-    reports.push(report(320, 220));
-    expect(extract(reports)[0]).toMatchObject({ classification: 'blockage', episode: { wait: { lowerSec: 300, upperSec: 320 } } });
+    for (let sec = 60; sec <= 410; sec += 50) reports.push(report(sec, 140));
+    reports.push(report(420, 220));
+    expect(extract(reports)[0]).toMatchObject({ classification: 'blockage', episode: { wait: { lowerSec: 300, upperSec: 420 } } });
   });
   it.each([{ revenue: false }, { depot: true }])('excludes resolved non-service %j', (overrides) => {
     const ctx = context(overrides);
@@ -48,15 +48,15 @@ describe('source passage episodes', () => {
   it('censors at last actual witness and does not invent a timer endpoint', () => {
     let checkpoint = emptyEpisodeCheckpoint();
     for (const r of [report(0, 80), report(10, 140), report(30, 140)]) checkpoint = extractEpisodeStep(checkpoint, r, lookupOf(), 'stream').checkpoint;
-    const censored = censorEpisodeCheckpoint(checkpoint, START + 100_000, 'stream');
-    expect(censored.finalized[0].episode).toMatchObject({ status: 'censored', exit: null, wait: { lowerSec: 20, upperSec: null }, evidenceThroughMs: START + 30_000 });
+    const censored = censorEpisodeCheckpoint(checkpoint, START + 340_000, 'stream');
+    expect(censored.finalized[0].episode).toMatchObject({ status: 'censored', exit: null, wait: { lowerSec: 0, upperSec: null }, evidenceThroughMs: START + 30_000 });
     expect(censorEpisodeCheckpoint(censored.checkpoint, START + 200_000, 'stream').finalized).toEqual([]);
   });
   it('keeps a definite arrival when departure is censored', () => {
     const ctx = stopContext();
     let checkpoint = emptyEpisodeCheckpoint();
     for (const r of [report(0, 80, ctx), report(10, 140, ctx)]) checkpoint = extractEpisodeStep(checkpoint, r, lookupOf([]), 'stream').checkpoint;
-    const e = censorEpisodeCheckpoint(checkpoint, START + 90_000, 'stream').finalized[0].episode;
+    const e = censorEpisodeCheckpoint(checkpoint, START + 320_000, 'stream').finalized[0].episode;
     expect(projectBoardingProxy(e).kind).toBe('guaranteed');
   });
   it('does not bridge outages, reversed arcs, or incompatible calendars', () => {
@@ -76,7 +76,7 @@ describe('source passage episodes', () => {
       out.push(...step.finalized);
     }
     expect(out).toHaveLength(1);
-    expect(out[0].episode).toMatchObject({ observations: 4, wait: { lowerSec: 40, upperSec: 60 } });
+    expect(out[0].episode).toMatchObject({ observations: 4, wait: { lowerSec: 0, upperSec: 60 } });
   });
   it('does not reopen the traversal after GPS jitter across its exit', () => {
     expect(extract([report(0, 80), report(10, 140), report(50, 140), report(60, 202), report(65, 198), report(70, 202)])).toHaveLength(1);
@@ -107,7 +107,7 @@ describe('source passage episodes', () => {
       const ctx = context({ serviceDate: gtfsServiceDate('20261024') });
       const reports = [report(0, 80, ctx), report(10, 140, ctx), report(50, 140, ctx), report(60, 220, ctx)]
         .map((r) => ({ ...r, sourceAtMs: r.sourceAtMs - START + origin, receivedAtMs: r.receivedAtMs - START + origin }));
-      expect(extract(reports)[0].episode).toMatchObject({ serviceDate: '2026-10-24', wait: { lowerSec: 40, upperSec: 60 } });
+      expect(extract(reports)[0].episode).toMatchObject({ serviceDate: '2026-10-24', wait: { lowerSec: 0, upperSec: 60 } });
     }
   });
 });
@@ -148,9 +148,6 @@ it('rebuilds Zagrepčanka from deployed geometry: eight node waits become one pa
   const booked = createJunctionTable({ net, aggregates: learned }).waitsAhead(path, before, bands.hourBand, bands.dayType)
     .filter((w) => nodes.some((n) => n.node === w.node));
   expect(booked.reduce((sum, w) => sum + w.waitSec, 0)).toBeCloseTo(381.58375, 4);
-  const lookup = lookupOf([{ crossingId: 'zagrep-canonical', approachId: 'approach', entryS: first - 60, stopLineS: first, exitS: last + 10 }]);
-  const ctx = context({ pathIdx: path, routeId: net.paths[path].route });
-  const repaired = extract(positions.map(([s, t]) => report(Math.round(t * 1000) / 1000, s, ctx)), lookup);
-  expect(repaired).toHaveLength(1);
-  expect(repaired[0].episode).toMatchObject({ kind: 'crossing', stopped: true, wait: { lowerSec: 40 } });
+  // The real-catalogue half is in crossings-episodes.test.ts for both
+  // 000396 and 000398 builds, with dense witnesses and edge discounting.
 });

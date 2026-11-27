@@ -13,7 +13,7 @@ function stop(atMs = START, midpoint = 20): StopVisit {
     maxObservationGapMs: midpoint * 1000 };
 }
 function crossing(): CrossingVisit {
-  return extract([report(0, 80), report(10, 140), report(50, 140), report(60, 220)])[0].episode as CrossingVisit & { stopped: boolean };
+  return { ...(extract([report(0,80),...Array.from({length:5},(_,i)=>report(10+i*10,140)),report(60,220)])[0].episode as CrossingVisit), wait:{lowerSec:40,upperSec:60},stopped:true };
 }
 describe('episode planner experiment', () => {
   it('freezes exactly four candidates and rejects legacy/absent learning epochs', () => {
@@ -65,9 +65,9 @@ describe('episode planner experiment', () => {
     const state = emptyEpisodeLearning(epoch);
     for (let i = 0; i < 29; i++) learnEpisode(state, crossing());
     const cell = Object.values(state.cells)[0];
-    expect(learnedCrossingWait(cell, START + 60_000)).toBeNull();
+    expect(learnedCrossingWait(cell, START + 86_400_000)).toBeNull();
     learnEpisode(state, crossing());
-    expect(learnedCrossingWait(cell, START + 60_000)).toBe(50);
+    expect(learnedCrossingWait(cell, START + 86_400_000)).toBe(50);
     expect(stopShareLower(12, 30)).toBeLessThan(0.4);
     const thin = emptyEpisodeLearning(epoch);
     for (let i = 0; i < 30; i++) learnEpisode(thin, { ...crossing(), stopped: i < 12 ? true : null, wait: i < 12 ? { lowerSec: 40, upperSec: 60 } : { lowerSec: 0, upperSec: 60 } });
@@ -76,8 +76,8 @@ describe('episode planner experiment', () => {
   it('blockages remain separate from signal samples and lower stop-share', () => {
     const state = emptyEpisodeLearning(epoch);
     const reports = [report(0, 80), report(10, 140)];
-    for (let sec = 60; sec <= 310; sec += 50) reports.push(report(sec, 140));
-    reports.push(report(320, 220));
+    for (let sec = 60; sec <= 410; sec += 50) reports.push(report(sec, 140));
+    reports.push(report(420, 220));
     const blockage = extract(reports)[0].episode;
     for (let i = 0; i < 30; i++) learnEpisode(state, blockage);
     const cell = Object.values(state.cells)[0];
@@ -120,11 +120,20 @@ describe('episode planner experiment', () => {
     const state = emptyEpisodeLearning(epoch);
     for (let i = 0; i < 30; i++) learnEpisode(state, crossing());
     const traversal = lookupOf().traversalsOnPath(0)[0];
-    const input = { experiment: 'q50-history' as const, learning: state, nowMs: START + 60_000,
+    const input = { experiment: 'q50-history' as const, learning: state, nowMs: START + 86_400_000,
       scope: { mode: 'tram', routeId: '3', direction: 0, compatibilityKey: () => 'physical-v1' },
       crossings: lookupOf([traversal, traversal]), restoredDwell: { plannedSec: () => 999 },
       restoredJunctions: { aheadOf: () => [] }, defaultDwell: { plannedSec: () => 20 } };
     expect(episodePlannerProviders(input).junctions.aheadOf(0, 0)).toEqual([{ s: 160, waitSec: 50 }]);
     expect(episodePlannerProviders({ ...input, scope: { ...input.scope, direction: 1 } }).junctions.aheadOf(0, 0)).toEqual([]);
   });
+});
+
+it('Wilson uses known stop status only and crossing history excludes the current Zagreb day',()=>{
+ const state=emptyEpisodeLearning(epoch);
+ for(let i=0;i<30;i++)learnEpisode(state,{...crossing(),stopped:i<18,wait:i<18?{lowerSec:40,upperSec:60}:{lowerSec:0,upperSec:60}});
+ for(let i=0;i<100;i++)learnEpisode(state,{...crossing(),stopped:null,wait:{lowerSec:0,upperSec:60}});
+ const cell=Object.values(state.cells)[0];expect(cell.days['2026-11-23'].passages).toBe(30);
+ expect(learnedCrossingWait(cell,START+3600000)).toBeNull();
+ expect(learnedCrossingWait(cell,START+86400000)).toBe(50);
 });

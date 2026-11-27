@@ -1,326 +1,423 @@
-import { createHash } from 'node:crypto';
-import { censorEpisodeCheckpoint, closeEpisodeCheckpoint, emptyEpisodeCheckpoint, extractEpisodeStep, type CrossingTraversalLookup, type EpisodeCheckpoint, type EpisodeReport, type FinalEpisode } from '../../shared/motion/episodes';
-import { emptyEpisodeLearning, episodeLearningKey, learnEpisode, trimEpisodeLearning, type EpisodeLearning, type EpisodeLearningEpoch, type PlannerCell } from '../../shared/motion/episode-learning';
-import { DAY_MS, HOUR_MS, durationCell, historyCellKey, mergeHistoryCells, passengerWaitCell, type HistoryCell, type HistoryVersions } from '../../shared/motion/transit-history';
-import type { WaitPartitionInput } from '../../shared/passenger-wait';
+import { randomBytes } from 'node:crypto';
+import {
+  censorEpisodeCheckpoint,
+  closeEpisodeCheckpoint,
+  emptyEpisodeCheckpoint,
+  extractEpisodeStep,
+  SOURCE_GAP_MS,
+  RESUME_GAP_MS,
+  type CrossingTraversalLookup,
+  type EpisodeCheckpoint,
+  type EpisodeReport,
+  type FinalEpisode,
+} from '../../shared/motion/episodes';
+import {
+  emptyEpisodeLearning,
+  episodeLearningKey,
+  learnEpisode,
+  trimEpisodeLearning,
+  type EpisodeLearning,
+  type EpisodeLearningEpoch,
+  type PlannerCell,
+} from '../../shared/motion/episode-learning';
+import { zagrebBands } from '../../shared/motion/bands';
+import { DAY_MS, HOUR_MS, durationCell, type HistoryVersions } from '../../shared/motion/transit-history';
 import type { TransitReportQuery } from '../../shared/statistika-v2';
 import { ensureTransitSchema } from './transit-schema';
 import { transitReleaseId } from './transit-release';
+import { HistoryOutbox } from './history-outbox';
+import { historyMonth, type HistoryBatch, type HistoryCoverage } from './history-batch';
+import type { ExpectedBoardingOccurrence } from '../../shared/motion/arrival-opportunities';
 
-const MAX_BATCH_REPORTS = 10_000;
-const MAX_READ_CELLS = 100_000;
-const MAX_CHECKPOINT_BYTES = 128_000;
-interface StoredCheckpoint { checkpoint: EpisodeCheckpoint; throughOrdinal: number }
-export interface TransitFrame {
-  /** Opaque key is SHA-256 of a source vehicle identity. Not a report dimension. */
-  streamKey: string;
-  reports: readonly EpisodeReport[];
+interface StoredCheckpoint {
+  checkpoint: EpisodeCheckpoint;
+  throughOrdinal: number;
 }
-export function transitStreamKey(vehicleId: string): string {
-  return createHash('sha256').update('transit-processing-v1\0').update(vehicleId).digest('hex');
-}
+export { transitStreamKey } from './transit-frames';
+export type { TransitFrame } from './transit-frames';
+import { transitStreamKey, type TransitFrame } from './transit-frames';
 export interface TransitStoreOptions extends HistoryVersions {
-  /** Null collects history without teaching a planner. */
   learningEpoch: EpisodeLearningEpoch | null;
 }
-
-/** Owned by TwinDO. Atomic extraction + final aggregate + learner + cursor.
- * No in-memory committed cursor is trusted after any SQLite failure. */
+/** Twin owns only private extraction cursors, a bounded outbox and planner
+ * cells. Measurement transactions NEVER include delivery state writes. */
 export class TransitHistoryStore {
-  constructor(private readonly storage: DurableObjectStorage, private readonly options: TransitStoreOptions) {
+  readonly outbox: HistoryOutbox;
+  readonly salt: string;
+  readonly rootSalt: string;
+  constructor(
+    private readonly storage: DurableObjectStorage,
+    private readonly options: TransitStoreOptions,
+    deploymentId?: string,
+  ) {
     this.options = { ...options, releaseId: options.releaseId === undefined ? transitReleaseId() : options.releaseId };
     ensureTransitSchema(storage.sql);
-    const identity = JSON.stringify(this.options);
-    storage.transactionSync(() => {
-      const previous = this.meta('configuration');
-      if (previous !== null && previous !== identity) throw new Error('transit history: explicit epoch transition required');
-      if (previous === null) {
-        this.assertBaseline();
-        this.setMeta('configuration', identity);
-      }
-      // An existing, stale store may be opened only to transition it after
-      // a cold start. Both readLearning and consumeFrame still check baseline.
+    this.outbox = new HistoryOutbox(storage.sql);
+    const randomSalt = () => Array.from(randomBytes(32), (b) => b.toString(16).padStart(2, '0')).join('');
+    this.rootSalt = this.meta('processing-root-salt') ?? randomSalt();
+    this.setMeta('processing-root-salt', this.rootSalt);
+    const rotate = deploymentId !== undefined && this.meta('processing-deployment') !== deploymentId;
+    this.salt = rotate ? randomSalt() : (this.meta('processing-salt') ?? randomSalt());
+    if (deploymentId !== undefined) this.setMeta('processing-deployment', deploymentId);
+    this.setMeta('processing-salt', this.salt);
+    const identity = JSON.stringify(this.options),
+      previous = this.meta('configuration');
+    if (previous !== null && previous !== identity)
+      throw new Error('transit history: explicit epoch transition required');
+    if (previous === null) this.setMeta('configuration', identity);
+  }
+  /** Move the private cursor to the current deployment pseudonym atomically;
+   * no report is replayed and no raw vehicle identifier is stored. */
+  streamKey(vehicleId: string): string {
+    const alias = 'cursoralias:' + transitStreamKey(vehicleId, this.rootSalt),
+      desired = transitStreamKey(vehicleId, this.salt);
+    this.storage.transactionSync(() => {
+      const prior = this.meta(alias);
+      if (prior && prior !== desired)
+        this.storage.sql.exec('UPDATE transit_episode_checkpoint SET stream=? WHERE stream=?', desired, prior);
+      if (prior !== desired) this.setMeta(alias, desired);
     });
+    return desired;
   }
-
   private meta(key: string): string | null {
-    return this.storage.sql.exec<{ value: string }>('SELECT value FROM transit_observation_meta WHERE key = ?', key).toArray()[0]?.value ?? null;
+    return (
+      this.storage.sql
+        .exec<{ value: string }>('SELECT value FROM transit_observation_meta WHERE key=?', key)
+        .toArray()[0]?.value ?? null
+    );
   }
-  private setMeta(key: string, value: string): void {
-    this.storage.sql.exec('INSERT INTO transit_observation_meta VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', key, value);
+  private setMeta(key: string, value: string) {
+    this.storage.sql.exec(
+      'INSERT INTO transit_observation_meta VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+      key,
+      value,
+    );
   }
-  private assertConfiguration(): void {
-    if (this.meta('configuration') !== JSON.stringify(this.options)) throw new Error('transit history: stale configuration');
+  private assertConfiguration() {
+    if (this.meta('configuration') !== JSON.stringify(this.options))
+      throw new Error('transit history: stale configuration');
   }
-  private assertBaseline(options = this.options): void {
-    const epoch = options.learningEpoch;
-    if (!epoch) return;
-    emptyEpisodeLearning(epoch); // validates the new namespace
-    if (options.learningVersion !== `${epoch.baselineEpoch}/${epoch.method}`) throw new Error('transit history: new learning namespace required');
-    const row = this.storage.sql.exec<{ value: string }>("SELECT value FROM meta WHERE key = 'learning:baseline:v1'").toArray()[0];
-    const baseline = row ? JSON.parse(row.value) as { epoch?: number; activatedAt?: number } : null;
-    if (baseline?.epoch !== epoch.baselineEpoch || typeof baseline.activatedAt !== 'number'
-      || epoch.activatedAtMs < baseline.activatedAt || epoch.catalogueVersion !== options.catalogueVersion) {
-      throw new Error('transit history: active learning baseline required');
-    }
+  lastReceipt(): number | null {
+    const at = Number(this.meta('last-receipt') ?? 0);
+    return at > 0 ? at : null;
   }
-
-  /** Explicit method/catalogue/baseline change: retain measured history,
-   * finalize old pending evidence, and start EMPTY planner inputs. Calendar
-   * refreshes with the same physical catalogue do not call this method. */
+  failures(): number {
+    return Number(this.meta('measurement-failures') ?? 0);
+  }
+  private canTeach(): boolean {
+    const epoch = this.options.learningEpoch;
+    if (!epoch) return false;
+    const row = this.storage.sql
+      .exec<{ value: string }>("SELECT value FROM meta WHERE key='learning:baseline:v1'")
+      .toArray()[0];
+    const baseline = row ? (JSON.parse(row.value) as { epoch?: number; activatedAt?: number }) : null;
+    return (
+      baseline?.epoch === epoch.baselineEpoch &&
+      typeof baseline.activatedAt === 'number' &&
+      epoch.activatedAtMs >= baseline.activatedAt &&
+      epoch.catalogueVersion === this.options.catalogueVersion
+    );
+  }
   transitionEpoch(options: TransitStoreOptions): TransitHistoryStore {
     options = { ...options, releaseId: options.releaseId === undefined ? transitReleaseId() : options.releaseId };
     this.storage.transactionSync(() => {
       this.assertConfiguration();
-      this.assertBaseline(options);
       if (JSON.stringify(options) === JSON.stringify(this.options)) return;
-      for (const row of this.storage.sql.exec<{ stream: string; body: string }>('SELECT stream, body FROM transit_episode_checkpoint').toArray()) {
-        const saved = JSON.parse(row.body) as StoredCheckpoint;
-        const step = closeEpisodeCheckpoint(saved.checkpoint, row.stream);
-        for (const final of step.finalized) {
-          const cell = durationCell(final.episode, this.options);
-          if (cell) this.add(cell);
-        }
-        // Keep the source cursor/sequence through a rollout or rollback.
+      const finals: FinalEpisode[] = [];
+      for (const row of this.storage.sql.exec<{ stream: string; body: string }>(
+        'SELECT stream,body FROM transit_episode_checkpoint',
+      )) {
+        const saved = JSON.parse(row.body) as StoredCheckpoint,
+          step = closeEpisodeCheckpoint(saved.checkpoint, row.stream);
+        finals.push(...step.finalized);
         saved.checkpoint = { ...step.checkpoint, previous: null, pending: [], passedAlongM: -1 };
-        this.storage.sql.exec('UPDATE transit_episode_checkpoint SET body = ? WHERE stream = ?', JSON.stringify(saved), row.stream);
+        this.write(row.stream, saved);
       }
-      this.storage.sql.exec('DELETE FROM transit_episode_learning');
+      this.enqueue(finals, [], []);
+      if (options.learningVersion !== this.options.learningVersion)
+        this.storage.sql.exec('DELETE FROM transit_episode_learning');
       this.setMeta('configuration', JSON.stringify(options));
     });
     return new TransitHistoryStore(this.storage, options);
   }
-
-  readCheckpoint(streamKey: string): StoredCheckpoint {
-    const row = this.storage.sql.exec<{ body: string }>('SELECT body FROM transit_episode_checkpoint WHERE stream = ?', streamKey).toArray()[0];
-    return row ? JSON.parse(row.body) as StoredCheckpoint : { checkpoint: emptyEpisodeCheckpoint(), throughOrdinal: 0 };
+  readCheckpoint(stream: string): StoredCheckpoint {
+    const row = this.storage.sql
+      .exec<{ body: string }>('SELECT body FROM transit_episode_checkpoint WHERE stream=?', stream)
+      .toArray()[0];
+    return row
+      ? (JSON.parse(row.body) as StoredCheckpoint)
+      : { checkpoint: emptyEpisodeCheckpoint(), throughOrdinal: 0 };
   }
+  /** Lazy SQL-backed LRU: bounded to 128 cells, no cold-start full scan. */
   readLearning(): EpisodeLearning | null {
-    this.assertConfiguration();
-    this.assertBaseline();
-    if (!this.options.learningEpoch) return null;
-    const state = emptyEpisodeLearning(this.options.learningEpoch);
-    for (const row of this.storage.sql.exec<{ cell: string; body: string }>('SELECT cell, body FROM transit_episode_learning')) state.cells[row.cell] = JSON.parse(row.body) as PlannerCell;
+    if (!this.options.learningEpoch || !this.canTeach()) return null;
+    const state = emptyEpisodeLearning(this.options.learningEpoch),
+      cache = new Map<string, PlannerCell>();
+    state.loadCell = (key) => {
+      if (!this.canTeach()) {
+        cache.clear();
+        return undefined;
+      }
+      const cached = cache.get(key);
+      if (cached) {
+        cache.delete(key);
+        cache.set(key, cached);
+        return cached;
+      }
+      const row = this.storage.sql
+        .exec<{ body: string }>('SELECT body FROM transit_episode_learning WHERE cell=?', key)
+        .toArray()[0];
+      if (!row) return undefined;
+      const cell = JSON.parse(row.body) as PlannerCell;
+      cache.set(key, cell);
+      if (cache.size > 128) cache.delete(cache.keys().next().value!);
+      return cell;
+    };
+    state.recentCells = (prefix, nowMs) => {
+      const dimensions = JSON.parse(prefix) as unknown[],
+        out: PlannerCell[] = [];
+      // At most the current/previous two hour bands and day types. Each
+      // lookup is a primary-key seek, not a scan of the planner archive.
+      for (const offset of [0, 1, 2]) {
+        const bands = zagrebBands((nowMs - offset * HOUR_MS) / 1000);
+        const cell = state.loadCell!(JSON.stringify([...dimensions, bands.hourBand, bands.dayType]));
+        if (cell && cell.latestAtMs > nowMs - 90 * 60_000) out.push(cell);
+      }
+      return out;
+    };
+    // Cache invalidation after each committed frame is explicit and cheap.
+    Object.defineProperty(state, 'invalidate', { value: () => cache.clear() });
     return state;
   }
-  private add(cell: HistoryCell): void {
-    for (const [table, bucket] of [
-      ['transit_history_hourly', cell.bucketStartMs],
-      ['transit_history_daily', Math.floor(cell.bucketStartMs / DAY_MS) * DAY_MS],
-    ] as const) {
-      const key = historyCellKey(cell);
-      const row = this.storage.sql.exec<{ body: string }>(`SELECT body FROM ${table} WHERE cell = ? AND bucket = ?`, key, bucket).toArray()[0];
-      const combined = row ? mergeHistoryCells(JSON.parse(row.body) as HistoryCell, cell) : cell;
-      this.storage.sql.exec(`INSERT INTO ${table} VALUES (?, ?, ?) ON CONFLICT(cell, bucket) DO UPDATE SET body = excluded.body`, key, bucket, JSON.stringify(combined));
-    }
+  private write(stream: string, saved: StoredCheckpoint) {
+    const body = JSON.stringify(saved);
+    if (new TextEncoder().encode(body).length > 128_000) throw new Error('transit history: checkpoint too large');
+    const cp = saved.checkpoint;
+    const due =
+      cp.pending.length && cp.previous
+        ? cp.previous.receivedAtMs + (cp.suspended ? RESUME_GAP_MS : SOURCE_GAP_MS) + 1
+        : Number.MAX_SAFE_INTEGER;
+    this.storage.sql.exec(
+      'INSERT INTO transit_episode_checkpoint VALUES (?,?,?,?) ON CONFLICT(stream) DO UPDATE SET cursor=excluded.cursor,next_due=excluded.next_due,body=excluded.body',
+      stream,
+      cp.cursorMs,
+      due,
+      body,
+    );
   }
-
-  /** A frame may be retried, delivered late or applied by a cold constructor.
-   * Caller can compose saveState in this SAME transaction through commitState.
-   * The callback must contain synchronous SQLite writes only. */
-  consumeFrame(frames: readonly TransitFrame[], lookup: CrossingTraversalLookup, nowMs: number, commitState?: () => void,
-    committedLearning?: (learning: EpisodeLearning) => void): { episodes: number; acceptedReports: number } {
-    if (!Number.isSafeInteger(nowMs) || nowMs <= 0 || frames.reduce((n, f) => n + f.reports.length, 0) > MAX_BATCH_REPORTS) throw new TypeError('transit history: invalid batch');
-    const streamKeys = new Set<string>();
-    for (const frame of frames) {
-      if (!/^[a-f0-9]{64}$/.test(frame.streamKey) || streamKeys.has(frame.streamKey)) throw new TypeError('transit history: invalid stream');
-      streamKeys.add(frame.streamKey);
+  private enqueue(finals: FinalEpisode[], coverage: HistoryCoverage[], expected: ExpectedBoardingOccurrence[]) {
+    const groups = new Map<string, Omit<HistoryBatch, 'sequence'>>();
+    const group = (at: number) => {
+      const month = historyMonth(at);
+      let batch = groups.get(month);
+      if (!batch) {
+        batch = { version: 1, source: this.salt, month, cells: [], visits: [], coverage: [], expected: [] };
+        groups.set(month, batch);
+      }
+      return batch;
+    };
+    const flush = (batch: Omit<HistoryBatch, 'sequence'>) => {
+      if (JSON.stringify(batch).length > 120_000) {
+        this.outbox.enqueue(batch);
+        groups.delete(batch.month);
+      }
+    };
+    for (const final of finals) {
+      const cell = durationCell(final.episode, this.options, final.classification);
+      if (!cell) {
+        this.outbox.count('dropped-episodes');
+        continue;
+      }
+      const batch = group(cell.bucketStartMs);
+      batch.cells.push(cell);
+      if (final.episode.kind === 'stop')
+        batch.visits.push({ ...final.episode, ...(final.expectedKey ? { expectedKey: final.expectedKey } : {}) });
+      flush(batch);
     }
-    let updates: EpisodeLearning | null = null;
-    const result = this.storage.transactionSync(() => {
+    for (const slice of coverage) {
+      const batch = group(slice.fromMs);
+      batch.coverage.push(slice);
+      flush(batch);
+    }
+    for (const occurrence of expected) {
+      const batch = group(occurrence.originalScheduledMs);
+      batch.expected.push(occurrence);
+      flush(batch);
+    }
+    for (const batch of groups.values()) this.outbox.enqueue(batch);
+  }
+  consumeFrame(
+    frames: readonly TransitFrame[],
+    lookup: CrossingTraversalLookup,
+    nowMs: number,
+    commitState?: () => void,
+    committedLearning?: (learning: EpisodeLearning) => void,
+    coverage: HistoryCoverage[] = [],
+    expected: ExpectedBoardingOccurrence[] = [],
+  ): { episodes: number; acceptedReports: number } {
+    commitState?.();
+    if (!Number.isSafeInteger(nowMs) || nowMs <= 0 || frames.reduce((n, f) => n + f.reports.length, 0) > 10_000)
+      throw new TypeError('transit history: invalid batch');
+    let episodes = 0,
+      acceptedReports = 0;
+    this.storage.transactionSync(() => {
       this.assertConfiguration();
-      this.assertBaseline();
-      // Read only cells this frame can change. A busy Twin must not parse its
-      // entire 28-day planner archive at every ten-second poll.
-      const learning = this.options.learningEpoch ? emptyEpisodeLearning(this.options.learningEpoch) : null;
-      const beforeLearning = new Map<string, string | null>();
-      let episodes = 0;
-      let acceptedReports = 0;
-      const consume = (final: FinalEpisode, saved: StoredCheckpoint) => {
-        const ordinal = Number(final.episode.eventId.slice(final.episode.eventId.lastIndexOf(':') + 1));
-        // Finalization order need not match opening order (overlapping platform
-        // and crossing windows). Extractor cursor, not max ordinal, deduplicates.
-        saved.throughOrdinal = Math.max(saved.throughOrdinal, ordinal);
-        const cell = durationCell(final.episode, this.options);
-        if (cell) this.add(cell);
-        if (learning) {
-          const key = episodeLearningKey(final.episode);
-          if (!beforeLearning.has(key)) {
-            const row = this.storage.sql.exec<{ body: string }>('SELECT body FROM transit_episode_learning WHERE cell = ?', key).toArray()[0];
-            beforeLearning.set(key, row?.body ?? null);
-            if (row) learning.cells[key] = JSON.parse(row.body) as PlannerCell;
-          }
-          learnEpisode(learning, final.episode);
-        }
+      const finals: FinalEpisode[] = [];
+      let failed = false;
+      const teach = this.canTeach();
+      const consume = (final: FinalEpisode) => {
+        finals.push(final);
         episodes++;
-      };
-      const write = (stream: string, saved: StoredCheckpoint) => {
-        const body = JSON.stringify(saved);
-        if (new TextEncoder().encode(body).byteLength > MAX_CHECKPOINT_BYTES) throw new Error('transit history: checkpoint too large');
-        this.storage.sql.exec('INSERT INTO transit_episode_checkpoint VALUES (?, ?, ?) ON CONFLICT(stream) DO UPDATE SET cursor = excluded.cursor, body = excluded.body',
-          stream, saved.checkpoint.cursorMs, body);
+        if (teach && final.classification !== 'terminal-layover') {
+          const state = emptyEpisodeLearning(this.options.learningEpoch!),
+            key = episodeLearningKey(final.episode);
+          const row = this.storage.sql
+            .exec<{ body: string }>('SELECT body FROM transit_episode_learning WHERE cell=?', key)
+            .toArray()[0];
+          if (row) state.cells[key] = JSON.parse(row.body) as PlannerCell;
+          learnEpisode(state, final.episode);
+          trimEpisodeLearning(state, nowMs);
+          if (state.cells[key])
+            this.storage.sql.exec(
+              'INSERT INTO transit_episode_learning VALUES (?,?) ON CONFLICT(cell) DO UPDATE SET body=excluded.body',
+              key,
+              JSON.stringify(state.cells[key]),
+            );
+        }
       };
       for (const frame of frames) {
-        const saved = this.readCheckpoint(frame.streamKey);
-        for (const report of [...frame.reports].sort((a, b) => a.sourceAtMs - b.sourceAtMs)) {
-          if (report.receivedAtMs > nowMs) throw new TypeError('transit history: future receipt');
-          const step = extractEpisodeStep(saved.checkpoint, report, lookup, frame.streamKey);
-          saved.checkpoint = step.checkpoint;
-          for (const final of step.finalized) consume(final, saved);
-          if (step.accepted) acceptedReports++;
+        try {
+          const result = this.storage.transactionSync(() => {
+            if (!/^[a-f0-9]{64}$/.test(frame.streamKey)) throw new TypeError('transit history: invalid stream');
+            const saved = this.readCheckpoint(frame.streamKey),
+              completed: FinalEpisode[] = [];
+            let accepted = 0;
+            for (const report of [...frame.reports].sort((a, b) => a.sourceAtMs - b.sourceAtMs)) {
+              if (report.receivedAtMs > nowMs) throw new TypeError('transit history: future receipt');
+              // Old sources cannot resurrect a cursor deleted after inactivity.
+              if (report.sourceAtMs < nowMs - 180_000) continue;
+              const step = extractEpisodeStep(saved.checkpoint, report, lookup, frame.streamKey);
+              saved.checkpoint = step.checkpoint;
+              completed.push(...step.finalized);
+              if (step.accepted) accepted++;
+            }
+            this.write(frame.streamKey, saved);
+            return { completed, accepted };
+          });
+          acceptedReports += result.accepted;
+          for (const final of result.completed) consume(final);
+        } catch {
+          failed = true;
+          this.outbox.count('measurement-failures');
         }
-        write(frame.streamKey, saved);
       }
-      // Outages/evictions censor pending evidence exactly once, including
-      // streams absent from this frame. Cursor tombstones survive cleanup.
-      for (const row of this.storage.sql.exec<{ stream: string; body: string }>('SELECT stream, body FROM transit_episode_checkpoint WHERE cursor < ?', nowMs - 60_000).toArray()) {
-        const saved = JSON.parse(row.body) as StoredCheckpoint;
-        const step = censorEpisodeCheckpoint(saved.checkpoint, nowMs, row.stream);
-        if (!step.accepted) continue;
+      for (const row of this.storage.sql
+        .exec<{
+          stream: string;
+          body: string;
+        }>('SELECT stream,body FROM transit_episode_checkpoint WHERE next_due<=?', nowMs)
+        .toArray()) {
+        const saved = JSON.parse(row.body) as StoredCheckpoint,
+          step = censorEpisodeCheckpoint(saved.checkpoint, nowMs, row.stream);
         saved.checkpoint = step.checkpoint;
-        for (const final of step.finalized) consume(final, saved);
-        write(row.stream, saved);
+        this.write(row.stream, saved);
+        for (const final of step.finalized) consume(final);
       }
-      if (learning) {
-        trimEpisodeLearning(learning, nowMs);
-        for (const key of beforeLearning.keys()) if (!learning.cells[key]) this.storage.sql.exec('DELETE FROM transit_episode_learning WHERE cell = ?', key);
-        for (const [key, value] of Object.entries(learning.cells)) {
-          const body = JSON.stringify(value);
-          if (beforeLearning.get(key) !== body) this.storage.sql.exec('INSERT INTO transit_episode_learning VALUES (?, ?) ON CONFLICT(cell) DO UPDATE SET body = excluded.body', key, body);
-        }
-      }
-      this.setMeta('persistedThroughMs', String(Math.max(Number(this.meta('persistedThroughMs') ?? 0), nowMs)));
-      commitState?.();
-      updates = learning;
-      return { episodes, acceptedReports };
+      if (failed) coverage = coverage.map((c) => ({ ...c, joined: false }));
+      this.enqueue(finals, coverage, expected);
+      this.setMeta('last-receipt', String(nowMs));
+      const through = Math.max(0, ...coverage.filter((c) => c.fresh && c.joined).map((c) => c.sourceThroughMs ?? 0));
+      if (through)
+        this.setMeta('persistedThroughMs', String(Math.max(Number(this.meta('persistedThroughMs') ?? 0), through)));
     });
-    if (updates !== null) committedLearning?.(updates);
-    return result;
+    if (committedLearning && this.options.learningEpoch)
+      committedLearning(emptyEpisodeLearning(this.options.learningEpoch));
+    return { episodes, acceptedReports };
   }
-
-  /** Complete-hour waiting summaries are immutable. A retry of identical
-   * evidence is a no-op; a conflicting revision fails instead of double
-   * counting opportunities or silently changing the frozen measurement. */
-  commitWaitHour(input: WaitPartitionInput, persistedThroughMs: number): boolean {
-    if (!Number.isSafeInteger(persistedThroughMs) || persistedThroughMs < input.query.toMs
-      || input.guaranteed.some((g) => g.evidenceThroughMs > persistedThroughMs)) throw new TypeError('transit history: incomplete hour');
-    const cell = passengerWaitCell(input, this.options, persistedThroughMs);
-    const key = historyCellKey(cell);
-    return this.storage.transactionSync(() => {
-      this.assertConfiguration();
-      const old = this.storage.sql.exec<{ body: string }>('SELECT body FROM transit_history_hourly WHERE cell = ? AND bucket = ?', key, cell.bucketStartMs).toArray()[0];
-      if (old) {
-        const previous = JSON.parse(old.body) as HistoryCell;
-        if (JSON.stringify({ ...previous, persistedThroughMs: 0 }) !== JSON.stringify({ ...cell, persistedThroughMs: 0 })) throw new Error('transit history: conflicting final hour');
-        return false;
-      }
-      const watermark = Number(this.meta(`wait:${key}`) ?? -1);
-      if (cell.bucketStartMs <= watermark) throw new Error('transit history: delayed final hour');
-      this.add(cell);
-      this.setMeta(`wait:${key}`, String(cell.bucketStartMs));
-      this.setMeta('persistedThroughMs', String(Math.max(Number(this.meta('persistedThroughMs') ?? 0), persistedThroughMs)));
-      return true;
-    });
-  }
-
-  /** Hourly detail is required for Zagreb dates/bands. UTC daily cells are an
-   * archive, never a substitute for a partial-day or civil-day query. */
-  readCells(query: TransitReportQuery): HistoryCell[] {
-    return readTransitHistoryCells(this.storage.sql, query);
-  }
-  readDailyArchive(fromMs: number, toMs: number): HistoryCell[] {
-    if (fromMs % DAY_MS || toMs % DAY_MS || toMs <= fromMs || toMs - fromMs > 730 * DAY_MS) throw new TypeError('transit history: whole UTC days required');
-    const rows = this.storage.sql.exec<{ body: string }>('SELECT body FROM transit_history_daily WHERE bucket >= ? AND bucket < ? ORDER BY bucket, cell LIMIT ?', fromMs, toMs, MAX_READ_CELLS + 1).toArray();
-    if (rows.length > MAX_READ_CELLS) throw new RangeError('transit history: query too large');
-    return rows.map((r) => JSON.parse(r.body) as HistoryCell);
-  }
-  retainedBounds(): { fromMs: number | null; toMs: number | null; persistedThroughMs: number | null } {
-    return transitRetainedBounds(this.storage.sql);
-  }
-  prune(nowMs: number): void {
+  prune(nowMs: number) {
+    const day = Math.floor(nowMs / DAY_MS);
+    if (Number(this.meta('pruned-day') ?? -1) === day) return;
     this.storage.transactionSync(() => {
-      this.storage.sql.exec('DELETE FROM transit_history_hourly WHERE bucket < ?', Math.floor(nowMs / HOUR_MS) * HOUR_MS - 90 * DAY_MS);
-      this.storage.sql.exec('DELETE FROM transit_history_daily WHERE bucket < ?', Math.floor(nowMs / DAY_MS) * DAY_MS - 730 * DAY_MS);
-      if (this.options.learningEpoch) {
-        // Cursor iteration bounds memory; sparse day histograms keep rows
-        // small. Old cells are expired once per civil day, not per tick.
-        for (const row of this.storage.sql.exec<{ cell: string; body: string }>('SELECT cell, body FROM transit_episode_learning')) {
-          const state = emptyEpisodeLearning(this.options.learningEpoch);
-          state.cells[row.cell] = JSON.parse(row.body) as PlannerCell;
-          trimEpisodeLearning(state, nowMs);
-          const value = state.cells[row.cell];
-          if (!value) this.storage.sql.exec('DELETE FROM transit_episode_learning WHERE cell = ?', row.cell);
-          else if (JSON.stringify(value) !== row.body) this.storage.sql.exec('UPDATE transit_episode_learning SET body = ? WHERE cell = ?', JSON.stringify(value), row.cell);
-        }
+      this.storage.sql.exec('DELETE FROM transit_episode_checkpoint WHERE cursor<?', nowMs - DAY_MS);
+      this.storage.sql.exec(
+        "DELETE FROM transit_observation_meta WHERE key GLOB 'cursoralias:*' AND value NOT IN (SELECT stream FROM transit_episode_checkpoint)",
+      );
+      for (const row of this.storage.sql.exec<{ cell: string; body: string }>(
+        'SELECT cell,body FROM transit_episode_learning',
+      )) {
+        if (!this.options.learningEpoch) break;
+        const state = emptyEpisodeLearning(this.options.learningEpoch);
+        state.cells[row.cell] = JSON.parse(row.body) as PlannerCell;
+        trimEpisodeLearning(state, nowMs);
+        if (!state.cells[row.cell])
+          this.storage.sql.exec('DELETE FROM transit_episode_learning WHERE cell=?', row.cell);
+        else
+          this.storage.sql.exec(
+            'UPDATE transit_episode_learning SET body=? WHERE cell=?',
+            JSON.stringify(state.cells[row.cell]),
+            row.cell,
+          );
       }
-      // Keep only monotonic source cursors once transient context has expired.
-      for (const row of this.storage.sql.exec<{ stream: string; body: string }>('SELECT stream, body FROM transit_episode_checkpoint WHERE cursor < ?', nowMs - DAY_MS).toArray()) {
-        const saved = JSON.parse(row.body) as StoredCheckpoint;
-        if (saved.checkpoint.pending.length) throw new Error('transit history: censor before pruning');
-        saved.checkpoint.previous = null;
-        saved.checkpoint.passedAlongM = -1;
-        this.storage.sql.exec('UPDATE transit_episode_checkpoint SET body = ? WHERE stream = ?', JSON.stringify(saved), row.stream);
-      }
+      this.setMeta('pruned-day', String(day));
     });
   }
 }
-
-export function transitHistoryExists(sql: SqlStorage): boolean {
-  return sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'transit_history_hourly'").toArray().length === 1;
-}
-export function readTransitHistoryCells(sql: SqlStorage, query: TransitReportQuery): HistoryCell[] {
-  validateHistoryQuery(query);
-  if (!transitHistoryExists(sql)) return [];
-  const rows = sql.exec<{ bucket: number; body: string }>(
-    'SELECT bucket, body FROM transit_history_hourly WHERE bucket >= ? AND bucket < ? ORDER BY bucket, cell LIMIT ?',
-    query.fromMs, query.toMs, MAX_READ_CELLS + 1).toArray();
-  if (rows.length > MAX_READ_CELLS) throw new RangeError('transit history: query too large');
-  return rows.filter((r) => query.windows.some((w) => r.bucket >= w.fromMs && r.bucket < w.toMs))
-    .map((r) => JSON.parse(r.body) as HistoryCell).filter((c) => matchesSelection(c, query));
-}
-export function transitRetainedBounds(sql: SqlStorage): { fromMs: number | null; toMs: number | null; persistedThroughMs: number | null } {
-  if (!transitHistoryExists(sql)) return { fromMs: null, toMs: null, persistedThroughMs: null };
-  const row = sql.exec<{ first: number | null; last: number | null }>('SELECT min(bucket) AS first, max(bucket) AS last FROM transit_history_hourly').one();
-  const through = sql.exec<{ value: string }>("SELECT value FROM transit_observation_meta WHERE key = 'persistedThroughMs'").toArray()[0]?.value;
-  return { fromMs: row.first, toMs: row.last === null ? null : row.last + HOUR_MS, persistedThroughMs: through === undefined ? null : Number(through) };
-}
-
 export function validateHistoryQuery(query: TransitReportQuery): void {
-  if (!Number.isSafeInteger(query.fromMs) || !Number.isSafeInteger(query.toMs) || query.fromMs < 0
-    || query.fromMs % HOUR_MS || query.toMs % HOUR_MS || query.toMs <= query.fromMs || query.toMs - query.fromMs > 91 * DAY_MS
-    || !['hour', 'day'].includes(query.resolution) || !query.windows.length || query.windows.length > 2200) throw new TypeError('transit history: invalid query');
+  if (
+    !Number.isSafeInteger(query.fromMs) ||
+    !Number.isSafeInteger(query.toMs) ||
+    query.fromMs < 0 ||
+    query.fromMs % HOUR_MS ||
+    query.toMs % HOUR_MS ||
+    query.toMs <= query.fromMs ||
+    query.toMs - query.fromMs > 91 * DAY_MS ||
+    !['hour', 'day'].includes(query.resolution) ||
+    !query.windows.length ||
+    query.windows.length > 2200
+  )
+    throw new TypeError('transit history: invalid query');
   let last = query.fromMs;
   for (const window of query.windows) {
-    if (!Number.isSafeInteger(window.fromMs) || !Number.isSafeInteger(window.toMs) || window.fromMs < last
-      || window.toMs <= window.fromMs || window.toMs > query.toMs || window.fromMs % HOUR_MS || window.toMs % HOUR_MS) throw new TypeError('transit history: invalid windows');
+    if (
+      !Number.isSafeInteger(window.fromMs) ||
+      !Number.isSafeInteger(window.toMs) ||
+      window.fromMs < last ||
+      window.toMs <= window.fromMs ||
+      window.toMs > query.toMs ||
+      window.fromMs % HOUR_MS ||
+      window.toMs % HOUR_MS
+    )
+      throw new TypeError('transit history: invalid windows');
     last = window.toMs;
   }
-  if (query.mode !== undefined && !['tram', 'bus'].includes(query.mode)
-    || query.direction !== undefined && query.direction !== 0 && query.direction !== 1
-    || query.proxy !== undefined && !['arrival', 'terminal-departure'].includes(query.proxy)) throw new TypeError('transit history: invalid selection');
+  if (
+    (query.mode !== undefined && !['tram', 'bus'].includes(query.mode)) ||
+    (query.direction !== undefined && query.direction !== 0 && query.direction !== 1) ||
+    (query.proxy !== undefined && !['arrival', 'terminal-departure'].includes(query.proxy))
+  )
+    throw new TypeError('transit history: invalid selection');
   for (const value of [query.platformId, query.routeId, query.crossingId]) {
-    if (value !== undefined && (typeof value !== 'string' || !value.length || value.length > 200 || /[\u0000-\u001f\u007f]/.test(value))) throw new TypeError('transit history: invalid selection');
+    if (
+      value !== undefined &&
+      (typeof value !== 'string' || !value.length || value.length > 200 || /[\u0000-\u001f\u007f]/.test(value))
+    )
+      throw new TypeError('transit history: invalid selection');
   }
 }
 
 /** Explicit HTTP-safe echo; unknown RPC properties are never reflected. */
 export function publicHistoryQuery(query: TransitReportQuery): TransitReportQuery {
   validateHistoryQuery(query);
-  return { fromMs: query.fromMs, toMs: query.toMs, resolution: query.resolution,
+  return {
+    fromMs: query.fromMs,
+    toMs: query.toMs,
+    resolution: query.resolution,
     windows: query.windows.map((w) => ({ fromMs: w.fromMs, toMs: w.toMs })),
     ...(query.mode === undefined ? {} : { mode: query.mode }),
     ...(query.direction === undefined ? {} : { direction: query.direction }),
     ...(query.proxy === undefined ? {} : { proxy: query.proxy }),
     ...(query.platformId === undefined ? {} : { platformId: query.platformId }),
     ...(query.routeId === undefined ? {} : { routeId: query.routeId }),
-    ...(query.crossingId === undefined ? {} : { crossingId: query.crossingId }) };
-}
-function matchesSelection(cell: HistoryCell, query: TransitReportQuery): boolean {
-  if (query.mode !== undefined && query.mode !== cell.mode || query.routeId !== undefined && query.routeId !== cell.routeId
-    || query.direction !== undefined && query.direction !== cell.direction) return false;
-  if (query.crossingId !== undefined && (cell.kind !== 'crossing-wait' || cell.entityId !== query.crossingId)) return false;
-  if (query.platformId !== undefined && (cell.kind === 'crossing-wait'
-    || (cell.kind === 'passenger-wait' ? cell.summary.scope.platformId : cell.entityId) !== query.platformId)) return false;
-  if (query.proxy !== undefined && (cell.kind !== 'passenger-wait' || cell.summary.scope.proxy !== query.proxy)) return false;
-  return true;
+    ...(query.crossingId === undefined ? {} : { crossingId: query.crossingId }),
+  };
 }

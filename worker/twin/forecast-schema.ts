@@ -1,6 +1,7 @@
 import type { TableSpec } from '../recovery/store';
 
-/** Immutable profile-3 layouts, including working truth needed after restore. */
+/** Pinned layouts. Profile 3 captures only forecast_daily; the other three
+ * tables are transient working state (at most six hours of grading lost). */
 export const FORECAST_TABLE_SPECS: readonly TableSpec[] = [
   { name: 'forecast_issues', columns: [['slot', 'INTEGER', 0, 1], ['issued_at', 'INTEGER', 1, 0], ['body', 'TEXT', 1, 0]] },
   { name: 'forecast_truth', columns: [['received_at', 'INTEGER', 0, 1], ['body', 'TEXT', 1, 0]] },

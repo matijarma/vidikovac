@@ -3,9 +3,7 @@ import type { TableSpec } from '../recovery/store';
 /** Profile 3 appends these to Lane A's frozen profile 2 Twin list. Normal
  * startup creates empty tables; collection needs explicit runtime adapters. */
 export const TRANSIT_TABLE_SPECS: readonly TableSpec[] = [
-  { name: 'transit_episode_checkpoint', columns: [['stream', 'TEXT', 1, 1], ['cursor', 'INTEGER', 1, 0], ['body', 'TEXT', 1, 0]] },
-  { name: 'transit_history_hourly', columns: [['cell', 'TEXT', 1, 1], ['bucket', 'INTEGER', 1, 2], ['body', 'TEXT', 1, 0]] },
-  { name: 'transit_history_daily', columns: [['cell', 'TEXT', 1, 1], ['bucket', 'INTEGER', 1, 2], ['body', 'TEXT', 1, 0]] },
+  { name: 'transit_episode_checkpoint', columns: [['stream', 'TEXT', 1, 1], ['cursor', 'INTEGER', 1, 0], ['next_due', 'INTEGER', 1, 0], ['body', 'TEXT', 1, 0]] },
   { name: 'transit_episode_learning', columns: [['cell', 'TEXT', 1, 1], ['body', 'TEXT', 1, 0]] },
   { name: 'transit_observation_meta', columns: [['key', 'TEXT', 1, 1], ['value', 'TEXT', 1, 0]] },
 ];
@@ -16,11 +14,8 @@ export function transitSnapshotProfile(profile2: Readonly<Record<'twin' | 'metri
 }
 
 export function ensureTransitSchema(sql: SqlStorage): void {
-  sql.exec('CREATE TABLE IF NOT EXISTS transit_episode_checkpoint (stream TEXT NOT NULL PRIMARY KEY, cursor INTEGER NOT NULL, body TEXT NOT NULL)');
-  for (const table of ['transit_history_hourly', 'transit_history_daily']) {
-    sql.exec(`CREATE TABLE IF NOT EXISTS ${table} (cell TEXT NOT NULL, bucket INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY (cell, bucket))`);
-    sql.exec(`CREATE INDEX IF NOT EXISTS ${table}_bucket ON ${table} (bucket)`);
-  }
+  sql.exec('CREATE TABLE IF NOT EXISTS transit_episode_checkpoint (stream TEXT NOT NULL PRIMARY KEY, cursor INTEGER NOT NULL, next_due INTEGER NOT NULL, body TEXT NOT NULL)');
+  sql.exec('CREATE INDEX IF NOT EXISTS transit_checkpoint_cursor ON transit_episode_checkpoint(next_due)');
   sql.exec('CREATE TABLE IF NOT EXISTS transit_episode_learning (cell TEXT NOT NULL PRIMARY KEY, body TEXT NOT NULL)');
   sql.exec('CREATE TABLE IF NOT EXISTS transit_observation_meta (key TEXT NOT NULL PRIMARY KEY, value TEXT NOT NULL)');
 }
