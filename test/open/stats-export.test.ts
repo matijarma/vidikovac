@@ -341,6 +341,7 @@ describe('export.csv and data.json, paged and streamed', () => {
       'x-stats-provisional-day': '2026-11-26',
       'x-stats-provisional-hour': '23',
       'x-stats-consistency': 'paged-as-read',
+      'x-stats-hindsight-measurement-version': 'legacy-v0-mixed-mode-feed-clock',
     });
   });
 });

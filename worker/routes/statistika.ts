@@ -11,6 +11,7 @@
 // two singleton objects (MetricsDO, TwinDO) one read per colo per window per
 // five minutes. What it may contain is decided in worker/stats/public.ts; the
 // raw operator view stays on /stats behind Access.
+import type { ForecastAccuracy } from '../../shared/forecast-measurement';
 import type { Env } from '../env';
 import type { LiveTables } from '../../shared/statistika';
 import { statistikaWindow } from '../../shared/statistika';
@@ -35,6 +36,7 @@ export interface StatistikaDeps {
   loadCells?: (env: Env, sinceDay: string) => Promise<PublicCells>;
   loadSystem?: (env: Env, sinceDay: string) => Promise<{ totals: MetricsTotalRow[]; tickDaily: MetricsTotalRow[] }>;
   loadLive?: (env: Env) => Promise<LiveTables | null>;
+  loadTramForecasts?: (env: Env, since: string, until: string) => Promise<ForecastAccuracy | null>;
   now?: () => Date;
 }
 
@@ -54,6 +56,15 @@ async function defaultLoadLive(env: Env): Promise<LiveTables | null> {
     return await twinStub(env).publicLive();
   } catch (error) {
     logError('statistika-live-failed', error);
+    return null;
+  }
+}
+
+async function defaultLoadTramForecasts(env: Env, since: string, until: string): Promise<ForecastAccuracy | null> {
+  try {
+    return await twinStub(env).forecastAccuracy('tram', since, until);
+  } catch (error) {
+    logError('statistika-tram-forecasts-failed', error);
     return null;
   }
 }
@@ -79,12 +90,14 @@ async function produce(env: Env, url: URL, deps: StatistikaDeps): Promise<Respon
   // Calendar days back from today's Zagreb date, never days x 24 h (DST).
   const { since, today } = zagrebWindow(now, days);
   try {
-    const [cells, system, live] = await Promise.all([
+    const [cells, system, live, forecasts] = await Promise.all([
       (deps.loadCells ?? defaultLoadCells)(env, since),
       (deps.loadSystem ?? defaultLoadSystem)(env, since),
       (deps.loadLive ?? defaultLoadLive)(env),
+      (deps.loadTramForecasts ?? defaultLoadTramForecasts)(env, since, today),
     ]);
     const body = buildPublicStats({ days, since, today, now, cells, systemTotals: system.totals, tickDaily: system.tickDaily, live, modules: MODULE_IDS });
+    body.system.tramForecastAccuracy = forecasts?.mode === 'tram' ? { ...forecasts, mode: 'tram' } : null;
     return json(body, 200, { 'cache-control': cacheControl(STATISTIKA_TTL_SECONDS), ...CORS });
   } catch (error) {
     logError('statistika-failed', error);
