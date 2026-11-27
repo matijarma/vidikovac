@@ -7,8 +7,9 @@ import { copyFile, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { loadExpectIndexFile, loadFrameFiles, loadRealEngine, loadZetRoutesFile, orderFrames, replay, replayPublished, type FleetFrame, type PublishedTick } from '../../scripts/replay-core';
+import { loadFrameFiles, loadRealEngine, loadZetRoutesFile, orderFrames, replay, replayPublished, type FleetFrame, type PublishedTick } from '../../scripts/replay-core';
 import type { ExpectIndex } from '../../shared/motion/expect';
+import { expect000396 } from '../fixtures/feed-000396/fixtures';
 import type { ZetRoutes } from '../../worker/feed/modules/zet-routes';
 
 const DIR = 'test/fixtures/frames/2026-09-28-0530-0630-peak';
@@ -24,7 +25,9 @@ describe('replayPublished over the first strike morning (deviation fixture)', ()
   let tmp: string;
 
   beforeAll(async () => {
-    expectIndex = await loadExpectIndexFile(`${DATA}/zet-expect.json`);
+    // The declared fleet of the strike morning is feed 000396's (a pinned copy: app/public/data
+    // moves on with every transit release); the engine is today's, which the driver only has to fold.
+    expectIndex = expect000396();
     routes = await loadZetRoutesFile('app/src/data/zet-routes.json');
     names = (await readdir(DIR)).filter((name) => /^\d{6}-\d+\.pb$/.test(name));
     result = await replayPublished([DIR], await engineOf(), { expect: expectIndex, routes, onTick: (tick) => ticks.push(tick) });

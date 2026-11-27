@@ -43,6 +43,7 @@ import { onLaterDay, rowMarkup, timeLabel } from '../../app/src/kiosk/timeline';
 import { ZET_RSS_NOVOSTI_URL, ZET_RSS_PROMET_URL, fetchZetRss } from '../../worker/feed/modules/dogadanja/zet-rss';
 import { DISCL } from '../../e2e/inventory';
 import { NOVOSTI_NOTICE, noticeDayOver, noticeLines, zetNoticeLink } from '../../shared/city/notices';
+import { readFeed000396 } from '../fixtures/feed-000396/fixtures';
 
 const hr = createDefaultI18n('hr');
 const en = createDefaultI18n('en');
@@ -857,8 +858,10 @@ describe('the first tram', () => {
     expect(row.services!.map((s) => s.routeId)).toEqual(['17', '1', '11', '6', '14', '13']);
     expect(row.atMs).toBe(at('2026-09-23T02:24:00Z'));
   });
-  it('the committed file of 112_1 on 22 September at 22:40: line 33’s "28:15" is not Wednesday’s first tram', () => {
-    const file = JSON.parse(readFileSync(new URL('../../app/public/data/lastrun/112_1.json', import.meta.url), 'utf8')) as { generatedAt: string; validUntil: string; routes: LastRunRoutes; first: LastRunRoutes };
+  it('the file of 112_1 on 22 September at 22:40: line 33’s "28:15" is not Wednesday’s first tram', () => {
+    // Feed 000396's file as committed on 1 October 2026, pinned (app/public/data moves on with every
+    // transit release, and 20:40 UTC below is 22:40 Zagreb only in summer time).
+    const file = readFeed000396('lastrun/112_1.json') as { generatedAt: string; validUntil: string; routes: LastRunRoutes; first: LastRunRoutes };
     const snapshot: LastRunSnapshot = { status: 'live', fetchedAt: file.generatedAt, sourceUpdatedAt: file.generatedAt, validUntil: file.validUntil, routes: file.routes, first: file.first };
     const day = zagrebDayKey(file.generatedAt);
     const next = zagrebDayKey(Date.parse(`${day}T12:00:00Z`) + 86_400_000);

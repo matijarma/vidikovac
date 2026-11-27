@@ -21,6 +21,7 @@ import { loadExpectIndexFile, replayServiceDirectory, serviceChanges, zagrebCloc
 import type { ExpectIndex } from '../../shared/motion/expect';
 import type { ZetRoutes } from '../../worker/feed/modules/zet-routes';
 import { MIN_EXPECTED } from '../../worker/twin/service';
+import { expect000396 } from '../fixtures/feed-000396/fixtures';
 
 const root = (path: string): string => fileURLToPath(new URL(`../../${path}`, import.meta.url));
 const FRAMES = 'test/fixtures/frames';
@@ -53,7 +54,7 @@ describe('the service state over the strike cuts and a normal cut', () => {
 
   beforeAll(async () => {
     expect395 = await loadExpectIndexFile(root(`${FRAMES}/zet-expect-000395.json`));
-    expect396 = await loadExpectIndexFile(root('app/public/data/zet-expect.json'));
+    expect396 = expect000396(); // pinned: app/public/data moves on with every transit release
   });
 
   // Measured: reduced 00:12:45, silent 00:54:50 (one minute before the night

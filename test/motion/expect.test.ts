@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { decodeExpectIndex, expectedAt, ExpectIndexError, zagrebDate, type ExpectIndexWire } from '../../shared/motion/expect';
+import { expect000396 } from '../fixtures/feed-000396/fixtures';
 
 // shared/motion/expect.ts: the declared fleet of app/public/data/zet-expect.json
 // (scripts/gtfs-expect.mjs) and what it says at an instant. A service day
@@ -111,15 +112,17 @@ describe('expectedAt', () => {
   });
 });
 
-// The committed artefact and the 000395 variant the strike fixtures replay
-// with (test/fixtures/frames/zet-expect-000395.json): feed 000396's calendar
+// The two feeds the strike fixtures replay with: 000396, the deployed feed of
+// those days (test/fixtures/feed-000396), and 000395
+// (test/fixtures/frames/zet-expect-000395.json): feed 000396's calendar
 // starts on Monday 28 September, so the evening of Sunday 27 September and
-// the small hours of the 28th need the feed that was published then.
-describe('the committed expectation artefacts', () => {
+// the small hours of the 28th need the feed that was published then. Both are
+// pinned copies: app/public/data moves on with every transit release.
+describe('the strike days\' expectation artefacts', () => {
   const read = (path: string) => decodeExpectIndex(JSON.parse(readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8')));
 
   it('000396: knows the strike days from Monday 28 September, the small hours of that Monday excepted', () => {
-    const index = read('app/public/data/zet-expect.json');
+    const index = expect000396();
     expect(index.feedVersion).toBe('000396');
     expect(expectedAt(index, at('2026-09-28T07:02', '+02:00')).known).toBe(true);
     expect(expectedAt(index, at('2026-09-29T07:02', '+02:00')).blocks.all).toBeGreaterThan(300);

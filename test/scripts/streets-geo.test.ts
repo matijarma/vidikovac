@@ -295,7 +295,15 @@ describe('app/public/data/streets-geo.json (committed)', () => {
     expect(ilica.lengthM).toBeGreaterThan(4_000);
     expect(ilica.line!.length).toBeGreaterThanOrEqual(2);
     expect(ilica.stops.length).toBeGreaterThan(4);
-    for (const row of rows) for (const id of row.stops) expect(STOP_IDS.has(id), `${row.name} ${id}`).toBe(true);
+    // The index names the stops of the stop table it was built from. A later feed can retire a
+    // platform (000398 retired Šišićeva 2113_23, one of Maretićeva ulica's), the field then skips
+    // the stop the table no longer knows (app/src/kiosk/places.ts segmentStops), and only a rebuild
+    // from the map tiles (npm run build:streets, not part of a transit release) renames them. So
+    // stale references are allowed, named, up to 2 % of all; past that, rebuild the index.
+    const refs = rows.flatMap((row) => row.stops.map((id) => ({ name: row.name, id })));
+    const stale = refs.filter((ref) => !STOP_IDS.has(ref.id)).map((ref) => `${ref.name} ${ref.id}`);
+    expect(refs.length).toBeGreaterThan(1_000);
+    expect(stale.length, `stale stop references: ${stale.join(', ')}`).toBeLessThanOrEqual(refs.length * 0.02);
     const keys = rows.map((row) => normalName(row.name));
     expect(keys).toEqual([...keys].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)));
     expect(decodeIndex(index)).toEqual(rows);

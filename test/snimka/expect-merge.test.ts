@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { mergeExpectIndexes } from '../../scripts/snimka/expect-merge';
 import { decodeExpectIndex, expectedAt, type ExpectIndex } from '../../shared/motion/expect';
 import { expectationAt } from '../../worker/twin/service';
+import { expect000396 } from '../fixtures/feed-000396/fixtures';
 
 const load = (path: string): ExpectIndex => decodeExpectIndex(JSON.parse(readFileSync(path, 'utf8')) as unknown);
 const at = (iso: string): number => Date.parse(iso) / 1000;
@@ -49,8 +50,9 @@ describe('mergeExpectIndexes', () => {
     expect(() => mergeExpectIndexes(a, tiny('000395', {}, { x: 1 }), '28.9.2026')).toThrow(/cut date/);
   });
 
-  describe('over the committed artefacts (000396 primary, 000395 fallback, cut 2026-09-28)', () => {
-    const p396 = load('app/public/data/zet-expect.json');
+  // The two feeds of the strike days, both pinned copies (app/public/data moves on with every transit release).
+  describe('over the strike days\' artefacts (000396 primary, 000395 fallback, cut 2026-09-28)', () => {
+    const p396 = expect000396();
     const p395 = load('test/fixtures/frames/zet-expect-000395.json');
     const merged = mergeExpectIndexes(p396, p395, '2026-09-28');
 

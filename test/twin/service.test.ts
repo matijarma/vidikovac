@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { decodeExpectIndex, type ExpectIndex, type ExpectIndexWire } from '../../shared/motion/expect';
 import { deserializeState, serializeState } from '../../worker/twin/persist';
@@ -18,6 +17,7 @@ import {
   type ServiceMemory,
   type ServiceObservation,
 } from '../../worker/twin/service';
+import { expect000396 } from '../fixtures/feed-000396/fixtures';
 
 // worker/twin/service.ts: the twin's judgement of the city's fleet against
 // the declared expectation, with the dwells, holds and look-ahead of upgrade
@@ -260,8 +260,9 @@ describe('judgeService', () => {
     expect(wasNormal).toMatchObject({ state: 'unknown', reason: 'no-artefact', sinceSec: T0 + 62, normalSince: null });
   });
 
-  it('reads unknown on a calendar day the committed artefact does not know (27 September 2026, 22:00 Zagreb)', () => {
-    const committed = decodeExpectIndex(JSON.parse(readFileSync(new URL('../../app/public/data/zet-expect.json', import.meta.url), 'utf8')));
+  it('reads unknown on a calendar day the artefact does not know (feed 000396 on 27 September 2026, 22:00 Zagreb)', () => {
+    // Feed 000396's pinned copy: its calendar starts on Monday 28 September.
+    const committed = expect000396();
     const t = Date.parse('2026-09-27T20:00:00Z') / 1000;
     const m = judgeService(emptyService(), observation(t, NORMAL, { expect: committed }));
     expect(m).toMatchObject({ state: 'unknown', reason: 'no-calendar', sinceSec: t, judgedAtSec: null });
