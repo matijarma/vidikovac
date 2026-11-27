@@ -158,11 +158,13 @@ const CAPABILITY_LABEL: Readonly<Record<string, string>> = {
 };
 const VERSION_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 
-/** The maintenance runner's readiness contract (docs/maintenance/transit-maintenance.md, lane B). */
+/** The maintenance runner's readiness contract (docs/maintenance/transit-maintenance.md, lane B). A null
+ *  component version is a runtime that did not answer; `unknown` marks a capability that could not be
+ *  observed just now (store or runtime unreachable): neither is evidence of a fault. */
 export interface ReleaseReadiness {
   ready: boolean;
-  components: Record<string, { version: string; releaseId: string | null }>;
-  capabilities: Record<string, { ok: boolean; releaseId: string | null }>;
+  components: Record<string, { version: string | null; releaseId: string | null }>;
+  capabilities: Record<string, { ok: boolean; releaseId: string | null; unknown?: true }>;
 }
 
 /** Lane A's learning baseline identity, as the health answer is to carry it. */
@@ -222,17 +224,21 @@ function parseRelease(body: Record<string, unknown>): ReleaseReadiness | 'absent
   if (!['schema', 'ready', 'components', 'capabilities'].some((k) => k in body)) return 'absent';
   const { schema, ready, components, capabilities } = body;
   if (schema !== 1 || typeof ready !== 'boolean' || !isObject(components) || !isObject(capabilities)) return 'malformed';
+  // The top-level `unknown` list repeats the capabilities' own flags; either one marks a capability unobserved.
+  const listed = body.unknown;
+  if (listed !== undefined && !(Array.isArray(listed) && listed.every((n) => typeof n === 'string'))) return 'malformed';
   const outComponents: ReleaseReadiness['components'] = {};
   for (const name of RELEASE_COMPONENTS) {
     const c = components[name];
-    if (!isObject(c) || typeof c.version !== 'string' || !VERSION_RE.test(c.version) || !isReleaseId(c.releaseId)) return 'malformed';
+    if (!isObject(c) || !(c.version === null || (typeof c.version === 'string' && VERSION_RE.test(c.version))) || !isReleaseId(c.releaseId)) return 'malformed';
     outComponents[name] = { version: c.version, releaseId: c.releaseId };
   }
   const outCapabilities: ReleaseReadiness['capabilities'] = {};
   for (const name of RELEASE_CAPABILITIES) {
     const c = capabilities[name];
-    if (!isObject(c) || typeof c.ok !== 'boolean' || !isReleaseId(c.releaseId)) return 'malformed';
-    outCapabilities[name] = { ok: c.ok, releaseId: c.releaseId };
+    if (!isObject(c) || typeof c.ok !== 'boolean' || !isReleaseId(c.releaseId) || !(c.unknown === undefined || typeof c.unknown === 'boolean')) return 'malformed';
+    const unobserved = !c.ok && (c.unknown === true || (listed as string[] | undefined)?.includes(name) === true);
+    outCapabilities[name] = { ok: c.ok, releaseId: c.releaseId, ...(unobserved ? { unknown: true as const } : {}) };
   }
   return { ready, components: outComponents, capabilities: outCapabilities };
 }
@@ -475,21 +481,37 @@ export function releaseCheck(r: TransitHealthView['release'], nowMs: number): Op
     return { ...base, level: 'unknown', headline: 'Odgovor o izdanju voznog reda nije čitljiv.', facts: [], evidence: { label: HEALTH_EVIDENCE, atMs: nowMs } };
   }
   const named = (id: string | null): string => id ?? 'izdanje 0 (naslijeđeno)';
+  // What this answer could not observe (a runtime that did not answer, a store that did not respond) is
+  // "nije provjereno", never a fault: only what was observed is judged.
+  const silent = RELEASE_COMPONENTS.filter((name) => r.components[name]!.version === null);
+  const unobserved = RELEASE_CAPABILITIES.filter((name) => r.capabilities[name]!.unknown === true);
   const facts: OpsFact[] = RELEASE_COMPONENTS.map((name) => {
     const c = r.components[name]!;
-    return { label: COMPONENT_LABEL[name]!, value: `${named(c.releaseId)} · kod ${shortVersion(c.version)}` };
+    return { label: COMPONENT_LABEL[name]!, value: c.version === null ? 'nije odgovorio' : `${named(c.releaseId)} · kod ${shortVersion(c.version)}` };
   });
-  const failing = RELEASE_CAPABILITIES.filter((name) => !r.capabilities[name]!.ok);
+  const failing = RELEASE_CAPABILITIES.filter((name) => !r.capabilities[name]!.ok && r.capabilities[name]!.unknown !== true);
   if (failing.length) facts.push({ label: 'Nije spremno', value: failing.map((n) => CAPABILITY_LABEL[n]).join(', ') });
+  if (unobserved.length) facts.push({ label: 'Nije provjereno', value: unobserved.map((n) => CAPABILITY_LABEL[n]).join(', ') });
   const evidence = { label: HEALTH_EVIDENCE, atMs: nowMs };
-  const versions = new Set(RELEASE_COMPONENTS.map((n) => r.components[n]!.version));
+  const versions = new Set(RELEASE_COMPONENTS.flatMap((n) => r.components[n]!.version ?? []));
   if (versions.size > 1) return { ...base, level: 'warn', headline: 'Dijelovi sustava još prelaze na novo izdanje koda.', facts, evidence };
   const releases = new Set<string | null>([
-    ...RELEASE_COMPONENTS.map((n) => r.components[n]!.releaseId),
-    ...RELEASE_CAPABILITIES.map((n) => r.capabilities[n]!.releaseId),
+    ...RELEASE_COMPONENTS.filter((n) => r.components[n]!.version !== null).map((n) => r.components[n]!.releaseId),
+    ...RELEASE_CAPABILITIES.filter((n) => r.capabilities[n]!.unknown !== true).map((n) => r.capabilities[n]!.releaseId),
   ]);
   if (releases.size > 1) return { ...base, level: 'fault', headline: 'Dijelovi sustava rade s različitim izdanjima voznog reda.', facts, evidence };
   const release = [...releases][0] ?? null;
+  if (!failing.length && (silent.length || unobserved.length)) {
+    if (unobserved.length === RELEASE_CAPABILITIES.length) {
+      return { ...base, level: 'unknown', headline: 'Izdanje voznog reda trenutno se ne može provjeriti.', facts, evidence };
+    }
+    const what = [...silent.map((n) => COMPONENT_LABEL[n]!.toLowerCase()), ...unobserved.map((n) => CAPABILITY_LABEL[n]!)];
+    return {
+      ...base, level: 'warn', facts, evidence,
+      headline: `Sustav trenutno ne može provjeriti dio izdanja voznog reda (${[...new Set(what)].join(', ')}).`,
+      action: 'Ako potraje, provjeri odgovaraju li objekti i spremište.',
+    };
+  }
   if (!r.ready || failing.length) {
     const what = failing.length ? `: ${failing.map((n) => CAPABILITY_LABEL[n]).join(', ')}` : '';
     return { ...base, level: 'fault', headline: `Izdanje ${named(release)} nije spremno${what}.`, facts, evidence };

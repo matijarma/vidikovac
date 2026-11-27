@@ -1,6 +1,7 @@
 // "Stanje sustava" on /stats: each check's classification from its raw
 // evidence, the tolerant parsers of what the sources answered, and the
 // hour-by-hour observation classes. Fixed clock: 27 Nov 2026 14:00 Zagreb.
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { CollectorHealth } from '../../shared/collector-health';
 import { observationOf, type MetricsDailyRow, type ObservationRecord } from '../../worker/metrics-rows';
@@ -25,6 +26,7 @@ import {
   recordingCheck,
   releaseCheck,
   type DeparturesRead,
+  type OpsLevel,
   type ReleaseReadiness,
 } from '../../worker/stats/ops';
 import type { DeploymentReadiness } from '../../worker/twin/readiness';
@@ -166,6 +168,61 @@ describe('deployment and release identity', () => {
     const legacy = release({ releases: { front: null, twin: null, metrics: null, catalogue: null } });
     for (const c of Object.values(legacy.capabilities)) c.releaseId = null;
     expect(releaseCheck(legacy, NOW)).toMatchObject({ level: 'ok', headline: 'Svi dijelovi rade s naslijeđenim voznim redom (izdanje 0).' });
+  });
+
+  // Lane B's review round: a capability the Worker could not observe (a store or runtime that did not answer)
+  // carries `unknown: true` and is listed in `unknown`; a runtime that did not answer has a null version.
+  // Neither is evidence of a fault, so /stats says "nije provjereno", never Kvar.
+  it('reads an unobserved capability or a silent runtime as "nije provjereno", never as Kvar', () => {
+    const wire = (over: (doc: Record<string, any>) => void) => {
+      const doc: Record<string, any> = JSON.parse(JSON.stringify({ schema: 1, ready: false, unknown: [], components: release().components, capabilities: release().capabilities }));
+      over(doc);
+      const parsed = parseTransitHealth({ status: 200, body: doc }).release;
+      expect(parsed).not.toBe('malformed');
+      return releaseCheck(parsed, NOW);
+    };
+    const departures = wire((doc) => {
+      doc.unknown = ['departures'];
+      doc.capabilities.departures = { ok: false, releaseId: '000398-0123456789abcdef', reason: 'departures-store-unavailable', unknown: true };
+    });
+    expect(departures).toMatchObject({ level: 'warn', headline: 'Sustav trenutno ne može provjeriti dio izdanja voznog reda (polasci).' });
+    expect(departures.facts).toContainEqual({ label: 'Nije provjereno', value: 'polasci' });
+    expect(departures.facts.some((f) => f.label === 'Nije spremno')).toBe(false);
+    // The top-level list alone marks it too.
+    expect(wire((doc) => { doc.unknown = ['catalogue']; doc.capabilities.catalogue = { ok: false, releaseId: null }; }).level).toBe('warn');
+    const twin = wire((doc) => {
+      doc.unknown = ['twin'];
+      doc.components.twin = { version: null, releaseId: null, error: 'runtime-unavailable' };
+      doc.capabilities.twin = { ok: false, releaseId: null, reason: 'runtime-unavailable', unknown: true };
+    });
+    expect(twin).toMatchObject({ level: 'warn', headline: 'Sustav trenutno ne može provjeriti dio izdanja voznog reda (blizanac).' });
+    expect(twin.facts).toContainEqual({ label: 'Blizanac', value: 'nije odgovorio' });
+    const blind = wire((doc) => {
+      doc.unknown = ['transit-release', 'catalogue', 'departures', 'twin', 'metrics'];
+      for (const c of Object.values(doc.capabilities) as Record<string, unknown>[]) Object.assign(c, { ok: false, unknown: true });
+    });
+    expect(blind).toMatchObject({ level: 'unknown', headline: 'Izdanje voznog reda trenutno se ne može provjeriti.' });
+    // What was observed is still judged: a proven failure beside an unobserved one is Kvar, naming only the proven.
+    const both = wire((doc) => {
+      doc.unknown = ['catalogue'];
+      doc.capabilities.catalogue = { ok: false, releaseId: null, unknown: true };
+      doc.capabilities.departures = { ok: false, releaseId: '000398-0123456789abcdef', reason: 'departures-shard-missing' };
+    });
+    expect(both).toMatchObject({ level: 'fault', headline: 'Izdanje 000398-0123456789abcdef nije spremno: polasci.' });
+    expect(parseTransitHealth({ status: 200, body: { schema: 1, ready: false, unknown: 'twin', components: release().components, capabilities: release().capabilities } }).release).toBe('malformed');
+  });
+
+  it('agrees with the maintenance runner on every scenario of the Worker\'s pinned contract, never Kvar on what it could not observe', () => {
+    const fixtures = JSON.parse(readFileSync(new URL('../fixtures/transit-readiness-contract.json', import.meta.url), 'utf8')) as Record<string, { verdict: string; contract: unknown }>;
+    const expected: Record<string, OpsLevel[]> = { ready: ['ok'], converging: ['warn'], unknown: ['warn', 'unknown'], 'other-release': ['fault'], 'not-ready': ['fault'] };
+    const seen = new Set<string>();
+    for (const [name, { verdict, contract }] of Object.entries(fixtures)) {
+      if (name.startsWith('_')) continue;
+      seen.add(verdict);
+      const check = releaseCheck(parseTransitHealth({ status: 200, body: contract }).release, NOW);
+      expect(expected[verdict], `${name}: runner verdict ${verdict}`).toContain(check.level);
+    }
+    expect([...seen].sort()).toEqual(Object.keys(expected).sort());
   });
 });
 
