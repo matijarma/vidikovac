@@ -15,6 +15,8 @@ const manifestFor = (corpus, day) => {
   return existsSync(path) ? json(path) : null;
 };
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+/** Where a protocol warm-up day's input lives (built by warmup-corpus.mjs). */
+export const warmupManifestPath = (corpus, day) => join(corpus, 'warmup', day, 'manifest.json');
 export function nextDate(date) { return new Date(Date.parse(date + 'T12:00:00Z') + 86400000).toISOString().slice(0, 10); }
 export function coversWeekAndWeekend(days) {
   const weekend = day => [0, 6].includes(new Date(day + 'T12:00:00Z').getUTCDay());
@@ -56,9 +58,16 @@ export async function createFreeze({ root = ROOT, corpus, output, release, selec
     const m = json(path);
     if (m.serviceDate === day && m.complete === true && m.qualified === true) calibrationManifests[day] = sha256(readFileSync(path));
   }
-  if (selectedCandidate !== null && !protocol.candidates.some(c => c.id === selectedCandidate && c.available)) throw new Error('selected-candidate-not-available');
+  if (selectedCandidate !== null && !protocol.candidates.some(c => c.id === selectedCandidate && c.available && !c.reportedOnly)) throw new Error('selected-candidate-not-available');
+  const warmupDates = protocol.warmup?.dates ?? [];
+  const warmupManifests = {};
+  for (const day of warmupDates) {
+    const path = warmupManifestPath(corpus, day);
+    if (existsSync(path)) warmupManifests[day] = sha256(readFileSync(path));
+  }
   const ready = Object.keys(calibrationManifests).length === protocol.daysPerPhase && selectedCandidate !== null;
   if (selectedCandidate !== null && !ready) throw new Error('selection-requires-complete-calibration');
+  if (ready && Object.keys(warmupManifests).length !== warmupDates.length) throw new Error('freeze-requires-warmup-corpus');
   const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' });
   // A final freeze must be reproducible from one reviewed commit.
   if (ready) {
@@ -76,11 +85,14 @@ export async function createFreeze({ root = ROOT, corpus, output, release, selec
     cohortSha256: sha256(readFileSync(join(root, cohortPath))), candidateConfig: protocol.candidates,
     thresholds: protocol, selectedCandidate, calibrationDates: schedule.calibration, holdoutDates: schedule.holdout,
     disqualifiedDates: schedule.disqualified, calibrationManifests,
+    // D8: replayed by every comparator before calibration, never scored.
+    warmupDates, warmupManifests, lifecycle: protocol.lifecycle ?? null, decisions: protocol.decisions ?? null,
     schedulePolicy: 'start 2026-11-28; freeze before the first completed holdout seal; replace only completed disqualified holdout days in chronological order; never score a partial day',
     analysis: { primary: 'physical XY metres against nearest subsequent raw GPS within +/-5 seconds; identical truth for all candidates',
       bootstrap: 'paired hierarchical service-day then vehicle-block resampling; 95% percentile interval excludes zero, plus point improvement >=10%',
       routes: 'adequately sampled at 100 paired moving-tram 30-second forecasts',
-      learning: 'causal per-frame only; D2R historical cells use only prior complete Zagreb civil days from revealed qualified seals; recent uses causal receipts',
+      learning: 'causal per-frame only; every learning comparator carries its tables across days from the first warm-up receipt (as-of snapshot at each day boundary, later lessons applied at their receipt); D2R historical cells use only prior complete Zagreb civil days; recent uses causal receipts',
+      reported: 'defaults-only planner (owner/timetable defaults, no learning) reported beside the fixed baselines; never a baseline, never selectable',
       arrival: 'earliest shadow and earliest live-fresh issuance per occurrence/source/horizon; worst error within D2R passage bounds; gate uses live-fresh' } };
   if (existsSync(output)) {
     const old = json(output);
@@ -102,9 +114,15 @@ export async function verifyFreeze(path, { root = ROOT, phase, dates, corpus, re
   if (JSON.stringify(files) !== JSON.stringify(Object.keys(frozen.files).sort())) throw new Error('freeze-file-set-mismatch');
   for (const file of files) if (sha256(readFileSync(join(root, file))) !== frozen.files[file]) throw new Error('freeze-hash-mismatch:' + file);
   if (sha256(readFileSync(join(root, 'docs/recovery-qualification-cohort.json'))) !== frozen.cohortSha256) throw new Error('freeze-cohort-mismatch');
+  // Learner warm-up inputs are part of what is frozen once pinned.
+  for (const [day, digest] of Object.entries(frozen.warmupManifests ?? {})) {
+    const path = warmupManifestPath(corpus, day);
+    if (!existsSync(path) || sha256(readFileSync(path)) !== digest) throw new Error('frozen-warmup-corpus-changed');
+  }
   const schedule = dateSchedule(corpus, protocol.calibrationStart, protocol.daysPerPhase);
   if (phase === 'holdout') {
-    if (frozen.status !== 'frozen' || !protocol.candidates.some(c => c.id === frozen.selectedCandidate && c.available)) throw new Error('freeze-not-final');
+    if (frozen.status !== 'frozen' || !protocol.candidates.some(c => c.id === frozen.selectedCandidate && c.available && !c.reportedOnly)) throw new Error('freeze-not-final');
+    if ((protocol.warmup?.dates ?? []).some(day => !frozen.warmupManifests?.[day])) throw new Error('freeze-missing-warmup-corpus');
     if (!same(schedule.calibration, frozen.calibrationDates)) throw new Error('frozen-calibration-dates-changed');
     for (const day of frozen.calibrationDates) {
       const file = join(corpus, day, 'manifest.json');

@@ -8,13 +8,15 @@ import { join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import type { RawFix } from '../../worker/twin/feed-decode';
 import { dist, toPlane, type XY } from '../../shared/motion/geo';
-import { createCandidates, loadCandidateRelease, type CandidateFrame, type Observation, type LearnerCarry, type PlannerCandidate, type PlanTrace, type Prediction } from './candidates';
-import { loadCorpus, digest, type ReplayFrame, type CorpusManifest } from './corpus';
+import { adaptCarry, createCandidates, loadCandidateRelease, type CandidateFrame, type Observation, type PlannerCarry, type PlannerCandidate, type PlanTrace, type Prediction } from './candidates';
+import { loadCorpus, loadWarmup, digest, type ReplayFrame, type CorpusManifest } from './corpus';
+import { CohortTally } from './cohort';
+import { bindingLines, cohortTable, horizonTable, type HorizonRow } from './report-tables';
 import type { PositionRow } from './metrics';
 import { ArrivalAccumulator, ArrivalCalls, recordPassage, type Passage, type Selection, type Timetable } from './arrivals';
 import { ARRIVAL_METHOD_VERSIONS } from '../../shared/city/arrival-evidence';
 import {
-  FORECAST_METHOD, FORECAST_HORIZONS, FORECAST_TRUTH_TOLERANCE_MS,
+  FORECAST_METHOD, FORECAST_HORIZONS, FORECAST_TRUTH_TOLERANCE_MS, FORECAST_REPORT_MAX_AGE_MS,
   forecastMovement, forecastMaturesAt, nearestForecastTruth, forecastReportExclusion, forecastTargetAt,
 } from '../../shared/forecast-measurement';
 import { benchmarkFrames, benchmarkManifest } from './benchmark';
@@ -23,6 +25,8 @@ import type { Engine } from '../../worker/twin/engine';
 import { forecastPathArc } from '../../worker/twin/forecast-measure';
 
 interface DatedFix { raw: RawFix & { atSec: number }; point: XY }
+type FrameClock = { receivedAtMs: number; accepted: boolean; fresh: boolean };
+type TickPlannerAudit = { edges: number; dwells: number; waits: number; finals: number; serviceMatched: number };
 interface Truth extends DatedFix { observedAtMs: number; receivedAtMs: number; releaseId: string }
 interface Pending { row: PositionRow; forecast: Prediction | null; targetAtMs: number; issuedAtMs: number; trip: string | undefined; pathIdx: number | null }
 export function inspectPlan(trace: PlanTrace | undefined, issuedSec: number) {
@@ -136,7 +140,7 @@ function routeGeometry(engine: Engine) {
 }
 export async function evaluate(options: EvaluateOptions) {
   const start = process.hrtime.bigint(), cpuStart = process.cpuUsage();
-  const cohort = JSON.parse(await readFile(join(options.root, 'docs/recovery-qualification-cohort.json'), 'utf8')) as { cohortId: string; selections: Selection[] };
+  const cohort = JSON.parse(await readFile(join(options.root, 'docs/recovery-qualification-cohort.json'), 'utf8')) as { cohortId: string; selections: Array<Selection & { place?: string }> };
   const fallback = loadCandidateRelease(options.release);
   let lastLoaded = fallback;
   const used = new Map<string, typeof fallback.pin>();
@@ -144,16 +148,30 @@ export async function evaluate(options: EvaluateOptions) {
   const days = [...new Set([...(options.warmupDates ?? []), ...options.dates])].sort();
   const scoring = new Set(options.dates);
   const benchmark = options.phase === 'benchmark' ? options.benchmark : undefined;
-  const corpusDir = (day: string) => resolve(options.corpus, benchmark?.sourceDay ?? day);
+  // D8: the protocol's warm-up days come from warm-up manifests, never seals,
+  // and are never scored. Earlier calibration days replay their own seals.
+  const protocolWarmup = new Set<string>(protocol.warmup.dates);
+  const warmupInput = (day: string) => !benchmark && !scoring.has(day) && protocolWarmup.has(day);
+  const corpusDir = (day: string) => warmupInput(day) ? resolve(options.corpus, 'warmup', day) : resolve(options.corpus, benchmark?.sourceDay ?? day);
   const meta = await Promise.all(days.map(async day => {
-    const m = JSON.parse(await readFile(join(corpusDir(day), 'manifest.json'), 'utf8')) as CorpusManifest;
-    return benchmark ? benchmarkManifest(m, day, benchmark.blocks) : m;
+    const path = join(corpusDir(day), 'manifest.json');
+    let m: { frames: FrameClock[] };
+    try { m = JSON.parse(await readFile(path, 'utf8')); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error((warmupInput(day) ? 'warmup-manifest-missing:' : 'corpus-manifest-missing:') + day); throw error; }
+    // A warm-up manifest lists only accepted fresh frames (the loader re-checks).
+    if (warmupInput(day)) return { frames: m.frames.map(f => ({ ...f, accepted: true, fresh: true })) };
+    return benchmark ? benchmarkManifest(m as CorpusManifest, day, benchmark.blocks) : m;
   }));
-  const usable = (m: CorpusManifest) => m.frames.filter(f => f.accepted && f.fresh).reduce((min, f) => Math.min(min, f.receivedAtMs), Infinity);
+  const usable = (m: { frames: readonly FrameClock[] }) => m.frames.filter(f => f.accepted && f.fresh).reduce((min, f) => Math.min(min, f.receivedAtMs), Infinity);
   const pending = new Map(FORECAST_HORIZONS.map(h => [h, [] as Pending[][]]));
   const arrivals = new ArrivalAccumulator(cohort.selections);
   let passageCount = 0;
-  let priors = new Map<string, LearnerCarry>();
+  // C-2: one learned state per comparator for the whole run, from the first
+  // replayed receipt. Nothing is reset at a day boundary.
+  let priors = new Map<string, PlannerCarry>();
+  let episodeEpochMs = usable(meta[0]) - FORECAST_REPORT_MAX_AGE_MS;
+  let previousGraph: string | null = null;
+  const cohortTally = new CohortTally(cohort.selections);
   const accumulator = new PositionAccumulator(protocol.candidates.filter(c => c.fixedBaseline).map(c => c.id));
   const directory = join(options.output, options.phase === 'smoke' ? 'calibration' : options.phase);
   await mkdir(directory, { recursive: true });
@@ -217,42 +235,62 @@ export async function evaluate(options: EvaluateOptions) {
   };
   try {
     for (const [i, day] of days.entries()) {
-      const directory = corpusDir(day), verified = await loadCorpus(directory);
-      const manifest = benchmark ? benchmarkManifest(verified.manifest, day, benchmark.blocks) : verified.manifest;
-      const frames = benchmark ? benchmarkFrames(verified.frames, verified.manifest, day, benchmark.blocks) : verified.frames;
-      const score = scoring.has(day), passages = new Map<string, Passage>();
-      if (manifest.serviceDate !== day) throw new Error('corpus-date-mismatch');
-      if (options.phase === 'calibration' || options.phase === 'holdout') {
-        if (!manifest.complete || !manifest.qualified) throw new Error('unqualified-or-partial-service-day:' + day);
+      const directory = corpusDir(day), score = scoring.has(day), passages = new Map<string, Passage>();
+      let manifest: { serviceDate: string; frames: FrameClock[] }, frames: AsyncIterable<ReplayFrame>;
+      let loaded = fallback, input: Record<string, unknown>;
+      if (warmupInput(day)) {
+        const warm = await loadWarmup(directory);
+        manifest = warm.manifest; frames = warm.frames;
+        if (manifest.serviceDate !== day) throw new Error('corpus-date-mismatch');
+        // Raw feed recordings carry no release; the day must belong to the
+        // static feed the fallback release was built from (D8: no forcing).
+        if (warm.manifest.release.sourceZipSha256 !== fallback.pin.sourceZipSha256 || warm.manifest.release.feedVersion !== fallback.manifest.feedVersion)
+          throw new Error('warmup-release-does-not-match-replay-release:' + day);
+        input = { kind: 'warmup-v1', recordedReleaseId: null, frames: warm.manifest.frameCount, receiptClock: warm.manifest.receiptClock,
+          excluded: warm.manifest.excluded, window: warm.manifest.window, framesDigest: warm.manifest.framesDigest };
+      } else {
+        const verified = await loadCorpus(directory);
+        const sealed = benchmark ? benchmarkManifest(verified.manifest, day, benchmark.blocks) : verified.manifest;
+        manifest = sealed;
+        frames = benchmark ? benchmarkFrames(verified.frames, verified.manifest, day, benchmark.blocks) : verified.frames;
+        if (sealed.serviceDate !== day) throw new Error('corpus-date-mismatch');
+        if (options.phase === 'calibration' || options.phase === 'holdout') {
+          if (!sealed.complete || !sealed.qualified) throw new Error('unqualified-or-partial-service-day:' + day);
+        }
+        if (verified.hasObservationRelease) {
+          const known = fallback.pin.releaseId === sealed.releaseId ? fallback : lastLoaded.pin.releaseId === sealed.releaseId ? lastLoaded : undefined;
+          const descriptor = sealed.releaseArtifacts.find(a => a.file === 'release/transit-release.json')!;
+          const previous = known?.pin ?? used.get(sealed.releaseId);
+          if (previous && previous.descriptorSha256 !== descriptor.sha256) throw new Error('replay-release-id-conflict:' + day);
+          loaded = known ?? loadCandidateRelease(join(directory, 'release'), true);
+          lastLoaded = loaded;
+        }
+        if (sealed.sourceZipSha256 !== loaded.pin.sourceZipSha256 || sealed.feedVersion !== loaded.manifest.feedVersion ||
+            (!verified.hasObservationRelease && sealed.releaseArtifacts.find(a => a.file === 'release/zet-network.json')?.sha256 !== loaded.pin.networkSha256))
+          throw new Error('replay-release-does-not-match-corpus-source:' + day);
+        input = { kind: 'seal', recordedReleaseId: sealed.releaseId, frames: sealed.frames.length, qualified: sealed.qualified,
+          reasons: sealed.reasons, freshFeedCoverage: sealed.freshFeedCoverage, tripJoinFraction: sealed.tripJoinFraction };
       }
-      let loaded = fallback;
-      if (verified.hasObservationRelease) {
-        const known = fallback.pin.releaseId === manifest.releaseId ? fallback : lastLoaded.pin.releaseId === manifest.releaseId ? lastLoaded : undefined;
-        const descriptor = manifest.releaseArtifacts.find(a => a.file === 'release/transit-release.json')!;
-        const previous = known?.pin ?? used.get(manifest.releaseId);
-        if (previous && previous.descriptorSha256 !== descriptor.sha256) throw new Error('replay-release-id-conflict:' + day);
-        loaded = known ?? loadCandidateRelease(join(directory, 'release'), true);
-        lastLoaded = loaded;
-      }
-      if (manifest.sourceZipSha256 !== loaded.pin.sourceZipSha256 || manifest.feedVersion !== loaded.manifest.feedVersion ||
-          (!verified.hasObservationRelease && manifest.releaseArtifacts.find(a => a.file === 'release/zet-network.json')?.sha256 !== loaded.pin.networkSha256))
-        throw new Error('replay-release-does-not-match-corpus-source:' + day);
       net = loaded.net;
       used.set(loaded.pin.releaseId, loaded.pin);
-      if (previousPhysical !== loaded.physicalKey) priors.clear();
+      const change = { graph: previousGraph !== null && previousGraph !== loaded.net.graphHash,
+        physical: previousPhysical !== null && previousPhysical !== loaded.physicalKey };
+      if (change.graph || change.physical) priors = new Map([...priors].map(([id, carry]) => [id, adaptCarry(carry, change)]));
       previousPhysical = loaded.physicalKey;
+      previousGraph = loaded.net.graphHash;
       const firstReceipt = usable(manifest);
       if (!Number.isFinite(firstReceipt)) throw new Error('no-accepted-receipt-frames:' + day);
-      const { staticEngine: engine, candidates, restored, corrected } = createCandidates(loaded,
+      if (change.physical) episodeEpochMs = firstReceipt - FORECAST_REPORT_MAX_AGE_MS;
+      const { staticEngine: engine, candidates, restored, corrected, defaultsOnly, learning } = createCandidates(loaded,
         JSON.parse(await readFile(join(directory, 'release/stop-dwell-overrides.json'), 'utf8')),
-        firstReceipt, meta[i + 1] ? usable(meta[i + 1]) : Infinity, priors);
+        { firstReceiptMs: firstReceipt, carryBeforeMs: meta[i + 1] ? usable(meta[i + 1]) : Infinity, priors, episodeEpochMs, score });
       const geometry = routeGeometry(engine);
       const pathIndices = new Map(engine.net.paths.map((p, i) => [p.id, i]));
       latestGeometry = geometry;
       if (options.selectedCandidate && !candidates.some(c => c.id === options.selectedCandidate && c.available)) throw new Error('frozen-model-unavailable-in-replay');
       candidateStatus = candidates.map(c => ({ id: c.id, available: c.available, modelVersion: c.modelVersion }));
       arrivals.registerModel(ARRIVAL_METHOD_VERSIONS.model);
-      for (const candidate of corrected) arrivals.registerModel(candidate.modelVersion);
+      for (const candidate of [...corrected, defaultsOnly]) arrivals.registerModel(candidate.modelVersion);
       const timetable = score ? JSON.parse(execFileSync('python3', [join(options.root, 'scripts/qualification/timetable.py'), join(directory, 'release/source.zip'), day], { encoding: 'utf8', maxBuffer: 100 * 1024 * 1024 })) as Timetable : null;
       const calls = timetable ? new ArrivalCalls(timetable, day, geometry) : null;
       const history = new Map<string, { latest: DatedFix; previous: DatedFix | null }>();
@@ -260,12 +298,16 @@ export async function evaluate(options: EvaluateOptions) {
       for await (const frame of frames) {
         if (!frame.accepted || !frame.fresh || seen.has(frame.headerSec)) continue;
         seen.add(frame.headerSec); accepted++;
+        // Long calibration and holdout replays report progress on stderr.
+        if (accepted % 1000 === 0) process.stderr.write(`${day} ${score ? 'scored' : 'warm-up'}: ${accepted} frames, ${(Number(process.hrtime.bigint() - start) / 1e9).toFixed(0)} s\n`);
         const { observed, truth } = score ? observations(frame, engine, history, excluded, day, pathIndices, loaded.pin.releaseId)
           : { observed: [], truth: [] };
         // Strictly withhold future clocks and foreign service dates before any
         // comparator runs. Never let the fixed baselines see a later fix.
         const feed = causalFeed(frame, day);
-        const results = issueFrame({ day, releaseId: loaded.pin.releaseId, receivedAtMs: frame.receivedAtMs, feed, observations: observed }, score ? candidates : corrected);
+        // Warm-up and earlier calibration days teach every learning comparator;
+        // stateless comparators have nothing to carry and are not run.
+        const results = issueFrame({ day, releaseId: loaded.pin.releaseId, receivedAtMs: frame.receivedAtMs, feed, observations: observed }, score ? candidates : learning);
         if (!score) continue;
         for (const report of truth) {
           const key = report.raw.vehicleId, rows = allTruth.get(key) ?? [];
@@ -274,7 +316,7 @@ export async function evaluate(options: EvaluateOptions) {
           allTruth.set(key, rows);
         }
         for (const { candidate, output } of results) {
-          for (const final of output.passages) recordPassage(final, passages);
+          for (const final of output.passages) { recordPassage(final, passages); cohortTally.add(day, final); }
           calls?.record(output.arrivals, candidate === restored ? ARRIVAL_METHOD_VERSIONS.model : candidate.modelVersion,
             frame.receivedAtMs, frame.headerSec * 1000, candidate === restored, true, row => arrivals.add(row));
         }
@@ -305,9 +347,16 @@ export async function evaluate(options: EvaluateOptions) {
         }
         await flush(frame.receivedAtMs);
       }
-      priors = new Map(corrected.map(c => [c.id, c.finish(() => {})!]));
-      restored.finish(final => recordPassage(final, passages));
+      const audit = Object.fromEntries(learning.map(planner => [planner.id, { ...planner.audit }]));
+      const next = new Map<string, PlannerCarry>();
+      for (const planner of learning) {
+        const carry = planner.finish(final => { recordPassage(final, passages); cohortTally.add(day, final); });
+        if (carry) next.set(planner.id, carry);
+      }
+      defaultsOnly.finish(() => {});
+      priors = next;
       if (score) {
+        cohortTally.finishDay(day, passages);
         await flush(); allTruth.clear();
         passageCount += [...passages.values()].filter(p => !p.ambiguous).length;
         let buffer: string[] = [];
@@ -320,9 +369,9 @@ export async function evaluate(options: EvaluateOptions) {
         }
         if (buffer.length) await appendFile(temporaryArrivals, buffer.join('\n') + '\n');
       }
-      dayReports.push({ day, warmup: !score, frames: manifest.frames.length, acceptedUniqueFreshFrames: accepted, qualified: manifest.qualified,
-        reasons: manifest.reasons, freshFeedCoverage: manifest.freshFeedCoverage, tripJoinFraction: manifest.tripJoinFraction,
-        recordedReleaseId: manifest.releaseId, replayReleaseId: loaded.pin.releaseId });
+      dayReports.push({ day, warmup: !score, protocolWarmup: warmupInput(day), ...input, acceptedUniqueFreshFrames: accepted,
+        replayReleaseId: loaded.pin.releaseId, learning: audit,
+        carriedInto: meta[i + 1] ? days[i + 1] : null, carryBeforeMs: meta[i + 1] ? usable(meta[i + 1]) : null });
       files[day] = digest(await readFile(join(directory, 'manifest.json')));
     }
     await writeRows(); gzip.end(); await rowPipeline;
@@ -338,10 +387,18 @@ export async function evaluate(options: EvaluateOptions) {
   const selectedModel = options.selectedCandidate === 'restored-planner' ? ARRIVAL_METHOD_VERSIONS.model :
     candidateStatus.find(c => c.id === options.selectedCandidate)?.modelVersion;
   const arrivalMetrics = arrivals.report(options.phase, latestGeometry, selectedModel);
+  const roles = protocol.candidates.filter(c => candidateStatus.some(s => s.id === c.id && s.available))
+    .map(c => ({ id: c.id, role: c.fixedBaseline ? 'fixed baseline' : c.reportedOnly ? 'reported' : 'candidate' }));
+  const positionHorizons = Object.fromEntries(FORECAST_HORIZONS.map(h => [h, accumulator.horizonReport(h, roles, options.phase)]));
+  const cohortQualification = cohortTally.report();
+  const warmupDays = dayReports.filter((d): d is { day: string; warmup: true } => (d as { warmup: boolean }).warmup).map(d => d.day);
   const report = { schema: 2, benchmark: benchmark ?? null, methodVersion: FORECAST_METHOD, phase: options.phase,
     qualificationResult: options.phase === 'holdout', dates: options.dates, createdAt: new Date().toISOString(),
     cohortId: cohort.cohortId, replayReleases: [...used.values()], corpusManifests: files, days: dayReports, candidates: candidateStatus,
-    selectedCandidate: options.selectedCandidate ?? null, positions, positionGates: gates,
+    selectedCandidate: options.selectedCandidate ?? null,
+    warmup: { protocolDates: protocol.warmup.dates, replayedUnscored: warmupDays, scored: false, decision: protocol.decisions.D8 },
+    lifecycle: protocol.lifecycle, decisions: protocol.decisions,
+    positionHorizons, positions, positionGates: gates, cohortQualification,
     positionSlices: accumulator.positionSlices(), excluded,
     runtime: { replayWallSeconds: Number(process.hrtime.bigint() - start) / 1e9, cpuMicroseconds: process.cpuUsage(cpuStart),
       peakProcessRssKiB: process.resourceUsage().maxRSS },
@@ -349,6 +406,9 @@ export async function evaluate(options: EvaluateOptions) {
     launch: { pass: false, etaPass: arrivalMetrics.launchSelectionsWithQualifiedETA.length === cohort.selections.length,
       reason: 'historical-waiting qualification is a separate producer gate; all ten frozen selections must also pass it' },
     notes: ['All comparators replay the reported per-day release at recorded receipt, with independent tick and learner state.',
+      'Learning comparators carry their learned tables across every replayed day from the first warm-up receipt; none is reset per day. Warm-up days are never scored.',
+      'The defaults-only comparator is reported, never a fixed baseline and never promoted.',
+      'Residual difference: every learned table, cruise included, starts empty at the first warm-up receipt for every comparator, whereas production keeps its long-run cruise table at the baseline activation.',
       'Only the frozen selection can receive a position promotion verdict on holdout. Smoke and calibration never promote.',
       'D3 receipt-based replay uses exact wire GPS, all accepted fresh unique frames, and no out-of-day truth.',
       'ETA truth is a D2R bounded platform passage from the restored matcher only. Bounds are scored at their worst endpoint.',
@@ -363,8 +423,29 @@ export async function evaluate(options: EvaluateOptions) {
     options.phase === 'smoke' ? 'Partial corpus smoke test. NOT a qualification result.' : options.phase === 'benchmark' ? 'Simulated load; no qualification evidence.' : 'Qualification protocol; promotion gates reported independently.', '',
     ...(benchmark ? [`Synthetic input: ${benchmark.sourceDay} excerpt, ${benchmark.blocks} block(s) per day.`, ''] : []),
     ...[...used.values()].map(pin => `Replay release: \`${pin.releaseId}\` (descriptor SHA-256 \`${pin.descriptorSha256}\`).`), '',
+    '## Learned state and warm-up', '',
+    protocol.lifecycle, '',
+    `Protocol warm-up days (decision D8, never scored): ${protocol.warmup.dates.join(', ')}. Replayed unscored in this run: ${warmupDays.length ? warmupDays.join(', ') : 'none'}.`, '',
+    '| Day | Scored | Input | Frames replayed | Clocks | Restored lessons: edges / dwells / node waits | Episodes finalized (service-matched), first candidate | Carried into |',
+    '| --- | --- | --- | ---: | --- | ---: | ---: | --- |',
+    ...(dayReports as Array<Record<string, unknown>>).map(d => {
+      const learned = d.learning as Record<string, TickPlannerAudit>, r = learned['restored-planner'], c = Object.entries(learned).find(([id]) => id !== 'restored-planner')?.[1];
+      const clocks = d.receiptClock ? Object.entries(d.receiptClock as Record<string, number>).map(([k, n]) => `${k} ${n}`).join(', ') : 'receipt';
+      return `| ${d.day} | ${d.warmup ? 'no' : 'yes'} | ${d.kind}${d.recordedReleaseId ? ` (recorded ${d.recordedReleaseId})` : ''} | ${d.acceptedUniqueFreshFrames} | ${clocks} | ` +
+        `${r ? `${r.edges} / ${r.dwells} / ${r.waits}` : '—'} | ${c ? `${c.finals} (${c.serviceMatched})` : '—'} | ${d.carriedInto ?? '—'} |`;
+    }), '',
+    '## Positions by horizon (C-11)', '',
+    ...FORECAST_HORIZONS.flatMap(h => horizonTable(h, positionHorizons[h] as HorizonRow[])),
+    'Binding gates at 30 s (not-holdout always applies outside holdout):', '',
+    ...bindingLines(positionHorizons[30] as HorizonRow[]), '',
+    '## Launch cohort qualification (C-3)', '',
+    'Restored matcher D2R stop visits at each frozen selection\'s platform, route and direction. ETA truth also needs one unambiguous expected occurrence.', '',
+    ...cohortQualification.days.flatMap(d => cohortTable(d.day, d.selections)),
+    ...(cohortQualification.days.length > 1 ? cohortTable('All scored days', cohortQualification.total) : []),
+    '## All eligible tram forecasts', '',
     '| Comparator | Horizon | Eligible | Graded | Ungradable | MAE m | p95 m |', '| --- | ---: | ---: | ---: | ---: | ---: | ---: |',
     ...positions.map(p => `| ${p.candidate} | ${p.horizon}s | ${p.eligible} | ${p.graded} | ${p.ungradable} | ${p.maeM?.toFixed(2) ?? 'unknown'} | ${p.p95M?.toFixed(2) ?? 'unknown'} |`), '',
+    '## Arrivals', '',
     `Observed bounded platform passages: ${passageCount}. Frozen launch selections: ${cohort.selections.length}.`,
     `Frozen selections with qualified ETA: ${arrivalMetrics.launchSelectionsWithQualifiedETA.length}/${cohort.selections.length}.`, '',
     '| Scope / source / horizon | Model or method | Issuances | Live eligible | Vehicle age p50 / p90 s | Source age p50 / p90 s | Shadow / live pairs |',

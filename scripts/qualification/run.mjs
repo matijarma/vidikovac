@@ -59,10 +59,14 @@ async function main() {
     await build({ entryPoints: [join(ROOT, 'scripts/qualification/evaluate.ts')], outfile: output, bundle: true, platform: 'node', format: 'esm', logLevel: 'silent' });
     const { evaluate } = await import(pathToFileURL(output).href);
     const schedule = dateSchedule(options.corpus);
-    const warmupDates = options.phase === 'holdout' ? frozen.calibrationDates : options.phase === 'calibration'
-      ? schedule.calibration.filter(day => day < options.dates[0]) : [];
+    // D8: every phase replays the protocol warm-up days first, never scored;
+    // calibration and holdout then replay the earlier qualified days.
+    const protocol = JSON.parse(await readFile(join(ROOT, 'scripts/qualification/protocol.json'), 'utf8'));
+    const initial = (protocol.warmup?.dates ?? []).filter(day => day < options.dates[0]);
+    const warmupDates = options.phase === 'holdout' ? [...initial, ...frozen.calibrationDates] : options.phase === 'calibration'
+      ? [...initial, ...schedule.calibration.filter(day => day < options.dates[0])] : options.phase === 'smoke' ? initial : [];
     const report = await evaluate({ ...options, warmupDates, selectedCandidate: frozen?.selectedCandidate });
-    console.log(JSON.stringify({ phase: report.phase, dates: report.dates, replayReleases: report.replayReleases, days: report.days, positions: report.positions, observedPlatformPassages: report.observedPlatformPassages }, null, 2));
+    console.log(JSON.stringify({ phase: report.phase, dates: report.dates, warmup: report.warmup, replayReleases: report.replayReleases, days: report.days, positions: report.positions, observedPlatformPassages: report.observedPlatformPassages }, null, 2));
   } finally { await rm(directory, { recursive: true, force: true }); }
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) main().catch(e => { console.error(e.stack); process.exitCode = 1; });
