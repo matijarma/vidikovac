@@ -10,6 +10,7 @@ import { readDevMode, requestDevSession, showDev, withDevFlag } from '../core/de
 import { createMapModeStore } from '../core/map-mode-store';
 import { rememberScreenLabel } from '../core/screen-label';
 import { mountDashboard, parseSessionHash, type DashboardHandle, type SessionHashParams } from '../dashboard';
+import { watchSessionEngagement } from '../engagement';
 import { canExportCalendarItem, copyWithAttribution, geojsonFile, icsFile, icsForItem, itemExportText, printAct, shareLink } from '../export';
 import { fillAttribution } from '../attribution';
 import { wordmarkMarkup } from '../experience/chrome';
@@ -125,6 +126,10 @@ function startSession(params: SessionHashParams, fresh: boolean): void {
   if (dev && !fresh) {
     session.onError((code) => { if (code === 'no-ticket') location.replace(withDevFlag(`${location.pathname}${location.search}`)); });
   }
+  // The optional engagement count (app/src/engagement.ts): it starts only once the room has joined this tab, with the
+  // data token the session already holds, pauses while the session is not live, and ends with it. The no-room page and
+  // DEV never start it; the session's own panel and export counters stay what they are.
+  if (!dev) watchSessionEngagement(session);
   const reducedMotion = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
   const snapshots = new Map<string, ModuleSnapshot>();
   const toast = (key: string, variant: 'info' | 'success' | 'danger' = 'success'): void => {

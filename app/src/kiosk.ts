@@ -168,6 +168,8 @@ export interface KioskDeps {
   viewport?: Viewport;
   /** Test seam: the kiosk copy's locale; defaults to the i18n instance's. */
   locale?: string;
+  /** Told each phase as it is set (the entry's optional setup-wizard engagement count); an observer, never a control. */
+  onPhaseChange?: (phase: KioskPhase) => void;
 }
 
 export interface KioskHandle {
@@ -1366,6 +1368,7 @@ export function mountKiosk(root: HTMLElement, deps: KioskDeps): KioskHandle {
     paintCode();
     // What opened the previous phase (Pokreni, a notice's button) is gone with it: the wall takes the focus.
     focusWall();
+    try { deps.onPhaseChange?.(next); } catch { /* an observer's failure never reaches the wall */ }
   }
   /** A public overview does not load the six presented-view compositions.
    * Loading keeps scanning and safety available; stale loads cannot remount a

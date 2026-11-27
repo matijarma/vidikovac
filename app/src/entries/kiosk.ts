@@ -10,6 +10,7 @@ import { BEACON_STORAGE_KEY } from '../beacon';
 import { bootPage } from '../boot';
 import { devScopedStorage, readDevMode, requestDevScreen, showDev, withDevFlag } from '../core/dev-mode';
 import { createMapModeStore } from '../core/map-mode-store';
+import { kioskSetupEngagement } from '../engagement';
 import { mountKiosk } from '../kiosk';
 import { parseKioskMapMode } from '../core/map-mode-store';
 import { createMapRenderer } from '../map/renderers';
@@ -84,6 +85,10 @@ const mapMode = mapOverride ?? createMapModeStore({ storage: safeLocalStorage() 
 const dev = readDevMode(location.search, safeSessionStorage());
 if (dev) void showDev(i18n, 'screen');
 const local = safeLocalStorage();
+// The optional engagement count (app/src/engagement.ts) covers the setup wizard alone, from the first time somebody
+// uses it (a wizard on a screen nobody touches is not a visitor), and ends for good when the screen starts running. A
+// screen that boots on its credentials never starts it, and DEV counts nothing.
+const onPhaseChange = dev ? undefined : kioskSetupEngagement();
 if (!dev) mount(location.hash);
 else void requestDevScreen().then((screen) => mount(`#${screen.beaconId}.${screen.secret}`), () => mount(''));
 
@@ -104,6 +109,7 @@ function mount(hash: string): void {
     mapFactory: createMapRenderer,
     raf: (fn) => window.requestAnimationFrame(fn),
     cancelRaf: (handle) => window.cancelAnimationFrame(handle as number),
+    ...(onPhaseChange ? { onPhaseChange } : {}),
     ...(dev ? { storage: local ? devScopedStorage(local, BEACON_STORAGE_KEY) : null, createScreen: () => requestDevScreen(), devQr: true } : {}),
   });
 }

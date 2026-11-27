@@ -9,6 +9,8 @@ import { mountDashboard } from '../../app/src/dashboard';
 import type { CityMapHandle, CityMapOptions, MapFactory } from '../../app/src/map/city-map';
 import { LOCALE_STORAGE_KEY } from '../../app/src/i18n/create-default-i18n';
 import { rememberScreenLabel, SCREEN_LABEL_KEY } from '../../app/src/core/screen-label';
+import { createSessionClient } from '../../app/src/session';
+import { ENGAGEMENT_START_PATH } from '../../shared/engagement';
 import { stubLocalStorage } from './helpers';
 
 const read = (...parts: string[]): string => readFileSync(join(import.meta.dirname, '..', '..', 'app', ...parts), 'utf8');
@@ -210,6 +212,40 @@ describe('the composed no-room page', () => {
     expect(CSS).toMatch(/\.ki-empty-actions \{ display: grid; gap: var\(--sp-3\); \}/);
     expect(CSS).toMatch(/@media \(min-width: 40rem\) \{[^}]*\.ki-empty-actions \{[^}]*display: flex/);
     expect(CSS).not.toContain('.ki-empty .actions');
+  });
+});
+
+// The optional engagement count (app/src/engagement.ts) starts on /d/ only once the room has joined this tab, with
+// the data token the session already holds. happy-dom reports an automated browser (navigator.webdriver), which the
+// collector excludes; this test presents an ordinary one.
+describe('the optional engagement count waits for a joined session', () => {
+  beforeEach(() => { Object.defineProperty(navigator, 'webdriver', { configurable: true, get: () => false }); });
+  afterEach(() => { delete (navigator as { webdriver?: boolean }).webdriver; vi.restoreAllMocks(); });
+
+  it('asks nothing on the no-room page or before the room joins, then starts once with the data token', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise<Response>(() => {}));
+    const starts = () => fetchSpy.mock.calls.filter(([url]) => url === ENGAGEMENT_START_PATH);
+    await importDashboardEntry('?lagano=1', '');
+    expect(starts()).toHaveLength(0);
+    type Joined = (snapshot: { phase: string; dataToken: string | null }) => void;
+    const joined = new Set<Joined>();
+    let phase = 'connecting';
+    const session = {
+      connect: vi.fn(), event: vi.fn(), snapshot: () => ({ phase }),
+      onJoined: (listener: Joined) => { joined.add(listener); return () => { joined.delete(listener); }; },
+      onClose: () => () => {}, onExpired: () => () => {}, onError: () => () => {},
+    };
+    vi.mocked(createSessionClient).mockReturnValueOnce(session as never);
+    await importDashboardEntry('?lagano=1');
+    expect(session.connect).toHaveBeenCalled();
+    expect(starts()).toHaveLength(0);
+    phase = 'live';
+    for (const listener of [...joined]) listener({ phase, dataToken: 'data-token-1' });
+    // A reconnect joins again: the same collector, no second start.
+    for (const listener of [...joined]) listener({ phase, dataToken: 'data-token-2' });
+    expect(starts()).toHaveLength(1);
+    expect(starts()[0]![1]!.headers).toEqual({ 'content-type': 'application/json', authorization: 'Bearer data-token-1' });
+    expect(JSON.parse(String(starts()[0]![1]!.body))).toEqual({ surface: 'dashboard' });
   });
 });
 

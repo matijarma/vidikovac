@@ -355,9 +355,11 @@ export function render({ notes = true } = {}) {
   let hosted = '';
   for (const variant of ['file', 'hosted']) {
     const head = `<style>\n${stylesheet(variant)}\n</style>`;
+    // The hosted page also loads the app's optional engagement count (app/src/entries/prijava.ts), a Vite entry
+    // under the same CSP; the submitted file never carries it.
     const scriptTag = variant === 'file'
       ? `<script>\n${script}\n</script>`
-      : `<script type="module" src="./prijava.js"></script>`;
+      : `<script type="module" src="./prijava.js"></script>\n<script type="module" src="/src/entries/prijava.ts"></script>`;
     let html = template
       .replaceAll('<!--@VARIANT-->', () => variant)
       .replace('<!--@TITLE-->', () => esc(title))

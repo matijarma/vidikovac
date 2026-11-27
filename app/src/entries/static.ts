@@ -2,6 +2,7 @@
 // the stylesheets; everything they say is in the HTML so it survives without
 // JS. The prose is Croatian only (no translation, no toggle), so this entry
 // never touches document.documentElement.lang: lang="hr" stays as written.
+import { startEngagement, staticPageSurface } from '../engagement';
 import { detectLagano, markLagano } from '../ui/lagano';
 import { createThemeController } from '../ui/theme';
 import '../ui/signage.css';
@@ -34,3 +35,6 @@ markLagano(document.documentElement, lightweight);
 createThemeController();
 // The one Manrope family stays off the lightweight graph (R-F3).
 if (!lightweight) void import('../ui/fonts.css');
+// The optional, once-per-document engagement count (app/src/engagement.ts), for the three prose pages this entry serves.
+const surface = staticPageSurface(location.pathname);
+if (surface) startEngagement({ surface });

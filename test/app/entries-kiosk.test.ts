@@ -13,6 +13,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mountKiosk } from '../../app/src/kiosk';
 import { THEME_STORAGE_KEY } from '../../app/src/ui/theme';
+import { ENGAGEMENT_START_PATH } from '../../shared/engagement';
 import { stubLocalStorage } from './helpers';
 
 stubLocalStorage();
@@ -74,6 +75,42 @@ describe('the /kiosk/ entry: the solar default and ?tema=', () => {
     expect(location.hash).toBe('');
     expect(location.search).toBe('');
     expect(location.pathname).toBe('/kiosk/');
+  });
+});
+
+// The optional engagement count (app/src/engagement.ts) covers the setup wizard alone, from the first time somebody
+// uses it. happy-dom reports an automated browser (navigator.webdriver), which the collector excludes; these tests
+// present an ordinary one. happy-dom has no isTrusted, so the press below is marked as a browser's own.
+describe('the setup wizard alone carries the optional engagement count', () => {
+  beforeEach(() => { Object.defineProperty(navigator, 'webdriver', { configurable: true, get: () => false }); });
+  afterEach(() => { delete (navigator as { webdriver?: boolean }).webdriver; });
+
+  const press = (): void => {
+    const event = new MouseEvent('mousedown', { bubbles: true });
+    Object.defineProperty(event, 'isTrusted', { value: true });
+    window.dispatchEvent(event);
+  };
+
+  it('hands mountKiosk a phase observer that starts once, on a used wizard only, and never for a running wall', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise<Response>(() => {}));
+    const starts = () => fetchSpy.mock.calls.filter(([url]) => url === ENGAGEMENT_START_PATH);
+    await importKioskEntry();
+    const onPhaseChange = vi.mocked(mountKiosk).mock.lastCall?.[1].onPhaseChange;
+    expect(onPhaseChange).toBeTypeOf('function');
+    onPhaseChange!('invitation');
+    onPhaseChange!('paired');
+    press();
+    expect(starts()).toHaveLength(0);
+    onPhaseChange!('setup');
+    // The wizard on its own, with nobody touching it, asks for nothing.
+    expect(starts()).toHaveLength(0);
+    press();
+    expect(starts()).toHaveLength(1);
+    onPhaseChange!('invitation');
+    onPhaseChange!('setup');
+    press();
+    expect(starts()).toHaveLength(1);
+    expect(JSON.parse(String(starts()[0]![1]!.body))).toEqual({ surface: 'kiosk-setup' });
   });
 });
 
