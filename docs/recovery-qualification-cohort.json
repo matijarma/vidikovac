@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "cohortId": "launch-e96cd357377b935a",
+  "frozenAt": "2026-11-27T00:02:12.681109+00:00",
+  "sourceFeedVersion": "000398",
+  "sourceZipSha256": "04f86825d5056f003afc61a0849c8b7cea51de7b6c964e8f185958c4012851ee",
+  "selectionBasis": "Static timetable only, before qualification observations. Independently verified: ten distinct pickup-enabled platforms, nonfinal revenue service, five places, nine tram routes; all selections active during the next fourteen service dates. Changes after inspecting holdout require a new qualification.",
+  "selections": [
+    {
+      "place": "Trg bana J. Jelačića",
+      "platformId": "106_1",
+      "routeId": "17",
+      "direction": 0,
+      "headsign": "Borongaj"
+    },
+    {
+      "place": "Trg bana J. Jelačića",
+      "platformId": "106_2",
+      "routeId": "14",
+      "direction": 0,
+      "headsign": "Zapruđe"
+    },
+    {
+      "place": "Glavni kolodvor",
+      "platformId": "109_1",
+      "routeId": "6",
+      "direction": 0,
+      "headsign": "Sopot"
+    },
+    {
+      "place": "Glavni kolodvor",
+      "platformId": "109_2",
+      "routeId": "9",
+      "direction": 1,
+      "headsign": "Ljubljanica"
+    },
+    {
+      "place": "Savski most",
+      "platformId": "272_3",
+      "routeId": "7",
+      "direction": 0,
+      "headsign": "Dubrava"
+    },
+    {
+      "place": "Dubrava",
+      "platformId": "209_14",
+      "routeId": "7",
+      "direction": 1,
+      "headsign": "Savski most"
+    },
+    {
+      "place": "Črnomerec",
+      "platformId": "98_1",
+      "routeId": "11",
+      "direction": 0,
+      "headsign": "Dubec"
+    },
+    {
+      "place": "Črnomerec",
+      "platformId": "98_11",
+      "routeId": "2",
+      "direction": 0,
+      "headsign": "Savišće"
+    },
+    {
+      "place": "Dubrava",
+      "platformId": "209_13",
+      "routeId": "12",
+      "direction": 1,
+      "headsign": "Ljubljanica"
+    },
+    {
+      "place": "Dubrava",
+      "platformId": "209_2",
+      "routeId": "4",
+      "direction": 1,
+      "headsign": "Savski most"
+    }
+  ]
+}
