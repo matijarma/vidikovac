@@ -142,6 +142,7 @@ class World:
         self.readiness = None      # world -> (status, doc)
         self.r2_get_fault = {}     # key -> (rc, stderr)
         self.clone_fail_once = False
+        self.duplicate_parts = False
         self.delay = None          # argv -> seconds the command takes
         self.kill_on = None        # argv -> True: SIGTERM arrives while this command runs
         self.app, self.source_url, self.origin = tm.APP, tm.SOURCE_URL, tm.ORIGIN
@@ -290,6 +291,9 @@ class World:
         for name, path in tm.MOTION.items():
             files[path] = json.dumps({'feedVersion': '000399', 'what': name}).encode()
         manifest, bodies = release(CANDIDATE_ID, ZIP_SHA, '2026-12-11T23:00:00.000Z', 'new')
+        if self.duplicate_parts:  # two empty partitions: identical bytes, one content address, two part references
+            bodies[1] = bodies[0]
+            manifest['zet']['chunks'][1] = {**manifest['zet']['chunks'][0], 'part': '01'}
         manifest['motion'] = {name: sha(files[path]) for name, path in tm.MOTION.items()}
         text = (json.dumps(manifest, indent=1) + '\n').encode()
         files[tm.MANIFEST_PATH] = text
@@ -815,6 +819,38 @@ class Publish(Run):
         self.assertFalse(any('--no-verify' in c for c in w.calls))
         self.assert_no_secrets_leaked()
 
+    def test_partitions_sharing_one_content_address_are_staged_and_retained_once(self):
+        self.world.duplicate_parts = True
+        code, result = self.main('--publish')
+        self.assertEqual((code, result['outcome']), (0, 'published'), result['status']['errors'])
+        manifest = json.loads(self.world.candidate_bytes)
+        chunks = manifest['zet']['chunks']
+        self.assertEqual((chunks[0]['hash'], chunks[0]['part'], chunks[1]['part']), (chunks[1]['hash'], '00', '01'))
+        # Every part reference stays in the manifest; the shared object is uploaded once and retained once.
+        self.assertEqual(len(chunks), 33)
+        puts = [c[4] for c in self.chunk_puts()]
+        self.assertEqual(len(puts), len(set(puts)))
+        self.assertEqual(len(puts), 32)
+        registry = json.loads(self.world.bucket[tm.RETAINED_KEY])
+        entry = next(r for r in registry['releases'] if r['releaseId'] == CANDIDATE_ID)
+        self.assertEqual(entry['chunks'], list(dict.fromkeys(c['hash'] for c in chunks)))
+        self.assertEqual(tm.decode_retained(registry), registry)
+
+    def test_conflicting_staged_entries_for_one_content_address_are_refused(self):
+        self.world.duplicate_parts = True
+        original = self.world.builder
+        def conflicting(argv):
+            out = original(argv)
+            stage = self.world.repo / tm.STAGING_DIR / CANDIDATE_ID
+            doc = json.loads((stage / 'objects.json').read_text())
+            doc['objects'][1] = {**doc['objects'][1], 'file': doc['objects'][1]['file'].replace('.json', '.copy.json')}
+            (stage / 'objects.json').write_text(json.dumps(doc))
+            return out
+        self.world.builder = conflicting
+        code, result = self.main('--publish')
+        self.assertEqual((code, result['status']['errors']), (1, ['staged-object-mismatch']))
+        self.assertEqual(self.world.pushed, [])
+
     def test_release0_is_bootstrapped_only_when_no_release_is_known(self):
         self.world.served = None
         del self.world.bucket[tm.RETAINED_KEY]
@@ -1135,6 +1171,47 @@ class Activation(Run):
         code, result = self.main('--publish')
         self.assertEqual((code, result['outcome']), (2, 'manual-recovery-required'))
         self.assertFalse(any(c[0] in ('node', 'npm') for c in self.world.calls))
+
+
+class PendingExpiry(Run):
+    def test_a_resume_that_keeps_failing_becomes_manual_after_24_hours_without_reverting(self):
+        # Review S2: the push landed, the run was killed; a day later the resume's fetch fails.
+        self.world.push_plan = ['kill-after']
+        code, result = self.main('--publish')
+        self.assertEqual(result['outcome'], 'activation-pending')
+        self.clock.sleep(23 * 3600)
+        original = self.world.run
+        def fetch_error(argv, cwd, timeout):
+            if argv[0] == 'git' and 'fetch' in argv:
+                return 128, b'', b'temporary network failure'
+            return original(argv, cwd, timeout)
+        self.world.run = fetch_error
+        code, result = self.main('--publish')  # 23 h: still pending, the same durable state
+        self.assertEqual((code, result['outcome'], result['status']['errors']), (3, 'activation-pending', ['fetch-failed']))
+        self.assertEqual(self.inflight()['state'], 'pushing')
+        self.clock.sleep(2 * 3600)
+        code, result = self.main('--publish')
+        self.assertEqual((code, result['outcome'], result['status']['errors']), (2, 'manual-recovery-required', ['pending-expired']))
+        self.assertEqual(self.inflight()['state'], 'manual')
+        self.assertEqual(self.inflight()['lastCode'], 'fetch-failed')
+        self.assertEqual(self.reverts(), [])
+        self.assertEqual(self.world.pushed, [OURS])
+        # A manual record stays manual: later runs touch nothing remote.
+        self.world.run = original
+        calls = len(self.world.calls)
+        code, result = self.main('--publish')
+        self.assertEqual((code, result['outcome']), (2, 'manual-recovery-required'))
+        self.assertFalse(any(c[0] == 'git' and 'push' in c for c in self.world.calls[calls:]))
+
+    def test_an_internal_error_on_resume_also_expires(self):
+        self.world.push_plan = ['kill-after']
+        self.main('--publish')
+        self.clock.sleep(25 * 3600)
+        with mock.patch.object(tm.Maintenance, 'attach_clone', side_effect=RuntimeError('disk')):
+            code, result = self.main('--publish')
+        self.assertEqual((code, result['outcome'], result['status']['errors']), (2, 'manual-recovery-required', ['pending-expired']))
+        self.assertEqual(self.inflight()['lastCode'], 'internal-error')
+        self.assertEqual(self.reverts(), [])
 
 
 class Rollback(Run):

@@ -633,11 +633,17 @@ def verify_staged(repo: Path, manifest: dict, manifest_bytes: bytes) -> list:
     if doc.get('releaseId') != rid or doc.get('contentType') != 'application/json' or not isinstance(doc.get('objects'), list):
         raise bad('objects.json header')
     expected = {c['hash']: c['bytes'] for c in chunk_list(manifest['zet']['chunks'])}
-    out, seen = [], set()
+    out, seen = [], {}
     for o in doc['objects']:
         digest = o.get('sha256') if isinstance(o, dict) else None
-        if not isinstance(digest, str) or digest not in expected or digest in seen:
+        if not isinstance(digest, str) or digest not in expected:
             raise bad('object not in manifest')
+        if digest in seen:
+            # Two partitions with identical bytes (empty shards) are one content-addressed object: the builder lists
+            # it once per partition, it is staged and uploaded once, and the manifest keeps every part reference.
+            if o != seen[digest]:
+                raise bad(f'conflicting entries for {digest}')
+            continue
         if o.get('key') != f'{CHUNK_PREFIX}{digest}.json' or o.get('bytes') != expected[digest]:
             raise bad(f'key or size of {digest}')
         file = (repo / str(o.get('file', ''))).resolve()
@@ -649,11 +655,17 @@ def verify_staged(repo: Path, manifest: dict, manifest_bytes: bytes) -> list:
             raise bad(f'missing {digest}')
         if sha256(data) != digest or len(data) != expected[digest]:
             raise bad(f'bytes of {digest}')
-        seen.add(digest)
+        seen[digest] = o
         out.append({'key': o['key'], 'file': file, 'sha256': digest})
-    if seen != set(expected):
+    if set(seen) != set(expected):
         raise bad('manifest chunk not staged')
     return out
+
+
+def unique_hashes(chunks) -> list:
+    """The distinct content hashes of a chunk list, in order: what is stored and retained once, whatever the
+    number of partitions that share one."""
+    return list(dict.fromkeys(c['hash'] for c in chunks))
 
 
 def access_credentials(path: Path) -> dict:
@@ -1086,7 +1098,31 @@ class Maintenance:
                     self.save_inflight(code=code)
                 except BaseException:  # noqa: BLE001 - the file still holds the last state written ahead
                     pass
-            return self.pending_outcome()
+            return self.expire_if_stale(code) or self.pending_outcome()
+
+    def expire_if_stale(self, code: str) -> str | None:
+        """The 24 h pending limit on every way a run can end pending, the exceptional ones included (a resume whose
+        fetch keeps failing, a crash, SIGTERM): past it the record becomes manual and a human decides. Never a revert.
+        None while the record is younger, or when there is no pending record."""
+        inflight = self.inflight
+        if inflight is None:
+            try:
+                inflight = decode_inflight(read_json(self.state / 'inflight.json', None))
+            except (OSError, ValueError, TypeError, AttributeError):
+                return None
+        if inflight.get('state') not in PENDING_OUTCOME:
+            return None
+        created = parse_iso(inflight.get('createdAt'))
+        if created is None or self.now() - created <= PENDING_MAX:
+            return None
+        try:
+            if self.inflight is None:
+                self.inflight = inflight
+            self.save_inflight(state='manual', code='pending-expired', lastCode=code)
+        except BaseException:  # noqa: BLE001 - reported manual either way; the file keeps the last durable state
+            pass
+        self.status['errors'] = ['pending-expired']
+        return 'manual-recovery-required'
 
     def pend(self, code: str) -> str:
         """An unknown or transient result: inflight stays for the next run; too old and a human decides."""
@@ -1418,13 +1454,13 @@ class Maintenance:
             raise Abort('release0-catalogue-unreadable')
         if entry.get('releaseId') is not None:
             raise Abort('release0-not-legacy')
-        for c in chunks:
+        for c in {c['hash']: c for c in chunks}.values():
             data = self.r2_get(f'{CHUNK_PREFIX}{c["hash"]}.json')
             if data is None or sha256(data) != c['hash'] or len(data) != c['bytes']:
                 raise Abort('release0-chunk-mismatch', c['hash'])
         body = (json.dumps({'schema': 1, 'kind': 'legacy-catalogue-zet', 'zet': entry}, indent=1, sort_keys=True) + '\n').encode()
         rid = RELEASE0_PREFIX + sha256(body)[:16]
-        return {'releaseId': rid, 'createdAt': iso(now), 'chunks': [c['hash'] for c in chunks]}, body
+        return {'releaseId': rid, 'createdAt': iso(now), 'chunks': unique_hashes(chunks)}, body
 
     def stage_r2(self, candidate, deployed, now):
         for o in candidate['objects']:
@@ -1456,10 +1492,10 @@ class Maintenance:
             ids.add(entry['releaseId'])
         if live and live['releaseId'] not in ids:
             created = live['fetchedAt'] if parse_iso(live.get('fetchedAt')) else iso(now)
-            releases.append({'releaseId': live['releaseId'], 'createdAt': created, 'chunks': [c['hash'] for c in live['chunks']]})
+            releases.append({'releaseId': live['releaseId'], 'createdAt': created, 'chunks': unique_hashes(live['chunks'])})
         if candidate['releaseId'] not in ids:
             releases.append({'releaseId': candidate['releaseId'], 'createdAt': iso(now),
-                             'chunks': [c['hash'] for c in candidate['manifest']['zet']['chunks']]})
+                             'chunks': unique_hashes(candidate['manifest']['zet']['chunks'])})
         keep = {candidate['releaseId']} | ({live['releaseId']} if live else set())
         try:
             registry = decode_retained({'schema': 1, 'releases': retain(releases, now, keep)})
@@ -1511,7 +1547,7 @@ class Maintenance:
             self.log.line(f'readiness {verdict}: {detail}')
             return 'bad', f'readiness-{verdict}'
         if chunks:
-            for c in expect['catalogue']['chunks']:
+            for c in {c['hash']: c for c in expect['catalogue']['chunks']}.values():
                 status, body = self.probe(f'{app}/api/city/chunks/{c["hash"]}.json', until, timeout=CHUNK_TIMEOUT,
                                           max_bytes=MAX_CHUNK_BYTES)
                 if status is None or status >= 500 or status == 429:
@@ -1861,6 +1897,8 @@ def main(argv=None, commands=None, http=None, clock=None, environ=None) -> int:
             m.status['errors'] = [code]
             # After a push the inflight record decides; before it, nothing was pushed.
             outcome = m.pending_outcome()
+            if outcome in ('activation-pending', 'revert-pending'):
+                outcome = m.expire_if_stale(code) or outcome
             if outcome == 'failed' and code == 'inflight-unresolved':
                 outcome = 'manual-recovery-required'
         m.status.update(outcome=outcome, finishedAt=iso(m.clock.now()))
