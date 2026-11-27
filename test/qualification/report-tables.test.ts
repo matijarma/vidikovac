@@ -72,6 +72,10 @@ describe('C-11 horizon tables', () => {
     expect(lines).toContain('candidate vs restored-planner: ');
     expect(lines).toContain('ahead share +11.11 pp (needs <= +0.5)');
     expect(lines).toContain('defaults-only (reported only, never promoted)');
+    expect(lines).toContain('bootstrap over 1 service day(s)');
+    const regressed = bindingLines([{ ...rows[3], delta: { ...rows[3].delta!, failing: ['duplicate-stop'],
+      newRegressions: { wrongRoute: 0, backward: 0, duplicateStop: 7 } } }]).join('\n');
+    expect(regressed).toContain('7 new duplicate-stop plans');
   });
 });
 

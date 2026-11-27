@@ -38,6 +38,7 @@ export function horizonTable(horizon: number, rows: readonly HorizonRow[]): stri
     }), ''];
 }
 
+const REGRESSION_OF: Record<string, 'wrongRoute' | 'backward' | 'duplicateStop'> = { 'wrong-route': 'wrongRoute', backward: 'backward', 'duplicate-stop': 'duplicateStop' };
 /** One line per promotable candidate: the gates its 30 s numbers fail, with distances. */
 export function bindingLines(rows: readonly HorizonRow[]): string[] {
   return rows.filter(r => r.role === 'candidate' || r.role === 'reported').map(r => {
@@ -48,7 +49,9 @@ export function bindingLines(rows: readonly HorizonRow[]): string[] {
       : g === 'ahead' ? `ahead share ${signedPp(d.aheadDelta)} pp (needs <= +${100 * t.maxAheadShareIncrease})`
       : g === 'coverage' ? `coverage ${pct(d.coverage)}, graded ${pct(d.gradedRatio)} (needs >= ${100 * t.minCoverageRatio} %)`
       : g === 'eligible' ? `${d.eligible} eligible (needs >= ${t.minEligible})`
-      : g === 'bootstrap' ? `bootstrap lower bound ${pct(d.bootstrapLower)} (needs > 0 over >= ${t.minBootstrapDays} days)` : g);
+      : g === 'bootstrap' ? `bootstrap over ${d.bootstrapDays ?? 0} service day(s), lower bound ${pct(d.bootstrapLower)} (needs > 0 over >= ${t.minBootstrapDays} days)`
+      : g === 'routes' ? 'an adequately sampled route more than 10 % worse'
+      : REGRESSION_OF[g] ? `${d.newRegressions?.[REGRESSION_OF[g]] ?? 'some'} new ${g} plans` : g);
     return `- ${r.candidate}${r.role === 'reported' ? ' (reported only, never promoted)' : ''} vs ${d.baseline}: ${parts.length ? parts.join('; ') : 'passes every measured gate'}.`;
   });
 }

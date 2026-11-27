@@ -130,7 +130,9 @@ export interface GateDelta {
   candidateMAE: number | null; baselineMAE: number | null; improvement: number | null;
   candidateP95: number | null; baselineP95: number | null; p95Ratio: number | null;
   aheadPairs: number; candidateAhead: number | null; baselineAhead: number | null; aheadDelta: number | null;
-  coverage: number | null; gradedRatio: number | null; bootstrapLower: number | null;
+  coverage: number | null; gradedRatio: number | null; bootstrapLower: number | null; bootstrapDays: number | null;
+  /** 30 s plans with a regression the baseline's plan for the same report lacks. */
+  newRegressions: RegressionCounts | null;
   /** Gate names these numbers fail, with the protocol thresholds. */
   failing: string[];
 }
@@ -250,7 +252,8 @@ export class PositionAccumulator {
         candidateP95: c.p95M, baselineP95: b.p95M, p95Ratio: c.p95M !== null && b.p95M ? c.p95M / b.p95M : null,
         aheadPairs: g.ahead.pairs, candidateAhead: g.ahead.candidate, baselineAhead: g.ahead.baseline,
         aheadDelta: g.ahead.candidate !== null && g.ahead.baseline !== null ? g.ahead.candidate - g.ahead.baseline : null,
-        coverage: g.coverage ?? null, gradedRatio: pair.baselineGraded ? c.graded / pair.baselineGraded : null, bootstrapLower: g.bootstrap.lower };
+        coverage: g.coverage ?? null, gradedRatio: pair.baselineGraded ? c.graded / pair.baselineGraded : null, bootstrapLower: g.bootstrap.lower,
+        bootstrapDays: g.bootstrap.days, newRegressions: this.regressions.get(`${candidateId}|${strongest.id}`) ?? { wrongRoute: 0, backward: 0, duplicateStop: 0 } };
       return { ...d, failing };
     } else {
       const p = this.sums.get(`${candidateId}|${strongest.id}|${horizon}`);
@@ -260,7 +263,8 @@ export class PositionAccumulator {
       d = { baseline: strongest.id, exact: false, eligible, pairs: p.n, candidateMAE: cm, baselineMAE: bm,
         improvement: cm !== null && bm ? 1 - cm / bm : null, candidateP95: cp, baselineP95: bp, p95Ratio: cp !== null && bp ? cp / bp : null,
         aheadPairs: p.signed, candidateAhead: ca, baselineAhead: ba, aheadDelta: ca !== null && ba !== null ? ca - ba : null,
-        coverage: p.baselineIssued ? p.covered / p.baselineIssued : null, gradedRatio: p.baselineGraded ? p.n / p.baselineGraded : null, bootstrapLower: null };
+        coverage: p.baselineIssued ? p.covered / p.baselineIssued : null, gradedRatio: p.baselineGraded ? p.n / p.baselineGraded : null, bootstrapLower: null,
+        bootstrapDays: null, newRegressions: null };
     }
     return { ...d, failing: deltaChecks(d) };
   }
