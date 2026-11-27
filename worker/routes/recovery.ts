@@ -3,7 +3,8 @@
 import type { Env } from '../env';
 import { json } from '../http';
 import { RECOVERY_UUID, ROOT_HASH, recoveryName, recoveryNamespace, sourceId, type RecoveryKind } from '../recovery/access';
-import { SNAPSHOT_PROFILE_VERSION } from '../recovery/store';
+import { isSnapshotProfileVersion } from '../recovery/store';
+import { parseSnapshotReceipt, type SnapshotReceipt } from '../recovery/receipt';
 import { readCappedBody } from './pairing';
 
 const PREFIX = '/api/admin/recovery/snapshots';
@@ -18,12 +19,7 @@ interface SnapshotRpc {
   recoveryImportStep(id: string, rootHash: string): Promise<unknown>;
   recoveryImportStatus(id: string): Promise<unknown>;
 }
-interface Receipt {
-  version: 1;
-  profileVersion: typeof SNAPSHOT_PROFILE_VERSION;
-  snapshotId: string;
-  roots: Record<RecoveryKind, string>;
-}
+type Receipt = SnapshotReceipt;
 type Outcome = { ok: true; value: unknown } | { ok: false; error: string; diagnostic?: string; activeId?: string };
 
 function reply(body: unknown, status = 200): Response { return json(body, status, HEADERS); }
@@ -53,26 +49,32 @@ async function attempt(work: () => Promise<unknown>): Promise<Outcome> {
 }
 function rootOf(result: Outcome): string | null {
   if (!result.ok || !record(result.value)) return null;
-  if (result.value.profileVersion !== SNAPSHOT_PROFILE_VERSION) return null;
+  if (!isSnapshotProfileVersion(result.value.profileVersion)) return null;
   const hash = result.value.manifestHash;
   return typeof hash === 'string' && ROOT_HASH.test(hash) ? hash : null;
 }
-function verified(result: Outcome, expectedRoot: string | null): boolean {
+function verified(result: Outcome, expectedRoot: string | null, profile: number | null): boolean {
   return expectedRoot !== null && result.ok && record(result.value) && result.value.phase === 'verified'
-    && result.value.verified === true && result.value.manifestHash === expectedRoot && result.value.profileVersion === SNAPSHOT_PROFILE_VERSION;
+    && result.value.verified === true && result.value.manifestHash === expectedRoot && result.value.profileVersion === profile;
 }
 function receiptOf(value: unknown, id: string): Receipt | null {
-  if (!record(value) || Object.keys(value).sort().join(',') !== 'profileVersion,roots,snapshotId,version'
-    || value.version !== 1 || value.profileVersion !== SNAPSHOT_PROFILE_VERSION || value.snapshotId !== id || !record(value.roots)
-    || Object.keys(value.roots).sort().join(',') !== 'metrics,twin') return null;
-  const roots = value.roots;
-  if (!KINDS.every(kind => typeof roots[kind] === 'string' && ROOT_HASH.test(roots[kind] as string))) return null;
-  return value as unknown as Receipt;
+  return parseSnapshotReceipt(value, id);
+}
+function commonProfile(exports: Record<RecoveryKind, Outcome>) {
+  const profile = (result: Outcome) => result.ok && record(result.value) && isSnapshotProfileVersion(result.value.profileVersion) ? result.value.profileVersion : null;
+  const a = profile(exports.twin), b = profile(exports.metrics);
+  return a !== null && a === b ? a : null;
+}
+function mixedProfiles(exports: Record<RecoveryKind, Outcome>): boolean {
+  return KINDS.every(kind => exports[kind].ok && record((exports[kind] as { value: unknown }).value))
+    && commonProfile(exports) === null;
 }
 function pair(id: string, exports: Record<RecoveryKind, Outcome>, imports?: Record<RecoveryKind, Outcome>) {
   const twin = rootOf(exports.twin), metrics = rootOf(exports.metrics);
-  const receipt: Receipt | null = twin && metrics ? { version: 1, profileVersion: SNAPSHOT_PROFILE_VERSION, snapshotId: id, roots: { twin, metrics } } : null;
-  return { snapshotId: id, exported: receipt !== null, verified: imports !== undefined && verified(imports.twin, twin) && verified(imports.metrics, metrics),
+  const profile = commonProfile(exports);
+  const receipt: Receipt | null = twin && metrics && profile !== null ? { version: 1, profileVersion: profile, snapshotId: id, roots: { twin, metrics } } : null;
+  return { snapshotId: id, exported: receipt !== null, verified: receipt !== null && imports !== undefined && verified(imports.twin, twin, profile) && verified(imports.metrics, metrics, profile),
+    ...(mixedProfiles(exports) ? { error: 'snapshot-profile-mismatch' } : {}),
     exports, ...(imports ? { imports } : {}), ...(receipt ? { receipt } : {}) };
 }
 async function exportStatus(env: Env, id: string): Promise<Record<RecoveryKind, Outcome>> {
@@ -106,6 +108,7 @@ export async function handleAuthorizedRecovery(request: Request, env: Env, url: 
 
   if (action === 'status') {
     const exports = await exportStatus(env, id);
+    if (mixedProfiles(exports)) return reply(pair(id, exports), 409);
     // An unknown/incomplete export cannot have a verified recovery copy.
     // Do not instantiate recovery objects just to observe an unknown UUID.
     if (!KINDS.every(kind => rootOf(exports[kind]) !== null)) return reply(pair(id, exports));
@@ -120,6 +123,7 @@ export async function handleAuthorizedRecovery(request: Request, env: Env, url: 
     if (!twin.ok) return reply(pair(id, { twin, metrics: { ok: false, error: 'not-started' } }), 409);
     const metrics = await attempt(() => stub(env, 'metrics').recoverySnapshotStart(id));
     if (!metrics.ok) return reply(pair(id, { twin, metrics }), 409);
+    if (mixedProfiles({ twin, metrics })) return reply(pair(id, { twin, metrics }), 409);
     if (action === 'create') return reply(pair(id, { twin, metrics }), 202);
     const progressed = await Promise.all(KINDS.map(kind => attempt(() => stub(env, kind).recoverySnapshotStep(id))));
     return reply(pair(id, { twin: progressed[0], metrics: progressed[1] }), progressed.every(result => result.ok) ? 200 : 503);
@@ -139,7 +143,9 @@ export async function handleAuthorizedRecovery(request: Request, env: Env, url: 
   } else {
     exports = await exportStatus(env, id);
     const twin = rootOf(exports.twin), metrics = rootOf(exports.metrics);
-    receipt = twin && metrics ? { version: 1, profileVersion: SNAPSHOT_PROFILE_VERSION, snapshotId: id, roots: { twin, metrics } } : null;
+    const profile = commonProfile(exports);
+    if (mixedProfiles(exports)) return reply(pair(id, exports), 409);
+    receipt = twin && metrics && profile !== null ? { version: 1, profileVersion: profile, snapshotId: id, roots: { twin, metrics } } : null;
     if (!receipt) return reply({ ...pair(id, exports), error: 'snapshot-not-exported' }, 409);
   }
   const imports = await Promise.all(KINDS.map(kind => attempt(() => stub(env, kind, id).recoveryImportStep(id, receipt!.roots[kind]))));

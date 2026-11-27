@@ -26,6 +26,7 @@
 
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
+import { LEARNING_TABLE_SPECS } from '../twin/learning-schema';
 
 // ---- constants --------------------------------------------------------------
 
@@ -34,8 +35,12 @@ export type SnapshotKind = 'twin' | 'metrics';
 export const RECOVERY_PREFIX = '__recovery_';
 export const R2_ROOT = 'private/recovery/snapshots';
 export const MANIFEST_FORMAT = 'kajima-recovery-snapshot/1';
-/** Bump with the authoritative table/column profile; receipts pin it. */
-export const SNAPSHOT_PROFILE_VERSION = 1;
+/** Every table/column profile this code can continue, serialize, import and verify. */
+export type SnapshotProfileVersion = 1 | 2;
+/** The profile NEW captures use. Existing jobs and manifests keep their own; receipts pin it. */
+export const SNAPSHOT_PROFILE_VERSION = 2 as const;
+/** The first profile whose Twin capture includes the learning tables (a learning baseline needs one). */
+export const FIRST_LEARNING_PROFILE: SnapshotProfileVersion = 2;
 /** Largest R2 chunk body, and largest bookkeeping BLOB row on import. */
 export const CHUNK_MAX_BYTES = 256 * 1024;
 /** Source rows started (or continued) in one chunk, at most. */
@@ -76,9 +81,11 @@ export interface TableSpec {
   readonly columns: readonly ColumnSpec[];
 }
 
-/** The current schemas of worker/twin/persist.ts ensureSchema and worker/metrics-do.ts,
- *  in capture order. Any other application table, or any other layout, fails. */
-export const TABLE_SPECS: Readonly<Record<SnapshotKind, readonly TableSpec[]>> = {
+export type ProfileTableSpecs = Readonly<Record<SnapshotKind, readonly TableSpec[]>>;
+
+/** Profile 1, frozen: the schemas of worker/twin/persist.ts ensureSchema and
+ *  worker/metrics-do.ts before the learning quarantine tables, in capture order. */
+const PROFILE_1_SPECS: ProfileTableSpecs = {
   twin: [
     { name: 'state', columns: [['tick_at', 'INTEGER', 0, 1], ['header_ts', 'INTEGER', 0, 0], ['etag', 'TEXT', 0, 0], ['body', 'TEXT', 1, 0]] },
     { name: 'meta', columns: [['key', 'TEXT', 0, 1], ['value', 'TEXT', 1, 0]] },
@@ -122,6 +129,53 @@ export const TRANSIENT_SPECS: Readonly<Record<SnapshotKind, readonly TableSpec[]
     ['nonce_hash', 'TEXT', 1, 1], ['milestone_bits', 'INTEGER', 1, 0], ['expires_at', 'INTEGER', 1, 0],
   ] }],
 };
+
+function freezeSpecs(specs: readonly TableSpec[]): readonly TableSpec[] {
+  // Deep copies: freezing never reaches into another module's objects, and a
+  // later mutation there cannot change a registered profile.
+  return Object.freeze(specs.map((spec) => Object.freeze({
+    name: spec.name,
+    columns: Object.freeze(spec.columns.map((column) => Object.freeze([...column]) as unknown as ColumnSpec)),
+  })));
+}
+
+/**
+ * Every registered profile, immutable. A persisted export job, an import job
+ * and a manifest each carry their own profile, and every stage derives its
+ * table list from it, never from SNAPSHOT_PROFILE_VERSION. Profile 2 appends
+ * the Twin learning quarantine tables; Metrics is unchanged.
+ */
+export const SNAPSHOT_PROFILES: Readonly<Record<SnapshotProfileVersion, ProfileTableSpecs>> = Object.freeze({
+  1: Object.freeze({ twin: freezeSpecs(PROFILE_1_SPECS.twin), metrics: freezeSpecs(PROFILE_1_SPECS.metrics) }),
+  2: Object.freeze({ twin: freezeSpecs([...PROFILE_1_SPECS.twin, ...LEARNING_TABLE_SPECS]), metrics: freezeSpecs(PROFILE_1_SPECS.metrics) }),
+});
+
+const PROFILE_VERSIONS: readonly SnapshotProfileVersion[] = Object.freeze([1, 2] as const);
+
+export function isSnapshotProfileVersion(value: unknown): value is SnapshotProfileVersion {
+  return typeof value === 'number' && Number.isInteger(value) && Object.prototype.hasOwnProperty.call(SNAPSHOT_PROFILES, value);
+}
+
+/** The CURRENT profile's specs (what a fresh capture requires). Any other application table, or any other layout, fails. */
+export const TABLE_SPECS: ProfileTableSpecs = SNAPSHOT_PROFILES[SNAPSHOT_PROFILE_VERSION];
+
+/** Tables some registered profile newer than `profile` adds for `kind`. */
+function higherProfileTables(kind: SnapshotKind, profile: SnapshotProfileVersion): TableSpec[] {
+  const own = new Set(SNAPSHOT_PROFILES[profile][kind].map((s) => s.name));
+  const extras = new Map<string, TableSpec>();
+  for (const version of PROFILE_VERSIONS) {
+    if (version <= profile) continue;
+    for (const spec of SNAPSHOT_PROFILES[version][kind]) if (!own.has(spec.name) && !extras.has(spec.name)) extras.set(spec.name, spec);
+  }
+  return [...extras.values()];
+}
+
+/** Every table name any registered profile knows for `kind` (bounded cleanup and status reads). */
+function knownTableNames(kind: SnapshotKind): string[] {
+  const names = new Set<string>();
+  for (const version of PROFILE_VERSIONS) for (const spec of SNAPSHOT_PROFILES[version][kind]) names.add(spec.name);
+  return [...names];
+}
 
 /** The one row a fresh Twin's constructor writes (persist.ts ensureSchema). */
 const TWIN_BOOTSTRAP_META = { key: 'index_schema_version', value: '0' } as const;
@@ -302,13 +356,41 @@ function errorText(error: unknown): string {
  * each allowlisted table's original CREATE statement, in spec order. SQLite
  * and Cloudflare internals and our own prefix are ignored; any other table,
  * view or trigger, any missing table, WITHOUT ROWID/virtual tables, or any
- * column layout other than the expected one fails.
+ * column layout other than the expected one fails. Strict: `profile`'s tables
+ * exactly, nothing more.
  */
-export function inspectSchema(sql: SqlStorage, kind: SnapshotKind): string[] {
-  const specs = TABLE_SPECS[kind];
+export function inspectSchema(sql: SqlStorage, kind: SnapshotKind, profile: SnapshotProfileVersion = SNAPSHOT_PROFILE_VERSION): string[] {
+  return inspectProfileSchema(sql, kind, profile, false).schemaSql;
+}
+
+function columnsMatch(sql: SqlStorage, spec: TableSpec): void {
+  const actual = sql
+    .exec<{ name: string; type: string; notnull: number; pk: number }>(`PRAGMA table_info(${ident(spec.name)})`)
+    .toArray()
+    .map((c) => [c.name, String(c.type).toUpperCase(), c.notnull ? 1 : 0, Number(c.pk)]);
+  if (JSON.stringify(actual) !== JSON.stringify(spec.columns)) {
+    // Schema metadata only, never row/default values. Keep this useful in
+    // private operational logs when a historical production schema differs.
+    const layout = actual.slice(0, 12).map(([name, type, notnull, pk]) =>
+      `${IDENT_RE.test(String(name)) ? String(name).slice(0, 40) : '?'}:${/^[A-Z ]{0,20}$/.test(String(type)) ? type : '?'}:${notnull}:${pk}`).join(' ');
+    throw new SnapshotError('schema_mismatch', `table ${spec.name} column layout ${layout}`);
+  }
+}
+
+/**
+ * As inspectSchema. With `allowHigher`, a table that only a NEWER registered
+ * profile defines may also exist, but only with that profile's exact layout;
+ * the present ones are returned so the caller can require them empty.
+ */
+function inspectProfileSchema(sql: SqlStorage, kind: SnapshotKind, profile: SnapshotProfileVersion, allowHigher: boolean): { schemaSql: string[]; extras: TableSpec[] } {
+  const specs = SNAPSHOT_PROFILES[profile][kind];
+  // Transient tables are profile-independent: pinned in layout and indexes,
+  // never captured, and tolerated (not required) in every profile.
   const transient = new Map(TRANSIENT_SPECS[kind].map(spec => [spec.name, spec]));
   const seenTransient = new Set<string>(), seenTransientIndexes = new Set<string>();
   const index = new Map(specs.map((s, i) => [s.name, i] as const));
+  const higher = new Map(allowHigher ? higherProfileTables(kind, profile).map((s) => [s.name, s] as const) : []);
+  const present = new Set<string>();
   const schemaSql: (string | null)[] = specs.map(() => null);
   let seen = 0;
   for (const row of sql.exec<{ type: string; name: string; tbl_name: string; sql: string | null }>(
@@ -342,13 +424,15 @@ export function inspectSchema(sql: SqlStorage, kind: SnapshotKind): string[] {
     }
     if (row.type === 'table') {
       const i = index.get(row.name);
-      if (i === undefined) throw new SnapshotError('schema_unknown_table', `unknown application table ${IDENT_RE.test(row.name) ? row.name.slice(0, 64) : '[identifier omitted]'}`);
+      const extra = i === undefined && higher.has(row.name);
+      if (i === undefined && !extra) throw new SnapshotError('schema_unknown_table', `unknown application table ${IDENT_RE.test(row.name) ? row.name.slice(0, 64) : '[identifier omitted]'}`);
       const text = row.sql ?? '';
       if (/without\s+rowid/i.test(text) || /^\s*create\s+virtual/i.test(text)) throw new SnapshotError('schema_mismatch', `${row.name} is not an ordinary rowid table`);
       if (text.length > SCHEMA_SQL_MAX_CHARS) throw new SnapshotError('schema_mismatch', `${row.name} schema text too long`);
-      schemaSql[i] = text;
+      if (i !== undefined) schemaSql[i] = text;
+      else present.add(row.name);
     } else if (row.type === 'index') {
-      if (!index.has(row.tbl_name)) throw new SnapshotError('schema_unknown_table', 'index on an unknown table');
+      if (!index.has(row.tbl_name) && !higher.has(row.tbl_name)) throw new SnapshotError('schema_unknown_table', 'index on an unknown table');
     } else {
       throw new SnapshotError('schema_unknown_table', `unexpected schema ${row.type} ${JSON.stringify(row.name.slice(0, 64))}`);
     }
@@ -356,19 +440,11 @@ export function inspectSchema(sql: SqlStorage, kind: SnapshotKind): string[] {
   for (const table of seenTransient) if (!seenTransientIndexes.has(table)) throw new SnapshotError('schema_mismatch', 'transient engagement expiry index missing');
   specs.forEach((spec, i) => {
     if (schemaSql[i] === null) throw new SnapshotError('schema_mismatch', `table ${spec.name} is missing`);
-    const actual = sql
-      .exec<{ name: string; type: string; notnull: number; pk: number }>(`PRAGMA table_info(${ident(spec.name)})`)
-      .toArray()
-      .map((c) => [c.name, String(c.type).toUpperCase(), c.notnull ? 1 : 0, Number(c.pk)]);
-    if (JSON.stringify(actual) !== JSON.stringify(spec.columns)) {
-      // Schema metadata only, never row/default values. Keep this useful in
-      // private operational logs when a historical production schema differs.
-      const layout = actual.slice(0, 12).map(([name, type, notnull, pk]) =>
-        `${IDENT_RE.test(String(name)) ? String(name).slice(0, 40) : '?'}:${/^[A-Z ]{0,20}$/.test(String(type)) ? type : '?'}:${notnull}:${pk}`).join(' ');
-      throw new SnapshotError('schema_mismatch', `table ${spec.name} column layout ${layout}`);
-    }
+    columnsMatch(sql, spec);
   });
-  return schemaSql as string[];
+  const extras = [...higher.values()].filter((spec) => present.has(spec.name));
+  for (const spec of extras) columnsMatch(sql, spec);
+  return { schemaSql: schemaSql as string[], extras };
 }
 
 // ---- public shapes --------------------------------------------------------------
@@ -397,7 +473,8 @@ export interface ManifestChunk {
 
 export interface SnapshotManifest {
   format: typeof MANIFEST_FORMAT;
-  profileVersion: typeof SNAPSHOT_PROFILE_VERSION;
+  /** The profile the job was CAPTURED under, not the code's current one. */
+  profileVersion: SnapshotProfileVersion;
   id: string;
   kind: SnapshotKind;
   sourceObjectId: string;
@@ -583,7 +660,9 @@ const IMPORT_TERMINAL: ReadonlySet<SnapshotErrorCode> = new Set([
 export class SnapshotStore {
   private readonly storage: DurableObjectStorage;
   private readonly sql: SqlStorage;
-  private readonly specs: readonly TableSpec[];
+  // Deliberately no instance-wide table list: each operation derives its specs
+  // from the persisted job (or manifest) it acts on, so concurrent calls on
+  // jobs of different profiles can never observe each other's profile.
 
   /**
    * @param sourceObjectId On export, this object's id. On import, the id of
@@ -599,7 +678,11 @@ export class SnapshotStore {
     if (typeof sourceObjectId !== 'string' || !SOURCE_ID_RE.test(sourceObjectId)) throw new SnapshotError('invalid_argument', 'sourceObjectId must be 1-256 printable characters');
     this.storage = ctx.storage;
     this.sql = ctx.storage.sql;
-    this.specs = TABLE_SPECS[kind];
+  }
+
+  /** The registered specs of a persisted profile, or null for profile 0/unknown. */
+  private specsOf(profile: number): readonly TableSpec[] | null {
+    return isSnapshotProfileVersion(profile) ? SNAPSHOT_PROFILES[profile][this.kind] : null;
   }
 
   // ======================= export ==========================================================
@@ -664,19 +747,23 @@ export class SnapshotStore {
     let job = this.readExportJob(id);
     if (!job) throw new SnapshotError('not_found', 'no such export job', id);
     if (job.phase !== 'exporting') return this.exportStatusOf(job);
-    if (job.profile_version !== SNAPSHOT_PROFILE_VERSION) {
+    // The capture's own profile governs the whole continuation: an unfinished
+    // profile-1 capture finishes as profile 1 from its existing copies.
+    const profile = job.profile_version;
+    if (!isSnapshotProfileVersion(profile)) {
       const failure = new SnapshotError('profile_mismatch', 'unfinished capture belongs to an unsupported profile', id);
       this.failExport(id, failure);
       throw failure;
     }
+    const specs = SNAPSHOT_PROFILES[profile][this.kind];
     try {
-      const tables = this.readTables(EXPORT_TABLES, id);
-      if (tables.length !== this.specs.length) throw new SnapshotError('bookkeeping_corrupt', 'export table rows do not match the allowlist');
-      for (const spec of this.specs) {
+      const tables = this.readTables(EXPORT_TABLES, id, specs);
+      if (tables.length !== specs.length) throw new SnapshotError('bookkeeping_corrupt', 'export table rows do not match the allowlist');
+      for (const spec of specs) {
         if (!this.tableExists(`${RECOVERY_PREFIX}copy_${spec.name}`)) throw new SnapshotError('bookkeeping_corrupt', `capture copy of ${spec.name} is missing`);
       }
-      for (let n = 0; n < CHUNKS_PER_STEP && job.table_index < this.specs.length; n++) {
-        const built = this.buildChunk(job, tables);
+      for (let n = 0; n < CHUNKS_PER_STEP && job.table_index < specs.length; n++) {
+        const built = this.buildChunk(job, tables, specs);
         const index = job.chunk_count;
         let descriptor: ChunkRow | null = null;
         if (built.body.length > 0) {
@@ -689,6 +776,7 @@ export class SnapshotStore {
         this.storage.transactionSync(() => {
           const now = this.readExportJob(id);
           if (!now || now.phase !== 'exporting' || now.chunk_count !== expected) throw new SnapshotError('step_conflict', 'export job moved under this step', id);
+          if (now.profile_version !== profile) throw new SnapshotError('bookkeeping_corrupt', 'export job profile changed under this step', id);
           if (descriptor) this.sql.exec(`INSERT OR REPLACE INTO ${EXPORT_CHUNKS} (job_id, idx, bytes, sha256) VALUES (?, ?, ?, ?)`, id, descriptor.idx, descriptor.bytes, descriptor.sha256);
           for (const f of built.finished) this.sql.exec(`UPDATE ${EXPORT_TABLES} SET content_hash = ? WHERE job_id = ? AND table_index = ?`, f.hash, id, f.index);
           const c = built.next;
@@ -710,7 +798,7 @@ export class SnapshotStore {
         for (const f of built.finished) tables[f.index].content_hash = f.hash;
         job = this.mustReadExportJob(id);
       }
-      if (job.table_index >= this.specs.length) await this.finishExport(job, tables);
+      if (job.table_index >= specs.length) await this.finishExport(job, tables, profile, specs);
     } catch (error) {
       const failure = asSnapshotError(error, 'storage_error', id);
       if (EXPORT_TERMINAL.has(failure.code)) this.failExport(id, failure);
@@ -736,9 +824,12 @@ export class SnapshotStore {
     const active = this.activeExportId();
     if (active) throw new SnapshotError('export_conflict', 'another export is unfinished', active);
     mark('capture-schema');
-    const schemaSql = inspectSchema(this.sql, this.kind);
+    // A fresh capture always uses, and requires exactly, the current profile.
+    const profile = SNAPSHOT_PROFILE_VERSION;
+    const specs = SNAPSHOT_PROFILES[profile][this.kind];
+    const schemaSql = inspectSchema(this.sql, this.kind, profile);
     const counts: number[] = [];
-    for (const spec of this.specs) {
+    for (const spec of specs) {
       mark(`capture-copy-${spec.name}`);
       const copy = copyTable(spec.name);
       const cols = columnList(spec);
@@ -761,7 +852,7 @@ export class SnapshotStore {
       id,
       this.kind,
       this.sourceObjectId,
-      SNAPSHOT_PROFILE_VERSION,
+      profile,
       captureAt,
       captureAt,
       alarmAt,
@@ -771,13 +862,13 @@ export class SnapshotStore {
       total,
       captureAt,
     );
-    this.specs.forEach((spec, i) => {
+    specs.forEach((spec, i) => {
       this.sql.exec(`INSERT INTO ${EXPORT_TABLES} (job_id, table_index, name, schema_sql, row_count) VALUES (?, ?, ?, ?, ?)`, id, i, spec.name, schemaSql[i], counts[i]);
     });
   }
 
   /** Builds the next chunk from the persisted cursor, deterministically. Reads copies only. */
-  private buildChunk(job: ExportJobRow, tables: TableRow[]): { body: Uint8Array; next: ExportCursor; finished: { index: number; hash: string }[] } {
+  private buildChunk(job: ExportJobRow, tables: TableRow[], specs: readonly TableSpec[]): { body: Uint8Array; next: ExportCursor; finished: { index: number; hash: string }[] } {
     const next: ExportCursor = {
       tableIndex: job.table_index,
       rowId: job.row_id,
@@ -790,8 +881,8 @@ export class SnapshotStore {
     const parts: Uint8Array[] = [];
     let size = 0;
     let rows = 0;
-    while (next.tableIndex < this.specs.length && size < CHUNK_MAX_BYTES && rows < ROWS_PER_CHUNK) {
-      const spec = this.specs[next.tableIndex];
+    while (next.tableIndex < specs.length && size < CHUNK_MAX_BYTES && rows < ROWS_PER_CHUNK) {
+      const spec = specs[next.tableIndex];
       const select = `SELECT rowid AS __recovery_rowid, ${columnList(spec)} FROM ${copyTable(spec.name)}`;
       // A fully consumed LIMIT 1 cursor is important here: breaking raw()
       // iteration on a large partial record can leave a SQLite statement
@@ -832,14 +923,14 @@ export class SnapshotStore {
     return { body: concatBytes(parts, size), next, finished };
   }
 
-  private async finishExport(job: ExportJobRow, tables: TableRow[]): Promise<void> {
+  private async finishExport(job: ExportJobRow, tables: TableRow[], profile: SnapshotProfileVersion, specs: readonly TableSpec[]): Promise<void> {
     const id = job.id;
     if (job.rows_emitted !== job.rows_total) throw new SnapshotError('count_mismatch', `emitted ${job.rows_emitted} of ${job.rows_total} rows`);
     const chunks = this.sql.exec<ChunkRow>(`SELECT idx, bytes, sha256 FROM ${EXPORT_CHUNKS} WHERE job_id = ? ORDER BY idx LIMIT ${MAX_CHUNKS + 1}`, id).toArray();
     if (chunks.length !== job.chunk_count || chunks.some((c, i) => c.idx !== i)) throw new SnapshotError('bookkeeping_corrupt', 'chunk descriptors are not a contiguous sequence');
     const manifest: SnapshotManifest = {
       format: MANIFEST_FORMAT,
-      profileVersion: SNAPSHOT_PROFILE_VERSION,
+      profileVersion: profile,
       id,
       kind: this.kind,
       sourceObjectId: job.source_object_id,
@@ -848,7 +939,7 @@ export class SnapshotStore {
       bookmark: { status: job.bookmark_status === 'recorded' ? 'recorded' : 'unavailable', value: job.bookmark_status === 'recorded' ? job.bookmark : null },
       tables: tables.map((t, i) => {
         if (t.content_hash === null) throw new SnapshotError('bookkeeping_corrupt', `${t.name} has no content hash`);
-        return { name: t.name, columns: this.specs[i].columns.map((c) => [...c] as unknown as ColumnSpec), schemaSql: t.schema_sql, rowCount: t.row_count, contentHash: t.content_hash };
+        return { name: t.name, columns: specs[i].columns.map((c) => [...c] as unknown as ColumnSpec), schemaSql: t.schema_sql, rowCount: t.row_count, contentHash: t.content_hash };
       }),
       chunks: chunks.map((c) => ({ index: c.idx, key: chunkKey(id, this.kind, c.idx), bytes: c.bytes, sha256: c.sha256 })),
       totalRows: job.rows_total,
@@ -861,6 +952,7 @@ export class SnapshotStore {
     this.storage.transactionSync(() => {
       const now = this.readExportJob(id);
       if (!now || now.phase !== 'exporting' || now.chunk_count !== job.chunk_count) throw new SnapshotError('step_conflict', 'export job moved under this step', id);
+      if (now.profile_version !== profile) throw new SnapshotError('bookkeeping_corrupt', 'export job profile changed under this step', id);
       this.sql.exec(
         `UPDATE ${EXPORT_JOBS} SET phase = 'complete', manifest_hash = ?, manifest_bytes = ?, last_error = NULL, completed_at = ?, updated_at = ? WHERE id = ?`,
         hash,
@@ -895,8 +987,9 @@ export class SnapshotStore {
     }
   }
 
+  /** Drops our own copies of every table ANY registered profile knows (at most one capture is unfinished). */
   private dropCopies(): void {
-    for (const spec of this.specs) this.sql.exec(`DROP TABLE IF EXISTS ${copyTable(spec.name)}`);
+    for (const name of knownTableNames(this.kind)) this.sql.exec(`DROP TABLE IF EXISTS ${copyTable(name)}`);
   }
 
   private async put(key: string, body: Uint8Array, sha256: string): Promise<void> {
@@ -973,7 +1066,8 @@ export class SnapshotStore {
   }
 
   private exportStatusOf(job: ExportJobRow): ExportStatus {
-    const tables = this.readTables(EXPORT_TABLES, job.id);
+    const specs = this.specsOf(job.profile_version);
+    const tables = this.readTables(EXPORT_TABLES, job.id, specs);
     return {
       role: 'export',
       profileVersion: job.profile_version,
@@ -984,7 +1078,7 @@ export class SnapshotStore {
       captureAt: job.capture_at,
       alarmAt: job.alarm_at,
       bookmark: { status: job.bookmark_status === 'recorded' ? 'recorded' : 'unavailable', value: job.bookmark_status === 'recorded' ? job.bookmark : null },
-      tableCount: this.specs.length,
+      tableCount: specs ? specs.length : tables.length,
       tableIndex: job.table_index,
       rowsTotal: job.rows_total,
       rowsEmitted: job.rows_emitted,
@@ -1019,18 +1113,20 @@ export class SnapshotStore {
       job = this.mustReadImportJob(id);
     }
     if (job.manifest_hash !== expectedManifestHash) throw new SnapshotError('manifest_hash_mismatch', 'import was opened under a different manifest hash', id);
-    if (job.profile_version !== SNAPSHOT_PROFILE_VERSION) throw new SnapshotError('profile_mismatch', 'import belongs to an unsupported profile', id);
+    // The captured profile governs insert, count and readback; never the code's current one.
+    const specs = this.specsOf(job.profile_version);
+    if (!specs) throw new SnapshotError('profile_mismatch', 'import belongs to an unsupported profile', id);
     if (job.phase === 'failed') throw new SnapshotError('import_failed', `import failed earlier (${job.error_code ?? 'unknown'})`, id);
     if (job.phase === 'verified') return this.importStatusOf(job);
     try {
       if (job.phase === 'importing') {
         for (let n = 0; n < CHUNKS_PER_STEP && job.next_chunk < job.chunk_count; n++) {
-          await this.importChunk(job);
+          await this.importChunk(job, specs);
           job = this.mustReadImportJob(id);
         }
-        if (job.next_chunk >= job.chunk_count) this.storage.transactionSync(() => this.finishStreamSync(id));
+        if (job.next_chunk >= job.chunk_count) this.storage.transactionSync(() => this.finishStreamSync(id, specs));
       } else if (job.phase === 'verifying') {
-        this.storage.transactionSync(() => this.verifyBatchSync(id));
+        this.storage.transactionSync(() => this.verifyBatchSync(id, specs));
       } else {
         throw new SnapshotError('bookkeeping_corrupt', `unknown import phase ${job.phase}`, id);
       }
@@ -1092,7 +1188,8 @@ export class SnapshotStore {
 
     const m = record(value, ['format', 'profileVersion', 'id', 'kind', 'sourceObjectId', 'captureAt', 'alarmAt', 'bookmark', 'tables', 'chunks', 'totalRows', 'totalBytes'], 'manifest');
     if (m.format !== MANIFEST_FORMAT) bad('unknown format');
-    if (m.profileVersion !== SNAPSHOT_PROFILE_VERSION) bad('unsupported source schema profile');
+    const profileVersion = isSnapshotProfileVersion(m.profileVersion) ? m.profileVersion : bad('unsupported source schema profile');
+    const specs = SNAPSHOT_PROFILES[profileVersion][this.kind];
     if (m.id !== id) bad('manifest names another job');
     if (m.kind !== this.kind) bad('manifest is of another kind');
     if (m.sourceObjectId !== this.sourceObjectId) bad('manifest names another source object');
@@ -1103,10 +1200,10 @@ export class SnapshotStore {
       (b.status === 'recorded' && typeof b.value === 'string' && b.value.length > 0 && b.value.length <= BOOKMARK_MAX_CHARS) || (b.status === 'unavailable' && b.value === null);
     if (!bookmarkOk) bad('bookmark is malformed');
 
-    if (!Array.isArray(m.tables) || m.tables.length !== this.specs.length) bad('table list does not match the allowlist');
+    if (!Array.isArray(m.tables) || m.tables.length !== specs.length) bad('table list does not match the allowlist');
     const tables: ManifestTable[] = (m.tables as unknown[]).map((raw, i) => {
       const t = record(raw, ['name', 'columns', 'schemaSql', 'rowCount', 'contentHash'], `table ${i}`);
-      const spec = this.specs[i];
+      const spec = specs[i];
       if (t.name !== spec.name) bad(`table ${i} is not ${spec.name}`);
       if (JSON.stringify(t.columns) !== JSON.stringify(spec.columns)) bad(`${spec.name} columns do not match`);
       if (typeof t.schemaSql !== 'string' || t.schemaSql.length > SCHEMA_SQL_MAX_CHARS) bad(`${spec.name} schema text is malformed`);
@@ -1142,7 +1239,7 @@ export class SnapshotStore {
 
     return {
       format: MANIFEST_FORMAT,
-      profileVersion: SNAPSHOT_PROFILE_VERSION,
+      profileVersion,
       id,
       kind: this.kind,
       sourceObjectId: this.sourceObjectId,
@@ -1162,8 +1259,12 @@ export class SnapshotStore {
     const other = this.anyImportId();
     if (other === manifest.id) return;
     if (other) throw new SnapshotError('import_conflict', 'this object already holds another import', other);
-    inspectSchema(this.sql, this.kind);
-    const bootstrap = this.assertDestinationEmpty();
+    // The destination must hold the captured profile's tables exactly. A
+    // fresh destination built by newer code may additionally hold tables a
+    // newer registered profile adds, with exact layout, and only if EMPTY.
+    const specs = SNAPSHOT_PROFILES[manifest.profileVersion][this.kind];
+    const { extras } = inspectProfileSchema(this.sql, this.kind, manifest.profileVersion, true);
+    const bootstrap = this.assertDestinationEmpty(specs, extras);
     const now = Date.now();
     this.sql.exec(
       `INSERT INTO ${IMPORT_JOBS} (id, kind, source_object_id, profile_version, manifest_hash, phase, created_at, updated_at, capture_at, alarm_at, bookmark_status,
@@ -1203,10 +1304,10 @@ export class SnapshotStore {
     if (bootstrap) this.sql.exec('DELETE FROM meta WHERE key = ? AND value = ?', TWIN_BOOTSTRAP_META.key, TWIN_BOOTSTRAP_META.value);
   }
 
-  /** Every allowlisted table empty, except a Twin's lone bootstrap meta row. Returns whether that row is present. */
-  private assertDestinationEmpty(): boolean {
+  /** Every captured and tolerated table empty, except a Twin's lone bootstrap meta row. Returns whether that row is present. */
+  private assertDestinationEmpty(specs: readonly TableSpec[], extras: readonly TableSpec[]): boolean {
     let bootstrap = false;
-    for (const spec of this.specs) {
+    for (const spec of [...specs, ...extras]) {
       if (this.kind === 'twin' && spec.name === 'meta') {
         const rows = this.sql.exec<{ key: string; value: string }>('SELECT key, value FROM meta LIMIT 2').toArray();
         if (rows.length === 0) continue;
@@ -1223,7 +1324,7 @@ export class SnapshotStore {
     return bootstrap;
   }
 
-  private async importChunk(job: ImportJobRow): Promise<void> {
+  private async importChunk(job: ImportJobRow, specs: readonly TableSpec[]): Promise<void> {
     const id = job.id;
     const index = job.next_chunk;
     const descriptor = this.sql.exec<ChunkRow>(`SELECT idx, bytes, sha256 FROM ${IMPORT_CHUNKS} WHERE job_id = ? AND idx = ?`, id, index).toArray()[0];
@@ -1245,15 +1346,16 @@ export class SnapshotStore {
     if (bytes.length !== descriptor.bytes) throw new SnapshotError('chunk_size_mismatch', `chunk ${index} body has ${bytes.length} bytes`, id);
     if (sha256Hex(bytes) !== descriptor.sha256) throw new SnapshotError('chunk_hash_mismatch', `chunk ${index} does not match the manifest`, id);
     // Rows, the leftover partial record and the cursor commit together.
-    this.storage.transactionSync(() => this.applyChunkSync(id, index, bytes));
+    this.storage.transactionSync(() => this.applyChunkSync(id, index, bytes, specs));
   }
 
-  private applyChunkSync(id: string, index: number, bytes: Uint8Array): void {
+  private applyChunkSync(id: string, index: number, bytes: Uint8Array, specs: readonly TableSpec[]): void {
     const job = this.mustReadImportJob(id);
     if (job.phase !== 'importing' || job.next_chunk !== index) throw new SnapshotError('step_conflict', 'import job moved under this step', id);
+    if (this.specsOf(job.profile_version) !== specs) throw new SnapshotError('bookkeeping_corrupt', 'import job profile changed under this step', id);
     if (job.buffer_bytes > RECORD_MAX_BYTES) throw new SnapshotError('bookkeeping_corrupt', 'buffered partial record is too large', id);
-    const tables = this.readTables(IMPORT_TABLES, id);
-    if (tables.length !== this.specs.length) throw new SnapshotError('bookkeeping_corrupt', 'import table rows do not match the allowlist', id);
+    const tables = this.readTables(IMPORT_TABLES, id, specs);
+    if (tables.length !== specs.length) throw new SnapshotError('bookkeeping_corrupt', 'import table rows do not match the allowlist', id);
 
     const parts: Uint8Array[] = [];
     let buffered = 0;
@@ -1268,7 +1370,7 @@ export class SnapshotStore {
     const data = concatBytes(parts, buffered + bytes.length);
 
     const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-    const inserts = this.specs.map((s) => `INSERT INTO ${ident(s.name)} (${columnList(s)}) VALUES (${s.columns.map(() => '?').join(', ')})`);
+    const inserts = specs.map((s) => `INSERT INTO ${ident(s.name)} (${columnList(s)}) VALUES (${s.columns.map(() => '?').join(', ')})`);
     let cur = job.cur_table;
     let curRows = job.cur_table_rows;
     let inserted = 0;
@@ -1288,7 +1390,7 @@ export class SnapshotStore {
         throw new SnapshotError('record_invalid', 'record is not [table, values]', id);
       }
       const record = parsed as [string, unknown[]];
-      const t = this.specs.findIndex((s) => s.name === record[0]);
+      const t = specs.findIndex((s) => s.name === record[0]);
       if (t < 0) throw new SnapshotError('record_invalid', 'record names an unknown table', id);
       if (t < cur) throw new SnapshotError('record_invalid', 'records are out of table order', id);
       while (cur < t) {
@@ -1296,7 +1398,7 @@ export class SnapshotStore {
         cur++;
         curRows = 0;
       }
-      const spec = this.specs[t];
+      const spec = specs[t];
       const values = record[1];
       if (values.length !== spec.columns.length) throw new SnapshotError('record_invalid', `${spec.name} record has ${values.length} values`, id);
       if (curRows + 1 > tables[t].row_count) throw new SnapshotError('count_mismatch', `${spec.name} has more rows than the manifest`, id);
@@ -1327,12 +1429,14 @@ export class SnapshotStore {
   }
 
   /** After the last chunk: no partial record left, every table's count exact, then readback. */
-  private finishStreamSync(id: string): void {
+  private finishStreamSync(id: string, specs: readonly TableSpec[]): void {
     const job = this.mustReadImportJob(id);
     if (job.phase !== 'importing') return;
+    if (this.specsOf(job.profile_version) !== specs) throw new SnapshotError('bookkeeping_corrupt', 'import job profile changed under this step', id);
     if (job.next_chunk !== job.chunk_count) throw new SnapshotError('step_conflict', 'chunks remain', id);
     if (job.buffer_bytes !== 0) throw new SnapshotError('record_invalid', 'stream ends inside a record', id);
-    const tables = this.readTables(IMPORT_TABLES, id);
+    const tables = this.readTables(IMPORT_TABLES, id, specs);
+    if (tables.length !== specs.length) throw new SnapshotError('bookkeeping_corrupt', 'import table rows do not match the allowlist', id);
     for (let t = job.cur_table; t < tables.length; t++) {
       const rows = t === job.cur_table ? job.cur_table_rows : 0;
       if (rows !== tables[t].row_count) throw new SnapshotError('count_mismatch', `${tables[t].name}: ${rows} of ${tables[t].row_count} rows`, id);
@@ -1349,10 +1453,14 @@ export class SnapshotStore {
   }
 
   /** Reads back up to VERIFY_ROWS_PER_CALL stored rows in rowid order and extends the chains. */
-  private verifyBatchSync(id: string): void {
+  private verifyBatchSync(id: string, specs: readonly TableSpec[]): void {
     const job = this.mustReadImportJob(id);
     if (job.phase !== 'verifying') return;
-    const tables = this.readTables(IMPORT_TABLES, id);
+    if (this.specsOf(job.profile_version) !== specs) throw new SnapshotError('bookkeeping_corrupt', 'import job profile changed under this step', id);
+    // Only the captured profile's tables are read back: a profile-1 restore
+    // verifies whether or not the destination has newer-profile tables.
+    const tables = this.readTables(IMPORT_TABLES, id, specs);
+    if (tables.length !== specs.length) throw new SnapshotError('bookkeeping_corrupt', 'import table rows do not match the allowlist', id);
     let t = job.verify_table;
     let after = job.verify_after;
     let chain = job.verify_chain;
@@ -1360,8 +1468,8 @@ export class SnapshotStore {
     let verified = job.rows_verified;
     let budget = VERIFY_ROWS_PER_CALL;
     let byteBudget = VERIFY_BYTES_PER_CALL;
-    while (t < this.specs.length && budget > 0 && byteBudget > 0) {
-      const spec = this.specs[t];
+    while (t < specs.length && budget > 0 && byteBudget > 0) {
+      const spec = specs[t];
       const select = `SELECT rowid AS __recovery_rowid, ${columnList(spec)} FROM ${ident(spec.name)}`;
       const row = after === null
         ? this.sql.exec(`${select} ORDER BY rowid LIMIT 1`).toArray()[0]
@@ -1385,7 +1493,7 @@ export class SnapshotStore {
       chain = CHAIN_SEED;
       rows = 0;
     }
-    const done = t >= this.specs.length;
+    const done = t >= specs.length;
     this.sql.exec(
       `UPDATE ${IMPORT_JOBS} SET verify_table = ?, verify_after = ?, verify_chain = ?, verify_rows = ?, rows_verified = ?, phase = ?, verified_at = ?, last_error = NULL, updated_at = ? WHERE id = ?`,
       t,
@@ -1471,6 +1579,8 @@ export class SnapshotStore {
 
   private importStatusOf(job: ImportJobRow): ImportStatus {
     const phase: ImportPhase = job.phase === 'verified' ? 'verified' : job.phase === 'verifying' ? 'verifying' : job.phase === 'failed' ? 'failed' : 'importing';
+    const specs = this.specsOf(job.profile_version);
+    const tableCount = specs ? specs.length : this.readTables(IMPORT_TABLES, job.id, null).length;
     return {
       role: 'import',
       profileVersion: job.profile_version,
@@ -1487,7 +1597,7 @@ export class SnapshotStore {
       rowsTotal: job.rows_total,
       rowsInserted: job.rows_inserted,
       rowsVerified: job.rows_verified,
-      tableCount: this.specs.length,
+      tableCount,
       verifyTableIndex: job.verify_table,
       bufferedBytes: job.buffer_bytes,
       verified: phase === 'verified',
@@ -1498,12 +1608,21 @@ export class SnapshotStore {
 
   // ======================= shared ==========================================================
 
-  private readTables(table: string, id: string): TableRow[] {
+  /**
+   * A job's table rows, validated against its own profile's specs. With
+   * `specs` null (profile 0/unknown, status only) the rows must still be a
+   * contiguous sequence of table names some registered profile knows.
+   */
+  private readTables(table: string, id: string, specs: readonly TableSpec[] | null): TableRow[] {
+    const known = specs ? null : new Set(knownTableNames(this.kind));
+    const limit = specs ? specs.length : known!.size;
     const rows = this.sql
-      .exec<TableRow>(`SELECT table_index, name, schema_sql, row_count, content_hash FROM ${ident(table)} WHERE job_id = ? ORDER BY table_index LIMIT ${this.specs.length + 1}`, id)
+      .exec<TableRow>(`SELECT table_index, name, schema_sql, row_count, content_hash FROM ${ident(table)} WHERE job_id = ? ORDER BY table_index LIMIT ${limit + 1}`, id)
       .toArray();
+    if (rows.length > limit) throw new SnapshotError('bookkeeping_corrupt', 'job table rows do not match the allowlist', id);
     rows.forEach((r, i) => {
-      if (r.table_index !== i || r.name !== this.specs[i]?.name) throw new SnapshotError('bookkeeping_corrupt', 'job table rows do not match the allowlist', id);
+      const ok = specs ? r.name === specs[i]?.name : known!.has(r.name);
+      if (r.table_index !== i || !ok) throw new SnapshotError('bookkeeping_corrupt', 'job table rows do not match the allowlist', id);
     });
     return rows;
   }

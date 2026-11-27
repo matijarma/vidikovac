@@ -13,7 +13,7 @@ interface Reply {
   snapshotId: string;
   exported: boolean;
   verified: boolean;
-  receipt?: { version: 1; profileVersion: 1; snapshotId: string; roots: { twin: string; metrics: string } };
+  receipt?: { version: 1; profileVersion: 1 | 2; snapshotId: string; roots: { twin: string; metrics: string } };
   exports: Record<string, { ok: boolean; error?: string; activeId?: string; value?: Record<string, unknown> }>;
   imports?: Record<string, { ok: boolean; error?: string; value?: Record<string, unknown> }>;
 }
@@ -78,6 +78,8 @@ describe('private recovery maintenance HTTP boundary', () => {
     expect(conflict.exports.twin.ok).toBe(false);
     expect(conflict.exports.twin.activeId).toBe(id);
     const completed = await finishExport(id);
+    // New captures are profile 2: the Twin learning tables are part of them.
+    expect(completed.receipt?.profileVersion).toBe(2);
     expect(completed.receipt?.roots.twin).toMatch(/^[0-9a-f]{64}$/);
     expect(completed.receipt?.roots.metrics).toMatch(/^[0-9a-f]{64}$/);
     expect(completed.verified).toBe(false);
