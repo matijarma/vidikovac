@@ -17,6 +17,7 @@ import io
 import json
 import os
 import re
+import shutil
 import signal
 import tempfile
 import unittest
@@ -41,6 +42,13 @@ SECRETS = (ACCESS_ID, ACCESS_SECRET, OTHER_TOKEN)
 BASE, BASE_TREE = 'a' * 40, '1' * 40
 OURS, REVERT, HUMAN = 'c' * 39 + '1', 'd' * 39 + '2', 'e' * 40
 FINGERPRINT = f'{ZIP_SHA}:{BASE_TREE}'
+
+
+def CF_MISSING_KEY(key: str) -> bytes:
+    """What cf 1.0.0-beta.28 prints for a missing key (seen from the real CLI in local mode)."""
+    path = key.replace('/', '%2F')
+    return ('\n\u250c APIError\n\u2502 [10007] The specified key does not exist.\n'
+            f'\u2502 404 Not Found \u00b7 HTTP /accounts/acc/r2/buckets/{tm.BUCKET}/objects/{path}\n\u2514\n').encode()
 
 
 def sha(data: bytes) -> str:
@@ -134,6 +142,8 @@ class World:
         self.readiness = None      # world -> (status, doc)
         self.r2_get_fault = {}     # key -> (rc, stderr)
         self.clone_fail_once = False
+        self.duplicate_parts = False
+        self.join_exits, self.join_calls, self.gate_exits = [], 0, {}  # scripted gate exit codes
         self.delay = None          # argv -> seconds the command takes
         self.kill_on = None        # argv -> True: SIGTERM arrives while this command runs
         self.app, self.source_url, self.origin = tm.APP, tm.SOURCE_URL, tm.ORIGIN
@@ -157,17 +167,27 @@ class World:
         if tool == 'node' and argv[1] == tm.BUILDER:
             return self.builder(argv)
         if tool == 'node' and argv[1] == tm.JOIN_VALIDATOR:
-            return 0, b'joins ok', b''
+            self.join_calls += 1
+            rc = self.join_exits.pop(0) if self.join_exits else 0
+            return rc, json.dumps({'outcome': {0: 'pass', 1: 'join-regression', 3: 'insufficient-evidence', 4: 'unavailable'}.get(rc, 'x')}).encode(), b''
         if tool == 'npm':
             name = argv[-1]
+            if self.gate_exits.get(name):
+                return self.gate_exits[name].pop(0), b'', b'scripted'
             return (1, b'', b'red') if name == self.failing_gate else (0, b'', b'')
         if tool == 'cf':
             return self.cf(argv)
         if tool == 'gh':
             return self.gh(argv)
-        if argv[:2] == ['node', 'local-r2.mjs']:  # a rehearsal's local R2: same semantics as the cf fake
+        if argv[:2] == ['node', 'local-r2.mjs']:  # a rehearsal's local R2 (wrangler-like: get writes --file)
             assert '--local' in argv
-            return self.cf(['cf', 'r2', 'objects', argv[2], argv[3], '--bucket-name', tm.BUCKET, '--file', argv[argv.index('--file') + 1]])
+            file = argv[argv.index('--file') + 1]
+            if argv[2] == 'put':
+                return self.cf(['cf', 'r2', 'objects', 'put', argv[3], '--bucket-name', tm.BUCKET, '--file', file])
+            rc, out, err = self.cf(['cf', 'r2', 'objects', 'get', argv[3], '--bucket-name', tm.BUCKET])
+            if rc == 0:
+                Path(file).write_bytes(out)
+            return rc, b'', err
         if argv[:2] == ['node', 'local-check.mjs']:  # a rehearsal's build check: same answer as the gh fake
             return self.gh(['gh', 'api', f'repos/x/commits/{argv[2]}/check-runs'])
         raise AssertionError(f'unexpected command {argv}')
@@ -276,6 +296,9 @@ class World:
         for name, path in tm.MOTION.items():
             files[path] = json.dumps({'feedVersion': '000399', 'what': name}).encode()
         manifest, bodies = release(CANDIDATE_ID, ZIP_SHA, '2026-12-11T23:00:00.000Z', 'new')
+        if self.duplicate_parts:  # two empty partitions: identical bytes, one content address, two part references
+            bodies[1] = bodies[0]
+            manifest['zet']['chunks'][1] = {**manifest['zet']['chunks'][0], 'part': '01'}
         manifest['motion'] = {name: sha(files[path]) for name, path in tm.MOTION.items()}
         text = (json.dumps(manifest, indent=1) + '\n').encode()
         files[tm.MANIFEST_PATH] = text
@@ -297,21 +320,23 @@ class World:
         return 0, b'built', b''
 
     def cf(self, argv):
+        """cf 1.0.0-beta.28 as its command metadata and handler define it (and test_cf_cli_contract checks):
+        put takes --file; get has no --file and writes the body to stdout; a missing key exits 1 with APIError 10007."""
         assert argv[1:3] == ['r2', 'objects'] and argv[argv.index('--bucket-name') + 1] == tm.BUCKET
-        key, file = argv[4], Path(argv[argv.index('--file') + 1])
+        key = argv[4]
         if argv[3] == 'put':
-            data = file.read_bytes()
+            data = Path(argv[argv.index('--file') + 1]).read_bytes()
             if self.corrupt_chunk_put and key.startswith(tm.CHUNK_PREFIX):
                 data += b' '
             self.bucket[key] = data
-            return 0, b'', b''
+            return 0, json.dumps({'key': key, 'size': len(data)}).encode(), b''
+        assert argv[3] == 'get' and '--file' not in argv, argv
         if key in self.r2_get_fault:
             rc, err = self.r2_get_fault[key]
             return rc, b'', err
         if key not in self.bucket:
-            return 1, b'', b'The specified object was not found'
-        file.write_bytes(self.bucket[key])
-        return 0, b'', b''
+            return 1, b'', CF_MISSING_KEY(key)
+        return 0, self.bucket[key], b''
 
     def check_runs(self, commit):
         if self.checks:
@@ -424,6 +449,11 @@ class World:
 
 class Run(unittest.TestCase):
     def setUp(self):
+        # Durability (fsync of every private write and its directory) is pinned by its own test; here it only
+        # costs time, so the run tests skip the disk flushes.
+        self._no_fsync = [mock.patch.object(tm.os, 'fsync', lambda fd: None), mock.patch.object(tm, 'fsync_dir', lambda d: None)]
+        for patch in self._no_fsync:
+            patch.start()
         self.tmp = tempfile.TemporaryDirectory()
         root = Path(self.tmp.name)
         self.state = root / 'state'
@@ -437,6 +467,8 @@ class Run(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+        for patch in self._no_fsync:
+            patch.stop()
 
     def fresh(self):
         self.tearDown()
@@ -558,6 +590,20 @@ class PureDecisions(unittest.TestCase):
                     {'schema': 1, 'releases': [{**good['releases'][0], 'createdAt': '2026-11-27'}]}):
             with self.assertRaises(ValueError):
                 tm.decode_retained(bad)
+
+    def test_private_writes_reach_the_disk_before_and_after_the_rename(self):
+        with tempfile.TemporaryDirectory() as d:
+            target = Path(d) / 'inflight.json'
+            calls = []
+            real_fsync, real_replace = os.fsync, os.replace
+            with mock.patch.object(tm.os, 'fsync', side_effect=lambda fd: calls.append(('fsync', os.path.realpath(f'/proc/self/fd/{fd}'))) or real_fsync(fd)), \
+                 mock.patch.object(tm.os, 'replace', side_effect=lambda a, b: calls.append(('replace', str(b))) or real_replace(a, b)):
+                tm.write_private(target, b'{}')
+            self.assertEqual([c[0] for c in calls], ['fsync', 'replace', 'fsync'])
+            self.assertTrue(calls[0][1].endswith('inflight.json.tmp'))
+            self.assertEqual(calls[2][1], os.path.realpath(d))
+            self.assertEqual(target.read_bytes(), b'{}')
+            self.assertEqual(target.stat().st_mode & 0o777, 0o600)
 
     def test_child_environment_forwards_no_credentials(self):
         env = tm.child_env({'PATH': '/usr/bin', 'HOME': '/home/u', 'GH_TOKEN': 'x', 'GITHUB_TOKEN': 'x', 'CLOUDFLARE_API_TOKEN': 'x',
@@ -777,6 +823,38 @@ class Publish(Run):
         self.assertEqual(json.loads((self.state / 'last-good.json').read_text())['releaseId'], CANDIDATE_ID)
         self.assertFalse(any('--no-verify' in c for c in w.calls))
         self.assert_no_secrets_leaked()
+
+    def test_partitions_sharing_one_content_address_are_staged_and_retained_once(self):
+        self.world.duplicate_parts = True
+        code, result = self.main('--publish')
+        self.assertEqual((code, result['outcome']), (0, 'published'), result['status']['errors'])
+        manifest = json.loads(self.world.candidate_bytes)
+        chunks = manifest['zet']['chunks']
+        self.assertEqual((chunks[0]['hash'], chunks[0]['part'], chunks[1]['part']), (chunks[1]['hash'], '00', '01'))
+        # Every part reference stays in the manifest; the shared object is uploaded once and retained once.
+        self.assertEqual(len(chunks), 33)
+        puts = [c[4] for c in self.chunk_puts()]
+        self.assertEqual(len(puts), len(set(puts)))
+        self.assertEqual(len(puts), 32)
+        registry = json.loads(self.world.bucket[tm.RETAINED_KEY])
+        entry = next(r for r in registry['releases'] if r['releaseId'] == CANDIDATE_ID)
+        self.assertEqual(entry['chunks'], list(dict.fromkeys(c['hash'] for c in chunks)))
+        self.assertEqual(tm.decode_retained(registry), registry)
+
+    def test_conflicting_staged_entries_for_one_content_address_are_refused(self):
+        self.world.duplicate_parts = True
+        original = self.world.builder
+        def conflicting(argv):
+            out = original(argv)
+            stage = self.world.repo / tm.STAGING_DIR / CANDIDATE_ID
+            doc = json.loads((stage / 'objects.json').read_text())
+            doc['objects'][1] = {**doc['objects'][1], 'file': doc['objects'][1]['file'].replace('.json', '.copy.json')}
+            (stage / 'objects.json').write_text(json.dumps(doc))
+            return out
+        self.world.builder = conflicting
+        code, result = self.main('--publish')
+        self.assertEqual((code, result['status']['errors']), (1, ['staged-object-mismatch']))
+        self.assertEqual(self.world.pushed, [])
 
     def test_release0_is_bootstrapped_only_when_no_release_is_known(self):
         self.world.served = None
@@ -1100,6 +1178,129 @@ class Activation(Run):
         self.assertFalse(any(c[0] in ('node', 'npm') for c in self.world.calls))
 
 
+class GateOutcomes(Run):
+    """Review B4: only a demonstrated candidate defect blocks the (archive, tree) fingerprint."""
+
+    def later(self, seconds, *flags):
+        self.clock.sleep(seconds)
+        return self.main(*flags)
+
+    def test_unavailable_join_evidence_is_retried_within_the_run_and_never_blocks(self):
+        # One R2 read failure in the live-recording gate (the reviewer's reproduction), then the service recovers.
+        self.world.join_exits = [4]
+        code, result = self.main()
+        self.assertEqual((code, result['outcome']), (0, 'candidate-ready'), result['status']['errors'])
+        self.assertEqual(self.world.join_calls, 2)
+        self.assertEqual(self.failed(), [])
+        # Unavailable on every attempt of a run: that run fails, the next one (six hours later) builds and passes.
+        self.world.join_exits, self.world.join_calls = [4, 4, 4], 0
+        code, result = self.later(6 * 3600)
+        self.assertEqual((code, result['outcome'], result['status']['errors']), (1, 'failed', ['gate-joins-unavailable']))
+        self.assertEqual(self.world.join_calls, tm.EVIDENCE_ATTEMPTS)
+        self.assertEqual(self.failed(), [])
+        code, result = self.later(6 * 3600, '--publish')
+        self.assertEqual((code, result['outcome']), (0, 'published'), result['status']['errors'])
+
+    def test_insufficient_evidence_is_retried_run_after_run_without_ever_blocking(self):
+        self.world.join_exits = [3, 3, 3]
+        code, result = self.main()
+        self.assertEqual((code, result['status']['errors']), (1, ['gate-joins-insufficient']))
+        self.world.join_exits = [3, 3, 3]
+        # Days later (the fake archive's departures stay valid for about two weeks), still retried, never blocked.
+        code, result = self.later(4 * 86400)
+        self.assertEqual((code, result['status']['errors']), (1, ['gate-joins-insufficient']))
+        self.assertEqual(self.failed(), [])
+        code, result = self.later(6 * 3600)
+        self.assertEqual((code, result['outcome']), (0, 'candidate-ready'))
+
+    def test_a_demonstrated_join_regression_blocks_the_candidate(self):
+        self.world.join_exits = [1]
+        code, result = self.main()
+        self.assertEqual((code, result['status']['errors']), (1, ['gate-joins']))
+        self.assertEqual(self.world.join_calls, 1)
+        self.assertEqual(self.failed(), [FINGERPRINT])
+        code, result = self.later(6 * 3600)
+        self.assertEqual((code, result['outcome']), (0, 'blocked-failed-candidate'))
+        self.assertEqual(self.world.join_calls, 1)
+
+    def test_a_gate_block_holds_only_while_the_gates_that_demonstrated_it_are_the_same(self):
+        self.world.gate_exits = {'accept': [1]}
+        code, result = self.main()
+        self.assertEqual((code, result['status']['errors']), (1, ['gate-acceptance']))
+        code, result = self.later(6 * 3600)
+        self.assertEqual(result['outcome'], 'blocked-failed-candidate')
+        (self.state / 'config.json').write_text(json.dumps({'acceptanceCommand': ['npm', 'run', 'accept:fixed']}))
+        code, result = self.later(6 * 3600)
+        self.assertEqual((code, result['outcome']), (0, 'candidate-ready'), result['status']['errors'])
+
+    def test_an_acceptance_command_without_evidence_and_a_killed_test_run_are_not_the_candidates(self):
+        self.world.gate_exits = {'accept': [4, 4, 4]}
+        code, result = self.main()
+        self.assertEqual((code, result['status']['errors']), (1, ['gate-acceptance-unavailable']))
+        self.world.gate_exits = {'test': [137]}
+        code, result = self.later(6 * 3600)
+        self.assertEqual((code, result['status']['errors']), (1, ['gate-test-infrastructure']))
+        self.world.gate_exits = {'accept': [2]}
+        code, result = self.later(6 * 3600)
+        self.assertEqual((code, result['status']['errors']), (1, ['gate-acceptance-usage']))
+        self.assertEqual(self.failed(), [])
+        # A failing test run (exit 1) is the candidate's.
+        self.world.gate_exits = {'test': [1]}
+        code, result = self.later(6 * 3600)
+        self.assertEqual((code, result['status']['errors']), (1, ['gate-test']))
+        self.assertEqual(self.failed(), [FINGERPRINT])
+
+    def test_a_reverted_tree_stays_blocked_whatever_the_gates(self):
+        self.world.build_ok = False
+        code, result = self.main('--publish')
+        self.assertEqual(result['outcome'], 'reverted')
+        (self.state / 'config.json').write_text(json.dumps({'acceptanceCommand': ['npm', 'run', 'accept:other']}))
+        self.world.build_ok = True
+        code, result = self.later(6 * 3600, '--publish')
+        self.assertEqual((code, result['outcome']), (0, 'blocked-failed-candidate'))
+
+
+class PendingExpiry(Run):
+    def test_a_resume_that_keeps_failing_becomes_manual_after_24_hours_without_reverting(self):
+        # Review S2: the push landed, the run was killed; a day later the resume's fetch fails.
+        self.world.push_plan = ['kill-after']
+        code, result = self.main('--publish')
+        self.assertEqual(result['outcome'], 'activation-pending')
+        self.clock.sleep(23 * 3600)
+        original = self.world.run
+        def fetch_error(argv, cwd, timeout):
+            if argv[0] == 'git' and 'fetch' in argv:
+                return 128, b'', b'temporary network failure'
+            return original(argv, cwd, timeout)
+        self.world.run = fetch_error
+        code, result = self.main('--publish')  # 23 h: still pending, the same durable state
+        self.assertEqual((code, result['outcome'], result['status']['errors']), (3, 'activation-pending', ['fetch-failed']))
+        self.assertEqual(self.inflight()['state'], 'pushing')
+        self.clock.sleep(2 * 3600)
+        code, result = self.main('--publish')
+        self.assertEqual((code, result['outcome'], result['status']['errors']), (2, 'manual-recovery-required', ['pending-expired']))
+        self.assertEqual(self.inflight()['state'], 'manual')
+        self.assertEqual(self.inflight()['lastCode'], 'fetch-failed')
+        self.assertEqual(self.reverts(), [])
+        self.assertEqual(self.world.pushed, [OURS])
+        # A manual record stays manual: later runs touch nothing remote.
+        self.world.run = original
+        calls = len(self.world.calls)
+        code, result = self.main('--publish')
+        self.assertEqual((code, result['outcome']), (2, 'manual-recovery-required'))
+        self.assertFalse(any(c[0] == 'git' and 'push' in c for c in self.world.calls[calls:]))
+
+    def test_an_internal_error_on_resume_also_expires(self):
+        self.world.push_plan = ['kill-after']
+        self.main('--publish')
+        self.clock.sleep(25 * 3600)
+        with mock.patch.object(tm.Maintenance, 'attach_clone', side_effect=RuntimeError('disk')):
+            code, result = self.main('--publish')
+        self.assertEqual((code, result['outcome'], result['status']['errors']), (2, 'manual-recovery-required', ['pending-expired']))
+        self.assertEqual(self.inflight()['lastCode'], 'internal-error')
+        self.assertEqual(self.reverts(), [])
+
+
 class Rollback(Run):
     def test_a_failed_build_reverts_only_our_own_head_and_the_revert_head_stays_blocked(self):
         self.world.build_ok = False
@@ -1328,7 +1529,8 @@ class Rehearsal(Run):
         self.assertFalse(t.rehearsal)
         self.assertEqual((t.app, t.origin, t.source_url, t.bucket, t.fault), (tm.APP, tm.ORIGIN, tm.SOURCE_URL, tm.BUCKET, None))
         self.assertEqual(t.check_argv('a' * 40), ['gh', 'api', f'repos/{tm.PROJECT}/commits/{"a" * 40}/check-runs?per_page=100'])
-        self.assertEqual(t.r2_get_argv('k', 'f'), ['cf', 'r2', 'objects', 'get', 'k', '--bucket-name', tm.BUCKET, '--file', 'f'])
+        self.assertEqual(t.r2_get_argv('k', 'f'), ['cf', 'r2', 'objects', 'get', 'k', '--bucket-name', tm.BUCKET])
+        self.assertTrue(t.r2_get_to_stdout)
         self.assertEqual(t.gates, tm.GATES)
         self.assertEqual(t.join, ['node', tm.JOIN_VALIDATOR])
         # A fault can only fire under a rehearsal target.
@@ -1336,3 +1538,90 @@ class Rehearsal(Run):
         with mock.patch.object(tm.os, 'kill', side_effect=Killed):
             t.fault = 'crash-after-push'
             tm.Maintenance.rehearsal_fault(m, 'crash-after-push')
+
+
+def installed_cf():
+    """The installed cf package (its bin resolved), or None: the CLI contract tests then skip."""
+    cf = shutil.which('cf')
+    if not cf:
+        return None
+    root = Path(os.path.realpath(cf)).parents[1]
+    return root if (root / 'dist' / '_meta' / 'commands.json').is_file() else None
+
+
+CF = installed_cf()
+
+
+def cf_command(name):
+    def find(v):
+        if isinstance(v, dict):
+            if v.get('command') == name:
+                return v
+            for x in v.values():
+                if (r := find(x)) is not None:
+                    return r
+        elif isinstance(v, list):
+            for x in v:
+                if (r := find(x)) is not None:
+                    return r
+        return None
+    return find(json.loads((CF / 'dist' / '_meta' / 'commands.json').read_text()))
+
+
+@unittest.skipUnless(CF, 'the cf CLI is not installed here')
+class CfCliContract(unittest.TestCase):
+    """The production R2 adapter against the installed cf CLI itself, offline: its command metadata, and the real
+    binary in its --local mode with an empty HOME (no credentials, so nothing can reach Cloudflare)."""
+
+    def test_the_runner_uses_only_arguments_the_installed_cli_defines(self):
+        get, put = cf_command('cf r2 objects get'), cf_command('cf r2 objects put')
+        self.assertEqual([a['name'] for a in get['arguments']], ['object-key'])
+        get_options, put_options = {o['name'] for o in get['options']}, {o['name'] for o in put['options']}
+        self.assertNotIn('file', get_options)  # the body comes back on stdout
+        self.assertIn('file', put_options)
+        t = tm.Target()
+        for argv, options in ((t.r2_get_argv('k', '/dest'), get_options), (t.r2_put_argv('k', '/src'), put_options)):
+            self.assertEqual(argv[:4], ['cf', 'r2', 'objects', argv[3]])
+            flags = {a[2:] for a in argv if a.startswith('--')}
+            self.assertLessEqual(flags, options, argv)
+            for flag in flags:
+                self.assertTrue(argv.index('--' + flag) + 1 < len(argv), flag)
+
+    def test_the_real_cli_round_trips_through_the_runner_adapter(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / 'home').mkdir()
+            env = {'PATH': os.pathsep.join({str(Path(shutil.which('cf')).parent), str(Path(shutil.which('node')).parent), '/usr/bin', '/bin'}),
+                   'HOME': str(root / 'home'), 'CF_SEND_TELEMETRY': 'false', 'NO_COLOR': '1'}
+            local = ['--local', '--persist-to', str(root / 'persist')]
+            commands, t = tm.Commands(env), tm.Target()
+            body = json.dumps({'schema': 1, 'bytes': [0, 1, 2]}).encode()
+            write = root / 'body.json'
+            write.write_bytes(body)
+            key = 'transit/releases/manifests/000398-0123456789abcdef.json'
+            rc, out, err = commands.run(t.r2_put_argv(key, str(write)) + local, root, 120)
+            self.assertEqual(rc, 0, err)
+            dest = root / 'r2-get.bin'
+            rc, out, err = commands.run(t.r2_get_argv(key, str(dest)) + local, root, 120)
+            self.assertEqual((rc, out), (0, body), err)
+            self.assertEqual(tm.r2_get_result(rc, out, err, dest, t.r2_get_to_stdout), body)
+            self.assertFalse(dest.exists())
+            rc, out, err = commands.run(t.r2_get_argv('city/v1/chunks/' + 'f' * 64 + '.json', str(dest)) + local, root, 120)
+            self.assertNotEqual(rc, 0)
+            self.assertIn(b'10007', err)
+            self.assertIsNone(tm.r2_get_result(rc, out, err, dest, t.r2_get_to_stdout))
+
+
+class R2GetResult(unittest.TestCase):
+    def test_absence_is_only_an_explicit_object_level_not_found(self):
+        with tempfile.TemporaryDirectory() as d:
+            dest = Path(d) / 'r2-get.bin'
+            self.assertEqual(tm.r2_get_result(0, b'bytes', b'', dest, True), b'bytes')
+            self.assertEqual(tm.r2_get_result(0, b'', b'', dest, True), b'')  # an empty object is an object
+            self.assertIsNone(tm.r2_get_result(1, b'', CF_MISSING_KEY('city/v1/manifest.json'), dest, True))
+            for err in (b'APIError [10006] The specified bucket does not exist.', b'APIError [10000] Authentication error 403',
+                        b'fetch failed', b'APIError 500 Internal Server Error'):
+                self.assertIs(tm.r2_get_result(1, b'', err, dest, True), tm.R2_ERROR, err)
+            self.assertIs(tm.r2_get_result(124, b'', b'timed out', dest, True), tm.R2_ERROR)
+            # A file-delivering adapter (the rehearsal's wrangler) that exits 0 without writing is an error.
+            self.assertIs(tm.r2_get_result(0, b'', b'', dest, False), tm.R2_ERROR)

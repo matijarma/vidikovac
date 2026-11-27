@@ -164,7 +164,9 @@ ISO = re.compile(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$')
 UUID4 = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$')
 CODE = re.compile(r'^[a-z0-9][a-z0-9-]{0,63}$')
 PHASE = re.compile(r'^[a-z][a-z-]{0,31}$')
-# cf r2 objects get: absent only on an explicit object-level "not found", never on anything bucket/auth/server-ish.
+# cf r2 objects get (cf 1.0.0-beta.28): the object's bytes on stdout, exit 0. A missing key exits 1 with
+#   APIError [10007] The specified key does not exist. 404 Not Found · HTTP /accounts/<id>/r2/buckets/<b>/objects/<key>
+# on stderr. Absent only on such an explicit object-level "not found", never on anything bucket/auth/server-ish.
 R2_NOT_FOUND = re.compile(rb'\b(nosuchkey|not found|does not exist)\b', re.I)
 R2_AMBIGUOUS = re.compile(rb'bucket (does not exist|not found)|nosuchbucket|no such bucket|unauthori[sz]ed|forbidden|'
                           rb'authenticat|permission|\b40[13]\b|\b5\d\d\b|route', re.I)
@@ -195,6 +197,27 @@ LOCAL_HTTP = re.compile(r'^http://(127\.0\.0\.1|localhost|\[::1\]):[0-9]{2,5}$')
 LOCAL_HTTP_URL = re.compile(r'^http://(127\.0\.0\.1|localhost|\[::1\]):[0-9]{2,5}/[A-Za-z0-9._~/%-]*$')
 REHEARSAL_ACCESS_KEY = 'E2E_ADMIN_BYPASS'  # worker/pairing/access.ts: honoured only under APP_ENV=test
 REHEARSAL_ACCESS_HEADER = 'x-e2e-admin-bypass'
+
+
+R2_ERROR = object()
+
+
+def r2_get_result(rc: int, out: bytes, err: bytes, dest: Path, to_stdout: bool):
+    """One `r2 objects get` as the runner judges it: the bytes, None for an explicitly absent key, or R2_ERROR.
+    With stdout delivery the bytes are written to the private destination first, so a reader of the run sees
+    what the command returned; an empty body is a valid object (the CLI exits non-zero for a missing one)."""
+    if rc == 0:
+        if to_stdout:
+            write_private(dest, out)
+        if dest.exists():
+            data = dest.read_bytes()
+            dest.unlink()
+            return data
+        return R2_ERROR
+    text = out + err
+    if rc != 124 and R2_NOT_FOUND.search(text) and not R2_AMBIGUOUS.search(text):
+        return None
+    return R2_ERROR
 
 
 def fill(template: list, **values) -> list:
@@ -230,9 +253,15 @@ class Target:
         return fill(self.check_template, sha=sha)
 
     def r2_get_argv(self, key: str, file: str) -> list:
+        """`cf r2 objects get` has no --file: it writes the body to stdout (r2_get_to_stdout)."""
         if self.r2_get_template is None:
-            return ['cf', 'r2', 'objects', 'get', key, '--bucket-name', self.bucket, '--file', file]
+            return ['cf', 'r2', 'objects', 'get', key, '--bucket-name', self.bucket]
         return fill(self.r2_get_template, bucket=self.bucket, key=key, file=file)
+
+    @property
+    def r2_get_to_stdout(self) -> bool:
+        """The body arrives on stdout (production cf, or a rehearsal template without {file}), else in {file}."""
+        return self.r2_get_template is None or not any('{file}' in a for a in self.r2_get_template)
 
     def r2_put_argv(self, key: str, file: str) -> list:
         if self.r2_put_template is None:
@@ -277,7 +306,7 @@ def rehearsal_target(path: Path) -> Target:
     if t.check_template[0] == 'gh':
         raise Abort('rehearsal-config-invalid', 'buildCheck: never the GitHub CLI')
     for key in ('r2Get', 'r2Put'):
-        argv = _argv(doc.get(key), key, needs=('--local', '{key}', '{file}'))
+        argv = _argv(doc.get(key), key, needs=('--local', '{key}') if key == 'r2Get' else ('--local', '{key}', '{file}'))
         if argv[0] == 'cf' or '--remote' in argv:
             raise Abort('rehearsal-config-invalid', f'{key}: local R2 only')
         setattr(t, 'r2_get_template' if key == 'r2Get' else 'r2_put_template', argv)
@@ -322,13 +351,33 @@ def rehearsal_headers(path: Path) -> dict:
 
 
 class Abort(Exception):
-    """A stop with a short public code. `candidate` marks a failure of the
-    candidate itself, whose fingerprint then blocks a retry."""
+    """A stop with a short public code. `candidate` marks a demonstrated failure of the candidate itself, whose
+    fingerprint then blocks a retry; `gate` ties that block to the gate configuration that demonstrated it."""
 
-    def __init__(self, code: str, detail: str = '', candidate: bool = False):
+    def __init__(self, code: str, detail: str = '', candidate: bool = False, gate: bool = False):
         super().__init__(f'{code}: {detail}' if detail else code)
         self.code = code if CODE.match(code) else 'internal-error'
         self.candidate = candidate
+        self.gate = gate
+
+
+# ---- gate outcomes -------------------------------------------------------------------------------------
+# Every gate exits 0 to pass. The evidence gates (the join validator and the acceptance command) follow
+# scripts/check-transit-joins.mjs: 1 is a demonstrated defect of the candidate, 2 a usage/configuration error,
+# 3 insufficient evidence, 4 unavailable evidence. For every gate a timeout (124), a command that cannot run
+# (125-127) or a kill by signal (>= 128, or negative) is the infrastructure's failure, never the candidate's.
+EVIDENCE_ATTEMPTS = 3            # insufficient/unavailable evidence is retried this often within a run ...
+EVIDENCE_RETRY_WAIT = 120        # ... after 120 s, then 240 s (bounded by the run budget); later runs retry again
+
+
+def gate_failure(rc: int, evidence: bool) -> str:
+    """'candidate', or why a red gate says nothing about the candidate: 'usage', 'insufficient', 'unavailable',
+    'infrastructure'."""
+    if rc < 0 or rc >= 124:
+        return 'infrastructure'
+    if evidence and rc in (2, 3, 4):
+        return {2: 'usage', 3: 'insufficient', 4: 'unavailable'}[rc]
+    return 'candidate'
 
 
 class Terminated(BaseException):
@@ -604,11 +653,17 @@ def verify_staged(repo: Path, manifest: dict, manifest_bytes: bytes) -> list:
     if doc.get('releaseId') != rid or doc.get('contentType') != 'application/json' or not isinstance(doc.get('objects'), list):
         raise bad('objects.json header')
     expected = {c['hash']: c['bytes'] for c in chunk_list(manifest['zet']['chunks'])}
-    out, seen = [], set()
+    out, seen = [], {}
     for o in doc['objects']:
         digest = o.get('sha256') if isinstance(o, dict) else None
-        if not isinstance(digest, str) or digest not in expected or digest in seen:
+        if not isinstance(digest, str) or digest not in expected:
             raise bad('object not in manifest')
+        if digest in seen:
+            # Two partitions with identical bytes (empty shards) are one content-addressed object: the builder lists
+            # it once per partition, it is staged and uploaded once, and the manifest keeps every part reference.
+            if o != seen[digest]:
+                raise bad(f'conflicting entries for {digest}')
+            continue
         if o.get('key') != f'{CHUNK_PREFIX}{digest}.json' or o.get('bytes') != expected[digest]:
             raise bad(f'key or size of {digest}')
         file = (repo / str(o.get('file', ''))).resolve()
@@ -620,11 +675,17 @@ def verify_staged(repo: Path, manifest: dict, manifest_bytes: bytes) -> list:
             raise bad(f'missing {digest}')
         if sha256(data) != digest or len(data) != expected[digest]:
             raise bad(f'bytes of {digest}')
-        seen.add(digest)
+        seen[digest] = o
         out.append({'key': o['key'], 'file': file, 'sha256': digest})
-    if seen != set(expected):
+    if set(seen) != set(expected):
         raise bad('manifest chunk not staged')
     return out
+
+
+def unique_hashes(chunks) -> list:
+    """The distinct content hashes of a chunk list, in order: what is stored and retained once, whatever the
+    number of partitions that share one."""
+    return list(dict.fromkeys(c['hash'] for c in chunks))
 
 
 def access_credentials(path: Path) -> dict:
@@ -796,12 +857,26 @@ class Clock:
 
 
 # ---- local state ---------------------------------------------------------------
+def fsync_dir(directory: Path):
+    """Makes a rename or a new entry in `directory` survive a power loss, not only a process crash."""
+    fd = os.open(directory, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def write_private(path: Path, data: bytes):
+    """Atomic and durable: the bytes reach the disk (fsync) before the rename, and the rename reaches the disk
+    (fsync of the directory) before this returns, so after a power cut the file holds the old or the new bytes."""
     tmp = path.with_name(path.name + '.tmp')
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, 'wb') as f:
         f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
     os.replace(tmp, path)
+    fsync_dir(path.parent)
 
 
 def read_json(path: Path, default):
@@ -890,14 +965,16 @@ class Maintenance:
     def left(self, reserve: float = 0.0) -> float:
         return (self.deadline - self.now()).total_seconds() - reserve
 
-    def sh(self, name, argv, cwd=None, timeout=600, ok=True, code=None, candidate=False, reserve=None):
-        """A command clipped to the run budget; cut short by the budget is never the candidate's failure."""
+    def sh(self, name, argv, cwd=None, timeout=600, ok=True, code=None, candidate=False, reserve=None, stdout_is_data=False):
+        """A command clipped to the run budget; cut short by the budget is never the candidate's failure.
+        stdout_is_data: stdout is an object's bytes, logged by size and SHA-256 rather than copied into the log."""
         limit = self.left(self.hold if reserve is None else reserve)
         if limit < MIN_STEP:
             raise Abort('budget-exhausted', name)
         clipped = min(timeout, limit)
         rc, out, err = self.cmd.run(argv, cwd or self.state, clipped)
-        self.log.command(name, argv, rc, out, err)
+        logged = f'[{len(out)} bytes, sha256 {sha256(out)}]\n'.encode() if stdout_is_data and rc == 0 else out
+        self.log.command(name, argv, rc, logged, err)
         if rc == 124 and clipped < timeout:
             raise Abort('budget-exhausted', f'{name} cut short')
         if ok and rc != 0:
@@ -968,18 +1045,16 @@ class Maintenance:
 
     # -- R2 through the existing cf CLI
     def r2_get(self, key) -> bytes | None:
-        """The object, or None only when cf says, unambiguously, that this key is absent. Anything else aborts."""
+        """The object, or None only when the CLI says, unambiguously, that this key is absent. Anything else aborts.
+        The body is read from stdout (cf) into the run's private destination, or from the file a template names."""
         dest = self.run_dir / 'r2-get.bin'
         dest.unlink(missing_ok=True)
-        rc, out, err = self.sh('r2-get', self.target.r2_get_argv(key, str(dest)), ok=False, timeout=300)
-        if rc == 0 and dest.exists():
-            data = dest.read_bytes()
-            dest.unlink()
-            return data
-        text = out + err
-        if rc not in (0, 124) and R2_NOT_FOUND.search(text) and not R2_AMBIGUOUS.search(text):
-            return None
-        raise Abort('r2-get-failed', key)
+        to_stdout = self.target.r2_get_to_stdout
+        rc, out, err = self.sh('r2-get', self.target.r2_get_argv(key, str(dest)), ok=False, timeout=300, stdout_is_data=to_stdout)
+        result = r2_get_result(rc, out, err, dest, to_stdout)
+        if result is R2_ERROR:
+            raise Abort('r2-get-failed', key)
+        return result
 
     def r2_put(self, key, data: bytes, name='upload', timeout=300, reserve=None):
         src = self.run_dir / f'r2-{name}.json'
@@ -1008,6 +1083,7 @@ class Maintenance:
 
     def clear_inflight(self):
         (self.state / 'inflight.json').unlink(missing_ok=True)
+        fsync_dir(self.state)  # the removal is as durable as every write ahead of it
         self.inflight = None
         self.status['inflight'] = None
 
@@ -1042,7 +1118,31 @@ class Maintenance:
                     self.save_inflight(code=code)
                 except BaseException:  # noqa: BLE001 - the file still holds the last state written ahead
                     pass
-            return self.pending_outcome()
+            return self.expire_if_stale(code) or self.pending_outcome()
+
+    def expire_if_stale(self, code: str) -> str | None:
+        """The 24 h pending limit on every way a run can end pending, the exceptional ones included (a resume whose
+        fetch keeps failing, a crash, SIGTERM): past it the record becomes manual and a human decides. Never a revert.
+        None while the record is younger, or when there is no pending record."""
+        inflight = self.inflight
+        if inflight is None:
+            try:
+                inflight = decode_inflight(read_json(self.state / 'inflight.json', None))
+            except (OSError, ValueError, TypeError, AttributeError):
+                return None
+        if inflight.get('state') not in PENDING_OUTCOME:
+            return None
+        created = parse_iso(inflight.get('createdAt'))
+        if created is None or self.now() - created <= PENDING_MAX:
+            return None
+        try:
+            if self.inflight is None:
+                self.inflight = inflight
+            self.save_inflight(state='manual', code='pending-expired', lastCode=code)
+        except BaseException:  # noqa: BLE001 - reported manual either way; the file keeps the last durable state
+            pass
+        self.status['errors'] = ['pending-expired']
+        return 'manual-recovery-required'
 
     def pend(self, code: str) -> str:
         """An unknown or transient result: inflight stays for the next run; too old and a human decides."""
@@ -1182,6 +1282,7 @@ class Maintenance:
             raise Abort('clone-failed', 'no .git in the clone')
         write_private(target / '.git' / CLONE_MARKER, json.dumps({'schema': 1, 'origin': self.target.origin}).encode())
         os.rename(target, self.repo)
+        fsync_dir(self.state)
         owner.unlink()
         staging.rmdir()
 
@@ -1273,18 +1374,44 @@ class Maintenance:
             self.sh('npm-ci', self.target.install, cwd=self.repo, timeout=1200, code='gate-npm-ci')
             write_private(self.state / 'npm-installed.json', json.dumps({'lockSha256': lock}).encode())
 
-    def run_gates(self):
-        # A red gate is the candidate's failure; a missing validator or acceptance command is not, and is retried.
-        for name, argv in self.target.gates:
-            self.sh(name, argv, cwd=self.repo, timeout=1500, code=f'gate-{name}', candidate=True)
-        if not (self.repo / JOIN_VALIDATOR).is_file():
-            raise Abort('join-validator-missing', 'required check absent: fail closed')
-        self.sh('joins', self.target.join, cwd=self.repo, timeout=900, code='gate-joins', candidate=True)
+    def acceptance_argv(self) -> list | None:
         config = read_json(self.state / 'config.json', {})
         argv = config.get('acceptanceCommand') if isinstance(config, dict) else None
-        if not (isinstance(argv, list) and argv and argv[0] in ('npm', 'node') and all(isinstance(a, str) and a for a in argv)):
+        if isinstance(argv, list) and argv and argv[0] in ('npm', 'node') and all(isinstance(a, str) and a for a in argv):
+            return argv
+        return None
+
+    def gate_config(self) -> str:
+        """What the gates are: a failure they demonstrated blocks the candidate only while they stay the same."""
+        return sha256(json.dumps([self.target.gates, self.target.join, self.acceptance_argv()]).encode())
+
+    def run_gates(self):
+        # A demonstrated red gate is the candidate's failure; a missing validator or acceptance command, unavailable
+        # or insufficient evidence and a broken tool are not, and are retried.
+        for name, argv in self.target.gates:
+            self.gate(name, argv, timeout=1500, evidence=False)
+        if not (self.repo / JOIN_VALIDATOR).is_file():
+            raise Abort('join-validator-missing', 'required check absent: fail closed')
+        argv = self.acceptance_argv()
+        if argv is None:
             raise Abort('acceptance-not-configured', 'root configures acceptanceCommand in config.json: fail closed')
-        self.sh('acceptance', argv, cwd=self.repo, timeout=1500, code='gate-acceptance', candidate=True)
+        self.gate('joins', self.target.join, timeout=900, evidence=True)
+        self.gate('acceptance', argv, timeout=1500, evidence=True)
+
+    def gate(self, name, argv, timeout, evidence):
+        for attempt in range(EVIDENCE_ATTEMPTS if evidence else 1):
+            rc, _, _ = self.sh(name, argv, cwd=self.repo, timeout=timeout, ok=False)
+            if rc == 0:
+                return
+            kind = gate_failure(rc, evidence)
+            if kind == 'candidate':
+                raise Abort(f'gate-{name}', f'exit {rc}', candidate=True, gate=True)
+            wait = EVIDENCE_RETRY_WAIT * 2 ** attempt
+            if kind in ('insufficient', 'unavailable') and attempt + 1 < EVIDENCE_ATTEMPTS and self.left(self.hold) > wait + timeout:
+                self.log.line(f'gate {name}: {kind} evidence (exit {rc}); again in {wait} s')
+                self.clock.sleep(wait)
+                continue
+            raise Abort(f'gate-{name}-{kind}', f'exit {rc}: not the candidate\'s failure, retried by a later run')
 
     def admin(self, path, body, idempotency=None) -> tuple:
         """One POST to the recovery API (worker/routes/recovery.ts): (status, document). 503 and 429 are a step that
@@ -1373,13 +1500,13 @@ class Maintenance:
             raise Abort('release0-catalogue-unreadable')
         if entry.get('releaseId') is not None:
             raise Abort('release0-not-legacy')
-        for c in chunks:
+        for c in {c['hash']: c for c in chunks}.values():
             data = self.r2_get(f'{CHUNK_PREFIX}{c["hash"]}.json')
             if data is None or sha256(data) != c['hash'] or len(data) != c['bytes']:
                 raise Abort('release0-chunk-mismatch', c['hash'])
         body = (json.dumps({'schema': 1, 'kind': 'legacy-catalogue-zet', 'zet': entry}, indent=1, sort_keys=True) + '\n').encode()
         rid = RELEASE0_PREFIX + sha256(body)[:16]
-        return {'releaseId': rid, 'createdAt': iso(now), 'chunks': [c['hash'] for c in chunks]}, body
+        return {'releaseId': rid, 'createdAt': iso(now), 'chunks': unique_hashes(chunks)}, body
 
     def stage_r2(self, candidate, deployed, now):
         for o in candidate['objects']:
@@ -1411,10 +1538,10 @@ class Maintenance:
             ids.add(entry['releaseId'])
         if live and live['releaseId'] not in ids:
             created = live['fetchedAt'] if parse_iso(live.get('fetchedAt')) else iso(now)
-            releases.append({'releaseId': live['releaseId'], 'createdAt': created, 'chunks': [c['hash'] for c in live['chunks']]})
+            releases.append({'releaseId': live['releaseId'], 'createdAt': created, 'chunks': unique_hashes(live['chunks'])})
         if candidate['releaseId'] not in ids:
             releases.append({'releaseId': candidate['releaseId'], 'createdAt': iso(now),
-                             'chunks': [c['hash'] for c in candidate['manifest']['zet']['chunks']]})
+                             'chunks': unique_hashes(candidate['manifest']['zet']['chunks'])})
         keep = {candidate['releaseId']} | ({live['releaseId']} if live else set())
         try:
             registry = decode_retained({'schema': 1, 'releases': retain(releases, now, keep)})
@@ -1466,7 +1593,7 @@ class Maintenance:
             self.log.line(f'readiness {verdict}: {detail}')
             return 'bad', f'readiness-{verdict}'
         if chunks:
-            for c in expect['catalogue']['chunks']:
+            for c in {c['hash']: c for c in expect['catalogue']['chunks']}.values():
                 status, body = self.probe(f'{app}/api/city/chunks/{c["hash"]}.json', until, timeout=CHUNK_TIMEOUT,
                                           max_bytes=MAX_CHUNK_BYTES)
                 if status is None or status >= 500 or status == 429:
@@ -1619,14 +1746,31 @@ class Maintenance:
         conclusion = latest.get('conclusion')
         return 'success' if conclusion == 'success' else 'failure' if conclusion in FAILED_CONCLUSIONS else 'unknown'
 
-    def record_failed(self, fp, code, release_id=None):
+    def record_failed(self, fp, code, release_id=None, gates=None):
+        """Blocks `fp`: for good (a build, staging or activation defect, a reverted tree), or, with `gates`, while the
+        gate configuration that demonstrated the defect stays the same. A for-good block is never weakened."""
         doc = read_json(self.state / 'failed.json', {'schema': 1, 'failures': []})
-        failures = [f for f in doc.get('failures', []) if f.get('fingerprint') != fp][-49:]
-        failures.append({'fingerprint': fp, 'code': code, 'releaseId': release_id, 'at': iso(self.now())})
+        old = doc.get('failures', [])
+        if gates is not None and any(f.get('fingerprint') == fp and f.get('gates') is None for f in old):
+            return
+        failures = [f for f in old if f.get('fingerprint') != fp][-49:]
+        entry = {'fingerprint': fp, 'code': code, 'releaseId': release_id, 'at': iso(self.now())}
+        if gates is not None:
+            entry['gates'] = gates
+        failures.append(entry)
         write_private(self.state / 'failed.json', json.dumps({'schema': 1, 'failures': failures}, indent=1).encode())
 
     def is_blocked(self, fp) -> bool:
-        return any(f.get('fingerprint') == fp for f in read_json(self.state / 'failed.json', {}).get('failures', []))
+        gates = None
+        for f in read_json(self.state / 'failed.json', {}).get('failures', []):
+            if f.get('fingerprint') != fp:
+                continue
+            if f.get('gates') is None:
+                return True
+            gates = gates or self.gate_config()
+            if f['gates'] == gates:
+                return True
+        return False
 
     def revert_due(self, code: str) -> str:
         """A confirmed failure of our activation: block its inputs, then revert (only our own head)."""
@@ -1736,7 +1880,7 @@ class Maintenance:
                 raise Abort('budget-exhausted', 'not enough time left to activate and roll back: not pushing')
         except Abort as error:
             if error.candidate:
-                self.record_failed(fp, error.code, self.status['candidate'])
+                self.record_failed(fp, error.code, self.status['candidate'], gates=self.gate_config() if error.gate else None)
             raise
         expect = {'releaseId': candidate['releaseId'], 'manifestSha256': sha256(candidate['bytes']),
                   'catalogue': {'releaseId': candidate['releaseId'], 'status': 'live',
@@ -1816,6 +1960,8 @@ def main(argv=None, commands=None, http=None, clock=None, environ=None) -> int:
             m.status['errors'] = [code]
             # After a push the inflight record decides; before it, nothing was pushed.
             outcome = m.pending_outcome()
+            if outcome in ('activation-pending', 'revert-pending'):
+                outcome = m.expire_if_stale(code) or outcome
             if outcome == 'failed' and code == 'inflight-unresolved':
                 outcome = 'manual-recovery-required'
         m.status.update(outcome=outcome, finishedAt=iso(m.clock.now()))

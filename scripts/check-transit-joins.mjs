@@ -1,6 +1,16 @@
 #!/usr/bin/env node
 // Read-only activation gate: the candidate index must join recent source
 // observations. It never treats an old successful build as evidence of a join.
+//
+// Exit codes (the evidence-gate convention scripts/transit-maintenance.py reads):
+//   0 pass                    enough current evidence, and it joins
+//   1 join-regression         enough current evidence, and it does not join; or
+//     candidate-inconsistent  the candidate's own files disagree (index hash, feed)
+//   2 usage                   bad arguments: a configuration problem, not the candidate
+//   3 insufficient-evidence   too few, too short or too old observations to judge
+//   4 unavailable             the recordings could not be read (R2, auth, transport, decode)
+// Only 1 is a demonstrated defect of the candidate; 3 and 4 are retried later.
+// Every exit prints one JSON report naming its `outcome`.
 import { spawnSync } from 'node:child_process';
 import { readFile, readdir, mkdir, writeFile } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
@@ -13,6 +23,19 @@ const ROOT = resolve(import.meta.dirname, '..');
 const BUCKET = 'vidikovac-feed';
 const KEY = /^zet-rt\/\d{4}\/\d{2}\/\d{2}\/\d{6}-(\d+)\.pb$/;
 export const JOIN_GATE = { overall: 0.98, route: 0.95, routeObservations: 30, frames: 10, spanSeconds: 600, observations: 100, latestAgeSeconds: 120 };
+export const JOIN_EXIT = { pass: 0, 'join-regression': 1, 'candidate-inconsistent': 1, usage: 2, 'insufficient-evidence': 3, unavailable: 4 };
+/** Reasons that say the evidence cannot judge the candidate, not that the candidate failed it. */
+export const EVIDENCE_REASONS = new Set(['too-few-frames', 'observation-span-too-short', 'latest-frame-not-current', 'too-few-observations']);
+/** A failure with its gate outcome (JOIN_EXIT). */
+export class GateError extends Error {
+  constructor(outcome, message) { super(message); this.outcome = outcome; }
+}
+/** pass, or insufficient-evidence whenever any evidence reason holds (a low share on too little evidence is
+ *  not yet a demonstrated regression), else join-regression. */
+export function outcomeOf(report) {
+  if (report.pass) return 'pass';
+  return report.reasons.some(r => EVIDENCE_REASONS.has(r)) ? 'insufficient-evidence' : 'join-regression';
+}
 
 export function gradeFrame(feed, trips, inDepot = () => false) {
   const at = Number(feed.header?.timestamp);
@@ -70,7 +93,8 @@ export function assessJoins(frames, nowSec) {
     c.share = c.eligible ? c.joined / c.eligible : null;
     if (c.eligible >= JOIN_GATE.routeObservations && c.share < JOIN_GATE.route) reasons.push(`route-join-below-95-percent:${route}`);
   }
-  return { version: 1, pass: reasons.length === 0, reasons, frames: ordered.length, first, last, eligible, joined, share, routes, excluded, thresholds: JOIN_GATE };
+  const report = { version: 1, pass: reasons.length === 0, reasons, frames: ordered.length, first, last, eligible, joined, share, routes, excluded, thresholds: JOIN_GATE };
+  return { ...report, outcome: outcomeOf(report) };
 }
 
 export function sampleKeys(items, since, until) {
@@ -88,8 +112,9 @@ export function sampleKeys(items, since, until) {
 
 function cf(args, binary = false) {
   const p = spawnSync('cf', args, { cwd: ROOT, env: { ...process.env, CLOUDFLARE_ACCOUNT_ID: process.env.CLOUDFLARE_ACCOUNT_ID ?? '8c662765d8a5778fee4feb508fc6832c', CF_QUIET: '1', NO_COLOR: '1' }, timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
-  if (p.error || p.status !== 0) throw new Error(`cloudflare-read-failed:${args.slice(0, 3).join('-')}`);
-  return binary ? p.stdout : JSON.parse(p.stdout.toString('utf8'));
+  if (p.error || p.status !== 0) throw new GateError('unavailable', `cloudflare-read-failed:${args.slice(0, 3).join('-')}`);
+  try { return binary ? p.stdout : JSON.parse(p.stdout.toString('utf8')); }
+  catch { throw new GateError('unavailable', `cloudflare-read-unparsable:${args.slice(0, 3).join('-')}`); }
 }
 
 async function runtime() {
@@ -97,29 +122,52 @@ async function runtime() {
   return import('data:text/javascript;base64,' + Buffer.from(result.outputFiles[0].text).toString('base64'));
 }
 
-export async function main(argv = process.argv.slice(2)) {
+/** The candidate's own files, read and cross-checked; any failure is the candidate's (candidate-inconsistent). */
+async function candidateOf(root) {
+  let release, bytes;
+  try {
+    release = JSON.parse(await readFile(resolve(root, 'app/public/data/transit-release.json'), 'utf8'));
+    bytes = await readFile(resolve(root, 'app/public/data/zet-trips.json'));
+  } catch (error) { throw new GateError('candidate-inconsistent', `candidate-unreadable:${error instanceof Error ? error.message : String(error)}`); }
+  if (createHash('sha256').update(bytes).digest('hex') !== release?.motion?.tripsSha256) throw new GateError('candidate-inconsistent', 'candidate-trip-index-hash-mismatch');
+  const { decodeTripIndex, inDepot } = await runtime();
+  let index;
+  try { index = decodeTripIndex(JSON.parse(bytes.toString('utf8'))); }
+  catch (error) { throw new GateError('candidate-inconsistent', `candidate-trip-index-invalid:${error instanceof Error ? error.message : String(error)}`); }
+  if (index.feedVersion !== release.feedVersion) throw new GateError('candidate-inconsistent', 'candidate-feed-version-mismatch');
+  return { release, index, inDepot };
+}
+
+/** Recorded frames read and graded; a frame that cannot be read or decoded is unavailable evidence. */
+function graded(read, index, inDepot) {
+  try { return gradeFrame(read(), index.tripsById, inDepot); }
+  catch (error) { throw new GateError('unavailable', `recording-unreadable:${error instanceof Error ? error.message : String(error)}`); }
+}
+
+export async function main(argv = process.argv.slice(2), deps = {}) {
+  const root = deps.root ?? ROOT, cfRead = deps.cf ?? cf;
   const options = { frames: null, report: '.cache/transit-join-report.json', now: new Date().toISOString() };
   for (let i = 0; i < argv.length; i += 2) {
     const key = { '--frames': 'frames', '--report': 'report', '--now': 'now' }[argv[i]];
-    if (!key || !argv[i + 1]) throw new Error('usage: check-transit-joins.mjs [--frames <private directory>] [--report <file>] [--now <ISO instant>]');
+    if (!key || !argv[i + 1]) throw new GateError('usage', 'usage: check-transit-joins.mjs [--frames <private directory>] [--report <file>] [--now <ISO instant>]');
     options[key] = argv[i + 1];
   }
   const nowSec = Math.floor(Date.parse(options.now) / 1000);
-  if (!Number.isFinite(nowSec)) throw new Error('invalid-check-clock');
-  const release = JSON.parse(await readFile(resolve(ROOT, 'app/public/data/transit-release.json'), 'utf8'));
-  const bytes = await readFile(resolve(ROOT, 'app/public/data/zet-trips.json'));
-  if (createHash('sha256').update(bytes).digest('hex') !== release.motion.tripsSha256) throw new Error('candidate-trip-index-hash-mismatch');
-  const { decodeTripIndex, inDepot } = await runtime();
-  const index = decodeTripIndex(JSON.parse(bytes.toString('utf8')));
-  if (index.feedVersion !== release.feedVersion) throw new Error('candidate-feed-version-mismatch');
+  if (!Number.isFinite(nowSec)) throw new GateError('usage', 'invalid-check-clock');
+  const { release, index, inDepot } = await candidateOf(root);
   const since = Math.max(nowSec - 3600, Math.floor(Date.parse(release.builtAt) / 1000));
   const frames = [];
   if (options.frames) {
     const dir = resolve(options.frames);
-    for (const file of (await readdir(dir)).filter(f => f.endsWith('.pb')).sort()) {
-      const feed = Gtfs.transit_realtime.FeedMessage.decode(await readFile(resolve(dir, file)));
-      const at = Number(feed.header.timestamp);
-      if (at >= since && at <= nowSec) frames.push(gradeFrame(feed, index.tripsById, inDepot));
+    let files;
+    try { files = (await readdir(dir)).filter(f => f.endsWith('.pb')).sort(); }
+    catch (error) { throw new GateError('unavailable', `recordings-unreadable:${error instanceof Error ? error.message : String(error)}`); }
+    for (const file of files) {
+      let feed;
+      try { feed = Gtfs.transit_realtime.FeedMessage.decode(await readFile(resolve(dir, file))); }
+      catch (error) { throw new GateError('unavailable', `recording-unreadable:${file}`); }
+      const at = Number(feed.header?.timestamp);
+      if (at >= since && at <= nowSec) frames.push(graded(() => feed, index, inDepot));
     }
   } else {
     const items = [];
@@ -129,36 +177,53 @@ export async function main(argv = process.argv.slice(2)) {
       const clock = new Date(since * 1000).toISOString().slice(11, 19).replaceAll(':', '');
       let after = day === new Date(since * 1000).toISOString().slice(0, 10).replaceAll('-', '/') ? prefix + clock : prefix;
       for (let page = 0; page < 12; page++) {
-        const list = cf(['r2', 'objects', 'list', '--bucket-name', BUCKET, '--prefix', prefix, '--start-after', after, '--per-page', '1000']);
-        if (!Array.isArray(list)) throw new Error('invalid-recording-list');
+        const list = cfRead(['r2', 'objects', 'list', '--bucket-name', BUCKET, '--prefix', prefix, '--start-after', after, '--per-page', '1000']);
+        if (!Array.isArray(list)) throw new GateError('unavailable', 'invalid-recording-list');
         items.push(...list);
         if (list.length < 1000) break;
         const next = list.at(-1)?.key;
-        if (typeof next !== 'string' || next <= after) throw new Error('recording-list-cursor-stalled');
+        if (typeof next !== 'string' || next <= after) throw new GateError('unavailable', 'recording-list-cursor-stalled');
         after = next;
-        if (page === 11) throw new Error('recording-list-page-limit');
+        if (page === 11) throw new GateError('unavailable', 'recording-list-page-limit');
       }
     }
     for (const item of sampleKeys(items, since, nowSec)) {
       const started = Date.now();
-      const body = cf(['r2', 'objects', 'get', item.key, '--bucket-name', BUCKET], true);
-      if (body.length !== item.size) throw new Error('recording-size-mismatch');
-      const feed = Gtfs.transit_realtime.FeedMessage.decode(body);
-      if (Number(feed.header.timestamp) !== item.at) throw new Error('recording-header-mismatch');
-      frames.push(gradeFrame(feed, index.tripsById, inDepot));
+      const body = cfRead(['r2', 'objects', 'get', item.key, '--bucket-name', BUCKET], true);
+      if (body.length !== item.size) throw new GateError('unavailable', 'recording-size-mismatch');
+      let feed;
+      try { feed = Gtfs.transit_realtime.FeedMessage.decode(body); }
+      catch { throw new GateError('unavailable', `recording-unreadable:${item.key}`); }
+      if (Number(feed.header?.timestamp) !== item.at) throw new GateError('unavailable', 'recording-header-mismatch');
+      frames.push(graded(() => feed, index, inDepot));
       // Leave room for the recorder-preservation job and other account API reads.
-      await new Promise(done => setTimeout(done, Math.max(0, 1200 - (Date.now() - started))));
+      if (!deps.cf) await new Promise(done => setTimeout(done, Math.max(0, 1200 - (Date.now() - started))));
     }
   }
   const checkedAtSec = argv.includes('--now') ? nowSec : Math.floor(Date.now() / 1000);
   const report = { ...assessJoins(frames, checkedAtSec), releaseId: release.releaseId, feedVersion: release.feedVersion, checkedAt: new Date(checkedAtSec * 1000).toISOString(), source: options.frames ? 'private-recordings' : 'production-recordings' };
-  const file = resolve(ROOT, options.report);
+  const file = resolve(root, options.report);
   await mkdir(dirname(file), { recursive: true }); await writeFile(file, JSON.stringify(report, null, 2) + '\n');
   console.log(JSON.stringify(report));
-  if (!report.pass) process.exitCode = 1;
   return report;
 }
 
+/** main as a process: one JSON report on stdout and the exit code of its outcome (JOIN_EXIT). Anything that is
+ *  not a GateError is unexplained, and so unavailable evidence, never a demonstrated candidate defect. */
+export async function run(argv = process.argv.slice(2), deps = {}) {
+  try {
+    const report = await main(argv, deps);
+    return { code: JOIN_EXIT[report.outcome], report };
+  } catch (error) {
+    const outcome = error instanceof GateError ? error.outcome : 'unavailable';
+    const reason = error instanceof Error ? error.message : String(error);
+    const report = { version: 1, pass: false, outcome, reason };
+    console.log(JSON.stringify(report));
+    console.error(reason);
+    return { code: JOIN_EXIT[outcome], report };
+  }
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  main().catch(error => { console.error(error instanceof Error ? error.message : String(error)); process.exitCode = 1; });
+  run().then(({ code }) => { process.exitCode = code; });
 }
