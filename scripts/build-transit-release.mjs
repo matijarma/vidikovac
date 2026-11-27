@@ -213,6 +213,9 @@ async function loadReleaseModules(root) {
   const output = await build({
     stdin: { contents, resolveDir: root, loader: 'ts', sourcefile: 'transit-release-entry.ts' },
     bundle: true, platform: 'node', format: 'esm', target: 'node22', write: false, logLevel: 'silent', legalComments: 'none',
+    // The bundle's path comments are relative to this, never to the caller's cwd: builderSha256 (and so the
+    // releaseId) is the same wherever the checkout lives and whichever directory the build is started from.
+    absWorkingDir: root,
   });
   const text = output.outputFiles[0].text;
   const module = await import(`data:text/javascript;base64,${Buffer.from(text).toString('base64')}`);
