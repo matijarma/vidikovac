@@ -29,9 +29,18 @@
 // not a surveyed signal position, which the feed does not carry; a tram held
 // for the crossing stands short of it. The window a waiting zone covers runs
 // APPROACH_ZONE_M before the stop line to EXIT_CLEAR_M past the clearing
-// point, clipped so that no two windows of one path overlap: a place on a
-// path belongs to at most one traversal, which is what lets a learner count
-// at most one wait per crossing traversal and approach.
+// point. Where two windows of one path would overlap, the downstream
+// crossing's approach zone wins: the upstream window ends at its clearing
+// point or where the downstream zone begins, whichever is later, so a place
+// on a path belongs to at most one traversal and a tram queuing for a
+// crossing is never handed to the one it has just cleared. A stand whose
+// fixes straddle two windows belongs to the traversal holding its furthest
+// fix (standOwner): a held tram waits for the conflict ahead of it.
+//
+// A crossing inside a terminus loop (role 'terminus-loop', with the terminus
+// named) is where trams lay over between trips; a traversal on a loop path
+// (scripts/gtfs-shapes.mjs LOOP_DIRECTION) says so too (`onLoopPath`), so a
+// learner can tell layover from a wait for the crossing.
 //
 // Positions on the wire are decimetres along an edge, the network
 // artefact's own unit for stops; along-path arcs come from the decoded
@@ -46,8 +55,19 @@ import { toPlane, type XY } from './geo';
 import { JUNCTION_ZONE_M } from './junction';
 import type { GraphNetwork } from './network';
 
-/** The wire version this decoder reads. */
-export const CROSSINGS_VERSION = 1;
+/** The wire version this decoder reads. 2 (fix round of 27 November): roles
+ *  and termini, the duplicate-edge table, approach priority at window
+ *  boundaries. */
+export const CROSSINGS_VERSION = 2;
+
+/** The direction of a terminus-loop path (scripts/gtfs-shapes.mjs LOOP_DIRECTION). */
+export const LOOP_DIRECTION = -1;
+
+/** A traversal this close to a path's first or last platform counts as at
+ *  that platform: on a loop path, between its arrival and departure
+ *  platforms is between trips; on any other path, before its first or after
+ *  its last platform is too. */
+export const LOOP_PLATFORM_M = 10;
 
 /** Where the artefact is served (app/public/data/zet-crossings.json). */
 export const CROSSINGS_PATH = '/data/zet-crossings.json';
@@ -60,6 +80,9 @@ export const APPROACH_ZONE_M = JUNCTION_ZONE_M;
 /** How far past the last conflict point the traversal's window runs: a fix
  *  that reports a tram just clearing the crossing still belongs to it. */
 export const EXIT_CLEAR_M = 10;
+/** ...and how much of that it keeps when the next crossing's approach zone
+ *  begins there: the conflict point itself and a metre past it. */
+export const CORE_HOLD_M = 1;
 
 /** The largest arc between two consecutive touches of one crossing that are
  *  still one traversal: twice the crossing's extent plus TRAVERSAL_GAP_SLACK_M,
@@ -77,6 +100,10 @@ export function traversalGapM(extentM: number): number {
 /** Tolerance for "at an edge end", metres: positions on the wire are whole
  *  decimetres. */
 const END_EPS_M = 0.06;
+
+/** What a crossing is: a junction or crossover any tram may wait for, or the
+ *  switches and crossings of a terminus loop, where trams lay over. */
+export type CrossingRole = 'junction' | 'terminus-loop';
 
 export type Compass = 'N' | 'NE' | 'E' | 'SE' | 'S' | 'SW' | 'W' | 'NW';
 export const COMPASS: readonly Compass[] = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
@@ -118,6 +145,9 @@ export interface Crossing {
   stop: string | null;
   /** The routes whose paths traverse it. */
   routes: string[];
+  role: CrossingRole;
+  /** The terminus whose loop holds it (its platforms' name), or null. */
+  terminus: string | null;
   lon: number;
   lat: number;
   /** The centroid in the motion plane (geo.ts toPlane). */
@@ -160,8 +190,16 @@ export interface CrossingTraversal {
   /** The last conflict point on this path. */
   clearS: number;
   /** Window end (exclusive): EXIT_CLEAR_M past clearS, clipped at the
-   *  path's end and at the next traversal's stop line. */
+   *  path's end and where the next traversal's approach zone begins (never
+   *  before clearS). */
   exitS: number;
+  /** The path is a terminus-loop path. */
+  onLoopPath: boolean;
+  /** The traversal lies between two trips: on a loop path between its
+   *  arrival and departure platforms, or on a line's path before its first
+   *  or after its last platform (LOOP_PLATFORM_M). Standing there is
+   *  layover, not a wait for the crossing. */
+  betweenTrips: boolean;
 }
 
 export interface CrossingIndex {
@@ -180,6 +218,15 @@ export interface CrossingIndex {
   /** Every traversal whose window meets [fromS, toS], in arc order: what a
    *  vehicle that moved from fromS to toS since the last tick went through. */
   traversalsBetween(pathIdx: number, fromS: number, toS: number): CrossingTraversal[];
+  /** The ONE traversal a stand whose fixes lie between fromS and toS belongs
+   *  to, or null: the window holding its furthest fix, else (the stand
+   *  reaches past every window) the last window it touches. Windows of one
+   *  path are disjoint, so a stand that straddles a boundary still counts at
+   *  one crossing: the one ahead, which a held tram waits for. */
+  standOwner(pathIdx: number, fromS: number, toS: number): CrossingTraversal | null;
+  /** Edges that repeat another edge's endpoints and drawing, by the edge
+   *  they repeat: their ends are no switch. */
+  duplicateEdges: ReadonlyMap<number, number>;
 }
 
 /** The members of a crossing, all a touch index needs. */
@@ -310,18 +357,25 @@ export function traversalsOf(
   passages: readonly PathPassage[],
   pathLen: number,
   arms: (p: PathPassage) => { crossingId: string; approach: number | null; approachId: string | null; exit: number | null; exitId: string | null },
+  onLoopPath = false,
 ): CrossingTraversal[] {
+  // Where each approach zone may begin: APPROACH_ZONE_M before the stop line,
+  // but never before the previous passage clears its crossing.
+  const zoneStart = passages.map((p, i) => Math.max(0, p.fromS - APPROACH_ZONE_M, i > 0 ? passages[i - 1].toS : 0));
   const out: CrossingTraversal[] = [];
   let prevExit = 0;
   passages.forEach((p, i) => {
-    const next = passages[i + 1];
-    const entryS = Math.max(0, p.fromS - APPROACH_ZONE_M, prevExit);
-    let exitS = Math.min(pathLen, p.toS + EXIT_CLEAR_M, next ? next.fromS : Number.POSITIVE_INFINITY);
+    const entryS = Math.max(zoneStart[i], prevExit);
+    // The clearing margin gives way to the next approach zone, never the core:
+    // a window always reaches CORE_HOLD_M past its last conflict point (a path
+    // that starts on a crossing has a core of one point).
+    const nextZone = i + 1 < passages.length ? Math.max(zoneStart[i + 1], p.toS + CORE_HOLD_M) : Number.POSITIVE_INFINITY;
+    let exitS = Math.min(pathLen, p.toS + EXIT_CLEAR_M, nextZone);
     // Interleaved cores (never on the deployed network; the build checks):
-    // keep the window non-empty and ordered rather than overlapping.
+    // keep the window ordered rather than overlapping.
     if (exitS < entryS) exitS = entryS;
     prevExit = exitS;
-    out.push({ crossing: p.crossing, ...arms(p), entryS, stopLineS: p.fromS, clearS: p.toS, exitS });
+    out.push({ crossing: p.crossing, ...arms(p), entryS, stopLineS: p.fromS, clearS: p.toS, exitS, onLoopPath, betweenTrips: false });
   });
   return out;
 }
@@ -340,11 +394,17 @@ export interface CrossingArmWire {
 }
 
 export interface CrossingWire {
+  /** Stable: carried over from the previous artefact where the place is the
+   *  same (scripts/crossings-core.ts assignIds), else the member hash. */
   id: string;
+  /** A hash of the members' coordinates: what a rebuild matches first. */
+  memberHash: string;
   name: string;
   streets: string[];
   stop: string | null;
   routes: string[];
+  role: CrossingRole;
+  terminus: string | null;
   /** Centroid [lon, lat], six decimals. */
   at: [number, number];
   extentM: number;
@@ -354,6 +414,9 @@ export interface CrossingWire {
   near: WireAt[];
   approaches: CrossingArmWire[];
   exits: CrossingArmWire[];
+  /** Why the crossing is one place beyond the clustering rule (a merge
+   *  override, a terminus loop), for the review. */
+  reasons: string[];
 }
 
 /** What changed against the artefact this one replaced, when the rail graph
@@ -368,7 +431,9 @@ export interface CrossingsLineage {
   added: string[];
   /** Old ids with no successor. */
   removed: string[];
-  /** Old ids replaced by new ones at the same place (members changed). */
+  /** Old ids replaced by new ones at the same place: a split or a merge. A
+   *  crossing that is one-to-one with an old one at the same place keeps the
+   *  old id even when its members moved. */
   replaced: { from: string[]; to: string[] }[];
 }
 
@@ -380,6 +445,8 @@ export interface CrossingsWire {
   sources: string[];
   /** The clustering rule's thresholds as built (scripts/crossings-core.ts). */
   rules: Record<string, number>;
+  /** [edge, the edge it repeats]: same endpoints, same drawing. */
+  duplicateEdges: [number, number][];
   crossings: CrossingWire[];
   lineage: CrossingsLineage | null;
 }
@@ -421,6 +488,8 @@ export function decodeCrossings(raw: unknown, net: GraphNetwork): CrossingIndex 
   const ofNode = new Map<number, Crossing>();
   const crossings: Crossing[] = w.crossings.map((c, index) => {
     if (typeof c?.id !== 'string' || typeof c.name !== 'string' || !Array.isArray(c.at) || !Array.isArray(c.nodes)) throw new CrossingsArtefactError(`crossing ${index}: malformed`);
+    if (typeof c.extentM !== 'number' || !Number.isFinite(c.extentM) || c.extentM < 0) throw new CrossingsArtefactError(`${c.id}: extent ${JSON.stringify(c.extentM)} is not a distance`);
+    if (c.role !== 'junction' && c.role !== 'terminus-loop') throw new CrossingsArtefactError(`${c.id}: unknown role ${JSON.stringify(c.role)}`);
     if (ids.has(c.id)) throw new CrossingsArtefactError(`duplicate crossing id ${c.id}`);
     for (const node of c.nodes) {
       if (!isInt(node) || !nodeCount.has(node)) throw new CrossingsArtefactError(`${c.id}: no node ${node}`);
@@ -434,6 +503,8 @@ export function decodeCrossings(raw: unknown, net: GraphNetwork): CrossingIndex 
       streets: Array.isArray(c.streets) ? c.streets : [],
       stop: typeof c.stop === 'string' ? c.stop : null,
       routes: Array.isArray(c.routes) ? c.routes : [],
+      role: c.role,
+      terminus: typeof c.terminus === 'string' ? c.terminus : null,
       lon,
       lat,
       p: toPlane(lon, lat),
@@ -472,7 +543,28 @@ export function decodeCrossings(raw: unknown, net: GraphNetwork): CrossingIndex 
       exitId: exit === null ? null : c.exits[exit].id,
     };
   };
-  const byPath: CrossingTraversal[][] = net.paths.map((path, pathIdx) => traversalsOf(pathPassages(net, touches, pathIdx), path.len, arms));
+  const duplicateEdges = new Map<number, number>();
+  for (const pair of w.duplicateEdges ?? []) {
+    if (!Array.isArray(pair) || !net.edges[pair[0]] || !net.edges[pair[1]]) throw new CrossingsArtefactError(`duplicate edge pair ${JSON.stringify(pair)} does not fit the graph`);
+    duplicateEdges.set(pair[0], pair[1]);
+  }
+  const byPath: CrossingTraversal[][] = net.paths.map((path, pathIdx) => {
+    const list = traversalsOf(pathPassages(net, touches, pathIdx), path.len, arms, path.direction === LOOP_DIRECTION);
+    const served = net.stopsOnPath(pathIdx);
+    if (served.length > 0) {
+      const first = served[0].s;
+      const last = served[served.length - 1].s;
+      for (const t of list) {
+        t.betweenTrips = path.direction === LOOP_DIRECTION
+          ? t.stopLineS >= first - LOOP_PLATFORM_M && t.clearS <= last + LOOP_PLATFORM_M
+          : t.clearS <= first + LOOP_PLATFORM_M || t.stopLineS >= last - LOOP_PLATFORM_M;
+      }
+    }
+    // An empty window is a catalogue fault (interleaved cores): refuse the
+    // artefact here, once, rather than let a per-tick consumer meet it.
+    for (const t of list) if (!(t.exitS > t.entryS)) throw new CrossingsArtefactError(`${path.id}: empty window at ${t.crossingId}`);
+    return list;
+  });
 
   /** Index of the last traversal whose window starts at or before s, or -1. */
   const lastStartingBy = (list: readonly CrossingTraversal[], s: number): number => {
@@ -486,6 +578,29 @@ export function decodeCrossings(raw: unknown, net: GraphNetwork): CrossingIndex 
     return lo - 1;
   };
 
+  const traversalAt = (pathIdx: number, s: number): CrossingTraversal | null => {
+    const list = byPath[pathIdx];
+    if (!list || !Number.isFinite(s)) return null;
+    const i = lastStartingBy(list, s);
+    if (i < 0) return null;
+    const t = list[i];
+    // Half-open, except that the path's own end belongs to a window that
+    // reaches it (a terminus whose last node is a crossing member).
+    const pathLen = net.paths[pathIdx].len;
+    return s < t.exitS || (s === t.exitS && t.exitS >= pathLen) ? t : null;
+  };
+  const traversalsBetween = (pathIdx: number, fromS: number, toS: number): CrossingTraversal[] => {
+    const list = byPath[pathIdx];
+    if (!list || !Number.isFinite(fromS) || !Number.isFinite(toS)) return [];
+    const lo = Math.min(fromS, toS);
+    const hi = Math.max(fromS, toS);
+    let i = Math.max(0, lastStartingBy(list, lo));
+    const out: CrossingTraversal[] = [];
+    const pathLen = net.paths[pathIdx].len;
+    for (; i < list.length && list[i].entryS <= hi; i++) if (list[i].exitS > lo || (list[i].exitS === lo && lo >= pathLen)) out.push(list[i]);
+    return out;
+  };
+
   return {
     feedVersion: typeof w.feedVersion === 'string' ? w.feedVersion : '',
     graphHash: w.graphHash,
@@ -493,28 +608,15 @@ export function decodeCrossings(raw: unknown, net: GraphNetwork): CrossingIndex 
     byId: (id) => ids.get(id),
     crossingOfNode: (node) => ofNode.get(node),
     traversalsOnPath: (pathIdx) => byPath[pathIdx] ?? [],
-    traversalAt(pathIdx, s) {
-      const list = byPath[pathIdx];
-      if (!list || !Number.isFinite(s)) return null;
-      const i = lastStartingBy(list, s);
-      if (i < 0) return null;
-      const t = list[i];
-      // Half-open, except that the path's own end belongs to a window that
-      // reaches it (a terminus whose last node is a crossing member).
-      const pathLen = net.paths[pathIdx].len;
-      return s < t.exitS || (s === t.exitS && t.exitS >= pathLen) ? t : null;
+    traversalAt,
+    traversalsBetween,
+    standOwner(pathIdx, fromS, toS) {
+      const ahead = traversalAt(pathIdx, Math.max(fromS, toS));
+      if (ahead) return ahead;
+      const touched = traversalsBetween(pathIdx, fromS, toS);
+      return touched.length > 0 ? touched[touched.length - 1] : null;
     },
-    traversalsBetween(pathIdx, fromS, toS) {
-      const list = byPath[pathIdx];
-      if (!list) return [];
-      const lo = Math.min(fromS, toS);
-      const hi = Math.max(fromS, toS);
-      let i = Math.max(0, lastStartingBy(list, lo));
-      const out: CrossingTraversal[] = [];
-      const pathLen = net.paths[pathIdx].len;
-      for (; i < list.length && list[i].entryS <= hi; i++) if (list[i].exitS > lo || (list[i].exitS === lo && lo >= pathLen)) out.push(list[i]);
-      return out;
-    },
+    duplicateEdges,
   };
 }
 
