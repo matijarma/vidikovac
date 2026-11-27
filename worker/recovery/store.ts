@@ -273,9 +273,13 @@ function copyTable(table: string): string {
   return ident(`${RECOVERY_PREFIX}copy_${table}`);
 }
 
+/** The runtime's tables, never application data: SQLite's own, Cloudflare's, this
+ *  module's recovery copies, and miniflare's (local `wrangler dev` wraps every
+ *  SQLite Durable Object and records its name in __miniflare_do_name; production
+ *  has no such table). Without the last a local rehearsal could not capture. */
 function isInternalName(name: string): boolean {
   const lower = name.toLowerCase();
-  return lower.startsWith('sqlite_') || lower.startsWith('_cf_') || lower.startsWith(RECOVERY_PREFIX);
+  return lower.startsWith('sqlite_') || lower.startsWith('_cf_') || lower.startsWith('__miniflare_') || lower.startsWith(RECOVERY_PREFIX);
 }
 
 function columnList(spec: TableSpec): string {

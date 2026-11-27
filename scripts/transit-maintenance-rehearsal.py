@@ -240,8 +240,8 @@ class Rig:
 
     def start_wrangler(self, sha: str) -> bool:
         log = open(self.logs / f'wrangler-{sha[:12]}-{int(time.time())}.log', 'ab')
-        # X_LOCAL_EXPLORER=false: wrangler's local explorer wraps every Durable Object and adds a table of its own
-        # (__miniflare_do_name) that production never has and the snapshot profile rightly refuses.
+        # X_LOCAL_EXPLORER=false: no local explorer service. wrangler dev still wraps every SQLite Durable Object
+        # and adds __miniflare_do_name to it, which worker/recovery/store.ts treats as a runtime table.
         p = subprocess.Popen(['node', str(self.wrangler), 'dev', '--local', '--port', str(APP_PORT), '--inspector-port', str(INSPECTOR_PORT),
                               '--persist-to', str(self.persist)],
                              cwd=self.deploy_dir, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True,
@@ -354,6 +354,16 @@ class Rig:
                 'inflight': json.loads(inflight.read_text()).get('state') if inflight.exists() else None,
                 'served': self.served_summary()}
 
+    def refresh_base(self):
+        """This checkout's HEAD becomes the base "production" deploys and resets to (the local R2 is kept)."""
+        base = run(['git', 'rev-parse', 'HEAD'], cwd=REPO).stdout.decode().strip()
+        run(['git', '-C', self.origin, 'fetch', '--quiet', '--no-tags', REPO, f'+{base}:refs/heads/rehearsal-base'])
+        doc = self.setup_doc()
+        doc.update(base=base, refreshedAt=now_iso())
+        (self.root / 'setup.json').write_text(json.dumps(doc, indent=1) + '\n')
+        self.reset()
+        print(json.dumps({'base': base, 'served': self.served_summary()}, indent=1))
+
     def scenario(self, name: str):
         if name not in SCENARIOS:
             raise SystemExit(f'unknown scenario {name}; one of {", ".join(SCENARIOS)}')
@@ -420,6 +430,7 @@ def main(argv=None):
     sc.add_argument('name', choices=SCENARIOS)
     sub.add_parser('stop')
     sub.add_parser('served')
+    sub.add_parser('refresh-base')
     args = parser.parse_args(argv)
     rig = Rig(Path(args.dir))
     if args.command == 'setup':
@@ -432,6 +443,8 @@ def main(argv=None):
         rig.scenario(args.name)
     elif args.command == 'served':
         print(json.dumps(rig.served_summary(), indent=1))
+    elif args.command == 'refresh-base':
+        rig.refresh_base()
     else:
         rig.stop()
 
