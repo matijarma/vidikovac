@@ -20,6 +20,7 @@
     "./feed/**",
     "./open/**",
     "./pairing/**",
+    "./recovery/**",
     "./smoke/**",
     "./twin/**",
     "./docs/prijava.test.ts",

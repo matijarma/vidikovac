@@ -21,6 +21,7 @@
 // publishes free-plane plans rather than nothing.
 
 import { DurableObject } from 'cloudflare:workers';
+import { RecoveryMaintenance } from '../recovery/access';
 import type { OrderReport } from '../../shared/motion/order';
 import { emptyPlanCountsByKind, FUTURE_TOLERANCE_S, PLAN_EVENTS, type PlanCountsByKind } from '../../shared/motion/plan';
 import type { ExpectIndex } from '../../shared/motion/expect';
@@ -210,6 +211,7 @@ function orderEntries(report: OrderReport | null): MetricsEntry[] {
 }
 
 export class TwinDO extends DurableObject<Env> {
+  private readonly recovery: RecoveryMaintenance;
   private state: TwinState | null = null;
   private payload: FeedPayload | null = null;
   private warm = false;
@@ -243,6 +245,7 @@ export class TwinDO extends DurableObject<Env> {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    this.recovery = new RecoveryMaintenance(ctx, env, 'twin');
     ctx.blockConcurrencyWhile(async () => {
       ensureSchema(ctx.storage.sql);
     });
@@ -256,6 +259,7 @@ export class TwinDO extends DurableObject<Env> {
   /** The current payload for the feed pipeline. The first reader ever pays
    *  for one inline tick; every later reader gets what the alarm produced. */
   async publish(): Promise<FeedPayload> {
+    this.recovery.assertRuntimeActive();
     await this.ensureRunning();
     if (!this.payload) await this.restore();
     if (!this.payload) await this.tick();
@@ -268,12 +272,14 @@ export class TwinDO extends DurableObject<Env> {
    *  every read and by the cron as a watchdog, so a chain that died (an
    *  isolate reset mid-alarm) restarts within one read or five minutes. */
   async ensureRunning(): Promise<void> {
+    this.recovery.assertRuntimeActive();
     if ((await this.ctx.storage.getAlarm()) === null) {
       await this.ctx.storage.setAlarm(nextTickAt(this.state?.headerTs ?? null, this.now()));
     }
   }
 
   async alarm(): Promise<void> {
+    if (this.recovery.inert) return;
     // Provisional re-arm first: whatever happens below, the chain survives.
     await this.ctx.storage.setAlarm(nextTickAt(this.state?.headerTs ?? null, this.now()));
     try {
@@ -286,6 +292,7 @@ export class TwinDO extends DurableObject<Env> {
 
   /** One observation of the feed. Exposed for tests and for the alarm. */
   async tick(): Promise<TickReport> {
+    this.recovery.assertRuntimeActive();
     const now = this.now();
     const cold = !this.warm;
     this.warm = true;
@@ -717,6 +724,13 @@ export class TwinDO extends DurableObject<Env> {
   async publicLive(nowSec?: number): Promise<LiveTables> {
     return shapeLive(await this.tables(nowSec), this.engine?.net ?? null);
   }
+
+  // Private maintenance: export fixed live SQL; import only UUID-derived inert objects.
+  recoverySnapshotStart(id: string) { return this.recovery.start(id); }
+  recoverySnapshotStatus(id: string) { return this.recovery.status(id); }
+  recoverySnapshotStep(id: string) { return this.recovery.step(id); }
+  recoveryImportStep(id: string, manifestHash: string) { return this.recovery.importStep(id, manifestHash); }
+  recoveryImportStatus(id: string) { return this.recovery.importStatus(id); }
 
   // ---- test seams ------------------------------------------------------------
 

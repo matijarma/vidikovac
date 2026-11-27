@@ -14,6 +14,7 @@
 // for the full reconciliation against the plan text originally handed to
 // task B4.
 import { DurableObject } from 'cloudflare:workers';
+import { RecoveryMaintenance } from './recovery/access';
 import type { Env } from './env';
 import { isMetricEvent, zagrebDayHour } from './metrics';
 import { PUBLIC_USAGE_EVENTS, foldPublic, type PublicCells } from './stats/public';
@@ -74,11 +75,13 @@ function eventList(events: readonly string[]): string[] {
 }
 
 export class MetricsDO extends DurableObject<Env> {
+  private readonly recovery: RecoveryMaintenance;
   /** The Zagreb day the retention sweep last ran on, in this instance's life. */
   private prunedDay = '';
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    this.recovery = new RecoveryMaintenance(ctx, env, 'metrics');
     ctx.blockConcurrencyWhile(async () => {
       ctx.storage.sql.exec(
         `CREATE TABLE IF NOT EXISTS metrics_hourly (
@@ -113,6 +116,7 @@ export class MetricsDO extends DurableObject<Env> {
    * the entries in a single batch are effectively simultaneous.
    */
   async recordMany(entries: readonly MetricsEntry[]): Promise<void> {
+    this.recovery.assertRuntimeActive();
     const { day, hour } = zagrebDayHour(new Date());
     this.prune(day);
     for (const entry of entries) {
@@ -211,6 +215,13 @@ export class MetricsDO extends DurableObject<Env> {
       .toArray();
     return foldPublic(rows);
   }
+
+  // Recovery imports are isolated; these never overwrite the live counter singleton.
+  recoverySnapshotStart(id: string) { return this.recovery.start(id); }
+  recoverySnapshotStatus(id: string) { return this.recovery.status(id); }
+  recoverySnapshotStep(id: string) { return this.recovery.step(id); }
+  recoveryImportStep(id: string, manifestHash: string) { return this.recovery.importStep(id, manifestHash); }
+  recoveryImportStatus(id: string) { return this.recovery.importStatus(id); }
 
   /** Runs a newest-first capped select and hands the rows back oldest first. */
   private newestFirstCapped(sql: string, bindings: unknown[]): MetricsDailyRow[] {

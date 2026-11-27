@@ -13,6 +13,7 @@
     "./feed/**/*.test.ts",
     "./open/**/*.test.ts",
     "./pairing/**/*.test.ts",
+    "./recovery/**/*.test.ts",
     "./smoke/**/*.test.ts",
     "./twin/**/*.test.ts",
     "./docs/prijava.test.ts",

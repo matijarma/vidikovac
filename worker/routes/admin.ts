@@ -16,6 +16,7 @@ import type { CreateBeaconRequest } from '../protocol';
 import { readCappedBody } from './pairing';
 import { parseFrame } from '../pairing/place';
 import { provisionScreen } from '../pairing/provision';
+import { handleAuthorizedRecovery } from './recovery';
 
 /** The kiosk URL is minted for production; e2e rebases the fragment onto its own origin. */
 export const PROVISION_ORIGIN = 'https://zagreb.aningfilm.hr';
@@ -93,6 +94,8 @@ export const handleAdmin: RouteHandler = async (request, env, _ctx, url) => {
   try {
     // The gate comes before the path, so an unauthenticated caller learns nothing about the routes.
     if (!(await verifyAccess(env, request))) return notFound();
+    const recovery = await handleAuthorizedRecovery(request, env, url);
+    if (recovery !== null) return recovery;
     if (url.pathname === '/api/admin/beacons') {
       if (request.method === 'POST') return await createBeacon(request, env);
       if (request.method === 'GET') return await listBeacons(env);
