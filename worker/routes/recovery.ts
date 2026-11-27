@@ -24,7 +24,7 @@ interface Receipt {
   snapshotId: string;
   roots: Record<RecoveryKind, string>;
 }
-type Outcome = { ok: true; value: unknown } | { ok: false; error: string; activeId?: string };
+type Outcome = { ok: true; value: unknown } | { ok: false; error: string; diagnostic?: string; activeId?: string };
 
 function reply(body: unknown, status = 200): Response { return json(body, status, HEADERS); }
 function record(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null && !Array.isArray(value); }
@@ -38,6 +38,7 @@ async function attempt(work: () => Promise<unknown>): Promise<Outcome> {
     if (record(result) && result.ok === true && 'value' in result) return { ok: true, value: result.value };
     if (record(result) && result.ok === false && typeof result.error === 'string') return {
       ok: false, error: result.error,
+      ...(typeof result.diagnostic === 'string' && /^[a-z-]{1,60}$/.test(result.diagnostic) ? { diagnostic: result.diagnostic } : {}),
       ...(typeof result.activeId === 'string' && RECOVERY_UUID.test(result.activeId) ? { activeId: result.activeId } : {}),
     };
     return { ok: false, error: 'invalid-maintenance-response' };

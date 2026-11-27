@@ -217,4 +217,14 @@ describe('snapshot consistency, integrity and bounded recovery', () => {
     expect(r2.data.get(chunkKey(id, 'metrics', 0))).toEqual(old);
     expect(r2.data.has(manifestKey(id, 'metrics'))).toBe(false);
   });
+
+  it('preserves the native capture failure even if a runtime discards blockConcurrencyWhile callback return values', async () => {
+    const source = database('metrics'), r2 = bucket();
+    source.ctx.blockConcurrencyWhile = (async (work: () => Promise<unknown>) => { await work(); }) as DurableObjectState['blockConcurrencyWhile'];
+    source.sql.exec('CREATE TABLE unexpected_authoritative_table (value TEXT)');
+    const store = new SnapshotStore(source.ctx, r2.binding, 'metrics', 'source');
+    await expect(store.start(crypto.randomUUID())).rejects.toMatchObject({ code: 'schema_unknown_table', phase: 'capture-schema' });
+    source.sql.exec('DROP TABLE unexpected_authoritative_table');
+    expect((await store.start(crypto.randomUUID())).phase).toBe('exporting');
+  });
 });

@@ -160,6 +160,8 @@ export class SnapshotError extends Error {
   readonly activeId: string | null;
   /** True when the same call may succeed later with nothing changed (R2 hiccup, race). */
   readonly retryable: boolean;
+  /** Fixed operation stage, never a source row or caller-provided value. */
+  phase?: string;
 
   constructor(code: SnapshotErrorCode, message: string, activeId: string | null = null) {
     super(`${code}: ${message}`);
@@ -304,7 +306,7 @@ export function inspectSchema(sql: SqlStorage, kind: SnapshotKind): string[] {
     if (isInternalName(row.name) || isInternalName(row.tbl_name)) continue;
     if (row.type === 'table') {
       const i = index.get(row.name);
-      if (i === undefined) throw new SnapshotError('schema_unknown_table', `unknown application table ${JSON.stringify(row.name.slice(0, 64))}`);
+      if (i === undefined) throw new SnapshotError('schema_unknown_table', `unknown application table ${IDENT_RE.test(row.name) ? row.name.slice(0, 64) : '[identifier omitted]'}`);
       const text = row.sql ?? '';
       if (/without\s+rowid/i.test(text) || /^\s*create\s+virtual/i.test(text)) throw new SnapshotError('schema_mismatch', `${row.name} is not an ordinary rowid table`);
       if (text.length > SCHEMA_SQL_MAX_CHARS) throw new SnapshotError('schema_mismatch', `${row.name} schema text too long`);
@@ -321,7 +323,13 @@ export function inspectSchema(sql: SqlStorage, kind: SnapshotKind): string[] {
       .exec<{ name: string; type: string; notnull: number; pk: number }>(`PRAGMA table_info(${ident(spec.name)})`)
       .toArray()
       .map((c) => [c.name, String(c.type).toUpperCase(), c.notnull ? 1 : 0, Number(c.pk)]);
-    if (JSON.stringify(actual) !== JSON.stringify(spec.columns)) throw new SnapshotError('schema_mismatch', `table ${spec.name} has an unexpected column layout`);
+    if (JSON.stringify(actual) !== JSON.stringify(spec.columns)) {
+      // Schema metadata only, never row/default values. Keep this useful in
+      // private operational logs when a historical production schema differs.
+      const layout = actual.slice(0, 12).map(([name, type, notnull, pk]) =>
+        `${IDENT_RE.test(String(name)) ? String(name).slice(0, 40) : '?'}:${/^[A-Z ]{0,20}$/.test(String(type)) ? type : '?'}:${notnull}:${pk}`).join(' ');
+      throw new SnapshotError('schema_mismatch', `table ${spec.name} column layout ${layout}`);
+    }
   });
   return schemaSql as string[];
 }
@@ -577,19 +585,31 @@ export class SnapshotStore {
 
     // Errors are caught INSIDE the callback and thrown outside: a throw out of
     // blockConcurrencyWhile resets the object, which a refused capture does not merit.
-    const outcome = await this.ctx.blockConcurrencyWhile(async (): Promise<{ ok: true } | { ok: false; error: unknown }> => {
+    let captureFailed = false;
+    let captureError: unknown;
+    let phase = 'capture-gate';
+    await this.ctx.blockConcurrencyWhile(async (): Promise<void> => {
       try {
+        phase = 'capture-alarm';
         const alarmAt = await this.storage.getAlarm();
+        phase = 'capture-bookmark';
         const bookmark = await this.readBookmark();
         const captureAt = Date.now();
         // No await from here on: every source table is copied in one synchronous transaction.
-        this.storage.transactionSync(() => this.captureSync(id, captureAt, alarmAt, bookmark));
-        return { ok: true };
+        phase = 'capture-transaction';
+        this.storage.transactionSync(() => this.captureSync(id, captureAt, alarmAt, bookmark, value => { phase = value; }));
       } catch (error) {
-        return { ok: false, error };
+        captureFailed = true;
+        captureError = error;
       }
     });
-    if (!outcome.ok) throw asSnapshotError(outcome.error, 'capture_failed', id);
+    // Capture the error through the closure: never mask the actual native
+    // failure by relying on a runtime-specific callback result value.
+    if (captureFailed) {
+      const failure = asSnapshotError(captureError, 'capture_failed', id);
+      failure.phase = phase;
+      throw failure;
+    }
     return this.status(id);
   }
 
@@ -672,14 +692,17 @@ export class SnapshotStore {
     return this.status(id);
   }
 
-  private captureSync(id: string, captureAt: number, alarmAt: number | null, bookmark: BookmarkRecord): void {
+  private captureSync(id: string, captureAt: number, alarmAt: number | null, bookmark: BookmarkRecord, mark: (phase: string) => void): void {
+    mark('capture-bookkeeping');
     this.ensureExportTables();
     if (this.readExportJob(id)) return;
     const active = this.activeExportId();
     if (active) throw new SnapshotError('export_conflict', 'another export is unfinished', active);
+    mark('capture-schema');
     const schemaSql = inspectSchema(this.sql, this.kind);
     const counts: number[] = [];
     for (const spec of this.specs) {
+      mark(`capture-copy-${spec.name}`);
       const copy = copyTable(spec.name);
       const cols = columnList(spec);
       // Preserve the native layout, including INTEGER PRIMARY KEY's rowid
@@ -693,6 +716,7 @@ export class SnapshotStore {
       counts.push(this.sql.exec<{ c: number }>(`SELECT count(*) AS c FROM ${copy}`).one().c);
     }
     const total = counts.reduce((a, b) => a + b, 0);
+    mark('capture-metadata');
     this.sql.exec(
       `INSERT INTO ${EXPORT_JOBS} (id, kind, source_object_id, profile_version, phase, created_at, capture_at, alarm_at, bookmark, bookmark_status,
          table_index, row_id, byte_offset, cur_chain, cur_rows, chunk_count, rows_total, rows_emitted, bytes_emitted, updated_at)

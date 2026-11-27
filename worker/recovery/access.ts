@@ -3,6 +3,8 @@ import { isTestEnvironment } from '../config';
 import { METRICS_DO_NAME } from '../metrics-do-name';
 import { TWIN_DO_NAME } from '../twin/twin-name';
 import { SnapshotStore } from './store';
+import { logError } from '../log';
+import { recoveryDiagnostic } from './diagnostics';
 
 export type RecoveryKind = 'twin' | 'metrics';
 export const RECOVERY_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -13,7 +15,7 @@ export class RecoveryAccessError extends Error {
   constructor(readonly code: string, readonly status = 409) { super(code); }
 }
 
-export type RecoveryResult<T> = { ok: true; value: T } | { ok: false; error: string; activeId?: string };
+export type RecoveryResult<T> = { ok: true; value: T } | { ok: false; error: string; diagnostic: string; activeId?: string };
 
 export function recoveryName(kind: RecoveryKind, id: string): string {
   if (!RECOVERY_UUID.test(id)) throw new RecoveryAccessError('invalid-snapshot-id', 400);
@@ -58,16 +60,21 @@ export class RecoveryMaintenance {
     return result;
   }
 
-  private task<T>(work: () => Promise<T>): Promise<RecoveryResult<T>> {
+  private task<T>(operation: string, work: () => Promise<T>): Promise<RecoveryResult<T>> {
     return this.queue(async () => {
       try { return { ok: true, value: await work() }; }
       catch (error) {
         // Expected maintenance failures cross RPC as data. Error custom
         // properties (especially an active job ID) are not a wire contract.
-        const detail = error as { code?: unknown; activeId?: unknown; message?: unknown };
+        const detail = (typeof error === 'object' && error !== null ? error : {}) as { code?: unknown; activeId?: unknown; message?: unknown; phase?: unknown };
         const candidate = typeof detail.code === 'string' ? detail.code : detail.message;
         const code = typeof candidate === 'string' && /^[a-z][a-z0-9_-]{1,80}$/.test(candidate) ? candidate : 'snapshot-operation-failed';
-        return { ok: false, error: code, ...(typeof detail.activeId === 'string' && RECOVERY_UUID.test(detail.activeId) ? { activeId: detail.activeId } : {}) };
+        const diagnostic = recoveryDiagnostic(error);
+        const safe = new Error(diagnostic.message);
+        safe.name = diagnostic.name;
+        const phase = typeof detail.phase === 'string' && /^[a-z0-9_-]{1,80}$/.test(detail.phase) ? detail.phase : undefined;
+        logError('snapshot-maintenance-failed', safe, { kind: this.kind, operation, phase, code, messageKind: diagnostic.messageKind, fingerprint: diagnostic.fingerprint });
+        return { ok: false, error: code, diagnostic: diagnostic.messageKind, ...(typeof detail.activeId === 'string' && RECOVERY_UUID.test(detail.activeId) ? { activeId: detail.activeId } : {}) };
       }
     });
   }
@@ -92,18 +99,18 @@ export class RecoveryMaintenance {
     if (await this.ctx.storage.getAlarm() !== null) throw new RecoveryAccessError('recovery-target-has-alarm');
   }
 
-  start(id: string) { return this.task(async () => { this.source(id); return this.service().start(id); }); }
-  status(id: string) { return this.task(async () => { this.source(id); return this.service().status(id); }); }
-  step(id: string) { return this.task(async () => { this.source(id); return this.service().step(id); }); }
+  start(id: string) { return this.task('capture', async () => { this.source(id); return this.service().start(id); }); }
+  status(id: string) { return this.task('export-status', async () => { this.source(id); return this.service().status(id); }); }
+  step(id: string) { return this.task('export-step', async () => { this.source(id); return this.service().step(id); }); }
   importStep(id: string, expectedManifestHash: string) {
-    return this.task(async () => {
+    return this.task('import-step', async () => {
       if (!ROOT_HASH.test(expectedManifestHash)) throw new RecoveryAccessError('invalid-manifest-hash', 400);
       await this.destination(id);
       return this.service().importStep(id, expectedManifestHash);
     });
   }
   importStatus(id: string) {
-    return this.task(async () => {
+    return this.task('import-status', async () => {
       const expected = recoveryNamespace(this.env, this.kind).idFromName(recoveryName(this.kind, id));
       if (!this.ctx.id.equals(expected)) throw new RecoveryAccessError('recovery-target-forbidden', 403);
       if (this.ctx.storage.kv.get<boolean>(INERT_KEY) !== true) return { status: 'not-started' };
