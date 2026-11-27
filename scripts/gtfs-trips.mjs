@@ -140,8 +140,9 @@ export async function streamStopTimes(buf, entry) {
         departure: header.indexOf('departure_time'),
         stop: header.indexOf('stop_id'),
         seq: header.indexOf('stop_sequence'),
+        pickup: header.indexOf('pickup_type'),
       };
-      if (Object.values(idx).some((i) => i === -1)) {
+      if (Object.entries(idx).some(([key, i]) => key !== 'pickup' && i === -1)) {
         throw new Error('stop_times.txt lacks trip_id, arrival_time, departure_time, stop_id or stop_sequence');
       }
       continue;
@@ -155,6 +156,7 @@ export async function streamStopTimes(buf, entry) {
       stopId: row[idx.stop],
       arrival: parseGtfsTime(row[idx.arrival]),
       departure: parseGtfsTime(row[idx.departure]),
+      pickup: row[idx.pickup] === '1' ? false : !row[idx.pickup] || row[idx.pickup] === '0' ? true : null,
     };
     let arr = byTrip.get(tripId);
     if (!arr) byTrip.set(tripId, (arr = []));
@@ -424,9 +426,15 @@ export async function buildTripIndex(zipBuf, opts = {}) {
     // and how a band is chosen).
     const rawByBandPair = Array.from({ length: HOUR_BANDS }, () => Array.from({ length: pairs }, () => []));
     const dwellRaw = Array.from({ length: stops.length }, () => []);
+    // Does this served pattern offer regular pickup at the physical platform
+    // on any trip? Final arrivals are never eligible for this report.
+    const pickup = stops.map(() => false);
     for (const tripId of group.tripIds) {
       const st = stopTimesByTrip.get(tripId);
-      for (let i = 0; i < stops.length; i++) dwellRaw[i].push(st[i].departure - st[i].arrival);
+      for (let i = 0; i < stops.length; i++) {
+        dwellRaw[i].push(st[i].departure - st[i].arrival);
+        if (i !== stops.length - 1 && pickup[i] !== true && st[i].pickup !== false) pickup[i] = st[i].pickup;
+      }
       for (let i = 0; i < pairs; i++) {
         const travel = st[i + 1].arrival - st[i].departure;
         const band = Math.floor(st[i].departure / 3600) % HOUR_BANDS;
@@ -464,6 +472,7 @@ export async function buildTripIndex(zipBuf, opts = {}) {
       stops,
       sched,
       dwell,
+      pickup,
       trips: group.tripIds.length,
     });
   }
@@ -539,6 +548,7 @@ export async function buildTripIndex(zipBuf, opts = {}) {
       stops: patterns.map((p) => p.stops),
       sched: patterns.map((p) => p.sched),
       dwell: patterns.map((p) => p.dwell),
+      pickup: patterns.map((p) => p.pickup),
       trips: patterns.map((p) => p.trips),
     },
     trips: tripsOut,

@@ -4,14 +4,20 @@ import type { DepartureBoard, Place, ScheduledDeparture } from '../../shared/cit
 import { cityId } from '../../shared/city/geo';
 import { csvRows, clean } from './normalize';
 export const SCHEDULE_DAYS = 14;
+export type ScheduleRun = [number, number, string, string, string, string, (number | null)?, (0 | 1 | null)?,
+  [atSec: number | null, proxy: 'arrival' | 'terminal-departure', pickupAllowed: true | null]?];
 export interface ScheduleStop {
   name: string; lon: number; lat: number;
-  /** service-day bitset, GTFS seconds, trip id, route id, route label, headsign */
-  runs: [number, number, string, string, string, string][];
+  /** False if a potential boarding row was omitted for an invalid clock. */
+  boardingComplete?: boolean;
+  /** Service mask, departure seconds, trip/route, names, sequence, direction,
+   * then optional exact boarding metadata (ZET). The board ignores the tail. */
+  runs: ScheduleRun[];
 }
 export interface SchedulePart {
   schema: 1; operator: 'zet' | 'hz'; generatedAt: string; days: string[]; validUntil: string;
   stops: Record<string, ScheduleStop>;
+  releaseId?: string;
 }
 interface ZipEntry { name: string; start: number; size: number; unpacked: number; method: number }
 function zipEntries(bytes: Uint8Array): ZipEntry[] {
@@ -83,6 +89,12 @@ export function stopShard(id: string): string {
   for (const c of id) h = (Math.imul(h, 31) + c.charCodeAt(0)) >>> 0;
   return String(h % 32).padStart(2, '0');
 }
+function gtfsSeconds(value: string | undefined): number | null {
+  const match = value?.match(/^(\d{1,2}):([0-5]\d):([0-5]\d)$/);
+  if (!match) return null;
+  const seconds = Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]);
+  return seconds < 48 * 3600 ? seconds : null;
+}
 export async function buildSchedule(bytes: Uint8Array, operator: 'zet' | 'hz', now: number): Promise<{ parts: SchedulePart[]; places: Place[] }> {
   const entries = zipEntries(bytes);
   const read = (name: string) => {
@@ -108,10 +120,10 @@ export async function buildSchedule(bytes: Uint8Array, operator: 'zet' | 'hz', n
   if (![...services.values()].some(Boolean)) throw new Error('gtfs-no-current-service');
   const route = new Map<string, { name: string; short: string }>();
   for await (const r of read('routes.txt')) route.set(r.route_id, { name: clean(r.route_long_name), short: clean(r.route_short_name) });
-  const trips = new Map<string, { id:string;mask: number; route: string; label: string; headsign: string; explicit: boolean }>();
+  const trips = new Map<string, { id:string;mask: number; route: string; label: string; headsign: string; explicit: boolean; direction: 0 | 1 | null }>();
   for await (const r of read('trips.txt')) {
     const mask = services.get(r.service_id);
-    if (mask) trips.set(r.trip_id, { id:r.trip_id,mask, route: r.route_id, label: route.get(r.route_id)?.short || route.get(r.route_id)?.name || r.route_id, headsign: clean(r.trip_headsign) || route.get(r.route_id)?.name || '', explicit: Boolean(clean(r.trip_headsign)) });
+    if (mask) trips.set(r.trip_id, { id:r.trip_id,mask, route: r.route_id, label: route.get(r.route_id)?.short || route.get(r.route_id)?.name || r.route_id, headsign: clean(r.trip_headsign) || route.get(r.route_id)?.name || '', explicit: Boolean(clean(r.trip_headsign)), direction: r.direction_id === '0' ? 0 : r.direction_id === '1' ? 1 : null });
   }
   const lastActive=days.reduce((last,_,i)=>[...services.values()].some(mask=>mask&(1<<i))?i:last,0);
   const generatedAt = new Date(now).toISOString();
@@ -127,16 +139,23 @@ export async function buildSchedule(bytes: Uint8Array, operator: 'zet' | 'hz', n
     if (s.stop_id && s.stop_name) stopNames.set(s.stop_id, clean(s.stop_name));
     const lon = Number(s.stop_lon), lat = Number(s.stop_lat);
     if (!s.stop_id || !s.stop_name || lon < 15.7 || lon > 16.3 || lat < 45.5 || lat > 46.02 || !Number.isFinite(lon) || !Number.isFinite(lat)) continue;
-    const stop: ScheduleStop = { name: clean(s.stop_name), lon, lat, runs: [] };
+    const stop: ScheduleStop = { name: clean(s.stop_name), lon, lat, runs: [], ...(operator === 'zet' ? { boardingComplete: true } : {}) };
     stopMap.set(s.stop_id, stop);
     parts[Number(stopShard(s.stop_id))].stops[s.stop_id] = stop;
     if (operator === 'hz') places.push({ id: cityId('rail', s.stop_id), name: stop.name, lon, lat, category: 'rail', sourceId: 'hz-schedule', sourceRecord: s.stop_id });
   }
   const endpoints=new Map<string,number>();
+  const firstSequences = new Map<string, number>();
+  const uncertainSequence = new Set<string>();
   const lastStops=new Map<string,string>();
   for await(const r of read('stop_times.txt')){
     if(!trips.has(r.trip_id))continue;
     const sequence=Number(r.stop_sequence);
+    if (!r.stop_sequence || !Number.isSafeInteger(sequence) || sequence < 0) {
+      uncertainSequence.add(r.trip_id);
+      continue;
+    }
+    if (Number.isFinite(sequence) && sequence < (firstSequences.get(r.trip_id) ?? Infinity)) firstSequences.set(r.trip_id, sequence);
     if(Number.isFinite(sequence)&&sequence>(endpoints.get(r.trip_id)??-1)){endpoints.set(r.trip_id,sequence);lastStops.set(r.trip_id,r.stop_id);}
   }
   // HŽ leaves trip_headsign empty: the train goes to its last stop, not to its route's long name ("A - B").
@@ -144,12 +163,25 @@ export async function buildSchedule(bytes: Uint8Array, operator: 'zet' | 'hz', n
   for await (const r of read('stop_times.txt')) {
     const trip = trips.get(r.trip_id), stop = stopMap.get(r.stop_id);
     if (!trip || !stop || r.pickup_type === '1' || Number(r.stop_sequence)===endpoints.get(r.trip_id)) continue;
-    const m = r.departure_time?.match(/^(\d{1,2}):([0-5]\d):([0-5]\d)$/);
-    if (!m) continue;
-    const seconds=Number(m[1])*3600+Number(m[2])*60+Number(m[3]);
-    if(seconds>=48*3600)continue;
+    const seconds = gtfsSeconds(r.departure_time);
+    if (seconds === null) {
+      if (operator === 'zet') stop.boardingComplete = false;
+      continue;
+    }
     if(trip.mask&(1<<lastActive))validUntilMs=Math.max(validUntilMs,lastActiveStart+seconds*1000+1000);
-    stop.runs.push([trip.mask,seconds, trip.id, trip.route, trip.label, trip.headsign]);
+    const row: ScheduleRun = [trip.mask, seconds, trip.id, trip.route, trip.label, trip.headsign];
+    if (operator === 'zet' && uncertainSequence.has(trip.id)) stop.boardingComplete = false;
+    if (operator === 'zet' && !uncertainSequence.has(trip.id)) {
+      const sequence = Number(r.stop_sequence);
+      const first = sequence === firstSequences.get(trip.id);
+      const arrival = gtfsSeconds(r.arrival_time);
+      // Empty pickup_type means regular pickup in GTFS. Conditional pickup
+      // is neither an ordinary opportunity nor evidence of non-operation.
+      const pickup = !r.pickup_type || r.pickup_type === '0' ? true : null;
+      row.push(Number.isSafeInteger(sequence) && r.stop_sequence !== '' ? sequence : null, trip.direction,
+        [first ? seconds : arrival !== null && arrival <= seconds ? arrival : null, first ? 'terminal-departure' : 'arrival', pickup]);
+    }
+    stop.runs.push(row);
   }
   for (const s of stopMap.values()) s.runs.sort((a, b) => a[1] - b[1]);
   for(const part of parts)part.validUntil=new Date(validUntilMs).toISOString();
