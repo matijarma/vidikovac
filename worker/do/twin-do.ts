@@ -79,6 +79,10 @@ import { twinTransitIdentity, vehicleReleaseId, type TwinTransitIdentity } from 
 import type { TransitReleaseState } from '../city/transit-release';
 import { emptyState, type TwinState } from '../twin/state';
 import { runTick } from '../twin/tick';
+import { collectForecasts, readForecastAccuracy } from '../twin/forecast-store';
+import type { ForecastAccuracy, ForecastMode } from '../../shared/forecast-measurement';
+import { transitReleaseId } from '../twin/transit-release';
+import { wireProductionObservations } from '../twin/transit-production';
 import { TWIN_DO_NAME } from '../twin/twin-name';
 import { newTrack, pushFix } from '../../shared/motion/track';
 
@@ -314,6 +318,12 @@ export class TwinDO extends DurableObject<Env> {
     return twinTransitIdentity(this.env.CF_VERSION_METADATA?.id ?? null, state, this.index, this.net);
   }
 
+  /** Recent position accuracy, for one mode. Does not load planner assets or fetch ZET. */
+  forecastAccuracy(mode: ForecastMode, sinceDay: string, untilDay: string): ForecastAccuracy {
+    this.recovery.assertRuntimeActive();
+    return readForecastAccuracy(this.ctx.storage.sql, mode, sinceDay, untilDay, this.now());
+  }
+
   /** Read-only: no source request, alarm write, restore or model execution. */
   health(): CollectorHealth {
     this.recovery.assertRuntimeActive();
@@ -411,6 +421,14 @@ export class TwinDO extends DurableObject<Env> {
     this.learned.nodes = {};
     this.learned.nodePasses = {};
     for (const stop of Object.keys(this.dwellRecent)) delete this.dwellRecent[stop];
+    // Optional experiments must be explicitly rebuilt for the committed epoch.
+    // Drop every shared reference before another planner or checkpoint can run.
+    if (this.engine?.episodePlanning) this.engine.episodePlanning.learning.cells = {};
+    if (this.engine?.transitObservation?.learning) this.engine.transitObservation.learning.cells = {};
+    if (this.engine) {
+      this.engine.episodePlanning = undefined;
+      if (this.engine.transitObservation) this.engine.transitObservation.learning = null;
+    }
     if (this.state) this.state = cleanLearningState(this.state, identity.epoch);
   }
 
@@ -526,7 +544,7 @@ export class TwinDO extends DurableObject<Env> {
       const routes = await twinRoutes();
       this.syncEpochWithStorage();
       const result = this.advance(this.state ?? emptyState(), null, this.now(), routes);
-      this.collector.lastPublishedAtMs = this.now();
+      this.collector.lastPublishedAtMs = result.publishedAtMs;
       this.collector.lastProcessingOutcome = 'aged';
       this.persistCollector();
       return result;
@@ -648,8 +666,8 @@ export class TwinDO extends DurableObject<Env> {
           : header * 1000 > nowMs + FUTURE_TOLERANCE_S * 1000 ? 'future' : null;
       const unchanged = decoded === null || header === previous.headerTs;
       const result = this.advance({ ...previous, etag: refused ? previous.etag : response.headers.get('etag') ?? previous.etag },
-        refused || unchanged ? null : decoded, nowMs, routes);
-      const publishedAt = this.now();
+        refused || unchanged ? null : decoded, nowMs, routes, receivedAt);
+      const publishedAt = result.publishedAtMs;
       const accepted = decoded !== null && refused === null && !unchanged;
       const processing: ProcessingOutcome = refused ?? (accepted ? 'accepted' : 'unchanged');
       this.collector.lastProcessingOutcome = processing;
@@ -685,7 +703,8 @@ export class TwinDO extends DurableObject<Env> {
     feed: ReturnType<typeof decodeFeed> | null,
     nowMs: number,
     routes: ZetRoutes,
-  ): { state: TwinState; newFixes: number; evicted: number; order: OrderReport | null; unknownTrips: number; tripIds: number; hindsightSamples: number; stateBytes: number; learned: TickReport['learned']; learnedFlushed: boolean; plan: PlanCountsByKind } {
+    receivedAtMs: number | null = null,
+  ): { state: TwinState; publishedAtMs: number; newFixes: number; evicted: number; order: OrderReport | null; unknownTrips: number; tripIds: number; hindsightSamples: number; stateBytes: number; learned: TickReport['learned']; learnedFlushed: boolean; plan: PlanCountsByKind } {
     const headerTs = feed?.headerTs ?? prev.headerTs;
     // The joins for every trip in view: the frame's trips plus the tracks already followed.
     const tripIds = new Set<string>();
@@ -748,9 +767,35 @@ export class TwinDO extends DurableObject<Env> {
     // Keep identity in the SAME row as its arcs. The learned-table marker
     // can commit before an isolate dies, while the old state row remains.
     Object.assign(result.state, { motionNetwork: this.engine?.net.graphHash ?? null });
+    let stateBytes = 0;
+    const commitState = () => { stateBytes = saveState(this.ctx.storage.sql, result.state); };
+    // Delivery commits independently. Measurement transactions may roll back,
+    // throw, or stall their remote outbox without rolling back this state.
+    commitState();
+    try {
+      this.engine?.transitObservation?.checkpoint(result.state, feed, receivedAtMs ?? nowMs, () => {});
+    } catch (error) {
+      recordMetric(this.env, 'twin_measurement', 'episodes', 'failed');
+      logError('twin_episode_measurement_failed', error);
+    }
     this.state = result.state;
     this.payload = result.payload;
-    const stateBytes = saveState(this.ctx.storage.sql, result.state);
+    const publishedAtMs = this.now();
+    try {
+      collectForecasts(this.ctx.storage, {
+        issuedAtMs: publishedAtMs,
+        frame: feed !== null && receivedAtMs !== null ? { feed, receivedAtMs } : null,
+        state: result.state,
+        published: new Set(result.payload.items.filter(item => item.id.startsWith('vehicle:')).map(item => item.id.slice(8))),
+        engine: this.engine,
+        routes,
+        releaseId: transitReleaseId(),
+        deploymentId: this.env.CF_VERSION_METADATA?.id ?? null,
+      });
+    } catch (error) {
+      recordMetric(this.env, 'twin_measurement', 'forecasts', 'failed');
+      logError('twin_forecast_measurement_failed', error);
+    }
     // An unavailable engine leaves reports unplaced; retry the rematch when
     // assets arrive, never resurrecting a retained old arc.
     if (this.engine) this.graphChanged = false;
@@ -784,6 +829,7 @@ export class TwinDO extends DurableObject<Env> {
     }
     return {
       state: result.state,
+      publishedAtMs,
       newFixes: result.newFixes,
       evicted: result.evicted,
       order: result.order,
@@ -984,6 +1030,11 @@ export class TwinDO extends DurableObject<Env> {
       // message itself beside the dwell table.
       if (overrides.error !== null) recordMetric(this.env, 'twin_tick', 'overrides_unreadable', coldStart ? 'cold' : 'warm');
       this.engine = createEngine(this.net, this.index, this.learned, { overrides: this.dwellOverrides, dwellRecent: this.dwellRecent });
+      try { await wireProductionObservations(this.ctx, this.env, this.engine); }
+      catch (error) {
+        recordMetric(this.env, 'twin_measurement', 'setup', 'failed');
+        logError('twin_observation_setup_failed', error);
+      }
       this.coldLoad = cold;
       logInfo('twin_assets_loaded', { networkMs: cold.networkMs, indexMs: cold.indexMs, edges: this.net.edges.length, trips: this.index.tripsById.size });
     }

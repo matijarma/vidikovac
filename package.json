@@ -35,6 +35,8 @@
     "build:expect": "node scripts/gtfs-expect.mjs",
     "build:transit-release": "node scripts/build-transit-release.mjs",
     "build:crossings": "node scripts/build-crossings.mjs",
+    "build:observations": "node scripts/build-observation-timetable.mjs",
+    "replay:observations": "node scripts/replay-observations.mjs",
     "check:artefacts": "node scripts/check-artefacts.mjs",
     "check:izvori": "node scripts/check-plan-links.mjs"
   },

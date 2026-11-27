@@ -1,0 +1,28 @@
+diff --git a/worker/twin/transit-report.ts b/worker/twin/transit-report.ts
+--- a/worker/twin/transit-report.ts
++++ b/worker/twin/transit-report.ts
+@@ -4,3 +4,3 @@
+   TransitWaitRowReason, ValueBounds } from '../../shared/statistika-v2';
+-import { publicHistoryQuery, TRANSIT_REPORT_LIMIT, validateHistoryQuery } from './transit-history-store';
++import { publicHistoryQuery, validateHistoryQuery } from './transit-history-store';
+ import { finishTransitRows, type DraftRow } from './transit-order';
+@@ -31,3 +31,5 @@
+   const completeness = (group: readonly HistoryCell[]): ReportCompleteness => {
+-    const known = new Set(group.map((c) => c.bucketStartMs));
++    const known = new Set(group.flatMap(c => c.availableBuckets ?? (c.kind === 'passenger-wait'
++      ? c.summary.whole.freshJoinedMs >= c.summary.whole.exposureMs ? [c.bucketStartMs] : []
++      : c.coverage && c.coverage.freshJoinedMs >= c.coverage.exposureMs ? [c.bucketStartMs] : [])));
+     const provisional = [...known].filter((start) => start + HOUR_MS > nowMs).length;
+@@ -43,3 +45,2 @@
+   }
+-  if (groups.size > 160) throw new RangeError(TRANSIT_REPORT_LIMIT);
+   const rows: DraftRow[] = [];
+@@ -85,3 +86,7 @@
+       if (merged.classification !== 'ordinary-dwell' && merged.classification !== 'crossing-wait') reasons.push(merged.classification);
+-      rows.push({ ...base, kind: merged.kind, status: enough ? 'ready' : 'collecting', reasons, coverage: null,
++      rows.push({ ...base, kind: merged.kind, status: enough ? 'ready' : 'collecting', reasons, coverage: merged.coverage ? {
++          ...merged.coverage, supportedMs: merged.coverage.freshJoinedMs,
++          unknownMs: merged.coverage.exposureMs - merged.coverage.freshJoinedMs,
++          unboundedMs: merged.coverage.exposureMs - merged.coverage.freshJoinedMs,
++        } : null,
+         entityId: merged.entityId, name: merged.kind === 'stop-dwell' ? names.platform(merged.entityId) : names.crossing(merged.entityId),

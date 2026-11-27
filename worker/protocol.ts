@@ -292,6 +292,7 @@ export const SERVER_EVENTS = [
   // outcome of the tick but a fault of the same object, and every hand-written
   // dwell default is out of the planner for as long as it counts.
   'twin_tick',
+  'twin_measurement',
   // Actual acquisition attempts and independent model-processing outcomes.
   'twin_acquisition',
   'twin_processing',

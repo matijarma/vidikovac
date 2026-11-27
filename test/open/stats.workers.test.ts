@@ -1,5 +1,6 @@
 import { SELF, createExecutionContext, env, runInDurableObject } from 'cloudflare:test';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { FORECAST_METHOD } from '../../shared/forecast-measurement';
 import type { Env } from '../../worker/env';
 import { metricsStub } from '../../worker/metrics';
 import type { MetricsDO } from '../../worker/metrics-do';
@@ -58,7 +59,7 @@ const fail = async (): Promise<never> => {
 
 describe('/stats access control', () => {
   it('404s every /stats path when the verifier says no', async () => {
-    for (const path of ['/stats', '/stats/data.json', '/stats/export.csv', '/stats/grad.csv', '/stats/anything']) {
+    for (const path of ['/stats', '/stats/data.json', '/stats/export.csv', '/stats/grad.csv', '/stats/forecasts.json', '/stats/anything']) {
       await expectNotFound(await call(path, { verify: deny, ...STORE, now: NOW }));
     }
   });
@@ -142,9 +143,20 @@ describe('/stats with a verified caller', () => {
       generatedAt: '2026-09-11T10:00:00.000Z',
       provisional: { day: '2026-09-11', hour: 12 },
       consistency: 'paged-as-read',
+      measurementVersions: { twin_hindsight: 'legacy-v0-mixed-mode-feed-clock', twin_hindsight_sign: 'legacy-v0-mixed-mode-feed-clock' },
       coverage: { firstDay: '2026-09-10', lastDay: '2026-09-10', days: ['2026-09-10'], dayCount: 1, rowCount: 3 },
       complete: true,
     });
+  });
+
+  it('offers issued forecasts separately, with tram as the default mode and no mixed option', async () => {
+    const deps: StatsDeps = { verify: allow, now: NOW, loadForecastAccuracy: async (_env, mode, sinceDay, untilDay) =>
+      ({ mode, sinceDay, untilDay, measurementVersion: FORECAST_METHOD, daysWithEvidence: [], cells: [] }) };
+    const tram = await call('/stats/forecasts.json?days=7', deps);
+    await expect(tram!.json()).resolves.toMatchObject({ mode: 'tram', sinceDay: '2026-09-05', untilDay: '2026-09-11' });
+    const bus = await call('/stats/forecasts.json?mode=bus', deps);
+    await expect(bus!.json()).resolves.toMatchObject({ mode: 'bus' });
+    await expectNotFound(await call('/stats/forecasts.json?mode=all', deps));
   });
 
   it('serves export.csv raw and grad.csv folded, both as attachments', async () => {

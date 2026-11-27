@@ -65,7 +65,7 @@ function seedLegacy(f: ReturnType<typeof fixture>, tick = 100_000): TwinState {
 describe('learning epochs: activation', () => {
   it('creates the learning tables with exactly the profile-2 layout, empty, and changes nothing before an activation', () => {
     const f = fixture();
-    expect(() => inspectSchema(f.sql, 'twin', 2)).not.toThrow();
+    expect(() => inspectSchema(f.sql, 'twin', 3)).not.toThrow();
     for (const table of ['learning_epochs', 'learning_quarantines', 'legacy_learning_state', 'legacy_learning_state_refs', 'legacy_learning_stop_dwell', 'legacy_learning_node_wait', 'legacy_learning_dwell_recent']) {
       expect(f.count(table)).toBe(0);
     }
