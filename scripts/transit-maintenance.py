@@ -351,13 +351,33 @@ def rehearsal_headers(path: Path) -> dict:
 
 
 class Abort(Exception):
-    """A stop with a short public code. `candidate` marks a failure of the
-    candidate itself, whose fingerprint then blocks a retry."""
+    """A stop with a short public code. `candidate` marks a demonstrated failure of the candidate itself, whose
+    fingerprint then blocks a retry; `gate` ties that block to the gate configuration that demonstrated it."""
 
-    def __init__(self, code: str, detail: str = '', candidate: bool = False):
+    def __init__(self, code: str, detail: str = '', candidate: bool = False, gate: bool = False):
         super().__init__(f'{code}: {detail}' if detail else code)
         self.code = code if CODE.match(code) else 'internal-error'
         self.candidate = candidate
+        self.gate = gate
+
+
+# ---- gate outcomes -------------------------------------------------------------------------------------
+# Every gate exits 0 to pass. The evidence gates (the join validator and the acceptance command) follow
+# scripts/check-transit-joins.mjs: 1 is a demonstrated defect of the candidate, 2 a usage/configuration error,
+# 3 insufficient evidence, 4 unavailable evidence. For every gate a timeout (124), a command that cannot run
+# (125-127) or a kill by signal (>= 128, or negative) is the infrastructure's failure, never the candidate's.
+EVIDENCE_ATTEMPTS = 3            # insufficient/unavailable evidence is retried this often within a run ...
+EVIDENCE_RETRY_WAIT = 120        # ... after 120 s, then 240 s (bounded by the run budget); later runs retry again
+
+
+def gate_failure(rc: int, evidence: bool) -> str:
+    """'candidate', or why a red gate says nothing about the candidate: 'usage', 'insufficient', 'unavailable',
+    'infrastructure'."""
+    if rc < 0 or rc >= 124:
+        return 'infrastructure'
+    if evidence and rc in (2, 3, 4):
+        return {2: 'usage', 3: 'insufficient', 4: 'unavailable'}[rc]
+    return 'candidate'
 
 
 class Terminated(BaseException):
@@ -1354,18 +1374,44 @@ class Maintenance:
             self.sh('npm-ci', self.target.install, cwd=self.repo, timeout=1200, code='gate-npm-ci')
             write_private(self.state / 'npm-installed.json', json.dumps({'lockSha256': lock}).encode())
 
-    def run_gates(self):
-        # A red gate is the candidate's failure; a missing validator or acceptance command is not, and is retried.
-        for name, argv in self.target.gates:
-            self.sh(name, argv, cwd=self.repo, timeout=1500, code=f'gate-{name}', candidate=True)
-        if not (self.repo / JOIN_VALIDATOR).is_file():
-            raise Abort('join-validator-missing', 'required check absent: fail closed')
-        self.sh('joins', self.target.join, cwd=self.repo, timeout=900, code='gate-joins', candidate=True)
+    def acceptance_argv(self) -> list | None:
         config = read_json(self.state / 'config.json', {})
         argv = config.get('acceptanceCommand') if isinstance(config, dict) else None
-        if not (isinstance(argv, list) and argv and argv[0] in ('npm', 'node') and all(isinstance(a, str) and a for a in argv)):
+        if isinstance(argv, list) and argv and argv[0] in ('npm', 'node') and all(isinstance(a, str) and a for a in argv):
+            return argv
+        return None
+
+    def gate_config(self) -> str:
+        """What the gates are: a failure they demonstrated blocks the candidate only while they stay the same."""
+        return sha256(json.dumps([self.target.gates, self.target.join, self.acceptance_argv()]).encode())
+
+    def run_gates(self):
+        # A demonstrated red gate is the candidate's failure; a missing validator or acceptance command, unavailable
+        # or insufficient evidence and a broken tool are not, and are retried.
+        for name, argv in self.target.gates:
+            self.gate(name, argv, timeout=1500, evidence=False)
+        if not (self.repo / JOIN_VALIDATOR).is_file():
+            raise Abort('join-validator-missing', 'required check absent: fail closed')
+        argv = self.acceptance_argv()
+        if argv is None:
             raise Abort('acceptance-not-configured', 'root configures acceptanceCommand in config.json: fail closed')
-        self.sh('acceptance', argv, cwd=self.repo, timeout=1500, code='gate-acceptance', candidate=True)
+        self.gate('joins', self.target.join, timeout=900, evidence=True)
+        self.gate('acceptance', argv, timeout=1500, evidence=True)
+
+    def gate(self, name, argv, timeout, evidence):
+        for attempt in range(EVIDENCE_ATTEMPTS if evidence else 1):
+            rc, _, _ = self.sh(name, argv, cwd=self.repo, timeout=timeout, ok=False)
+            if rc == 0:
+                return
+            kind = gate_failure(rc, evidence)
+            if kind == 'candidate':
+                raise Abort(f'gate-{name}', f'exit {rc}', candidate=True, gate=True)
+            wait = EVIDENCE_RETRY_WAIT * 2 ** attempt
+            if kind in ('insufficient', 'unavailable') and attempt + 1 < EVIDENCE_ATTEMPTS and self.left(self.hold) > wait + timeout:
+                self.log.line(f'gate {name}: {kind} evidence (exit {rc}); again in {wait} s')
+                self.clock.sleep(wait)
+                continue
+            raise Abort(f'gate-{name}-{kind}', f'exit {rc}: not the candidate\'s failure, retried by a later run')
 
     def admin(self, path, body, idempotency=None) -> tuple:
         """One POST to the recovery API (worker/routes/recovery.ts): (status, document). 503 and 429 are a step that
@@ -1700,14 +1746,31 @@ class Maintenance:
         conclusion = latest.get('conclusion')
         return 'success' if conclusion == 'success' else 'failure' if conclusion in FAILED_CONCLUSIONS else 'unknown'
 
-    def record_failed(self, fp, code, release_id=None):
+    def record_failed(self, fp, code, release_id=None, gates=None):
+        """Blocks `fp`: for good (a build, staging or activation defect, a reverted tree), or, with `gates`, while the
+        gate configuration that demonstrated the defect stays the same. A for-good block is never weakened."""
         doc = read_json(self.state / 'failed.json', {'schema': 1, 'failures': []})
-        failures = [f for f in doc.get('failures', []) if f.get('fingerprint') != fp][-49:]
-        failures.append({'fingerprint': fp, 'code': code, 'releaseId': release_id, 'at': iso(self.now())})
+        old = doc.get('failures', [])
+        if gates is not None and any(f.get('fingerprint') == fp and f.get('gates') is None for f in old):
+            return
+        failures = [f for f in old if f.get('fingerprint') != fp][-49:]
+        entry = {'fingerprint': fp, 'code': code, 'releaseId': release_id, 'at': iso(self.now())}
+        if gates is not None:
+            entry['gates'] = gates
+        failures.append(entry)
         write_private(self.state / 'failed.json', json.dumps({'schema': 1, 'failures': failures}, indent=1).encode())
 
     def is_blocked(self, fp) -> bool:
-        return any(f.get('fingerprint') == fp for f in read_json(self.state / 'failed.json', {}).get('failures', []))
+        gates = None
+        for f in read_json(self.state / 'failed.json', {}).get('failures', []):
+            if f.get('fingerprint') != fp:
+                continue
+            if f.get('gates') is None:
+                return True
+            gates = gates or self.gate_config()
+            if f['gates'] == gates:
+                return True
+        return False
 
     def revert_due(self, code: str) -> str:
         """A confirmed failure of our activation: block its inputs, then revert (only our own head)."""
@@ -1817,7 +1880,7 @@ class Maintenance:
                 raise Abort('budget-exhausted', 'not enough time left to activate and roll back: not pushing')
         except Abort as error:
             if error.candidate:
-                self.record_failed(fp, error.code, self.status['candidate'])
+                self.record_failed(fp, error.code, self.status['candidate'], gates=self.gate_config() if error.gate else None)
             raise
         expect = {'releaseId': candidate['releaseId'], 'manifestSha256': sha256(candidate['bytes']),
                   'catalogue': {'releaseId': candidate['releaseId'], 'status': 'live',

@@ -143,6 +143,7 @@ class World:
         self.r2_get_fault = {}     # key -> (rc, stderr)
         self.clone_fail_once = False
         self.duplicate_parts = False
+        self.join_exits, self.join_calls, self.gate_exits = [], 0, {}  # scripted gate exit codes
         self.delay = None          # argv -> seconds the command takes
         self.kill_on = None        # argv -> True: SIGTERM arrives while this command runs
         self.app, self.source_url, self.origin = tm.APP, tm.SOURCE_URL, tm.ORIGIN
@@ -166,9 +167,13 @@ class World:
         if tool == 'node' and argv[1] == tm.BUILDER:
             return self.builder(argv)
         if tool == 'node' and argv[1] == tm.JOIN_VALIDATOR:
-            return 0, b'joins ok', b''
+            self.join_calls += 1
+            rc = self.join_exits.pop(0) if self.join_exits else 0
+            return rc, json.dumps({'outcome': {0: 'pass', 1: 'join-regression', 3: 'insufficient-evidence', 4: 'unavailable'}.get(rc, 'x')}).encode(), b''
         if tool == 'npm':
             name = argv[-1]
+            if self.gate_exits.get(name):
+                return self.gate_exits[name].pop(0), b'', b'scripted'
             return (1, b'', b'red') if name == self.failing_gate else (0, b'', b'')
         if tool == 'cf':
             return self.cf(argv)
@@ -1171,6 +1176,88 @@ class Activation(Run):
         code, result = self.main('--publish')
         self.assertEqual((code, result['outcome']), (2, 'manual-recovery-required'))
         self.assertFalse(any(c[0] in ('node', 'npm') for c in self.world.calls))
+
+
+class GateOutcomes(Run):
+    """Review B4: only a demonstrated candidate defect blocks the (archive, tree) fingerprint."""
+
+    def later(self, seconds, *flags):
+        self.clock.sleep(seconds)
+        return self.main(*flags)
+
+    def test_unavailable_join_evidence_is_retried_within_the_run_and_never_blocks(self):
+        # One R2 read failure in the live-recording gate (the reviewer's reproduction), then the service recovers.
+        self.world.join_exits = [4]
+        code, result = self.main()
+        self.assertEqual((code, result['outcome']), (0, 'candidate-ready'), result['status']['errors'])
+        self.assertEqual(self.world.join_calls, 2)
+        self.assertEqual(self.failed(), [])
+        # Unavailable on every attempt of a run: that run fails, the next one (six hours later) builds and passes.
+        self.world.join_exits, self.world.join_calls = [4, 4, 4], 0
+        code, result = self.later(6 * 3600)
+        self.assertEqual((code, result['outcome'], result['status']['errors']), (1, 'failed', ['gate-joins-unavailable']))
+        self.assertEqual(self.world.join_calls, tm.EVIDENCE_ATTEMPTS)
+        self.assertEqual(self.failed(), [])
+        code, result = self.later(6 * 3600, '--publish')
+        self.assertEqual((code, result['outcome']), (0, 'published'), result['status']['errors'])
+
+    def test_insufficient_evidence_is_retried_run_after_run_without_ever_blocking(self):
+        self.world.join_exits = [3, 3, 3]
+        code, result = self.main()
+        self.assertEqual((code, result['status']['errors']), (1, ['gate-joins-insufficient']))
+        self.world.join_exits = [3, 3, 3]
+        # Days later (the fake archive's departures stay valid for about two weeks), still retried, never blocked.
+        code, result = self.later(4 * 86400)
+        self.assertEqual((code, result['status']['errors']), (1, ['gate-joins-insufficient']))
+        self.assertEqual(self.failed(), [])
+        code, result = self.later(6 * 3600)
+        self.assertEqual((code, result['outcome']), (0, 'candidate-ready'))
+
+    def test_a_demonstrated_join_regression_blocks_the_candidate(self):
+        self.world.join_exits = [1]
+        code, result = self.main()
+        self.assertEqual((code, result['status']['errors']), (1, ['gate-joins']))
+        self.assertEqual(self.world.join_calls, 1)
+        self.assertEqual(self.failed(), [FINGERPRINT])
+        code, result = self.later(6 * 3600)
+        self.assertEqual((code, result['outcome']), (0, 'blocked-failed-candidate'))
+        self.assertEqual(self.world.join_calls, 1)
+
+    def test_a_gate_block_holds_only_while_the_gates_that_demonstrated_it_are_the_same(self):
+        self.world.gate_exits = {'accept': [1]}
+        code, result = self.main()
+        self.assertEqual((code, result['status']['errors']), (1, ['gate-acceptance']))
+        code, result = self.later(6 * 3600)
+        self.assertEqual(result['outcome'], 'blocked-failed-candidate')
+        (self.state / 'config.json').write_text(json.dumps({'acceptanceCommand': ['npm', 'run', 'accept:fixed']}))
+        code, result = self.later(6 * 3600)
+        self.assertEqual((code, result['outcome']), (0, 'candidate-ready'), result['status']['errors'])
+
+    def test_an_acceptance_command_without_evidence_and_a_killed_test_run_are_not_the_candidates(self):
+        self.world.gate_exits = {'accept': [4, 4, 4]}
+        code, result = self.main()
+        self.assertEqual((code, result['status']['errors']), (1, ['gate-acceptance-unavailable']))
+        self.world.gate_exits = {'test': [137]}
+        code, result = self.later(6 * 3600)
+        self.assertEqual((code, result['status']['errors']), (1, ['gate-test-infrastructure']))
+        self.world.gate_exits = {'accept': [2]}
+        code, result = self.later(6 * 3600)
+        self.assertEqual((code, result['status']['errors']), (1, ['gate-acceptance-usage']))
+        self.assertEqual(self.failed(), [])
+        # A failing test run (exit 1) is the candidate's.
+        self.world.gate_exits = {'test': [1]}
+        code, result = self.later(6 * 3600)
+        self.assertEqual((code, result['status']['errors']), (1, ['gate-test']))
+        self.assertEqual(self.failed(), [FINGERPRINT])
+
+    def test_a_reverted_tree_stays_blocked_whatever_the_gates(self):
+        self.world.build_ok = False
+        code, result = self.main('--publish')
+        self.assertEqual(result['outcome'], 'reverted')
+        (self.state / 'config.json').write_text(json.dumps({'acceptanceCommand': ['npm', 'run', 'accept:other']}))
+        self.world.build_ok = True
+        code, result = self.later(6 * 3600, '--publish')
+        self.assertEqual((code, result['outcome']), (0, 'blocked-failed-candidate'))
 
 
 class PendingExpiry(Run):
