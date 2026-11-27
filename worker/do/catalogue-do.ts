@@ -3,12 +3,17 @@ import type { Env } from '../env';
 import { CITY_PREFIX, importReference, MANIFEST_KEY, readStoredManifest } from '../city/catalogue';
 import { contentHash } from '../city/normalize';
 import type {ReferenceSource} from '../city/sources';
-import { loadRetainedReleases, loadTransitRelease, protectedReleaseHashes, refreshableSources, type TransitReleaseState } from '../city/transit-release';
+import { loadRetainedReleases, loadTransitRelease, protectedReleaseHashes, refreshableSources, transitIdentityOf, type TransitIdentity, type TransitReleaseState } from '../city/transit-release';
 import type {CatalogueEntry} from '../../shared/city/types';
 export class CatalogueDO extends DurableObject<Env> {
   private running = false;
   runtimeIdentity(): { apiVersion: 1; deploymentId: string | null } {
     return { apiVersion: 1, deploymentId: this.env.CF_VERSION_METADATA?.id ?? null };
+  }
+  /** The transit release this object's own deployment serves (its ASSETS), for
+   *  the readiness contract: during a deferred update it names the old one. */
+  async transitIdentity(): Promise<TransitIdentity> {
+    return transitIdentityOf(this.env.CF_VERSION_METADATA?.id ?? null, await this.transitRelease());
   }
   private importSource(source:ReferenceSource,now:number,previous?:CatalogueEntry){
     return importReference(source,now,undefined,previous);
