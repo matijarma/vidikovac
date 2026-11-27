@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest';
 import { decodeNetwork, type GraphNetwork } from '../../shared/motion/network';
 import { mapPatternsToPaths, scheduleTimes } from '../../shared/motion/times';
 import { decodeTripIndex, type TripIndex } from '../../shared/motion/trips';
+import { pinFor } from '../fixtures/reviewed-feeds';
 
 const read = (path: string): unknown => JSON.parse(readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8'));
 const net: GraphNetwork = decodeNetwork(read('app/public/data/zet-network.json'));
@@ -38,14 +39,17 @@ describe('the timetable over the committed artefacts', () => {
     // patterns); feed 000396 draws a shape for every tram pattern but line 3's
     // towards Savišće, whose shape 3_3 is no polyline (repeatedSequences in
     // scripts/gtfs-shapes.mjs) and runs a synthetic path over its own stops.
-    expect(mapping.report).toEqual({
-      byShape: 140,
-      exact: 1,
-      trimmed: 0,
-      firstOfRouteAndDirection: 0,
-      unmapped: 0,
-      nonTram: 428,
+    // Feed 000398 runs 109 tram patterns, all by shape: the 32 of the diversion
+    // of 3 and 4 October 2026 (services 0_31, 0_32) left with it, and its 3_3
+    // is a valid polyline. Every feed: nothing trimmed, guessed or unmapped.
+    expect(mapping.report).toMatchObject({ trimmed: 0, firstOfRouteAndDirection: 0, unmapped: 0 });
+    const tramPatterns = index.patterns.filter((pattern) => net.routes.get(pattern.route)?.type === 0).length;
+    expect(mapping.report.byShape + mapping.report.exact).toBe(tramPatterns);
+    const counts = pinFor(net.feedVersion, {
+      '000396': { byShape: 140, exact: 1, nonTram: 428 },
+      '000398': { byShape: 109, exact: 0, nonTram: 429 },
     });
+    if (counts) expect(mapping.report).toMatchObject(counts);
     // A pattern and its path must agree on route and direction.
     index.patterns.forEach((pattern, i) => {
       const idx = mapping.pathOf[i];
@@ -59,12 +63,13 @@ describe('the timetable over the committed artefacts', () => {
     // Terminus loops (direction -1, scripts/gtfs-shapes.mjs) run between two
     // trips, not a timetable of their own: no pattern maps to one.
     const tram = net.paths.map((p, i) => [p, i] as const).filter(([p]) => net.routes.get(p.route)?.type === 0 && p.direction !== -1);
-    expect(tram).toHaveLength(141); // 152 on feed 000395
+    // One path per tram pattern: 152 on feed 000395, 141 on 000396, 109 on 000398.
+    expect(tram).toHaveLength(mapping.report.byShape + mapping.report.exact);
     const withSegments = tram.filter(([, i]) => hasSegments(times, i));
     const without = tram.filter(([, i]) => !hasSegments(times, i)).map(([p]) => p.id);
-    expect(times.report.pathsWithSegments).toBe(141);
+    expect(times.report.pathsWithSegments).toBe(tram.length);
     expect(without, 'tram paths the timetable says nothing about').toEqual([]);
-    expect(withSegments).toHaveLength(141);
+    expect(withSegments).toHaveLength(tram.length);
     expect(times.report.unusable).toBe(0);
     // No pattern names a stop its path cannot place any more. Line 1's three
     // did until the Trg dr. F. Tuđmana connector (decision 25) routed them to

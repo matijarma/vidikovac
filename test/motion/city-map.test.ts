@@ -24,6 +24,7 @@ import { resolve } from 'node:path';
 import graphBefore from '../fixtures/graph-migration/before.json';
 import graphAfter from '../fixtures/graph-migration/after.json';
 import { vehicleFixes } from '../../app/src/motion/fixes';
+import { pinFor } from '../fixtures/reviewed-feeds';
 
 // --- A MapLibre stand-in: records what the wrapper hands it, fires events on demand.
 interface FakeSource { type: string; data: unknown; calls: unknown[]; setData(d: unknown): void }
@@ -2020,14 +2021,21 @@ describe('the named sources of the artefact (round 4 kiosk lane, handoff A1)', (
 });
 
 // A selected line lights its normal route alone: the feed's line 6 runs
-// fourteen shapes (depot runs to Ravnice and Mandlova, short turns, a weekend
-// variant), and only the two most of its trips run are the 6.
+// several shapes (depot runs to Ravnice and Mandlova, short turns; on feed
+// 000396 also six of the diversion of 3 and 4 October 2026), and only the two
+// most of its trips run are the 6.
 describe('a selected line is its normal route, never its depot runs', () => {
   it('flags only the normal shapes and lists a stop under `lines` only where the normal route calls', () => {
     const lit = networkToGeoJson(NET).features.filter((f) => f.properties.route === '6' && f.properties.main);
-    expect(mainShapes(NET, '6').map((i) => NET.shapes[i]!.id).sort()).toEqual(['6_2', '6_25']);
+    const main = mainShapes(NET, '6').map((i) => NET.shapes[i]!.id).sort();
+    expect(main).toHaveLength(2);
     expect(lit.length).toBe(2);
-    expect(networkToGeoJson(NET).features.filter((f) => f.properties.route === '6').length).toBe(14);
+    const all = networkToGeoJson(NET).features.filter((f) => f.properties.route === '6').length;
+    expect(all).toBeGreaterThan(lit.length);
+    // Per reviewed feed (test/fixtures/reviewed-feeds.ts): 14 shapes on 000396, 8 on 000398, whose
+    // archive no longer carries 6_67 to 6_72, run only by services 0_31 and 0_32 (3 and 4 October).
+    const pin = pinFor(NET.feedVersion, { '000396': { main: ['6_2', '6_25'], all: 14 }, '000398': { main: ['6_2', '6_25'], all: 8 } });
+    if (pin) expect({ main, all }).toEqual(pin);
     const stops = stopsToGeoJson(NET).features;
     for (const f of stops) for (const line of f.properties.lines) expect(f.properties.routes, f.properties.id).toContain(line);
     // Some platform only a depot run of the 6 passes: on the 6's shapes, not on its normal route.

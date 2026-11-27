@@ -28,6 +28,7 @@ import {
 import { decodeNetwork } from '../../shared/motion/network';
 import { isTramRoute } from '../../worker/pairing/place';
 import type { ScreenStop } from '../../worker/protocol';
+import { pinFor } from '../fixtures/reviewed-feeds';
 
 const PLACE = { lon: 16.0, lat: 45.8 };
 /** Metres per degree of latitude on the sphere shared/city/geo.ts distanceM uses (R = 6,371 km). */
@@ -300,8 +301,15 @@ describe('the frame over the real network', () => {
   });
 
   it('holds Kvaternikov trg and Črnomerec within 20 % of the same ladder', () => {
-    expect(ladderOf('236_1').map(Math.round)).toEqual([643, 1000, 1300]);
-    expect(ladderOf('98_1').map(Math.round)).toEqual([700, 1000, 1300]);
+    // Exact radii per reviewed feed (test/fixtures/reviewed-feeds.ts). Feed 000398 moves platform
+    // 236_1 97.7 m east (45.814575 N 15.995921 E to 45.814959 N 15.997048 E in its stops.txt), and
+    // Kvaternikov trg's Kadar 2 reaches the ladder's 700 m where it read 643 m on 000396. The move
+    // alone does it: 236_1 put back at its 000396 position reads 644 m over 000398's lines, and
+    // moved to its 000398 position, 700 m over 000396's.
+    const kvaternikov = pinFor(net.feedVersion, { '000396': [643, 1000, 1300], '000398': [700, 1000, 1300] });
+    if (kvaternikov) expect(ladderOf('236_1').map(Math.round)).toEqual(kvaternikov);
+    const crnomerec = pinFor(net.feedVersion, { '000396': [700, 1000, 1300], '000398': [700, 1000, 1300] });
+    if (crnomerec) expect(ladderOf('98_1').map(Math.round)).toEqual(crnomerec);
     for (const id of ['106_1', '236_1', '98_1']) {
       ladderOf(id).forEach((r, i) => {
         const n = FRAME_STOPS[i]!;

@@ -53,6 +53,7 @@ import { toLonLat } from '../../shared/motion/geo';
 import { decodeNetwork } from '../../shared/motion/network';
 import { mapPatternsToPaths } from '../../shared/motion/times';
 import { decodeTripIndex } from '../../shared/motion/trips';
+import { pinFor } from '../fixtures/reviewed-feeds';
 
 // The wire is struct-of-arrays; the tests read it back as rows.
 const routesOf = (net: any): any[] => fromColumnar(net.routes, ROUTE_KEYS);
@@ -429,8 +430,29 @@ describe('buildNetwork', () => {
 // Re-measured on feed 000396 (28 Sep 2026): line 1 has shapes of its own that
 // run to Zapadni kolodvor, and line 8's shapes are 8_23 and 8_42, so Zapruđe
 // is the one set-back terminus left.
-const TERMINUS_CASES = ['8_23 1780_18', '8_42 1780_18'];
-const TRIMMED_CASES: string[] = [];
+// Re-measured on feed 000398 (26 Nov 2026), whose stops.txt moves both platforms
+// while the shapes stay identical: Zapruđe 1780_18 123 m north-east onto line
+// 8's rails (45.778054 N 16.000903 E to 45.778950 N 16.001836 E), so it is
+// served like any platform; Kvaternikov trg 236_14, line 13's terminus, 70 m
+// east (45.814723 N 15.996434 E to 45.814947 N 15.997276 E, the one point
+// 000398 gives 236_10, 236_13 and 236_14 alike), past the served radius of
+// 13_30 and inside the terminus one. Pinned per reviewed feed
+// (test/fixtures/reviewed-feeds.ts): on any other feed the served-radius rule
+// still holds, only the names are not pinned.
+const TERMINUS_CASES = { '000396': ['8_23 1780_18', '8_42 1780_18'], '000398': ['13_30 236_14'] };
+const TRIMMED_CASES: Record<'000396' | '000398', string[]> = { '000396': [], '000398': [] };
+
+/** The committed artefact's exact counts, per reviewed feed (test/fixtures/reviewed-feeds.ts). Feed
+ *  000398 lost every rail, pattern and terminal that only the 3 and 4 October 2026 diversion of
+ *  000396 ran (32 shapes, services 0_31 and 0_32), and 3_3 became a valid shape. */
+const NETWORK_PINS = {
+  '000396': { edges: 412, synthetic: ['path:3:0:1bfe2538'], tramPaths: 141, terminals: 458 },
+  // 363 edges: the 109 shapes 000398 runs (108 identical to 000396's, 3_3 now a polyline) lack
+  // the rails only the diversion's 32 drew (Botanički vrt <-> Zrinjevac among them). 456
+  // terminals: Kvaternikov trg 236_2 and 236_10 ended and started only diversion trips of line 4,
+  // and bus 295 now ends at the new Sarajevska-rotor 1922_23 instead of Šišićeva 2113_23.
+  '000398': { edges: 363, synthetic: [] as string[], tramPaths: 109, terminals: 456 },
+};
 
 // Feed 000396 (28 Sep 2026) carried two kinds of defect the builders met for
 // the first time: shapes whose shape_pt_sequence values repeat (3_3 held its
@@ -577,14 +599,17 @@ describe('the committed artefact', () => {
     // and the set-back synthetic paths cut off their boundary edges; rail
     // round 2: plus the Zapruđe connector and the piece its loops cut. That
     // was 347 on feed 000395; feed 000396 draws the rails of the patterns
-    // that ran synthetic paths before (line 1 among them), 412 edges.
-    expect(net.edges).toHaveLength(412);
+    // that ran synthetic paths before (line 1 among them), 412 edges; feed
+    // 000398, without the diversion of 3 and 4 October, 363 (NETWORK_PINS).
+    const pins = pinFor(net.feedVersion, NETWORK_PINS);
+    if (pins) expect(net.edges).toHaveLength(pins.edges);
     // F8b's seven brought the patterns' own synthetic paths to 52 on feed
     // 000395; F8c moved none. Feed 000396 carries a shape for every tram
     // pattern but line 3's towards Savišće, whose shape 3_3 repeats its
-    // shape_pt_sequence values and is dropped (repeatedSequences). The
+    // shape_pt_sequence values and is dropped (repeatedSequences); feed
+    // 000398's 3_3 is a valid polyline, so no tram path is synthetic. The
     // terminus loops are counted in their own test below.
-    expect(net.paths.filter((p) => p.shape === null && p.direction !== LOOP_DIRECTION).map((p) => p.id)).toEqual(['path:3:0:1bfe2538']);
+    if (pins) expect(net.paths.filter((p) => p.shape === null && p.direction !== LOOP_DIRECTION).map((p) => p.id)).toEqual(pins.synthetic);
     expect(net.routes.size).toBeGreaterThan(100); // the real ZET feed has 154 routes
     const trams = [...net.routes.entries()].filter(([, r]) => r.type === 0);
     expect(trams.length).toBeGreaterThanOrEqual(15);
@@ -592,7 +617,6 @@ describe('the committed artefact', () => {
       const onGraph = route.shapes.some((shapeIdx) => (net.shapes[shapeIdx].edges?.length ?? 0) > 0) || net.paths.some((p) => p.route === routeId && p.shape === null);
       expect(onGraph, `tram route ${routeId} has no path on the graph`).toBe(true);
     }
-    expect(net.paths.some((p) => p.route === '3' && p.shape === null)).toBe(true); // 3_3 is no polyline in feed 000396
     const used = new Set<number>();
     for (const path of net.paths) {
       for (let k = 0; k < path.edges.length; k++) {
@@ -621,7 +645,7 @@ describe('the committed artefact', () => {
     // subset of what lies geometrically on its edges. (A terminus loop serves
     // only its two ends, sometimes one: its own test below.)
     const tramPaths = net.paths.filter((p) => net.routes.get(p.route)?.type === 0 && p.direction !== LOOP_DIRECTION);
-    expect(tramPaths).toHaveLength(141); // 152 on feed 000395
+    if (pins) expect(tramPaths).toHaveLength(pins.tramPaths); // 152 on feed 000395
     for (const path of tramPaths) {
       const idx = net.paths.indexOf(path);
       expect(path.served?.length, `path ${path.id} has no served list`).toBeGreaterThan(1);
@@ -633,7 +657,7 @@ describe('the committed artefact', () => {
     }
     // The terminus flag reaches the ends of the network, not every platform.
     const terminals = net.stops.filter((s) => s.terminal);
-    expect(terminals.length).toBe(458); // 464 on feed 000395
+    if (pins) expect(terminals.length).toBe(pins.terminals); // 464 on feed 000395
     expect(terminals.length).toBeLessThan(net.stops.length / 2);
     expect(net.stops.find((s) => s.name === 'Trg bana J. Jelačića')!.terminal).toBe(false);
   });
@@ -674,8 +698,14 @@ describe('the committed artefact', () => {
     // kolodvor. On feed 000395 these were synthetic paths (the three noded
     // crossings, then the Glavni kolodvor connector); feed 000396 draws them
     // as shapes (13_30, 13_28, 13_7, 6_69, 6_68, 9_17), so each hop is read
-    // on every path of the route that runs it, shape or synthetic.
-    const hops = (route: string, from: string, to: string) => {
+    // on every path of the route that runs it, shape or synthetic. A hop no
+    // trip of the feed runs any more has no length to hold: in feed 000396
+    // the three Botanički vrt <-> Zrinjevac hops of lines 6 and 9 were run
+    // only by the diversion of 3 and 4 October 2026 (services 0_31 and 0_32,
+    // shapes 6_69, 6_68 and 9_17), and feed 000398 has no trip of any line
+    // that calls at those two platforms in a row. Which hops a reviewed feed
+    // runs is pinned, so one disappearing elsewhere is still noticed.
+    const hops = (route: string, from: string, to: string): number | null => {
       const found: number[] = [];
       for (const path of net.paths) {
         if (path.route !== route || path.direction === LOOP_DIRECTION) continue;
@@ -684,14 +714,27 @@ describe('the committed artefact', () => {
           if (net.stops[served[i - 1].stop].name === from && net.stops[served[i].stop].name === to) found.push(served[i].s - served[i - 1].s);
         }
       }
-      expect(found.length, `no path of route ${route} runs ${from} -> ${to}`).toBeGreaterThan(0);
-      return Math.max(...found);
+      return found.length ? Math.max(...found) : null;
     };
-    expect(hops('13', 'Šubićeva', 'Trg žrt. fašizma')).toBeLessThan(400); // was 1779 m before F8c; 304 m on 13_30
-    expect(hops('13', 'Trg žrt. fašizma', 'Šubićeva')).toBeLessThan(700); // was 2122 m; 566 m on 13_28
-    expect(hops('6', 'Zrinjevac', 'Botanički vrt')).toBeLessThan(900); // was 3261 m; 708 m on 6_69
-    expect(hops('6', 'Botanički vrt', 'Zrinjevac')).toBeLessThan(900); // was 3242 m; 730 m on 6_68
-    expect(hops('9', 'Botanički vrt', 'Zrinjevac')).toBeLessThan(900); // was 3242 m; 730 m on 9_17
+    const turns: [route: string, from: string, to: string, maxMetres: number][] = [
+      ['13', 'Šubićeva', 'Trg žrt. fašizma', 400], // was 1779 m before F8c; 304 m on 13_30
+      ['13', 'Trg žrt. fašizma', 'Šubićeva', 700], // was 2122 m; 566 m on 13_28
+      ['6', 'Zrinjevac', 'Botanički vrt', 900], // was 3261 m; 708 m on 6_69
+      ['6', 'Botanički vrt', 'Zrinjevac', 900], // was 3242 m; 730 m on 6_68
+      ['9', 'Botanički vrt', 'Zrinjevac', 900], // was 3242 m; 730 m on 9_17
+    ];
+    const run: string[] = [];
+    for (const [route, from, to, maxMetres] of turns) {
+      const longest = hops(route, from, to);
+      if (longest === null) continue;
+      run.push(`${route}: ${from} -> ${to}`);
+      expect(longest, `${route}: ${from} -> ${to}`).toBeLessThan(maxMetres);
+    }
+    const ran = pinFor(net.feedVersion, {
+      '000396': turns.map(([route, from, to]) => `${route}: ${from} -> ${to}`),
+      '000398': ['13: Šubićeva -> Trg žrt. fašizma', '13: Trg žrt. fašizma -> Šubićeva'],
+    });
+    if (ran) expect(run).toEqual(ran);
   });
 
   // WP0: the connectors of gtfs-shapes-overrides.json are in the graph, each
@@ -747,8 +790,11 @@ describe('the committed artefact', () => {
       .map((route: string, i: number) => ({ route, direction: index.patterns.direction[i], shape: index.patterns.shape[i], stops: index.patterns.stops[i] as string[], trips: index.patterns.trips[i] }))
       .filter((p: any) => p.shape === '' && tramRouteIds.has(p.route));
     // 52 on feed 000395; on feed 000396 the one tram pattern without a shape
-    // is line 3's towards Savišće, whose shape 3_3 is dropped (repeatedSequences).
-    expect(patterns.map((p: any) => `${p.route}/${p.direction}`)).toEqual(['3/0']);
+    // is line 3's towards Savišće, whose shape 3_3 is dropped (repeatedSequences);
+    // feed 000398's 3_3 is a valid polyline (157 points, no repeated sequence),
+    // so every tram pattern has its shape. Pinned per reviewed feed.
+    const shapeless = pinFor(index.feedVersion, { '000396': ['3/0'], '000398': [] as string[] });
+    if (shapeless) expect(patterns.map((p: any) => `${p.route}/${p.direction}`)).toEqual(shapeless);
 
     const exactByStops = new Map(net.paths.filter((p) => p.shape === null).map((p) => [`${p.route}|${p.direction}|${(p.stops ?? []).join(',')}`, p] as const));
     const withoutExact = patterns.filter((p: any) => !exactByStops.has(`${p.route}|${p.direction}|${p.stops.join(',')}`));
@@ -815,12 +861,17 @@ describe('the committed artefact', () => {
         off.push(`${path.id} (route ${pattern.route}) ${stopId} "${stop.name}" ${Math.round(d)} m`);
       });
     });
-    expect(tramPatterns).toBe(141); // 140 by shape, 1 exact synthetic (times.test.ts); 152 on feed 000395
+    // 152 on feed 000395; 141 on 000396 (140 by shape, 1 exact synthetic, times.test.ts); 109 on
+    // 000398, every one by shape: the 32 patterns of the 3 and 4 October diversion left with it.
+    const patternPin = pinFor(net.feedVersion, NETWORK_PINS);
+    if (patternPin) expect(tramPatterns).toBe(patternPin.tramPaths);
     expect(off).toEqual([]);
-    // Pinned by name, measured on feed 000396, so a new such case fails here
-    // rather than passing unnoticed.
-    expect([...terminus].sort()).toEqual(TERMINUS_CASES);
-    expect([...trimmed].sort()).toEqual(TRIMMED_CASES);
+    // Pinned by name per reviewed feed, so a new such case fails here rather
+    // than passing unnoticed.
+    const terminusPin = pinFor(net.feedVersion, TERMINUS_CASES);
+    if (terminusPin) expect([...terminus].sort()).toEqual(terminusPin);
+    const trimmedPin = pinFor(net.feedVersion, TRIMMED_CASES);
+    if (trimmedPin) expect([...trimmed].sort()).toEqual(trimmedPin);
   });
 
   // WP0: terminus loops. A loop runs from one path's last edge to another

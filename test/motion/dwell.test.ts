@@ -14,6 +14,7 @@ import { addSample, emptyAggregates, emptyHistogram, stopKey } from '../../share
 import { DWELL_DEFAULT_S } from '../../shared/motion/plan';
 import type { TimesProvider } from '../../shared/motion/times';
 import { straight, syntheticNetwork, type SynthSpec } from './synthetic-network';
+import { pinFor } from '../fixtures/reviewed-feeds';
 
 // F11: the per-stop dwell table. Four sources answer in one fixed order --
 // an owner override pinned to a number, the rolling recent window, the
@@ -277,7 +278,11 @@ describe('the committed override file', () => {
     const byId = new Map(real.stops.map((stop) => [stop.id, stop] as const));
     const offRail = matched.filter((id) => (byId.get(id)?.onEdge ?? []).length === 0);
     expect(offRail, `the seed reached ${offRail.length} platforms that lie on no rail edge`).toEqual([]);
-    expect(matched.length).toBe(61); // 62 on feed 000395
+    // A count of one feed, pinned per reviewed feed (test/fixtures/reviewed-feeds.ts): 62 on 000395,
+    // 61 on 000396, 60 on 000398, whose archive has no call at Kvaternikov trg 236_10 -- in 000396
+    // only line 4's diversion of 3 and 4 October 2026 (services 0_31, 0_32, 382 trips) called there.
+    const pin = pinFor(real.feedVersion, { '000396': 61, '000398': 60 });
+    if (pin !== undefined) expect(matched.length).toBe(pin);
     // ...which is far fewer than the names alone would have matched.
     expect(matched.length).toBeLessThan(platformsOfSeedNames.length / 2);
 

@@ -12,6 +12,7 @@ import { kioskStrings } from '../../app/src/kiosk/strings';
 import { mountPlaceField } from '../../app/src/kiosk/place-field';
 import { previewText } from '../../app/src/kiosk/start';
 import { screenStopGeoJson } from '../../app/src/map/external-features';
+import { pinFor } from '../fixtures/reviewed-feeds';
 
 const ROOT = resolve(import.meta.dirname, '../..');
 const json = <T>(path: string): T => JSON.parse(readFileSync(join(ROOT, path), 'utf8')) as T;
@@ -45,13 +46,19 @@ function refusals(kind: ExternalTextKind, values: readonly string[]): string[] {
 
 describe('every committed place name passes the name check on both surfaces', () => {
   it('pins the three tables', () => {
-    expect(stopNames).toHaveLength(1_198); // 1,199 on feed 000395; 000396 dropped Slatinska
+    // The stop names are one feed's (test/fixtures/reviewed-feeds.ts): 1,199 on feed 000395; 000396
+    // dropped Slatinska; 000398 drops Šišićeva (2113_23) and adds Gata 13 and
+    // Sarajevska-rotor. Any feed carries a city's worth.
+    const feed = (json<{ feedVersion: string }>('app/public/data/zet-network.json')).feedVersion;
+    const names = pinFor(feed, { '000396': 1_198, '000398': 1_199 });
+    if (names !== undefined) expect(stopNames).toHaveLength(names);
+    expect(stopNames.length).toBeGreaterThan(1_000);
     expect(unique(appStops.map(stop => stop.name))).toEqual(unique(workerStops.map(stop => stop.name)));
     expect(streetNames).toHaveLength(4_774);
     expect(schemaLabels).toHaveLength(118);
   });
 
-  it('refuses none of the 1,198 stop names (the stop table of the phone and the Worker)', () => {
+  it('refuses none of the stop names (the stop table of the phone and the Worker)', () => {
     expect(refusals('name', stopNames)).toEqual([]);
   }, 30_000);
 

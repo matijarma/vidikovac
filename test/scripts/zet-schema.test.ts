@@ -6,6 +6,7 @@ import { extractArtwork, identifyLines, matchStopName } from '../../scripts/zet-
 import { FEED_VERSION } from '../../app/src/motion/network-meta';
 import { decodeNetwork } from '../../shared/motion/network';
 import { createSchemaPlacer, decodeSchema, LOOP_PATH_DIRECTION, matchSchemaPath, pointAt } from '../../shared/motion/schema';
+import { pinFor } from '../fixtures/reviewed-feeds';
 
 const root = resolve(import.meta.dirname, '../..');
 const read = (path: string) => JSON.parse(readFileSync(resolve(root, path), 'utf8'));
@@ -113,13 +114,26 @@ describe('the ZET artwork build', () => {
 // 5's Žitnjak, line 12's Savski most and line 14's Črnomerec turns, all of
 // them at another line's terminus. The list is pinned, so a new undrawn loop
 // fails here, and every other loop keeps the mandatory placement below.
-const UNDRAWN_LOOPS = [
+// Pinned per reviewed feed (test/fixtures/reviewed-feeds.ts); any other feed is
+// held to the placement rule below alone. Feed 000398 has twelve: the five it
+// lacks (5 at Žitnjak, 12 at Savski most, 14 at Črnomerec, 6 and 14 from
+// Ljubljanica to Selska) turned between trips of the diversion of 3 and 4
+// October 2026 only -- in 000396 those platforms end or start no trip of
+// those lines outside services 0_31 and 0_32, and in 000398 no trip at all.
+const UNDRAWN_000396 = [
   ...['6', '8', '13', '14', '15', '31', '33'].map((route) => `${route}: Mandlova -> Ravnice`),
   ...['1', '2', '5', '6', '11', '14', '17', '32'].map((route) => `${route}: Ljubljanica -> Selska`),
   '5: Žitnjak -> Žitnjak',
   '12: Savski most -> Savski most',
   '14: Črnomerec -> Črnomerec',
 ];
+const UNDRAWN_LOOPS = {
+  '000396': UNDRAWN_000396,
+  '000398': [
+    ...['6', '8', '13', '14', '15', '31', '33'].map((route) => `${route}: Mandlova -> Ravnice`),
+    ...['1', '2', '5', '11', '17', '32'].map((route) => `${route}: Ljubljanica -> Selska`),
+  ],
+};
 describe('a vehicle on a terminus loop on the diagram', () => {
   it('sits on its own line at the terminus circle of the loop\'s first stop that exists on the schematic, whatever its arc, with no track to point along; only the named loop-undrawn loops are not drawn', () => {
     const net = decodeNetwork(read('app/public/data/zet-network.json'));
@@ -137,7 +151,8 @@ describe('a vehicle on a terminus loop on the diagram', () => {
     // Derived from the artefact and the artwork, independently of the module:
     // the loops whose line prints neither of the two platforms.
     const undrawn = loops.filter(({ path }) => !entryFor(path.route, path.stops![0]) && !entryFor(path.route, path.stops![1]));
-    expect(undrawn.map(({ path }) => `${path.route}: ${nameOf(path.stops![0])} -> ${nameOf(path.stops![1])}`).sort()).toEqual([...UNDRAWN_LOOPS].sort());
+    const undrawnPin = pinFor(net.feedVersion, UNDRAWN_LOOPS);
+    if (undrawnPin) expect(undrawn.map(({ path }) => `${path.route}: ${nameOf(path.stops![0])} -> ${nameOf(path.stops![1])}`).sort()).toEqual([...undrawnPin].sort());
     for (const { path, idx } of undrawn) {
       expect(matchSchemaPath(schema, net, idx), path.id).toMatchObject({ placeable: false, reason: 'loop-undrawn', legs: [] });
       for (const s of [0, path.len / 2, path.len]) expect(placer.place(idx, s), path.id).toBeNull();
