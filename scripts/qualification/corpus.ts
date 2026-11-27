@@ -18,9 +18,8 @@ export interface CorpusManifest {
   releaseArtifacts: Array<{ file: string; bytes: number; sha256: string }>;
   frames: ManifestFrame[];
 }
-export interface OperatorArrival { tripId: string; routeId: string | null; serviceDate: string | null; atSec: number; stopId: string | null; sequence: number | null; arrivalSec: number }
 export interface ReplayFrame extends ManifestFrame {
-  feed: DecodedFeed; rawVehicles: RawFix[]; updateServiceDates: Array<string | null>; operatorArrivals: OperatorArrival[];
+  feed: DecodedFeed; rawVehicles: RawFix[]; updateServiceDates: Array<string | null>;
 }
 export function privateFile(root: string, relative: string): string {
   const path = resolve(root, relative);
@@ -28,7 +27,7 @@ export function privateFile(root: string, relative: string): string {
   return path;
 }
 export const digest = (bytes: Uint8Array | string): string => createHash('sha256').update(bytes).digest('hex');
-export async function loadCorpus(root: string): Promise<{ manifest: CorpusManifest; frames: AsyncIterable<ReplayFrame> }> {
+export async function loadCorpus(root: string): Promise<{ manifest: CorpusManifest; frames: AsyncIterable<ReplayFrame>; hasObservationRelease: boolean }> {
   const manifest = JSON.parse(await readFile(resolve(root, 'manifest.json'), 'utf8')) as CorpusManifest;
   if (manifest.schema !== 1) throw new Error('unsupported-corpus-schema');
   const rows = manifest.objects.filter(o => o.status === 'preserved');
@@ -36,8 +35,8 @@ export async function loadCorpus(root: string): Promise<{ manifest: CorpusManife
     rows.reduce((s, o) => s + o.bytes, 0) !== manifest.bytes) throw new Error('corpus-inventory-mismatch');
   const listing = rows.map(r => `${r.sha256}  ${r.key}\n`).join('');
   if (digest(listing) !== manifest.sha256ListDigest) throw new Error('corpus-list-digest-mismatch');
-  const artifacts = ['source.zip', 'stop-dwell-overrides.json', 'transit-release.json', 'zet-expect.json', 'zet-network.json', 'zet-trips.json'].map(name => 'release/' + name);
-  if (JSON.stringify(manifest.releaseArtifacts.map(x => x.file).sort()) !== JSON.stringify(artifacts)) throw new Error('corpus-release-inventory-mismatch');
+  const names = ['source.zip', 'stop-dwell-overrides.json', 'transit-release.json', 'zet-expect.json', 'zet-network.json', 'zet-trips.json'];
+  const optional = ['zet-crossings.json', 'zet-observation-timetable.json'];
   const verified = async (row: { file: string; bytes: number; sha256: string }) => {
     const bytes = await readFile(privateFile(root, row.file));
     if (bytes.length !== row.bytes || digest(bytes) !== row.sha256) throw new Error('corpus-object-hash-mismatch:' + row.file);
@@ -48,11 +47,18 @@ export async function loadCorpus(root: string): Promise<{ manifest: CorpusManife
   }
   const byKey = new Map(rows.map(r => [r.key, r]));
   const release = JSON.parse((await verified(manifest.releaseArtifacts.find(x => x.file === 'release/transit-release.json')!)).toString('utf8'));
-  const artifactHash = (name: string) => manifest.releaseArtifacts.find(x => x.file === `release/${name}`)!.sha256;
+  const artifactHash = (name: string) => manifest.releaseArtifacts.find(x => x.file === `release/${name}`)?.sha256;
+  const observationHashes = [release.motion.crossingsSha256, release.motion.observationTimetableSha256];
+  const hasObservationRelease = observationHashes.every(Boolean);
+  if (hasObservationRelease) names.push(...optional);
+  if (observationHashes.some(Boolean) !== hasObservationRelease ||
+      JSON.stringify(manifest.releaseArtifacts.map(x => x.file).sort()) !== JSON.stringify(names.map(n => 'release/' + n).sort()))
+    throw new Error('corpus-release-inventory-mismatch');
   if (release.releaseId !== manifest.releaseId || release.feedVersion !== manifest.feedVersion ||
     release.sourceZipSha256 !== manifest.sourceZipSha256 || artifactHash('source.zip') !== manifest.sourceZipSha256 ||
     release.motion.networkSha256 !== artifactHash('zet-network.json') || release.motion.tripsSha256 !== artifactHash('zet-trips.json') ||
-    release.motion.expectSha256 !== artifactHash('zet-expect.json')) throw new Error('corpus-release-descriptor-mismatch');
+    release.motion.expectSha256 !== artifactHash('zet-expect.json') ||
+    observationHashes.some((hash, i) => hash !== artifactHash(optional[i]))) throw new Error('corpus-release-descriptor-mismatch');
   if (new Set(manifest.frames.map(f => f.receiptKey)).size !== manifest.frames.length) throw new Error('duplicate-frame-receipt');
   async function* iterate(): AsyncGenerator<ReplayFrame> {
     for (const frame of [...manifest.frames].sort((a,b) => a.receivedAtMs-b.receivedAtMs || a.receiptKey.localeCompare(b.receiptKey))) {
@@ -68,7 +74,6 @@ export async function loadCorpus(root: string): Promise<{ manifest: CorpusManife
         || feed.headerTs !== frame.headerSec || processing.headerSec !== frame.headerSec || processing.accepted !== frame.accepted
         || frame.releaseId !== manifest.releaseId) throw new Error('corpus-frame-metadata-mismatch');
       if (frame.fresh !== (frame.receivedAtMs / 1000 >= frame.headerSec && frame.receivedAtMs / 1000 - frame.headerSec <= 30)) throw new Error('corpus-frame-freshness-mismatch');
-      const operatorArrivals: OperatorArrival[] = [];
       const rawVehicles: RawFix[] = [];
       const updateServiceDates: Array<string | null> = [];
       const protobuf = Gtfs.transit_realtime.FeedMessage.decode(bytes);
@@ -84,18 +89,10 @@ export async function loadCorpus(root: string): Promise<{ manifest: CorpusManife
         }
         const u = entity.tripUpdate;
         if (u) updateServiceDates.push(u.trip?.startDate || null);
-        if (!u?.trip?.tripId || !Object.hasOwn(u, 'timestamp') || !Number.isSafeInteger(Number(u.timestamp)) || Number(u.timestamp) <= 0) continue;
-        for (const stop of u.stopTimeUpdate ?? []) {
-          if (!stop.arrival || !Object.hasOwn(stop.arrival, 'time') || [1, 2].includes(Number(stop.scheduleRelationship))) continue;
-          const arrivalSec = Number(stop.arrival.time);
-          if (arrivalSec <= 0 || !Number.isFinite(arrivalSec)) continue;
-          operatorArrivals.push({ tripId: u.trip.tripId, routeId: u.trip.routeId || null, serviceDate: u.trip.startDate || null,
-            atSec: Number(u.timestamp), stopId: stop.stopId || null,
-            sequence: Object.hasOwn(stop, 'stopSequence') ? Number(stop.stopSequence) : null, arrivalSec });
-        }
+
       }
-      yield { ...frame, feed, rawVehicles, updateServiceDates, operatorArrivals };
+      yield { ...frame, feed, rawVehicles, updateServiceDates };
     }
   }
-  return { manifest, frames: iterate() };
+  return { manifest, frames: iterate(), hasObservationRelease };
 }

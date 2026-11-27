@@ -43,11 +43,15 @@ describe('receipt-time causal boundary', () => {
     expect(eligibility({ ...raw, lon: 16.04, lat: 45.82 }, 100000, true)).toBe('depot');
   });
   it('grades only later raw GPS from the same trip, with a fixed tolerance', () => {
-    const truth = [100, 129, 131, 150].map(t => ({ raw: { ...raw, atSec: t }, point: { x: t, y: 0 }, receivedAtMs: (t + 2) * 1000, day: '2026-11-27', releaseId: 'r' }));
-    expect(nearestTruth(truth, 130, 100000, 't')?.raw.atSec).toBe(129);
-    expect(nearestTruth(truth, 130, 132000, 't')).toBeNull();
-    expect(nearestTruth(truth, 140, 100000, 't')).toBeNull();
-    expect(nearestTruth(truth, 130, 100000, 'other')).toBeNull();
+    const truth = [100, 129, 131, 150].map(t => ({ raw: { ...raw, atSec: t }, point: { x: t, y: 0 }, observedAtMs: t * 1000, receivedAtMs: (t + 2) * 1000, day: '2026-11-27', releaseId: 'r' }));
+    expect(nearestTruth(truth, 130000, 100000, 't', '17', 'r')?.raw.atSec).toBe(129);
+    expect(nearestTruth(truth, 130000, 132000, 't', '17', 'r')).toBeNull();
+    expect(nearestTruth(truth, 140000, 100000, 't', '17', 'r')).toBeNull();
+    expect(nearestTruth(truth, 130000, 100000, 'other', '17', 'r')).toBeNull();
+    expect(nearestTruth(truth, 130000, 100000, 't', '14', 'r')).toBeNull();
+    expect(nearestTruth(truth, 130000, 100000, 't', '17', 'other')).toBeNull();
+    const late = { ...truth[2], receivedAtMs: 315_001 };
+    expect(nearestTruth([late], 130_000, 100_000, 't', '17', 'r')).toBeNull();
   });
   it('finds backward motion and repeated stops from plan knots without seeing truth', () => {
     expect(inspectPlan({ pathIdx: 0, knots: [[100, 20], [110, 20], [114, 20], [120, 50]] }, 100)).toEqual({ backward: false, duplicateStop: false });

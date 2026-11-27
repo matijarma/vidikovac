@@ -4,13 +4,6 @@
   "calibrationStart": "2026-11-28",
   "daysPerPhase": 7,
   "position": {
-    "horizonsSeconds": [10, 30, 60],
-    "maxReportAgeSeconds": 180,
-    "truthToleranceSeconds": 5,
-    "maxSpeedIntervalSeconds": 90,
-    "movingMinSpeedMps": 1,
-    "movingMinDisplacementM": 10,
-    "maxSpeedMps": 35,
     "aheadBandM": 50,
     "minEligible": 10000,
     "minRelativeMAEImprovement": 0.1,
@@ -28,10 +21,7 @@
     "minPairs": 500,
     "maxMedianAbsoluteErrorSeconds": 60,
     "maxP90AbsoluteErrorSeconds": 120,
-    "maxPassageBracketSeconds": 30,
-    "maxProjectionResidualM": 50,
-    "maxPlatformDistanceM": 150,
-    "maxSourceAgeSeconds": 30
+    "maxPassageBracketSeconds": 30
   },
   "learning": {
     "historyCompleteDays": 28,
@@ -45,12 +35,48 @@
     "blockageMinSeconds": 300
   },
   "candidates": [
-    {"id": "restored-planner", "available": true, "fixedBaseline": true},
-    {"id": "last-position-hold", "available": true, "fixedBaseline": true},
-    {"id": "constant-speed", "available": true, "fixedBaseline": true},
-    {"id": "dwell-q50-historical", "available": false, "fixedBaseline": false, "quantile": 0.5, "recentPrecedence": false},
-    {"id": "dwell-q50-recent", "available": false, "fixedBaseline": false, "quantile": 0.5, "recentPrecedence": true},
-    {"id": "dwell-q75-historical", "available": false, "fixedBaseline": false, "quantile": 0.75, "recentPrecedence": false},
-    {"id": "dwell-q75-recent", "available": false, "fixedBaseline": false, "quantile": 0.75, "recentPrecedence": true}
+    {
+      "id": "restored-planner",
+      "available": true,
+      "fixedBaseline": true
+    },
+    {
+      "id": "last-position-hold",
+      "available": true,
+      "fixedBaseline": true
+    },
+    {
+      "id": "constant-speed",
+      "available": true,
+      "fixedBaseline": true
+    },
+    {
+      "id": "dwell-q50-historical",
+      "available": true,
+      "fixedBaseline": false,
+      "quantile": 0.5,
+      "recentPrecedence": false
+    },
+    {
+      "id": "dwell-q50-recent",
+      "available": true,
+      "fixedBaseline": false,
+      "quantile": 0.5,
+      "recentPrecedence": true
+    },
+    {
+      "id": "dwell-q75-historical",
+      "available": true,
+      "fixedBaseline": false,
+      "quantile": 0.75,
+      "recentPrecedence": false
+    },
+    {
+      "id": "dwell-q75-recent",
+      "available": true,
+      "fixedBaseline": false,
+      "quantile": 0.75,
+      "recentPrecedence": true
+    }
   ]
 }

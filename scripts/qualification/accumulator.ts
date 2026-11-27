@@ -1,4 +1,5 @@
 // Exact streaming statistics: retain float64 errors and cluster sums, never
+import { forecastAgeBand } from "../../shared/forecast-measurement";
 // millions of full forecast objects. Quantiles sort typed arrays off the heap.
 import protocol from './protocol.json';
 import type { PositionRow } from './metrics';
@@ -84,7 +85,7 @@ export class PositionAccumulator {
     if (new Set(rows.map(r => r.key)).size !== 1 || new Set(rows.map(r => r.candidate)).size !== rows.length) throw new Error('stream-pair-identity-mismatch');
     for (const r of rows) {
       const key = `${r.candidate}|${r.horizon}`, all = this.totals.get(key) ?? new Stats(); all.add(r); this.totals.set(key, all);
-      const age = r.reportAge <= 10 ? '0-10s' : r.reportAge <= 30 ? '10-30s' : r.reportAge <= 60 ? '30-60s' : '60-180s';
+      const age = forecastAgeBand(r.reportAge * 1000);
       const sliceKey = `${key}|${r.route}|${r.movement}|${age}|${r.modelVersion}`, slice = this.slices.get(sliceKey) ?? new Stats(); slice.add(r); this.slices.set(sliceKey, slice);
     }
     // Plan regressions apply to all eligible issuances, even standing trams

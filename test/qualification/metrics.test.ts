@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { arrivalReport, bootstrap, conservativeArrivalError, horizonOf, pairRows, positionGate, quantile, summary, type ArrivalRow, type PositionRow } from '../../scripts/qualification/metrics';
+import { ArrivalAccumulator, conservativeArrivalError, horizonOf, type ArrivalRow, type Selection } from '../../scripts/qualification/arrivals';
+import { bootstrap, pairRows, positionGate, quantile, summary, type PositionRow } from '../../scripts/qualification/metrics';
 
 function row(key: string, errorM: number | null, candidate = 'candidate', day = '2026-12-05', block = 'A'): PositionRow {
   return { key, candidate, modelVersion: 'test', day, block, vehicle: block, route: '1', releaseId: 'release', horizon: 30,
@@ -7,7 +8,14 @@ function row(key: string, errorM: number | null, candidate = 'candidate', day = 
     reason: errorM === null ? 'missing-truth' : null, regressions: { wrongRoute: false, backward: false, duplicateStop: false } };
 }
 const arrival: ArrivalRow = { occurrence: 'one', day: '2026-12-05', source: 'model', modelVersion: 'test', platformId: '106_1', routeId: '17', direction: 0,
-  issuedAtMs: 0, predictedAtMs: 100_000, sourceObservedAtMs: 0, lowerMs: 80_000, upperMs: 130_000 };
+  proxy: 'arrival', compatibilityKey: 'old', issuedAtMs: 0, predictedAtMs: 100_000, sourceObservedAtMs: 0, vehicleObservedAtMs: 0 };
+const bounds = { lowerMs: 80_000, upperMs: 130_000 };
+function arrivalReport(rows: ArrivalRow[], selections: Selection[], phase: string, activeGeometry = new Map([['17', 'old']])) {
+  const acc = new ArrivalAccumulator(selections);
+  for (const row of rows) acc.add(row);
+  Array.from(acc.finishDay(new Map(rows.map(r => [r.occurrence, bounds]))));
+  return acc.report(phase, activeGeometry, 'test');
+}
 
 describe('paired math', () => {
   it('pairs identities, excludes missing truth, and refuses duplicates/context changes', () => {
@@ -46,9 +54,9 @@ describe('paired math', () => {
 
 describe('arrival evidence', () => {
   it('grades the worst endpoint, never the midpoint', () => {
-    expect(conservativeArrivalError(arrival)).toBe(30);
-    expect(conservativeArrivalError({ ...arrival, lowerMs: null })).toBeNull();
-    expect(conservativeArrivalError({ ...arrival, issuedAtMs: 90_000 })).toBeNull();
+    expect(conservativeArrivalError(arrival, bounds)).toBe(30);
+    expect(conservativeArrivalError(arrival, undefined)).toBeNull();
+    expect(conservativeArrivalError({ ...arrival, issuedAtMs: 90_000 }, bounds)).toBeNull();
   });
   it('uses the shared non-overlapping horizon boundaries', () => {
     expect([0, 119, 120, 299, 300, 599, 600].map(horizonOf)).toEqual(['0-2m', '0-2m', '2-5m', '2-5m', '5-10m', '5-10m', null]);
@@ -64,6 +72,15 @@ describe('arrival evidence', () => {
     const rows = Array.from({ length: 500 }, (_, i) => ({ ...arrival, occurrence: String(i) }));
     expect(arrivalReport(rows, [arrival], 'holdout').launch.filter(c => c.pass)).toHaveLength(1);
     expect(arrivalReport(rows, [arrival], 'calibration').launch.some(c => c.pass)).toBe(false);
+  });
+  it('reports all ages but qualifies only an independently selected live-fresh issuance', () => {
+    const stale = { ...arrival, sourceObservedAtMs: -2000, vehicleObservedAtMs: -30_001 };
+    const onBoundary = { ...arrival, issuedAtMs: 10_000, sourceObservedAtMs: -20_000, vehicleObservedAtMs: -20_000 };
+    const report = arrivalReport([onBoundary, stale], [arrival], 'holdout');
+    const cohort = report.launch.find(c => c.key.endsWith('|model|0-2m'));
+    expect(cohort).toMatchObject({ eligible: 1, paired: 1, live: { eligible: 1, paired: 1 },
+      freshness: { issued: 2, liveEligible: 1, liveEligibleShare: .5, vehicleAgeSeconds: { histogram: { 30: 2 } },
+        sourceAgeSeconds: { histogram: { 2: 1, 30: 1 } } } });
   });
   it('does not transfer ETA support to a different headsign or changed route geometry', () => {
     const selection = { ...arrival, headsign: 'frozen' };

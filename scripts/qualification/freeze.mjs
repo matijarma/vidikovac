@@ -5,6 +5,7 @@ import { existsSync, readFileSync, readdirSync, mkdirSync, renameSync, writeFile
 import { dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
+import { readReplayRelease } from './release.mjs';
 
 export const ROOT = resolve(import.meta.dirname, '../..');
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -44,7 +45,7 @@ export async function evaluatorFiles(root = ROOT) {
     join(root, 'package.json'), join(root, 'package-lock.json'),
   ])].map(p => relative(root, p)).sort();
 }
-export async function createFreeze({ root = ROOT, corpus, output, selectedCandidate = null, now = new Date().toISOString() }) {
+export async function createFreeze({ root = ROOT, corpus, output, release, selectedCandidate = null, now = new Date().toISOString() }) {
   const files = await evaluatorFiles(root), protocol = json(join(root, 'scripts/qualification/protocol.json'));
   const cohortPath = 'docs/recovery-qualification-cohort.json';
   const schedule = dateSchedule(corpus, protocol.calibrationStart, protocol.daysPerPhase);
@@ -68,7 +69,8 @@ export async function createFreeze({ root = ROOT, corpus, output, selectedCandid
       if (manifestFor(corpus, day)?.complete) throw new Error('freeze-must-precede-completed-holdout-seal');
     }
   }
-  const value = { schema: 1, createdAt: now, status: ready ? 'frozen' : 'provisional-awaiting-calibration-and-selection',
+  const replayRelease = release ? readReplayRelease(release).pin : null;
+  const value = { schema: 1, replayRelease, createdAt: now, status: ready ? 'frozen' : 'provisional-awaiting-calibration-and-selection',
     gitCommit: git('rev-parse', 'HEAD').trim(),
     files: Object.fromEntries(files.map(f => [f, sha256(readFileSync(join(root, f)))])),
     cohortSha256: sha256(readFileSync(join(root, cohortPath))), candidateConfig: protocol.candidates,
@@ -78,8 +80,8 @@ export async function createFreeze({ root = ROOT, corpus, output, selectedCandid
     analysis: { primary: 'physical XY metres against nearest subsequent raw GPS within +/-5 seconds; identical truth for all candidates',
       bootstrap: 'paired hierarchical service-day then vehicle-block resampling; 95% percentile interval excludes zero, plus point improvement >=10%',
       routes: 'adequately sampled at 100 paired moving-tram 30-second forecasts',
-      learning: 'causal per-frame only; D2 historical cells restricted to <=28 prior complete service days',
-      arrival: 'earliest issuance per occurrence/source/horizon; worst error within observed platform-passage bounds' } };
+      learning: 'causal per-frame only; D2R historical cells use only prior complete Zagreb civil days from revealed qualified seals; recent uses causal receipts',
+      arrival: 'earliest shadow and earliest live-fresh issuance per occurrence/source/horizon; worst error within D2R passage bounds; gate uses live-fresh' } };
   if (existsSync(output)) {
     const old = json(output);
     if (old.status === 'frozen') throw new Error('freeze-already-final: retuning needs a new protocol and fresh holdout');
@@ -90,9 +92,10 @@ export async function createFreeze({ root = ROOT, corpus, output, selectedCandid
   renameSync(temp, output);
   return value;
 }
-export async function verifyFreeze(path, { root = ROOT, phase, dates, corpus, now = Date.now() }) {
+export async function verifyFreeze(path, { root = ROOT, phase, dates, corpus, release, now = Date.now() }) {
   if (!path || !existsSync(path)) throw new Error('freeze-missing');
   const frozen = json(path);
+  if (!same(frozen.replayRelease, release ? readReplayRelease(release).pin : null)) throw new Error('freeze-replay-release-mismatch');
   const protocol = json(join(root, 'scripts/qualification/protocol.json'));
   if (frozen.schema !== 1 || !same(frozen.thresholds, protocol) || !same(frozen.candidateConfig, protocol.candidates)) throw new Error('freeze-protocol-mismatch');
   const files = await evaluatorFiles(root);
@@ -127,8 +130,8 @@ export async function verifyFreeze(path, { root = ROOT, phase, dates, corpus, no
 
 async function main() {
   const args = process.argv.slice(2), get = k => args[args.indexOf(k) + 1];
-  if (!args.includes('--corpus') || !args.includes('--output')) throw new Error('usage: freeze.mjs --corpus DIR --output FILE [--selected-candidate ID]');
-  const frozen = await createFreeze({ corpus: resolve(get('--corpus')), output: resolve(get('--output')), selectedCandidate: args.includes('--selected-candidate') ? get('--selected-candidate') : null });
+  if (!args.includes('--corpus') || !args.includes('--output') || !args.includes('--release')) throw new Error('usage: freeze.mjs --corpus DIR --output FILE --release DIR [--selected-candidate ID]');
+  const frozen = await createFreeze({ corpus: resolve(get('--corpus')), output: resolve(get('--output')), release: resolve(get('--release')), selectedCandidate: args.includes('--selected-candidate') ? get('--selected-candidate') : null });
   console.log(JSON.stringify({ status: frozen.status, gitCommit: frozen.gitCommit, files: Object.keys(frozen.files).length, calibrationDates: frozen.calibrationDates, holdoutDates: frozen.holdoutDates }));
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) main().catch(e => { console.error(e.message); process.exitCode = 1; });

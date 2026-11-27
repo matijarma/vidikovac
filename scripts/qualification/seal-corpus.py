@@ -258,23 +258,34 @@ def seal_locked(args, day, root):
         return old
     # A rerun pins the original archive/release, never silently takes today's.
     pin = root / 'release'; pin.mkdir(exist_ok=True)
-    names = ['transit-release.json', 'zet-network.json', 'zet-trips.json', 'zet-expect.json']
-    for name in names + ['stop-dwell-overrides.json']:
+    def pin_copy(name):
         dest = pin / name
         if not dest.exists():
             src = args.release_dir / name
             if not src.exists():
+                src = args.release_dir / 'artefacts' / name
+            if not src.exists():
                 raise ValueError('missing-release-artifact:' + name)
             tmp = dest.with_name(dest.name + '.partial')
             tmp.write_bytes(src.read_bytes()); tmp.replace(dest)
+
+    names = ['transit-release.json', 'zet-network.json', 'zet-trips.json', 'zet-expect.json']
+    for name in names + ['stop-dwell-overrides.json']:
+        pin_copy(name)
+    release = json.loads((pin / names[0]).read_text())
+    assets = [('networkSha256', names[1]), ('tripsSha256', names[2]), ('expectSha256', names[3])]
+    for field, name in [('crossingsSha256', 'zet-crossings.json'), ('observationTimetableSha256', 'zet-observation-timetable.json')]:
+        if field in release['motion']:
+            pin_copy(name)
+            names.append(name)
+            assets.append((field, name))
     archive = pin / 'source.zip'
     if not archive.exists():
         tmp = archive.with_name('source.zip.partial')
         tmp.write_bytes(args.gtfs.read_bytes()); tmp.replace(archive)
-    release = json.loads((pin / names[0]).read_text())
     if sha(archive.read_bytes()) != release['sourceZipSha256']:
         raise ValueError('archive-release-sha256-mismatch')
-    for field, name in [('networkSha256', names[1]), ('tripsSha256', names[2]), ('expectSha256', names[3])]:
+    for field, name in assets:
         if sha((pin / name).read_bytes()) != release['motion'][field]:
             raise ValueError('release-artifact-sha256-mismatch:' + name)
     window, active_trips, tram_routes, version = timetable(archive, day)

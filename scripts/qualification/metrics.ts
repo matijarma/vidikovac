@@ -1,5 +1,4 @@
 import protocol from './protocol.json';
-import { ARRIVAL_QUALIFICATION_HORIZONS, type ArrivalQualificationHorizon } from '../../shared/statistika-v2';
 
 export interface PositionRow {
   key: string; candidate: string; modelVersion: string; day: string; block: string;
@@ -117,53 +116,4 @@ export function positionGate(rows: readonly PositionRow[], candidateId: string, 
   }
   return { pass: !reasons.length, reasons, candidate: candidateId, baseline: strongest.id, baselineRanking: ranked.map(r => ({ id: r.id, maeM: r.score })),
     eligible: candidate.length, pairs: pairs.length, candidateMetrics: c, baselineMetrics: b, improvement, bootstrap: ci, coverage, ahead: { pairs: signedPairs.length, candidate: ca, baseline: ba }, routes: routeResults };
-}
-export interface Selection { platformId: string; routeId: string; direction: number; headsign?: string }
-export interface ArrivalRow extends Selection {
-  occurrence: string; day: string; source: 'operator' | 'model'; modelVersion: string;
-  compatibilityKey?: string;
-  issuedAtMs: number; predictedAtMs: number; sourceObservedAtMs: number;
-  lowerMs: number | null; upperMs: number | null;
-}
-export function horizonOf(seconds: number): ArrivalQualificationHorizon | null {
-  for (const [key, [a, b]] of Object.entries(ARRIVAL_QUALIFICATION_HORIZONS)) if (seconds >= a && seconds < b) return key as ArrivalQualificationHorizon;
-  return null;
-}
-export function conservativeArrivalError(row: ArrivalRow): number | null {
-  if (row.lowerMs === null || row.upperMs === null || row.lowerMs > row.upperMs || row.issuedAtMs > row.lowerMs
-    || row.sourceObservedAtMs > row.issuedAtMs || row.issuedAtMs - row.sourceObservedAtMs > protocol.arrival.maxSourceAgeSeconds * 1000) return null;
-  return Math.max(Math.abs(row.predictedAtMs - row.lowerMs), Math.abs(row.predictedAtMs - row.upperMs)) / 1000;
-}
-export function arrivalReport(rows: readonly ArrivalRow[], selections: readonly Selection[], phase: string,
-  activeGeometry?: ReadonlyMap<string, string>) {
-  const keyOf = (s: Selection) => `${s.platformId}|${s.routeId}|${s.direction}|${s.headsign ?? ''}`;
-  const launch = new Set(selections.map(keyOf)), groups = new Map<string, { key: string; values: ArrivalRow[]; modelVersion: string | null; compatibilityKey: string | null; launchSelection: boolean }>();
-  const active = new Set(rows.map(row => `${keyOf(row)}|${row.source}|${horizonOf((row.predictedAtMs - row.issuedAtMs) / 1000)}`));
-  // Always expose all ten frozen selections and each unsupported source/horizon.
-  for (const s of selections) for (const source of ['operator', 'model']) for (const h of Object.keys(ARRIVAL_QUALIFICATION_HORIZONS)) {
-    const key = `${keyOf(s)}|${source}|${h}`;
-    if (!active.has(key)) groups.set(key, { key, values: [], modelVersion: null, compatibilityKey: null, launchSelection: true });
-  }
-  for (const row of rows) {
-    const horizon = horizonOf((row.predictedAtMs - row.issuedAtMs) / 1000);
-    if (!horizon) continue;
-    const key = `${keyOf(row)}|${row.source}|${horizon}`;
-    const versionKey = `${key}|${row.modelVersion}|${row.compatibilityKey ?? ''}`;
-    const group = groups.get(versionKey) ?? { key, values: [], modelVersion: row.modelVersion, compatibilityKey: row.compatibilityKey ?? null, launchSelection: launch.has(keyOf(row)) };
-    group.values.push(row); groups.set(versionKey, group);
-  }
-  const cohorts = [...groups.values()].map(({ key, values, modelVersion, compatibilityKey, launchSelection }) => {
-    // A repeatedly issued prediction is ONE paired arrival per source/horizon;
-    // choose the earliest issuance without inspecting its error or passage.
-    const unique = new Map<string, ArrivalRow>();
-    for (const row of [...values].sort((a, b) => a.issuedAtMs - b.issuedAtMs)) if (!unique.has(row.occurrence)) unique.set(row.occurrence, row);
-    const errors = [...unique.values()].map(conservativeArrivalError).filter((x): x is number => x !== null);
-    const median = quantile(errors, .5), p90 = quantile(errors, .9), t = protocol.arrival;
-    const pass = phase === 'holdout' && errors.length >= t.minPairs && median !== null && median <= t.maxMedianAbsoluteErrorSeconds && p90 !== null && p90 <= t.maxP90AbsoluteErrorSeconds;
-    return { key, launchSelection, modelVersion, compatibilityKey, eligible: unique.size, paired: errors.length, ungradable: unique.size - errors.length,
-      medianAbsoluteErrorSeconds: median, p90AbsoluteErrorSeconds: p90, pass, fallback: pass ? null : 'timetable' };
-  });
-  return { launch: cohorts.filter(c => c.launchSelection), other: cohorts.filter(c => !c.launchSelection),
-    launchSelectionsWithQualifiedETA: selections.filter(s => cohorts.some(c => c.launchSelection && c.pass &&
-      c.key.startsWith(keyOf(s) + '|') && (!activeGeometry || c.compatibilityKey === activeGeometry.get(s.routeId)))).map(keyOf) };
 }

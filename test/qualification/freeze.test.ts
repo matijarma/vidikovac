@@ -43,6 +43,23 @@ describe('freeze and phase refusal', () => {
     writeFileSync(join(o.root, 'scripts/qualification/evaluate.ts'), 'export const evaluator = 2;');
     expect(() => node(`await f.verifyFreeze(${JSON.stringify(o.output)}, {...${JSON.stringify(o)}, phase:'calibration', dates:['2026-11-28']});`)).toThrow('freeze-hash-mismatch');
   });
+  it('pins the fallback descriptor and refuses a substituted observation artifact', () => {
+    const o = fixture(), release = join(o.root, 'release');
+    const files = [['zet-network.json', 'networkSha256'], ['zet-trips.json', 'tripsSha256'], ['zet-expect.json', 'expectSha256'],
+      ['zet-crossings.json', 'crossingsSha256'], ['zet-observation-timetable.json', 'observationTimetableSha256']];
+    const assets = join(release, 'artefacts');
+    mkdirSync(assets, { recursive: true });
+    const motion = Object.fromEntries(files.map(([name, key]) => {
+      writeFileSync(join(assets, name), name);
+      return [key, node(`console.log(JSON.stringify(f.sha256(${JSON.stringify(name)})));`)];
+    }));
+    writeFileSync(join(release, 'transit-release.json'), JSON.stringify({ releaseId: 'test-release', motion }));
+    const args = JSON.stringify({ ...o, release });
+    expect(node(`const x=await f.createFreeze(${args}); console.log(JSON.stringify(x.replayRelease.releaseId));`)).toBe('test-release');
+    writeFileSync(join(assets, 'zet-crossings.json'), 'changed');
+    expect(() => node(`await f.verifyFreeze(${JSON.stringify(o.output)}, {...${args}, phase:'calibration', dates:['2026-11-28']});`))
+      .toThrow('replay-release-asset-mismatch:zet-crossings.json');
+  });
   it('never allows calibration dates in holdout or holdout through smoke/calibration', () => {
     const o = fixture();
     for (const [phase, date] of [['smoke', '2026-12-05'], ['calibration', '2026-12-05'], ['holdout', '2026-11-28']]) {
