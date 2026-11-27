@@ -31,7 +31,10 @@ export const TRANSIT_RELEASE_NOT_YET_VALID = 'transit-release-not-yet-valid';
 export type TransitReleaseState =
   | { mode: 'legacy' }
   | { mode: 'release'; release: TransitRelease }
-  | { mode: 'invalid'; error: string };
+  /** `transient`: this answer could not be read just now (a failed fetch of the
+   *  deployment's own assets) and is not remembered; without it, the deployed
+   *  bytes themselves are wrong. */
+  | { mode: 'invalid'; error: string; transient?: true };
 const LEGACY: TransitReleaseState = { mode: 'legacy' };
 type TransitReleaseEnv = Pick<Env, 'ASSETS'>;
 /** Static assets are fixed for a deployment, and so for an isolate: a settled
@@ -76,7 +79,7 @@ export async function loadTransitRelease(env: TransitReleaseEnv): Promise<Transi
   if (known) return known;
   let response: Response;
   try { response = await assets.fetch(new Request(TRANSIT_RELEASE_URL)); }
-  catch { return { mode: 'invalid', error: 'transit-release-unreachable' }; }
+  catch { return { mode: 'invalid', error: 'transit-release-unreachable', transient: true }; }
   if (response.status === 404) {
     await response.body?.cancel();
     settled.set(assets, LEGACY);
@@ -84,7 +87,7 @@ export async function loadTransitRelease(env: TransitReleaseEnv): Promise<Transi
   }
   if (!response.ok) {
     await response.body?.cancel();
-    return { mode: 'invalid', error: 'transit-release-http-' + response.status };
+    return { mode: 'invalid', error: 'transit-release-http-' + response.status, transient: true };
   }
   let release: TransitRelease;
   try { release = decodeTransitRelease(await response.json()); }
@@ -94,7 +97,7 @@ export async function loadTransitRelease(env: TransitReleaseEnv): Promise<Transi
     return state;
   }
   const motion = await verifyMotion(assets, release);
-  if (motion?.transient) return { mode: 'invalid', error: motion.error };
+  if (motion?.transient) return { mode: 'invalid', error: motion.error, transient: true };
   const state: TransitReleaseState = motion ? { mode: 'invalid', error: motion.error } : { mode: 'release', release };
   settled.set(assets, state);
   return state;
@@ -111,13 +114,16 @@ export interface TransitIdentity {
   feedVersion: string | null;
   graphHash: string | null;
   error?: string;
+  /** The identity could not be read just now (TransitReleaseState `transient`): unknown, not wrong. */
+  transient?: true;
 }
 export function transitIdentityOf(deploymentId: string | null, state: TransitReleaseState): TransitIdentity {
   if (state.mode === 'release') {
     const { release } = state;
     return { apiVersion: 1, deploymentId, mode: 'release', releaseId: release.releaseId, feedVersion: release.feedVersion, graphHash: release.graphHash };
   }
-  return { apiVersion: 1, deploymentId, mode: state.mode, releaseId: null, feedVersion: null, graphHash: null, ...(state.mode === 'invalid' ? { error: state.error } : {}) };
+  return { apiVersion: 1, deploymentId, mode: state.mode, releaseId: null, feedVersion: null, graphHash: null,
+    ...(state.mode === 'invalid' ? { error: state.error, ...(state.transient ? { transient: true as const } : {}) } : {}) };
 }
 /** Where `nowMs` falls in the release's generated departure window: from the
  *  first shard day's Zagreb midnight up to (not including) validUntil. */

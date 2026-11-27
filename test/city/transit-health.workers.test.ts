@@ -5,7 +5,8 @@ import { CITY_PREFIX, MANIFEST_KEY } from '../../worker/city/catalogue';
 import { contentHash } from '../../worker/city/normalize';
 import { scheduleInstant, zagrebDay } from '../../worker/city/schedules';
 import { transitIdentityOf, type TransitIdentity, type TransitReleaseState } from '../../worker/city/transit-release';
-import { catalogueEntryCheck, departuresCheck, learningFields, learningOf, readinessContract, READINESS_CAPABILITIES, type ReadinessInputs } from '../../worker/routes/transit-health';
+import { catalogueEntryCheck, departuresCheck, learningFields, learningOf, readinessContract, READINESS_CAPABILITIES, type ReadinessContract, type ReadinessInputs } from '../../worker/routes/transit-health';
+import contractFixtures from '../fixtures/transit-readiness-contract.json';
 import { deploymentReadiness } from '../../worker/twin/readiness';
 import type { TwinTransitIdentity } from '../../worker/twin/transit-identity';
 import { decodeTransitRelease } from '../../shared/transit-release';
@@ -95,12 +96,13 @@ describe('the transit readiness contract', () => {
     for (const c of Object.values(all.components)) expect(c).toMatchObject({ version: 'v2', releaseId: RELEASE_ID });
     for (const name of READINESS_CAPABILITIES) expect(all.capabilities[name]).toMatchObject({ ok: true, releaseId: RELEASE_ID });
 
-    // A twin still on the old code: another version, no identity, not ready.
+    // A twin still on the old code: no identity, so no version either (the runner reads that as converging), and unknown.
     const deployment = deploymentReadiness('v2', fulfilled(ready('v1')), fulfilled(ready('v2')), true, fulfilled(ready('v2')));
     const oldTwin = readinessContract(inputs(release, { deployment, twin: { status: 'rejected', reason: new Error('The RPC receiver does not implement the method "transitIdentity".') } }));
     expect(oldTwin.ready).toBe(false);
-    expect(oldTwin.components.twin).toEqual({ version: 'v1', releaseId: null, error: 'runtime-api-updating' });
-    expect(oldTwin.capabilities.twin).toMatchObject({ ok: false, releaseId: null, reason: 'runtime-api-updating' });
+    expect(oldTwin.components.twin).toEqual({ version: null, releaseId: null, error: 'runtime-api-updating' });
+    expect(oldTwin.capabilities.twin).toEqual({ ok: false, releaseId: null, reason: 'runtime-api-updating', unknown: true });
+    expect(oldTwin.unknown).toEqual(['twin']);
 
     // One version everywhere, but the catalogue object reads release 0 and the twin loaded another feed.
     const catalogue = fulfilled<TransitIdentity>(transitIdentityOf('v2', { mode: 'legacy' }));
@@ -109,11 +111,13 @@ describe('the transit readiness contract', () => {
     expect(split.ready).toBe(false);
     expect(split.components.catalogue).toMatchObject({ version: 'v2', releaseId: null, mode: 'legacy' });
     expect(split.capabilities.catalogue.ok).toBe(false);
-    expect(split.capabilities.twin).toMatchObject({ ok: false, releaseId: null, reason: 'twin-loaded-other-release' });
+    expect(split.capabilities.twin).toEqual({ ok: false, releaseId: null, reason: 'twin-loaded-other-release' });
+    expect(split.unknown).toEqual([]);
 
     // Shards missing from the store.
     const shards = readinessContract(inputs(release, { departures: { ok: false, reason: 'departures-shard-missing' } }));
-    expect(shards.ready).toBe(false);expect(shards.capabilities.departures).toMatchObject({ ok: false, releaseId: RELEASE_ID, reason: 'departures-shard-missing' });
+    expect(shards.ready).toBe(false);expect(shards.capabilities.departures).toEqual({ ok: false, releaseId: RELEASE_ID, reason: 'departures-shard-missing' });
+    expect(shards.unknown).toEqual([]);
   });
 
   it('is never ready on an unreadable release, and release 0 is ready with null identities', () => {
@@ -126,7 +130,10 @@ describe('the transit readiness contract', () => {
     expect(legacy.ready).toBe(true);
     for (const c of Object.values(legacy.components)) expect(c.releaseId).toBeNull();
     // A deployment still converging is not ready, whatever the transit state.
-    const converging = readinessContract(inputs({ mode: 'legacy' }, { deployment: deploymentReadiness('v2', fulfilled(ready('v1')), fulfilled(ready('v2')), true, fulfilled(ready('v2'))) }));
+    // The twin's version is its own transit identity's deployment id, not that of a separate health call.
+    const older = transitIdentityOf('v1', { mode: 'legacy' });
+    const converging = readinessContract(inputs({ mode: 'legacy' }, { deployment: deploymentReadiness('v2', fulfilled(ready('v1')), fulfilled(ready('v2')), true, fulfilled(ready('v2'))),
+      twin: fulfilled<TwinTransitIdentity>({ ...older, loaded: null, consistent: true }) }));
     expect(converging.ready).toBe(false);expect(converging.components.twin.version).toBe('v1');
   });
 
@@ -146,5 +153,103 @@ describe('the transit readiness contract', () => {
     expect(await catalogueEntryCheck(testEnv, state, NOW)).toEqual({ ok: true, releaseId: RELEASE_ID });
     expect(await catalogueEntryCheck(testEnv, state, Date.parse(WINDOW.validUntil))).toEqual({ ok: false, releaseId: RELEASE_ID, reason: 'transit-release-expired' });
     expect(await catalogueEntryCheck(testEnv, { mode: 'legacy' }, NOW)).toEqual({ ok: true, releaseId: null });
+  });
+});
+
+// The reviewer's three reproductions (review B2), now requiring the fixed contract.
+describe('transient readiness evidence is unknown, never a contradiction', () => {
+  it('reads an R2 transport failure as unknown departures, with the HTTP status still the deployment\'s', async () => {
+    const throwing = { MAPS: { head: async () => { throw new Error('temporary R2 transport failure'); } } } as unknown as Env;
+    const departure = await departuresCheck(throwing, release, NOW);
+    expect(departure).toEqual({ ok: false, reason: 'departures-store-unavailable', unknown: true });
+    const contract = readinessContract(inputs(release, { departures: departure }));
+    expect(contract.ready).toBe(false);
+    expect(contract.unknown).toEqual(['departures']);
+    expect(contract.capabilities.departures).toEqual({ ok: false, releaseId: RELEASE_ID, reason: 'departures-store-unavailable', unknown: true });
+  });
+  it('gives a component whose transit identity could not be read no version, rather than the health call\'s', () => {
+    const contract = readinessContract(inputs(release, { twin: { status: 'rejected', reason: new Error('RPC unavailable') } }));
+    expect(contract.components.twin).toEqual({ version: null, releaseId: null, error: 'runtime-unavailable' });
+    expect(contract.capabilities.twin).toEqual({ ok: false, releaseId: null, reason: 'runtime-unavailable', unknown: true });
+    expect(contract.ready).toBe(false);
+  });
+  it('takes each version from the identity observation itself, so a Durable Object on the old deployment is never ready', () => {
+    const identity = transitIdentityOf('v1', release);
+    const contract = readinessContract(inputs(release, { twin: fulfilled<TwinTransitIdentity>({ ...identity, loaded: null, consistent: true }) }));
+    expect(contract.components.twin.version).toBe('v1');
+    expect(contract.ready).toBe(false);
+  });
+});
+
+// The Worker's contract joined to the publisher's decision (review B2). Each scenario runs the real checks
+// (departuresCheck, catalogueEntryCheck over a store that answers, refuses or loses objects) and the real
+// readinessContract; the result must equal test/fixtures/transit-readiness-contract.json byte for byte, and
+// test/maintenance/test_transit_maintenance.py feeds the very same documents to the runner's verdict and to a
+// full publish. Change either side and one of the two suites fails.
+describe('the readiness contract the runner decides on', () => {
+  const CANDIDATE = '000399-0123456789abcdef';  // the runner tests' candidate release
+  const FIXED = Date.parse('2026-11-27T12:00:00.000Z');
+  const day = zagrebDay(FIXED);
+  const days = Array.from({ length: 15 }, (_, i) => shift(day, i - 1));
+  const window = { from: days[0], through: days[14], validUntil: new Date(scheduleInstant(days[14], 0) + DAY_MS).toISOString() };
+  const fetchedAt = new Date(FIXED).toISOString();
+  type Store = { headThrows?: boolean; getThrows?: boolean; manifestThrows?: boolean; missing?: string; corrupt?: boolean };
+  async function world(store: Store = {}) {
+    const body = JSON.stringify({ schema: 1, operator: 'zet', generatedAt: fetchedAt, days, validUntil: window.validUntil, releaseId: CANDIDATE, stops: {} });
+    const chunks = [{ hash: await contentHash(body), bytes: new TextEncoder().encode(body).length, part: '00' },
+      ...Array.from({ length: 31 }, (_, i) => ({ hash: hex(i + 1), bytes: 2, part: String(i + 1).padStart(2, '0') }))];
+    const release = decodeTransitRelease({
+      schema: 1, releaseId: CANDIDATE, feedVersion: '000399', sourceZipSha256: 'd'.repeat(64), builtAt: '2026-11-26T11:01:12.000Z',
+      calendar: { start: '2026-11-26', end: '2030-12-31' }, graphHash: '0123456789abcdef',
+      motion: { networkSha256: 'a'.repeat(64), tripsSha256: 'b'.repeat(64), expectSha256: 'c'.repeat(64) }, departures: { ...window },
+      zet: { id: 'zet-schedule', name: 'ZET GTFS', url: 'https://www.zet.hr/odredbe/datoteke-u-gtfs-formatu/669', licence: 'OD', kind: 'schedules', status: 'live', count: 1, fetchedAt, chunks },
+    });
+    const sizes = new Map(chunks.map((c) => [`${CITY_PREFIX}chunks/${c.hash}.json`, c.bytes]));
+    const stored = { schema: 1, version: 'stored', generatedAt: fetchedAt, sources: [] };
+    const MAPS = {
+      head: async (key: string) => {
+        if (store.headThrows) throw new Error('R2 transport failure');
+        return sizes.has(key) && !key.includes(store.missing ?? '#') ? { size: sizes.get(key)! } : null;
+      },
+      get: async (key: string) => {
+        if (key === MANIFEST_KEY) { if (store.manifestThrows) throw new Error('R2 transport failure'); return { json: async () => stored }; }
+        if (store.getThrows) throw new Error('R2 transport failure');
+        return key.includes(chunks[0].hash) ? { text: async () => (store.corrupt ? 'x'.repeat(chunks[0].bytes) : body) } : null;
+      },
+    };
+    const env = { MAPS, ASSETS: { fetch: async () => new Response('not found', { status: 404 }) } } as unknown as Env;
+    return { env, state: { mode: 'release', release } as TransitReleaseState };
+  }
+  async function contract(store: Store = {}, over: (base: ReadinessInputs) => Partial<ReadinessInputs> = () => ({}), frontState?: TransitReleaseState): Promise<ReadinessContract> {
+    const { env, state } = await world(store);
+    const front = frontState ?? state;
+    const identity = transitIdentityOf('v2', front);
+    const base: ReadinessInputs = {
+      deployment: deploymentReadiness('v2', fulfilled(ready('v2')), fulfilled(ready('v2')), true, fulfilled(ready('v2'))), front: identity,
+      twin: fulfilled<TwinTransitIdentity>({ ...transitIdentityOf('v2', front), loaded: null, consistent: true }),
+      catalogue: fulfilled<TransitIdentity>(transitIdentityOf('v2', front)),
+      catalogueEntry: await catalogueEntryCheck(env, front, FIXED), departures: await departuresCheck(env, front, FIXED),
+    };
+    return readinessContract({ ...base, ...over(base) });
+  }
+  const scenarios: Record<string, () => Promise<ReadinessContract>> = {
+    'release-ready': () => contract(),
+    'release-departures-store-unavailable': () => contract({ headThrows: true }),
+    'release-departures-read-unavailable': () => contract({ getThrows: true }),
+    'release-catalogue-store-unavailable': () => contract({ manifestThrows: true }),
+    'release-twin-identity-rejected': () => contract({}, () => ({ twin: { status: 'rejected', reason: new Error('RPC unavailable') } })),
+    'release-twin-older-deployment': () => contract({}, (b) => ({ twin: fulfilled<TwinTransitIdentity>({ ...(b.twin as PromiseFulfilledResult<TwinTransitIdentity>).value, deploymentId: 'v1' }) })),
+    'release-front-assets-transient': () => contract({}, () => ({}), { mode: 'invalid', error: 'transit-release-motion-http-503', transient: true }),
+    'release-shard-missing': () => contract({ missing: hex(7) }),
+    'release-shard-corrupt': () => contract({ corrupt: true }),
+    'release-catalogue-object-on-release-0': () => contract({}, () => ({ catalogue: fulfilled<TransitIdentity>(transitIdentityOf('v2', { mode: 'legacy' })) })),
+    'legacy-ready': () => contract({}, () => ({ catalogueEntry: { ok: true, releaseId: null }, departures: { ok: true } }), { mode: 'legacy' }),
+  };
+  it('answers every scenario exactly as the shared fixture the runner decides on', async () => {
+    const { _comment: _, ...fixtures } = contractFixtures as unknown as Record<string, { release: string | null; verdict: string; contract: ReadinessContract }>;
+    const got: Record<string, ReadinessContract> = {};
+    for (const [name, make] of Object.entries(scenarios)) got[name] = await make();
+    expect(Object.keys(fixtures).sort()).toEqual(Object.keys(scenarios).sort());
+    for (const [name, doc] of Object.entries(got)) expect(doc, name).toEqual(fixtures[name].contract);
   });
 });

@@ -1,0 +1,610 @@
+{
+ "_comment": "The Worker's readiness contract (worker/routes/transit-health.ts readinessContract) in each scenario, and the verdict scripts/transit-maintenance.py must reach on it. Pinned by test/city/transit-health.workers.test.ts (the Worker side) and test/maintenance/test_transit_maintenance.py (the runner side).",
+ "legacy-ready": {
+  "release": null,
+  "verdict": "ready",
+  "contract": {
+   "schema": 1,
+   "ready": true,
+   "unknown": [],
+   "components": {
+    "front": {
+     "version": "v2",
+     "releaseId": null,
+     "mode": "legacy"
+    },
+    "twin": {
+     "version": "v2",
+     "releaseId": null,
+     "mode": "legacy"
+    },
+    "metrics": {
+     "version": "v2",
+     "releaseId": null
+    },
+    "catalogue": {
+     "version": "v2",
+     "releaseId": null,
+     "mode": "legacy"
+    }
+   },
+   "capabilities": {
+    "transit-release": {
+     "ok": true,
+     "releaseId": null
+    },
+    "catalogue": {
+     "ok": true,
+     "releaseId": null
+    },
+    "departures": {
+     "ok": true,
+     "releaseId": null
+    },
+    "twin": {
+     "ok": true,
+     "releaseId": null
+    },
+    "metrics": {
+     "ok": true,
+     "releaseId": null
+    }
+   }
+  }
+ },
+ "release-catalogue-object-on-release-0": {
+  "release": "000399-0123456789abcdef",
+  "verdict": "other-release",
+  "contract": {
+   "schema": 1,
+   "ready": false,
+   "unknown": [],
+   "components": {
+    "front": {
+     "version": "v2",
+     "releaseId": "000399-0123456789abcdef",
+     "mode": "release"
+    },
+    "twin": {
+     "version": "v2",
+     "releaseId": "000399-0123456789abcdef",
+     "mode": "release"
+    },
+    "metrics": {
+     "version": "v2",
+     "releaseId": "000399-0123456789abcdef"
+    },
+    "catalogue": {
+     "version": "v2",
+     "releaseId": null,
+     "mode": "legacy"
+    }
+   },
+   "capabilities": {
+    "transit-release": {
+     "ok": true,
+     "releaseId": "000399-0123456789abcdef"
+    },
+    "catalogue": {
+     "ok": false,
+     "releaseId": "000399-0123456789abcdef",
+     "reason": "catalogue-other-release"
+    },
+    "departures": {
+     "ok": true,
+     "releaseId": "000399-0123456789abcdef"
+    },
+    "twin": {
+     "ok": true,
+     "releaseId": "000399-0123456789abcdef"
+    },
+    "metrics": {
+     "ok": true,
+     "releaseId": "000399-0123456789abcdef"
+    }
+   }
+  }
+ },
+ "release-catalogue-store-unavailable": {
+  "release": "000399-0123456789abcdef",
+  "verdict": "unknown",
+  "contract": {
+   "schema": 1,
+   "ready": false,
+   "unknown": [
+    "catalogue"
+   ],
+   "components": {
+    "front": {
+     "version": "v2",
+     "releaseId": "000399-0123456789abcdef",
+     "mode": "release"
+    },
+    "twin": {
+     "version": "v2",
+     "releaseId": "000399-0123456789abcdef",
+     "mode": "release"
+    },
+    "metrics": {
+     "version": "v2",
+     "releaseId": "000399-0123456789abcdef"
+    },
+    "catalogue": {
+     "version": "v2",
+     "releaseId": "000399-0123456789abcdef",
+     "mode": "release"
+    }
+   },
+   "capabilities": {
+    "transit-release": {
+     "ok": true,
+     "releaseId": "000399-0123456789abcdef"
+    },
+    "catalogue": {
+     "ok": false,
+     "releaseId": null,
+     "reason": "catalogue-store-unavailable",
+     "unknown": true
+    },
+    "departures": {
+     "ok": true,
+     "releaseId": "000399-0123456789abcdef"
+    },
+    "twin": {
+     "ok": true,
+     "releaseId": "000399-0123456789abcdef"
+    },
+    "metrics": {
+     "ok": true,
+     "releaseId": "000399-0123456789abcdef"
+    }
+   }
+  }
+ },
+ "release-departures-read-unavailable": {
+  "release": "000399-0123456789abcdef",
+  "verdict": "unknown",
+  "contract": {
+   "schema": 1,
+   "ready": false,
+   "unknown": [
+    "departures"
+   ],
+   "components": {
+    "front": {
+     "version": "v2",
+     "releaseId": "000399-0123456789abcdef",
+     "mode": "release"
+    },
+    "twin": {
+     "version": "v2",
+     "releaseId": "000399-0123456789abcdef",
+     "mode": "release"
+    },
+    "metrics": {
+     "version": "v2",
+     "releaseId": "000399-0123456789abcdef"
+    },
+    "catalogue": {
+     "version": "v2",
+     "releaseId": "000399-0123456789abcdef",
+     "mode": "release"
+    }
+   },
+   "capabilities": {
+    "transit-release": {
+     "ok": true,
+     "releaseId": "000399-0123456789abcdef"
+    },
+    "catalogue": {
+     "ok": true,
+     "releaseId": "000399-0123456789abcdef"
+    },
+    "departures": {
+     "ok": false,
+     "releaseId": "000399-0123456789abcdef",
+     "reason": "departures-store-unavailable",
+     "unknown": true
+    },
+    "twin": {
+     "ok": true,
+     "releaseId": "000399-0123456789abcdef"
+    },
+    "metrics": {
+     "ok": true,
+     "releaseId": "000399-0123456789abcdef"
+    }
+   }
+  }
+ },
+ "release-departures-store-unavailable": {
+  "release": "000399-0123456789abcdef",
+  "verdict": "unknown",
+  "contract": {
+   "schema": 1,
+   "ready": false,
+   "unknown": [
+    "departures"
+   ],
+   "components": {
+    "front": {
+     "version": "v2",
+     "releaseId": "000399-0123456789abcdef",
+     "mode": "release"
+    },
+    "twin": {
+     "version": "v2",
+     "releaseId": "000399-0123456789abcdef",
+     "mode": "release"
+    },
+    "metrics": {
+     "version": "v2",
+     "releaseId": "000399-0123456789abcdef"
+    },
+    "catalogue": {
+     "version": "v2",
+     "releaseId": "000399-0123456789abcdef",
+     "mode": "release"
+    }
+   },
+   "capabilities": {
+    "transit-release": {
+     "ok": true,
+     "releaseId": "000399-0123456789abcdef"
+    },
+    "catalogue": {
+     "ok": true,
+     "releaseId": "000399-0123456789abcdef"
+    },
+    "departures": {
+     "ok": false,
+     "releaseId": "000399-0123456789abcdef",
+     "reason": "departures-store-unavailable",
+     "unknown": true
+    },
+    "twin": {
+     "ok": true,
+     "releaseId": "000399-0123456789abcdef"
+    },
+    "metrics": {
+     "ok": true,
+     "releaseId": "000399-0123456789abcdef"
+    }
+   }
+  }
+ },
+ "release-front-assets-transient": {
+  "release": "000399-0123456789abcdef",
+  "verdict": "unknown",
+  "contract": {
+   "schema": 1,
+   "ready": false,
+   "unknown": [
+    "transit-release",
+    "catalogue",
+    "departures",
+    "twin"
+   ],
+   "components": {
+    "front": {
+     "version": "v2",
+     "releaseId": null,
+     "mode": "invalid",
+     "error": "transit-release-motion-http-503"
+    },
+    "twin": {
+     "version": "v2",
+     "releaseId": null,
+     "mode": "invalid",
+     "error": "transit-release-motion-http-503"
+    },
+    "metrics": {
+     "version": "v2",
+     "releaseId": null
+    },
+    "catalogue": {
+     "version": "v2",
+     "releaseId": null,
+     "mode": "invalid",
+     "error": "transit-release-motion-http-503"
+    }
+   },
+   "capabilities": {
+    "transit-release": {
+     "ok": false,
+     "releaseId": null,
+     "reason": "transit-release-motion-http-503",
+     "unknown": true
+    },
+    "catalogue": {
+     "ok": false,
+     "releaseId": null,
+     "reason": "transit-release-motion-http-503",
+     "unknown": true
+    },
+    "departures": {
+     "ok": false,
+     "releaseId": null,
+     "reason": "transit-release-motion-http-503",
+     "unknown": true
+    },
+    "twin": {
+     "ok": false,
+     "releaseId": null,
+     "reason": "transit-release-motion-http-503",
+     "unknown": true
+    },
+    "metrics": {
+     "ok": true,
+     "releaseId": null
+    }
+   }
+  }
+ },
+ "release-ready": {
+  "release": "000399-0123456789abcdef",
+  "verdict": "ready",
+  "contract": {
+   "schema": 1,
+   "ready": true,
+   "unknown": [],
+   "components": {
+    "front": {
+     "version": "v2",
+     "releaseId": "000399-0123456789abcdef",
+     "mode": "release"
+    },
+    "twin": {
+     "version": "v2",
+     "releaseId": "000399-0123456789abcdef",
+     "mode": "release"
+    },
+    "metrics": {
+     "version": "v2",
+     "releaseId": "000399-0123456789abcdef"
+    },
+    "catalogue": {
+     "version": "v2",
+     "releaseId": "000399-0123456789abcdef",
+     "mode": "release"
+    }
+   },
+   "capabilities": {
+    "transit-release": {
+     "ok": true,
+     "releaseId": "000399-0123456789abcdef"
+    },
+    "catalogue": {
+     "ok": true,
+     "releaseId": "000399-0123456789abcdef"
+    },
+    "departures": {
+     "ok": true,
+     "releaseId": "000399-0123456789abcdef"
+    },
+    "twin": {
+     "ok": true,
+     "releaseId": "000399-0123456789abcdef"
+    },
+    "metrics": {
+     "ok": true,
+     "releaseId": "000399-0123456789abcdef"
+    }
+   }
+  }
+ },
+ "release-shard-corrupt": {
+  "release": "000399-0123456789abcdef",
+  "verdict": "not-ready",
+  "contract": {
+   "schema": 1,
+   "ready": false,
+   "unknown": [],
+   "components": {
+    "front": {
+     "version": "v2",
+     "releaseId": "000399-0123456789abcdef",
+     "mode": "release"
+    },
+    "twin": {
+     "version": "v2",
+     "releaseId": "000399-0123456789abcdef",
+     "mode": "release"
+    },
+    "metrics": {
+     "version": "v2",
+     "releaseId": "000399-0123456789abcdef"
+    },
+    "catalogue": {
+     "version": "v2",
+     "releaseId": "000399-0123456789abcdef",
+     "mode": "release"
+    }
+   },
+   "capabilities": {
+    "transit-release": {
+     "ok": true,
+     "releaseId": "000399-0123456789abcdef"
+    },
+    "catalogue": {
+     "ok": true,
+     "releaseId": "000399-0123456789abcdef"
+    },
+    "departures": {
+     "ok": false,
+     "releaseId": "000399-0123456789abcdef",
+     "reason": "departures-shard-invalid"
+    },
+    "twin": {
+     "ok": true,
+     "releaseId": "000399-0123456789abcdef"
+    },
+    "metrics": {
+     "ok": true,
+     "releaseId": "000399-0123456789abcdef"
+    }
+   }
+  }
+ },
+ "release-shard-missing": {
+  "release": "000399-0123456789abcdef",
+  "verdict": "not-ready",
+  "contract": {
+   "schema": 1,
+   "ready": false,
+   "unknown": [],
+   "components": {
+    "front": {
+     "version": "v2",
+     "releaseId": "000399-0123456789abcdef",
+     "mode": "release"
+    },
+    "twin": {
+     "version": "v2",
+     "releaseId": "000399-0123456789abcdef",
+     "mode": "release"
+    },
+    "metrics": {
+     "version": "v2",
+     "releaseId": "000399-0123456789abcdef"
+    },
+    "catalogue": {
+     "version": "v2",
+     "releaseId": "000399-0123456789abcdef",
+     "mode": "release"
+    }
+   },
+   "capabilities": {
+    "transit-release": {
+     "ok": true,
+     "releaseId": "000399-0123456789abcdef"
+    },
+    "catalogue": {
+     "ok": true,
+     "releaseId": "000399-0123456789abcdef"
+    },
+    "departures": {
+     "ok": false,
+     "releaseId": "000399-0123456789abcdef",
+     "reason": "departures-shard-missing"
+    },
+    "twin": {
+     "ok": true,
+     "releaseId": "000399-0123456789abcdef"
+    },
+    "metrics": {
+     "ok": true,
+     "releaseId": "000399-0123456789abcdef"
+    }
+   }
+  }
+ },
+ "release-twin-identity-rejected": {
+  "release": "000399-0123456789abcdef",
+  "verdict": "unknown",
+  "contract": {
+   "schema": 1,
+   "ready": false,
+   "unknown": [
+    "twin"
+   ],
+   "components": {
+    "front": {
+     "version": "v2",
+     "releaseId": "000399-0123456789abcdef",
+     "mode": "release"
+    },
+    "twin": {
+     "version": null,
+     "releaseId": null,
+     "error": "runtime-unavailable"
+    },
+    "metrics": {
+     "version": "v2",
+     "releaseId": "000399-0123456789abcdef"
+    },
+    "catalogue": {
+     "version": "v2",
+     "releaseId": "000399-0123456789abcdef",
+     "mode": "release"
+    }
+   },
+   "capabilities": {
+    "transit-release": {
+     "ok": true,
+     "releaseId": "000399-0123456789abcdef"
+    },
+    "catalogue": {
+     "ok": true,
+     "releaseId": "000399-0123456789abcdef"
+    },
+    "departures": {
+     "ok": true,
+     "releaseId": "000399-0123456789abcdef"
+    },
+    "twin": {
+     "ok": false,
+     "releaseId": null,
+     "reason": "runtime-unavailable",
+     "unknown": true
+    },
+    "metrics": {
+     "ok": true,
+     "releaseId": "000399-0123456789abcdef"
+    }
+   }
+  }
+ },
+ "release-twin-older-deployment": {
+  "release": "000399-0123456789abcdef",
+  "verdict": "converging",
+  "contract": {
+   "schema": 1,
+   "ready": false,
+   "unknown": [],
+   "components": {
+    "front": {
+     "version": "v2",
+     "releaseId": "000399-0123456789abcdef",
+     "mode": "release"
+    },
+    "twin": {
+     "version": "v1",
+     "releaseId": "000399-0123456789abcdef",
+     "mode": "release"
+    },
+    "metrics": {
+     "version": "v2",
+     "releaseId": "000399-0123456789abcdef"
+    },
+    "catalogue": {
+     "version": "v2",
+     "releaseId": "000399-0123456789abcdef",
+     "mode": "release"
+    }
+   },
+   "capabilities": {
+    "transit-release": {
+     "ok": true,
+     "releaseId": "000399-0123456789abcdef"
+    },
+    "catalogue": {
+     "ok": true,
+     "releaseId": "000399-0123456789abcdef"
+    },
+    "departures": {
+     "ok": true,
+     "releaseId": "000399-0123456789abcdef"
+    },
+    "twin": {
+     "ok": true,
+     "releaseId": "000399-0123456789abcdef"
+    },
+    "metrics": {
+     "ok": true,
+     "releaseId": "000399-0123456789abcdef"
+    }
+   }
+  }
+ }
+}

@@ -568,6 +568,8 @@ def readiness_verdict(doc, release_id: str | None) -> tuple:
     """The readiness contract, strictly; the single place that knows its wire shape (see READINESS_*).
 
     ValueError when `doc` is not a readiness document. Otherwise one of
+      ('unknown', names)    the Worker could not observe those capabilities just now (a transient R2, ASSETS or
+                            RPC failure: `unknown`, or `unknown: true` on a capability); never a contradiction;
       ('converging', _)     the component versions differ (a deploy is still reaching the Durable Objects), or the
                             Worker could not reach a component (its version is null);
       ('other-release', n)  every component runs one version, but n serve another release than `release_id`;
@@ -593,11 +595,17 @@ def readiness_verdict(doc, release_id: str | None) -> tuple:
         else:
             versions.add(c['version'])
         identities.append((name, _release_identity(c)))
+    unobserved = doc.get('unknown', [])
+    if not isinstance(unobserved, list) or not all(isinstance(n, str) for n in unobserved):
+        raise ValueError('readiness-unknown')
     for name in READINESS_CAPABILITIES:
         c = capabilities.get(name)
-        if not isinstance(c, dict) or not isinstance(c.get('ok'), bool):
+        if not isinstance(c, dict) or not isinstance(c.get('ok'), bool) or c.get('unknown', False) not in (True, False):
             raise ValueError(f'readiness-capability-{name}')
         identities.append((name, _release_identity(c)))
+    unobserved = sorted(set(unobserved) | {name for name in READINESS_CAPABILITIES if capabilities[name].get('unknown') is True})
+    if unobserved:
+        return 'unknown', ','.join(unobserved)
     if silent:
         return 'converging', 'unavailable:' + ','.join(silent)
     if len(versions) != 1:
@@ -771,6 +779,26 @@ def snapshot_errors(doc) -> str:
             if isinstance(o, dict) and o.get('ok') is False and isinstance(o.get('error'), str) and CODE.match(o['error'].replace('_', '-')):
                 codes.append(f'{kind}:{o["error"]}')
     return ','.join(codes)[:200]
+
+
+OUTSTANDING_SNAPSHOT = 'outstanding.json'  # snapshots/: the capture this runner opened and has not seen verified
+
+
+def export_holder(doc) -> str | None:
+    """The id of the export that holds the server's lock, from an export_conflict refusal, or None."""
+    exports = doc.get('exports') if isinstance(doc, dict) and isinstance(doc.get('exports'), dict) else {}
+    for kind in ('twin', 'metrics'):
+        o = exports.get(kind)
+        if isinstance(o, dict) and o.get('error') == 'export_conflict' and isinstance(o.get('activeId'), str) and UUID4.match(o['activeId']):
+            return o['activeId']
+    return None
+
+
+def exporting(doc) -> bool:
+    """Whether any source export of this capture is still unfinished (and so holds the server's lock)."""
+    exports = doc.get('exports') if isinstance(doc, dict) and isinstance(doc.get('exports'), dict) else {}
+    return any(isinstance(o, dict) and o.get('ok') is True and isinstance(o.get('value'), dict) and o['value'].get('phase') == 'exporting'
+               for o in exports.values())
 
 
 def snapshot_roots(value) -> dict:
@@ -1472,10 +1500,12 @@ class Maintenance:
             raise Abort('gate-test-infrastructure', f'rerun exit {rc}: not the candidate\'s failure, retried by a later run')
         return rc == 0
 
-    def admin(self, path, body, idempotency=None) -> tuple:
-        """One POST to the recovery API (worker/routes/recovery.ts): (status, document). 503 and 429 are a step that
-        failed for now and are retried; a redirect, 401 or 403 is the Access gate; any other status is returned."""
-        headers = {'User-Agent': USER_AGENT, 'Content-Type': 'application/json', 'Accept': 'application/json', **self.access_headers()}
+    def admin(self, path, body, idempotency=None, method='POST') -> tuple:
+        """One request to the recovery API (worker/routes/recovery.ts): (status, document). 503 and 429 are a step
+        that failed for now and are retried; a redirect, 401 or 403 is the Access gate; any other status is returned."""
+        headers = {'User-Agent': USER_AGENT, 'Accept': 'application/json', **self.access_headers()}
+        if method == 'POST':
+            headers['Content-Type'] = 'application/json'
         if idempotency:
             headers['Idempotency-Key'] = idempotency
         for attempt in range(SNAPSHOT_RETRIES):
@@ -1483,16 +1513,16 @@ class Maintenance:
             if limit < MIN_STEP:
                 raise Abort('budget-exhausted', path)
             try:
-                status, _, data = self.http.request('POST', self.target.app + path, headers, json.dumps(body).encode(), timeout=min(120, limit),
-                                                    max_bytes=1 << 20, follow=False)
+                status, _, data = self.http.request(method, self.target.app + path, headers, json.dumps(body).encode() if method == 'POST' else None,
+                                                    timeout=min(120, limit), max_bytes=1 << 20, follow=False)
             except HttpError as error:
-                self.log.line(f'POST {path} -> {error}')
+                self.log.line(f'{method} {path} -> {error}')
                 status, data = 0, b''
             try:
                 doc = json.loads(data) if data else None
             except ValueError:
                 doc = None
-            self.log.line(f'POST {path} -> {status}' + (f' ({snapshot_errors(doc)})' if status not in (0, 200, 202) and snapshot_errors(doc) else ''))
+            self.log.line(f'{method} {path} -> {status}' + (f' ({snapshot_errors(doc)})' if status not in (0, 200, 202) and snapshot_errors(doc) else ''))
             if status in (301, 302, 303, 307, 308, 401, 403):
                 raise Abort('access-denied')
             if status in (200, 201, 202, 400, 404, 409, 413):
@@ -1505,23 +1535,45 @@ class Maintenance:
     def snapshot(self, release_id) -> dict:
         """The reviewed recovery protocol (docs/recovery-operations.md): a saved UUIDv4 is the snapshot id and the
         Idempotency-Key; step until exported, keep the receipt, then verify until both recovery copies say verified
-        against the receipt's roots. Every refusal aborts before anything remote changed."""
+        against the receipt's roots. Every refusal aborts before anything remote changed.
+
+        The server keeps one unfinished export at a time and refuses every other id until that one is stepped to its
+        end. So the id is recorded as outstanding before it is created, and a later run first finishes its own
+        outstanding capture (only to release the lock: an old or incompatible capture is never used) and then takes a
+        fresh one. A capture this runner did not open is never touched (snapshot-foreign-capture)."""
         self.credentials()
+        folder = private_dir(self.state / 'snapshots')
+        self.release_outstanding(folder)
         sid = str(uuid.uuid4())
         record = {'snapshotId': sid, 'releaseId': release_id, 'createdAt': iso(self.now())}
-        folder = private_dir(self.state / 'snapshots')
         write_private(folder / f'{sid}.json', json.dumps(record, indent=1).encode())
+        write_private(folder / OUTSTANDING_SNAPSHOT, json.dumps({'schema': 1, 'snapshotId': sid, 'createdAt': record['createdAt']}).encode())
 
         def pair(status, doc, path):
             if doc.get('snapshotId') != sid:
                 raise Abort('snapshot-response-invalid', 'names another snapshot')
+            if doc.get('error') == 'snapshot-profile-mismatch':
+                raise Abort('snapshot-profile-mismatch', 'an incompatible pair never forms a receipt')
             if status == 409:
+                holder = export_holder(doc)
+                if holder is not None and holder != sid:
+                    refusal = Abort('snapshot-foreign-capture' if not (folder / f'{holder}.json').exists() else 'snapshot-own-capture-active',
+                                    f'{holder} holds the export lock')
+                    refusal.holder = holder
+                    raise refusal
                 raise Abort('snapshot-start-refused', snapshot_errors(doc) or path)
             if status != 200 and status != 202:
                 raise Abort(f'snapshot-http-{status}', snapshot_errors(doc) or path)
             return doc
 
-        doc = pair(*self.admin(SNAPSHOTS_PATH, {}, idempotency=sid), 'create')
+        try:
+            doc = pair(*self.admin(SNAPSHOTS_PATH, {}, idempotency=sid), 'create')
+        except Abort as error:
+            if error.code != 'snapshot-own-capture-active':
+                raise
+            # A capture of ours that the outstanding record no longer names (its record exists): finish it, once.
+            self.finish_capture(error.holder)
+            doc = pair(*self.admin(SNAPSHOTS_PATH, {}, idempotency=sid), 'create')
         for _ in range(SNAPSHOT_STEPS_MAX):
             if doc.get('exported') is True:
                 break
@@ -1544,8 +1596,54 @@ class Maintenance:
                         raise Abort('snapshot-roots-mismatch', f'{kind} recovery copy does not verify the receipt')
                 record['verifiedAt'] = iso(self.now())
                 write_private(folder / f'{sid}.json', json.dumps(record, indent=1).encode())
+                (folder / OUTSTANDING_SNAPSHOT).unlink(missing_ok=True)
+                fsync_dir(folder)
                 return record
         raise Abort('snapshot-verify-limit')
+
+    def release_outstanding(self, folder: Path):
+        """Finishes the capture an earlier run of this runner opened and did not see verified, so its export lock is
+        released. Its receipt, if it has one, is not used: this run takes a fresh capture."""
+        try:
+            raw = read_json(folder / OUTSTANDING_SNAPSHOT, None)
+        except (OSError, ValueError):
+            raise Abort('snapshot-outstanding-unreadable', 'snapshots/outstanding.json does not decode; inspect, then remove it')
+        if raw is None:
+            return
+        sid = raw.get('snapshotId') if isinstance(raw, dict) else None
+        if not (isinstance(sid, str) and UUID4.match(sid)):
+            raise Abort('snapshot-outstanding-unreadable', 'snapshots/outstanding.json names no snapshot')
+        self.log.line(f'finishing our earlier capture {sid} to release its export lock')
+        ending = self.finish_capture(sid)
+        try:
+            record = read_json(folder / f'{sid}.json', {}) or {}
+        except (OSError, ValueError):
+            record = {}
+        record.update(snapshotId=sid, released=ending, releasedAt=iso(self.now()))
+        write_private(folder / f'{sid}.json', json.dumps(record, indent=1).encode())
+        (folder / OUTSTANDING_SNAPSHOT).unlink(missing_ok=True)
+        fsync_dir(folder)
+
+    def finish_capture(self, sid: str) -> str:
+        """Steps this runner's own capture `sid` until no source export of it is unfinished: 'absent' (the server never
+        opened it), 'finished' (complete, failed, or an incompatible profile stepped to its end) or 'exported'."""
+        status, doc = self.admin(f'{SNAPSHOTS_PATH}/{sid}', None, method='GET')
+        if doc.get('snapshotId') not in (sid, None):
+            raise Abort('snapshot-response-invalid', 'names another snapshot')
+        exports = doc.get('exports') if isinstance(doc.get('exports'), dict) else {}
+        if all(isinstance(exports.get(k), dict) and exports[k].get('error') == 'not_found' for k in ('twin', 'metrics')):
+            return 'absent'
+        for _ in range(SNAPSHOT_STEPS_MAX):
+            if doc.get('exported') is True:
+                return 'exported'
+            if not exporting(doc):
+                return 'finished'
+            status, doc = self.admin(f'{SNAPSHOTS_PATH}/{sid}/step', {})
+            if status == 409 and export_holder(doc) not in (None, sid):
+                raise Abort('snapshot-foreign-capture', f'{export_holder(doc)} holds the export lock')
+            if status == 409 and doc.get('error') != 'snapshot-profile-mismatch':
+                raise Abort('snapshot-start-refused', snapshot_errors(doc) or 'finish')
+        raise Abort('snapshot-step-limit', f'finishing {sid}')
 
     def release0(self, now) -> tuple:
         """The legacy catalogue ZET entry (no coherent manifest served yet), verified chunk by chunk."""
@@ -1648,6 +1746,9 @@ class Maintenance:
             return 'unknown', 'readiness-invalid'
         if verdict == 'converging':
             return 'unknown', 'readiness-converging'
+        if verdict == 'unknown':
+            self.log.line(f'readiness unknown: {detail}')
+            return 'unknown', 'readiness-unknown'
         if verdict != 'ready':
             self.log.line(f'readiness {verdict}: {detail}')
             return 'bad', f'readiness-{verdict}'
