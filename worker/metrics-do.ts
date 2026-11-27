@@ -19,6 +19,18 @@ import type { Env } from './env';
 import { isMetricEvent, zagrebDayHour } from './metrics';
 import { isCivilDay } from './open/time';
 import { PUBLIC_USAGE_EVENTS, foldPublic, type PublicCells } from './stats/public';
+import { ENGAGEMENT_EVENTS, isEngagementMilestone } from '../shared/engagement';
+import {
+  ENGAGED_BIT,
+  ENGAGEMENT_NONCE_TABLE,
+  MILESTONE_BITS,
+  VISIBLE_BIT,
+  engagementNonceHash,
+  engagementTiming,
+  verifyEngagementToken,
+} from './engagement';
+import { foldEngagement, type EngagementCells } from './stats/engagement';
+export type { EngagementCells } from './stats/engagement';
 
 // METRICS_DO_NAME lives in the dependency-free worker/metrics-do-name.ts
 // (fix round 1, R-42 finding), not declared directly here: this file imports
@@ -89,6 +101,30 @@ export const RETENTION_DAYS = 730;
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
+/** Counters only MetricsDO.recordEngagement may write: recordMany drops them, so no other producer (recordMetric, a
+ *  room, a route) can add a page view that no signed token stands for. */
+const ENGAGEMENT_EVENT_SET: ReadonlySet<string> = new Set(ENGAGEMENT_EVENTS);
+
+/**
+ * Tables a storage snapshot of MetricsDO leaves out, by name. Only these documented ones: a snapshot that meets any
+ * OTHER table it does not know must fail rather than skip it silently. `engagement_nonces` is transient (rows live at
+ * most ENGAGEMENT_TOKEN_TTL_MS and are deleted by the alarm) and holds nothing a restore needs.
+ */
+export const METRICS_SNAPSHOT_EXCLUDED_TABLES: ReadonlySet<string> = new Set([ENGAGEMENT_NONCE_TABLE]);
+
+/** The only columns of the nonce table: the nonce's SHA-256 (never the nonce), the milestone bits, the expiry. */
+export const ENGAGEMENT_NONCE_COLUMNS = ['nonce_hash', 'milestone_bits', 'expires_at'] as const;
+
+/** A cleanup alarm is never rearmed sooner than this after the runtime's real clock, so a clock disagreement can
+ *  never become a tight alarm loop. */
+const ALARM_FLOOR_MS = 1_000;
+
+/**
+ * How MetricsDO.recordEngagement answered. `recorded` added at least one counter; `duplicate` was a milestone this
+ * token had already reached (nothing changed); the rest added nothing. The route answers recorded and duplicate alike.
+ */
+export type EngagementWriteResult = 'recorded' | 'duplicate' | 'too-early' | 'expired' | 'invalid' | 'unavailable';
+
 /** The first Zagreb day still kept on `today`: RETENTION_DAYS back, calendar days. */
 export function retentionCutoff(today: string): string {
   const t = Date.parse(`${today}T00:00:00Z`) - RETENTION_DAYS * 24 * 60 * 60 * 1000;
@@ -143,6 +179,26 @@ export class MetricsDO extends DurableObject<Env> {
       statsPaging: typeof (this as unknown as { page?: unknown }).page === 'function' };
   }
 
+  /**
+   * The engagement store's clock (ms): token windows and nonce expiry are judged by it, never by a time a caller
+   * passes. A test seam only: a workers test may replace it through runInDurableObject; RPC cannot reach a field.
+   */
+  clock: () => number = () => Date.now();
+
+  /**
+   * Additional test seam (engagementInert): a workers test may replace it through runInDurableObject to
+   * play an instance turning inert mid-call; RPC cannot reach a field. Not the recovery guard itself.
+   */
+  engagementInertSeam: () => boolean = () => false;
+
+  /**
+   * The one local queue every engagement storage step runs under, whole: recordEngagement's alarm lowering, nonce and
+   * counter transaction; alarm()'s cleanup and rearm; the constructor's rearm. No two of them ever interleave, so a
+   * record never relies on an alarm that could fire (and rearm without it) before its nonce row is inserted, and no
+   * read-then-set of the alarm can postpone an earlier expiry. Token validation (crypto only) runs before it.
+   */
+  private engagementQueue: Promise<void> = Promise.resolve();
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.recovery = new RecoveryMaintenance(ctx, env, 'metrics');
@@ -159,6 +215,19 @@ export class MetricsDO extends DurableObject<Env> {
            PRIMARY KEY (day, hour, event, dim1, dim2)
          )`,
       );
+      // One row per live engagement token, and only these three columns (ENGAGEMENT_NONCE_COLUMNS). WITHOUT ROWID: no
+      // hidden insertion counter either. Every row is deleted by the alarm once expired.
+      ctx.storage.sql.exec(
+        `CREATE TABLE IF NOT EXISTS ${ENGAGEMENT_NONCE_TABLE} (
+           nonce_hash TEXT NOT NULL PRIMARY KEY,
+           milestone_bits INTEGER NOT NULL,
+           expires_at INTEGER NOT NULL
+         ) WITHOUT ROWID`,
+      );
+      ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS ${ENGAGEMENT_NONCE_TABLE}_expiry ON ${ENGAGEMENT_NONCE_TABLE} (expires_at)`);
+      // Rows with no alarm (an instance from before the alarm existed, or one an operator restored) get one now. Queued
+      // like every other engagement step; an inert instance rearms nothing (checked inside).
+      await this.rearmEngagementCleanup();
     });
   }
 
@@ -185,7 +254,7 @@ export class MetricsDO extends DurableObject<Env> {
     const { day, hour } = zagrebDayHour(new Date());
     this.prune(day);
     for (const entry of entries) {
-      if (!isMetricEvent(entry.event)) continue;
+      if (!isMetricEvent(entry.event) || ENGAGEMENT_EVENT_SET.has(entry.event)) continue;
       const count = Math.max(1, Math.min(COUNT_MAX, Math.floor(entry.count ?? 1)));
       this.ctx.storage.sql.exec(
         `INSERT INTO metrics_hourly (day, hour, event, dim1, dim2, count) VALUES (?, ?, ?, ?, ?, ?)
@@ -369,6 +438,169 @@ export class MetricsDO extends DurableObject<Env> {
     if (rows.length <= size) return { rows, next: null };
     const page = rows.slice(0, size);
     return { rows: page, next: rowKey(page[page.length - 1]) };
+  }
+
+  // ---- page engagement (worker/engagement.ts, worker/routes/engagement.ts) ---------------
+
+  /**
+   * Counts one milestone of one signed engagement token, at most once per token and milestone. The token itself is
+   * re-verified here (MAC, claims) and its window re-judged on this object's clock; no time, surface, cohort or count
+   * is taken from the caller. `engaged` also sets `visible` when that has not been counted yet, in the same
+   * transaction, so an out-of-order `engaged` still yields one visible and one engaged.
+   *
+   * Counters go into metrics_hourly as page_visible / page_engaged (dim1 surface, dim2 cohort) at the Zagreb day and
+   * hour the token was OPENED (issuedAt), not delivered: a retry across midnight cannot move a count to another day.
+   *
+   * Order: the token is validated first, outside the queue (crypto only, no storage). Then, as ONE queued step
+   * (engagementQueue), the cleanup alarm is lowered to this token's expiry, and only after that the nonce bits and the
+   * counters are written in one synchronous transaction; any throw rolls both back, so nothing is half counted, a
+   * failed setAlarm leaves no nonce and no count, and no nonce row can exist without an alarm that will delete it
+   * (alarm() cannot run its cleanup and rearm between this step's alarm read and its insert).
+   *
+   * W0 (engagementInert) is checked at entry, again after the crypto awaits, at the start of the queued step, around
+   * the alarm read (lowerCleanupAlarmUnlocked), after the alarm write, and inside the transaction: an instance that
+   * turns inert while a call is pending gets no nonce, no counter and no alarm write from it after that point.
+   */
+  async recordEngagement(token: string, milestone: string): Promise<EngagementWriteResult> {
+    if (this.engagementInert()) return 'unavailable';
+    if (this.env.ENGAGEMENT_ENABLED === 'off') return 'unavailable';
+    if (!isEngagementMilestone(milestone)) return 'invalid';
+    const claims = await verifyEngagementToken(this.env, token);
+    if (claims === null) return 'invalid';
+    const early = engagementTiming(claims, this.clock());
+    if (early !== 'ok') return early;
+    const hash = await engagementNonceHash(claims.nonce);
+    if (this.engagementInert()) return 'unavailable';
+    const { day, hour } = zagrebDayHour(new Date(claims.issuedAt));
+    return this.serializeEngagement(async (): Promise<EngagementWriteResult> => {
+      if (this.engagementInert()) return 'unavailable';
+      if (!(await this.lowerCleanupAlarmUnlocked(claims.expiresAt))) return 'unavailable';
+      // Nothing below awaits, so from this check to the end of the transaction no other step can run.
+      if (this.engagementInert()) return 'unavailable';
+      this.prune(zagrebDayHour(new Date()).day);
+      const sql = this.ctx.storage.sql;
+      return this.ctx.storage.transactionSync((): EngagementWriteResult => {
+        if (this.engagementInert()) return 'unavailable';
+        // Judged again inside the transaction, on the clock the alarm deletes by: a row the alarm may already have
+        // removed (an expired token) can never be inserted afresh and counted twice.
+        const timing = engagementTiming(claims, this.clock());
+        if (timing !== 'ok') return timing;
+        const row = sql
+          .exec<{ milestone_bits: number }>(`SELECT milestone_bits FROM ${ENGAGEMENT_NONCE_TABLE} WHERE nonce_hash = ?`, hash)
+          .toArray()[0];
+        const before = row?.milestone_bits ?? 0;
+        const after = before | MILESTONE_BITS[milestone];
+        if (after === before) return 'duplicate';
+        sql.exec(
+          `INSERT INTO ${ENGAGEMENT_NONCE_TABLE} (nonce_hash, milestone_bits, expires_at) VALUES (?, ?, ?)
+           ON CONFLICT (nonce_hash) DO UPDATE SET milestone_bits = excluded.milestone_bits`,
+          hash,
+          after,
+          claims.expiresAt,
+        );
+        for (const [bit, event] of [[VISIBLE_BIT, 'page_visible'], [ENGAGED_BIT, 'page_engaged']] as const) {
+          if ((after & bit) === 0 || (before & bit) !== 0) continue;
+          sql.exec(
+            `INSERT INTO metrics_hourly (day, hour, event, dim1, dim2, count) VALUES (?, ?, ?, ?, ?, 1)
+             ON CONFLICT (day, hour, event, dim1, dim2) DO UPDATE SET count = count + 1`,
+            day,
+            hour,
+            event,
+            claims.surface,
+            claims.cohort,
+          );
+        }
+        return 'recorded';
+      });
+    });
+  }
+
+  /**
+   * The engagement counters on or after sinceDay, folded per cohort (worker/stats/engagement.ts): aggregate cells
+   * under the City's threshold and rounding, each cohort apart, days never merged. Private to the Worker (no route
+   * reads it yet); never the nonce table.
+   */
+  async engagementCells(sinceDay: string): Promise<EngagementCells> {
+    if (!DAY_RE.test(sinceDay)) throw new Error('invalid-since-day');
+    const events = [...ENGAGEMENT_EVENTS];
+    const rows = this.ctx.storage.sql
+      .exec<MetricsDailyRow>(
+        `SELECT day, hour, event, dim1, dim2, count FROM metrics_hourly
+          WHERE day >= ? AND event IN (${events.map(() => '?').join(', ')})`,
+        sinceDay,
+        ...events,
+      )
+      .toArray();
+    return foldEngagement(rows);
+  }
+
+  /**
+   * The cleanup alarm: deletes every expired nonce row and rearms for the next expiry only, or not at all when none
+   * is left. No polling and no counter: an idle object ends with an empty nonce table and no alarm.
+   */
+  async alarm(): Promise<void> {
+    // Cleanup and rearm are one queued step, so no recordEngagement can read the alarm, or insert its row, in between.
+    await this.serializeEngagement(async () => {
+      // W0 recovery seam: an inert instance neither deletes nor rearms; leaving recovery calls rearmEngagementCleanup.
+      if (this.engagementInert()) return;
+      this.ctx.storage.sql.exec(`DELETE FROM ${ENGAGEMENT_NONCE_TABLE} WHERE expires_at <= ?`, this.clock());
+      await this.rearmEngagementCleanupUnlocked();
+    });
+  }
+
+  /**
+   * Recovery objects stay inert permanently: no engagement writes, cleanup,
+   * or alarm rearming. The real guard cannot be weakened by a test seam.
+   * Ordinary live constructors rearm existing transient rows on restart.
+   */
+  private engagementInert(): boolean {
+    return this.recovery.inert || this.engagementInertSeam();
+  }
+
+  /**
+   * Runs `task` on engagementQueue, after every step queued before it has settled (a failure included). The queue
+   * holds for the whole task, awaits and all; a queued task must never call serializeEngagement (or anything that
+   * does, such as rearmEngagementCleanup) itself, or it would wait on itself.
+   */
+  private serializeEngagement<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.engagementQueue.then(task);
+    this.engagementQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  /**
+   * Lowers the alarm to the earliest live nonce's expiry (never later than the next real second), if any, under the
+   * queue. For callers outside it: the constructor, and recovery when it leaves the inert state.
+   */
+  private rearmEngagementCleanup(): Promise<void> {
+    return this.serializeEngagement(() => this.rearmEngagementCleanupUnlocked());
+  }
+
+  /** rearmEngagementCleanup's body. The caller holds engagementQueue. Writes nothing while inert. */
+  private async rearmEngagementCleanupUnlocked(): Promise<void> {
+    if (this.engagementInert()) return;
+    const next = this.ctx.storage.sql
+      .exec<{ next: number | null }>(`SELECT MIN(expires_at) AS next FROM ${ENGAGEMENT_NONCE_TABLE}`)
+      .one().next;
+    if (next === null) return;
+    await this.lowerCleanupAlarmUnlocked(Math.max(next, Date.now() + ALARM_FLOOR_MS));
+  }
+
+  /**
+   * Sets the alarm to `at` unless one is already set no later. Never raises an alarm and never deletes one. The caller
+   * holds engagementQueue, so no other read-then-set can interleave and postpone an earlier expiry. Inside alarm() the
+   * firing alarm reads as unset, so the handler's rearm is not blocked by it. False, having written nothing, when the
+   * instance is inert before the read or turns inert while it is pending; a throw (getAlarm or setAlarm) propagates.
+   */
+  private async lowerCleanupAlarmUnlocked(at: number): Promise<boolean> {
+    if (this.engagementInert()) return false;
+    const current = await this.ctx.storage.getAlarm();
+    if (this.engagementInert()) return false;
+    if (current === null || current > at) await this.ctx.storage.setAlarm(at);
+    return true;
   }
 
   /** Runs a newest-first capped select and hands the rows back oldest first. */

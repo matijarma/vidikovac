@@ -25,6 +25,8 @@ export interface Env {
   AI?: Ai;
   /** Unset means production. Test bypasses require exactly "test". */
   APP_ENV?: string;
+  /** "off" pauses optional engagement ingestion; nonce cleanup remains active. */
+  ENGAGEMENT_ENABLED?: string;
   // Runtime values, all optional: code falls back to the defaults in config.ts.
   SESSION_SECRET?: string;
   NET_KEY_SECRET?: string;

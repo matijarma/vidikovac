@@ -113,6 +113,16 @@ export const TABLE_SPECS: Readonly<Record<SnapshotKind, readonly TableSpec[]>> =
   ],
 };
 
+/** Deliberately excluded short-lived state, never archive content. This is
+ * not a general exemption for unknown tables: layout and indexes stay pinned.
+ * The authoritative profile/format is unchanged, so older receipts remain usable. */
+export const TRANSIENT_SPECS: Readonly<Record<SnapshotKind, readonly TableSpec[]>> = {
+  twin: [],
+  metrics: [{ name: 'engagement_nonces', columns: [
+    ['nonce_hash', 'TEXT', 1, 1], ['milestone_bits', 'INTEGER', 1, 0], ['expires_at', 'INTEGER', 1, 0],
+  ] }],
+};
+
 /** The one row a fresh Twin's constructor writes (persist.ts ensureSchema). */
 const TWIN_BOOTSTRAP_META = { key: 'index_schema_version', value: '0' } as const;
 
@@ -296,6 +306,7 @@ function errorText(error: unknown): string {
  */
 export function inspectSchema(sql: SqlStorage, kind: SnapshotKind): string[] {
   const specs = TABLE_SPECS[kind];
+  const transient = new Map(TRANSIENT_SPECS[kind].map(spec => [spec.name, spec]));
   const index = new Map(specs.map((s, i) => [s.name, i] as const));
   const schemaSql: (string | null)[] = specs.map(() => null);
   let seen = 0;
@@ -304,6 +315,22 @@ export function inspectSchema(sql: SqlStorage, kind: SnapshotKind): string[] {
   )) {
     if (++seen > SCHEMA_OBJECTS_MAX) throw new SnapshotError('schema_unknown_table', 'too many schema objects');
     if (isInternalName(row.name) || isInternalName(row.tbl_name)) continue;
+    const excluded = transient.get(row.tbl_name);
+    if (excluded && row.type === 'table') {
+      if (row.name !== excluded.name || !/without\s+rowid/i.test(row.sql ?? '') || /create\s+virtual/i.test(row.sql ?? '')) {
+        throw new SnapshotError('schema_mismatch', 'transient engagement table layout changed');
+      }
+      const columns = sql.exec<{ name: string; type: string; notnull: number; pk: number }>(`PRAGMA table_info(${ident(row.name)})`)
+        .toArray().map(c => [c.name, c.type.toUpperCase(), c.notnull ? 1 : 0, Number(c.pk)]);
+      if (JSON.stringify(columns) !== JSON.stringify(excluded.columns)) throw new SnapshotError('schema_mismatch', 'transient engagement columns changed');
+      continue;
+    }
+    if (excluded && row.type === 'index') {
+      if (row.name !== 'engagement_nonces_expiry') throw new SnapshotError('schema_mismatch', 'unknown transient engagement index');
+      const columns = sql.exec<{ name: string }>(`PRAGMA index_info(${ident(row.name)})`).toArray().map(c => c.name);
+      if (JSON.stringify(columns) !== '["expires_at"]') throw new SnapshotError('schema_mismatch', 'transient engagement expiry index changed');
+      continue;
+    }
     if (row.type === 'table') {
       const i = index.get(row.name);
       if (i === undefined) throw new SnapshotError('schema_unknown_table', `unknown application table ${IDENT_RE.test(row.name) ? row.name.slice(0, 64) : '[identifier omitted]'}`);

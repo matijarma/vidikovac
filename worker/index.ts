@@ -15,6 +15,7 @@ import { handleKiosk } from './routes/kiosk';
 import { handleMaps } from './routes/maps';
 import { handleCity } from './routes/city';
 import { handleLanding } from './routes/landing';
+import { handleEngagement } from './routes/engagement';
 import { catalogueStub } from './do/catalogue-do';
 import { warmFeeds } from './feed/cache';
 import { twinStub } from './do/twin-do';
@@ -41,7 +42,7 @@ export type RouteHandler = (
 
 // Order matters only for overlapping prefixes; each handler returns null when
 // the path is not its own. Static assets answer everything the Worker declines.
-const ROUTES: RouteHandler[] = [handleCity, handleFeed, handlePairing, handleAdmin, handleScreens, handleDev, handleKiosk, handleMaps, handleOpen, handleStats, handleStatistika, handleSnimka, handleLanding];
+const ROUTES: RouteHandler[] = [handleEngagement, handleCity, handleFeed, handlePairing, handleAdmin, handleScreens, handleDev, handleKiosk, handleMaps, handleOpen, handleStats, handleStatistika, handleSnimka, handleLanding];
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {

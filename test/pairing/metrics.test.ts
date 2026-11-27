@@ -12,7 +12,7 @@ function writeFailures(spy: { mock: { calls: unknown[][] } }): string[] {
 describe('metric vocabulary', () => {
   it('lists every server and client event exactly once', () => {
     expect([...METRIC_EVENTS].sort()).toEqual(
-      ['session_start', 'session_end', 'scan_fail', 'kiosk_online', 'source_fetch', 'hitno_view', 'over_cap', 'panel_open', 'export', 'evaluation', 'twin_tick', 'twin_hindsight', 'twin_hindsight_sign', 'twin_order', 'twin_plan', 'static_watch', 'twin_acquisition', 'twin_processing'].sort(),
+      ['session_start', 'session_end', 'scan_fail', 'kiosk_online', 'source_fetch', 'hitno_view', 'over_cap', 'panel_open', 'export', 'evaluation', 'twin_tick', 'twin_hindsight', 'twin_hindsight_sign', 'twin_order', 'twin_plan', 'static_watch', 'twin_acquisition', 'twin_processing', 'page_visible', 'page_engaged'].sort(),
     );
     expect(isMetricEvent('panel_open')).toBe(true);
     expect(isMetricEvent('page_view')).toBe(false);

@@ -318,6 +318,14 @@ export const SERVER_EVENTS = [
   // R-TE18: the hourly HEAD of ZET's static GTFS against the artefacts' build
   // time (dim1 current|newer|unknown|error); "newer" is the call to rebuild.
   'static_watch',
+  // The optional page-engagement collector (shared/engagement.ts ENGAGEMENT_EVENTS;
+  // dim1 the surface, dim2 the cohort public|session-venue|session-evaluation).
+  // Written ONLY by MetricsDO.recordEngagement, once per signed one-document
+  // token, in the token's opening Zagreb hour; recordMany drops them. Server
+  // events, never CLIENT_EVENTS: a room socket cannot write them. Outside the
+  // City's set (worker/stats/export.ts CITY_EXCLUDED_EVENTS) and publicCells.
+  'page_visible',
+  'page_engaged',
 ] as const;
 export type ServerEvent = (typeof SERVER_EVENTS)[number];
 

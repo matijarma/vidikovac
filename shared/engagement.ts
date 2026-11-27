@@ -1,0 +1,61 @@
+// The closed, identifier-free aggregate dimensions and wire messages for the
+// optional first-party page-engagement collector. A token is valid for one
+// document only; it is never a visitor identifier or a cross-page session.
+
+export const ENGAGEMENT_SURFACES = [
+  'landing', 'statistika', 'snimka', 'proposal', 'sources', 'privacy',
+  'accessibility', 'code-entry', 'kiosk-setup', 'dashboard',
+] as const;
+export type EngagementSurface = (typeof ENGAGEMENT_SURFACES)[number];
+
+export const ENGAGEMENT_COHORTS = ['public', 'session-venue', 'session-evaluation'] as const;
+export type EngagementCohort = (typeof ENGAGEMENT_COHORTS)[number];
+
+export const ENGAGEMENT_MILESTONES = ['visible', 'engaged'] as const;
+export type EngagementMilestone = (typeof ENGAGEMENT_MILESTONES)[number];
+export const ENGAGEMENT_EVENTS = ['page_visible', 'page_engaged'] as const;
+export type EngagementEvent = (typeof ENGAGEMENT_EVENTS)[number];
+
+export const ENGAGEMENT_START_PATH = '/api/engagement/start';
+export const ENGAGEMENT_EVENT_PATH = '/api/engagement/event';
+export const ENGAGEMENT_VISIBLE_MS = 10_000;
+export const ENGAGEMENT_TOKEN_TTL_MS = 15 * 60_000;
+export const ENGAGEMENT_BODY_MAX_BYTES = 512;
+
+export interface EngagementStartRequest {
+  surface: EngagementSurface;
+}
+
+export interface EngagementStartResponse {
+  token: string;
+  serverNow: number;
+  notBefore: number;
+  expiresAt: number;
+}
+
+export interface EngagementEventRequest {
+  token: string;
+  milestone: EngagementMilestone;
+}
+
+/** Signed by the Worker. No room, user, address, referrer or device identity. */
+export interface EngagementClaims {
+  nonce: string;
+  surface: EngagementSurface;
+  cohort: EngagementCohort;
+  issuedAt: number;
+  notBefore: number;
+  expiresAt: number;
+}
+
+export function isEngagementSurface(value: unknown): value is EngagementSurface {
+  return typeof value === 'string' && (ENGAGEMENT_SURFACES as readonly string[]).includes(value);
+}
+
+export function isEngagementCohort(value: unknown): value is EngagementCohort {
+  return typeof value === 'string' && (ENGAGEMENT_COHORTS as readonly string[]).includes(value);
+}
+
+export function isEngagementMilestone(value: unknown): value is EngagementMilestone {
+  return value === 'visible' || value === 'engaged';
+}
