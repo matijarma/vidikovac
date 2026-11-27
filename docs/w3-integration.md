@@ -1,181 +1,97 @@
-# W3 integration: history, forecasts and snapshot profile 3
+# W3 integration: episodes, HistoryDO and forecast recovery
 
-The integration merges passage episodes/history and forecast issuance onto the
-reviewed learning-baseline implementation. It is a local implementation and
-verification record, not a production activation or accuracy qualification.
+D2R supersedes the initial Twin-owned archive after the independent review.
+The restored planner remains the production default. Collection and a passing
+replay are not evidence to promote a corrected predictor.
 
-## Runtime and recovery decisions
+## Recovery and capacity
 
-- New captures use immutable profile 3: profile 2 plus five history tables and
-  four forecast tables, all owned by TwinDO. No Metrics table was added.
-  Profiles 1 and 2 retain their exact table lists, manifests and receipt roots.
-  Their imports accept only empty, exactly matching higher-profile tables;
-  unknown tables and altered layouts are refused before an import job opens.
-- Normal Twin startup creates empty profile-3 tables. Recovery constructors
-  preserve imported storage and remain inert. Capture still requires all
-  three Durable Objects to report the Worker deployment. An incompatible
-  interrupted older capture is stepped to completion without relabelling it,
-  freeing its lock before a new UUID captures profile 3.
-- Learning activation remains one synchronous transaction, including the KV
-  marker. Its quarantine now also discards episode planner cells and open
-  visit context, while keeping history and source cursor tombstones. The same
-  cleanup runs when restored SQL is older than the object's activation marker.
-  A failed transaction rolls back these changes together with legacy learning.
-- Every episode learning read/write checks its configuration and active
-  baseline. Candidate selection requires the state epoch to equal the candidate
-  epoch and its activation time to have arrived. Warm baseline adoption clears
-  optional candidate/runtime references. The production `createEngine` call
-  still uses the restored planner; there is no new pre-activation learning.
-- `worker/twin/transit-release.ts::transitReleaseId()` is the one release seam.
-  It returns **null** pending lane B. Forecast provenance and stored history
-  configuration preserve that null. History's public `releaseIds` is empty
-  when unresolved, including nested waiting summaries. An observation contract
-  epoch supplied by a resolver is not evidence of an activated transit release.
-- D2's runtime remains opt-in: it needs D1's pinned crossing catalogue and the
-  resolved served-pattern, pickup/revenue and service-spell adapter. These are
-  not present on this base and are not invented. Its real SQLite path is
-  integrated and tested, but deploying this merge alone does not start history
-  collection. It can collect history without learning (`learningEpoch: null`),
-  and later teach only after an explicit transition to the active baseline.
-  The optional hook commits history, cursors and engine state together and
-  receives the actual source-response receipt clock. D3 forecast collection
-  runs after publication assignment and records its actual issuance clock.
+Profile 3 was not deployed when redefined. Its authoritative tables are
+profile 2 plus `transit_episode_checkpoint`, `transit_episode_learning`,
+`transit_observation_meta`, and `forecast_daily`: 20 Twin tables. The three
+forecast working tables are transient and layout-checked, like Metrics
+engagement nonces. A restore can lose at most six hours of forecast grading.
+Profiles 1/2 and receipt roots remain immutable.
 
-## Retention and row/byte budget
+The old capacity analysis estimated approximately 6.8 GiB of conservative
+forecast working bodies and multi-gigabyte history retention in one Twin.
+Neither belongs in its recovery snapshot. Its old 16-GiB archive transport
+ceiling never solved the 10-GB object limit or the six-hour maintenance window.
+The envelope remains a transport ceiling, not a promised database capacity.
 
-These are upper-bound calculations and explicit scenarios, **not measured
-production sizes**. Packed forecast rows contain a whole frame's fleet; they
-are not one SQL row per vehicle. The poller permits one request start per ten
-seconds. One response may straddle an interval boundary.
+History now belongs to Zagreb-month SQLite HistoryDOs. The Twin retains bounded
+processing state: 64 outbox batches at 192,000 bytes (12.3 MB), per-active-stream
+checkpoints capped at 128,000 bytes, and 28-day sparse planner histograms.
+Inactive checkpoints expire after a day. Planner read caches hold 128 cells;
+construction never reads all planner history.
 
-Let `C` be the maximum distinct public history cells in any UTC hour, `D` the
-maximum distinct cells in a UTC day, `V` the number of distinct opaque vehicle
-streams ever accepted, `L` the retained planner cell count, `W` the number of
-waiting scope/method watermarks, and `P` the maximum forecast provenance
-identities per Zagreb day. Provenance includes deployment, model and loaded
-asset identity. **The code does not impose global caps on C, D, V, L, W or P.**
-Thus there is no finite global worst-case database size just from retention.
-For hourly cells with entirely different dimensions, `D` can be `24 × C`.
+The review observed roughly 25,000 hourly tram cells / 35 MB per day before
+these fixes. At that observed rate, one month's hourly cells are about 1.1 GB,
+not 90 days in the live tick object. Final boarding evidence, expected
+opportunities, indexes and civil-day/band rollups add storage. This is a sizing
+scenario, not a production capacity measurement. The collector currently
+covers trams. Measure actual shard sizes before expanding scope.
 
-| Table | New SQL rows per day / writes | Retained rows and bytes |
-| --- | --- | --- |
-| `transit_episode_checkpoint` | At most one new row per newly observed stream; up to 8,641 checkpoint updates per stream/day at the production poll rate | `V` rows. Each checkpoint body is capped at 128,000 bytes. After a day without source evidence, previous context is cleared; the cursor tombstone is deliberately permanent. |
-| `transit_history_hourly` | Up to `24C` new rows/day; each affected cell is updated for final episodes | Daily pruning permits at most `2,184C` hourly rows (90 days plus up to one cleanup day). At the design estimate of 2,000 bytes/cell: `4,368,000C` body bytes. |
-| `transit_history_daily` | Up to `D` new rows/day; updated alongside every hourly aggregate | Up to `731D` UTC daily rows (730 prior days and the current day). At 2,000 bytes/cell: `1,462,000D` body bytes. |
-| `transit_episode_learning` | At most the number of newly qualified planner cells; affected cells update once per frame | `L` rows; 28 previous civil-day histograms plus today, and at most 30 recent samples per cell, trimmed at 90 minutes. At daily cleanup the oldest day can lag by under a day. Histograms have at most 301 one-second bins/day. Cardinality and JSON digit widths determine actual bytes. |
-| `transit_observation_meta` | Configuration/persistence records plus one watermark per new waiting scope/method | Approximately `W + 2` rows. Watermarks intentionally survive history pruning to reject delayed replays. |
-| `forecast_issues` | At most 8,640 ten-second receipt slots/day | At most 2,161 rows (six hours plus the cutoff slot). Body cap 768 KiB: **1.583 GiB**. |
-| `forecast_truth` | At most 8,641 accepted response frames/day under the production poller | Retained 425 seconds; a conservative production bound is 44 frames including a straddling response. At 768 KiB: **33 MiB**. The collector API itself does not rate-limit arbitrary internal callers. |
-| `forecast_grades` | At most 25,920 rows/day (three horizons per issue; late catch-up can write several days' work in one call) | At most `3 × 2,161 = 6,483` rows; body cap 768 KiB: **4.748 GiB**. |
-| `forecast_daily` | At most `6P` new rows/day (two modes × three horizons) | At most `540P` rows for 90 Zagreb dates; body cap 768 KiB: **405P MiB**. Routes, movement and age cohorts are packed inside each row. |
+The month archive keeps 90-day working evidence and hourly detail, plus
+730-day civil-day/band rollups. Every closed day is exported independently to
+private R2, using bounded compressed staging and a conditional immutable put.
+PITR and the sealed qualification corpus provide the other recovery paths.
+See [operations](recovery-operations.md).
 
-The conservative forecast retained-body bound at `P = 1` is **6.759 GiB**.
-It deliberately applies the row cap even to grades, whose ordinary bodies are
-much smaller. The daily body-write ceiling for issues + grades alone is
-`8,640 × 4 × 768 KiB = 25.3125 GiB/day`, plus up to 6.329 GiB/day of truth
-and repeated daily rollup rewrites. This is a capacity ceiling, not a traffic
-prediction. The fleet cap is 1,024 vehicles per frame, or at most 8,847,360
-eligible vehicle issues and 26,542,080 vehicle/horizon targets per full day.
-Overflow rejects the entire collection transaction; it never writes a partial
-sample or fabricated zero. Due issues are streamed from SQLite after an
-outage so the six-hour issue backlog is not materialized in memory at once.
+## Integration points
 
-History's 1–2 KB figure is a sizing estimate, **not a row cap**. Its keys,
-service dates and scope cardinality also consume bytes. SQLite's row limit
-still applies; a failed history write rolls back its cursor and state write.
-The planner's cold in-memory map scales with `L`; prune bounds its dates, not
-its total cells. A production history activation therefore still needs
-measured retained bytes, cold heap, per-tick time and maximum outage catch-up.
+1. Register `HistoryDO`/`HISTORY_DO` and migration `v4` through git. There are no
+   remote CLI operations in this lane. HistoryDO is outside Twin/Metrics
+   snapshots and the fixed recovery-object list.
+2. Merge D1's final source and generated catalogue (`2ddc85b6`, `2660796f`). D2R copied its current
+   decoder API for compilation and built both real graph fixtures with D1's
+   generator. Resolve overlapping decoder changes in favour of the final D1
+   version, preserving `standOwner` and `betweenTrips`. The adapter is
+   `observationCrossings` in `worker/twin/transit-context.ts`.
+3. B's release builder must build/publish `zet-observation-timetable.json` from
+   its pinned source ZIP, retain it with the release, and allowlist that
+   generated asset. `loadObservationRelease` verifies both motion hashes and
+   its source hash. B may supply its verified release identity through this
+   single adapter. The forecast `transitReleaseId()` seam is still B's to wire.
+4. Merge F/X3a and apply [the reader patch](integration/history-reader.patch)
+   and [the coverage/compaction patch](integration/history-report.patch) to
+   X3a's producer. Keep X3a's method metadata, duration publication metadata
+   and row ordering. Its 160-group rejection must not reintroduce M-2 for the
+   default broad report; the new reader already indexes and compacts cells.
+   Its producer does not exist on this base. The patch preserves query/result
+   types and the injectable `deps.history`; no contract type was changed.
+   Reads go directly from the Worker to month shards, not through TwinDO.
+5. Baseline activation clears planner inputs and pending old learning state;
+   observation collection continues. Restore profiles/receipts remain
+   compatible. Production collection setup runs only with verified assets;
+   failures are counted and isolated from the live map.
+6. Keep `episodePlanning` omitted until the separate qualification and
+   promotion gates pass. The source timetable and canonical catalogue are
+   collection prerequisites; no fabricated release or permission enables it.
 
-Examples at 2,000 bytes per history row:
+The source adapter, independent review reproductions, HistoryDO failures and
+idempotency, month boundaries, indexed 90-day reads, real 000396/000398 geometry,
+and profile-3 transient round trip are regression-tested. The offline replay
+runner accepts operator-supplied corpus paths; raw inputs and detailed results
+stay outside this repository.
 
-- The **same 1,000 cells throughout every hour/day** (`C = D = 1,000`) retain
-  up to 2,915,000 hourly/daily rows, **5.430 GiB** of bodies.
-- **1,000 new distinct cells each hour** (`C = 1,000`, `D = 24,000`) retain
-  up to 19,728,000 rows, **36.746 GiB** of bodies. This exceeds the snapshot
-  envelope before forecasts, indexes, cursor tombstones or the old tables.
+## D2R local verification
 
-## Snapshot consequences
+The focused D2/D3/A unit gate passed 143 tests in 14 files, and the focused
+worker/recovery gate passed 48 tests in 10 files. The final expanded HistoryDO
+and extraction file passed all 23 cases, including a real month-reader fanout,
+immutable export conflict/lost-acknowledgement checks, deployment pseudonym
+rotation, source-clock coverage and indexed ninety-day reads.
 
-Profile 3 allows 65,536 chunks of at most 256 KiB, **16 GiB per source**, and a
-16-MiB manifest. It keeps four chunks per export/import step, 256 source rows
-per chunk, and readback limits of 1,000 rows or 32 MiB per call. A full 16-GiB
-archive needs at least 16,384 export steps and 16,384 import steps, plus
-readback calls. Limits still fail explicitly; larger bounds do not promise
-that the object has enough storage or execution time.
+The single full `npm test` took 137.83 seconds: 7,807 passed, two failed and
+three skipped. The two new-metric vocabulary/export failures were corrected.
+The skipped cases belonged to an unrelated failed suite: Vite denied the real
+MapLibre worker path behind the worktree's shared dependency symlink. The
+unit-project filesystem allowlist now includes that dependency directory.
+All three affected files subsequently passed together, 36/36 cases. This was
+a configuration failure, not a timing-only exemption. Both source/test type
+gates pass. The full suite was not repeated.
 
-Bodies are JSON strings inside archive records, so quotes/backslashes are
-escaped again. Forecast JSON body bytes can approach twice their stored size
-before row keys and record framing. Source SQLite indexes and page overhead
-add further storage, and coherent capture keeps a second native copy of all
-captured tables until export completes. The isolated destination is another
-full data copy. Even the 5.430-GiB history scenario plus the conservative
-6.759-GiB forecast bound can exceed 16 GiB after archive encoding.
-
-The reported production capture/restore observation was roughly **46 minutes
-for 100,000 Twin rows** (with Metrics processed alongside). Using that solely
-as a rough row-rate extrapolation, 2,915,000 *additional* history rows cost
-about **22.35 hours**; 19,728,000 cost **151.25 hours**. Packed forecast rows
-are much wider, so extrapolating only their row count is misleading. No local
-synthetic test establishes a new production throughput figure.
-
-A six-hour receipt freshness gate at that approximate row rate corresponds
-to only **782,609 total rows**, before wider rows or verification overhead.
-The existing six-hour freshness and maintenance safety gates remain intact.
-Do not enable a high-cardinality history collector on the assumption that
-raising the archive cap solves maintenance timing. The coordinator must
-measure actual populations, constrain collection scopes or design separate
-archival/maintenance capacity before such activation. No retention has been
-shortened and no audit evidence has been deleted to hide this constraint.
-
-## Coordinator handoff
-
-1. Lane B's maintenance runner must change its receipt allowlist from
-   `SNAPSHOT_PROFILES = (1, 2)` to **`SNAPSHOT_PROFILES = (1, 2, 3)`** in
-   `scripts/transit-maintenance.py` (currently line 688). Its receipt-shape
-   docstring should also list 3. This worktree does not edit lane B's file.
-2. Resolve `transitReleaseId()` through B's `vehicleReleaseId` only after it
-   verifies the loaded index and network. Do not substitute the feed version
-   or current deployment ID. Keep null until that wiring is available.
-3. Wire D1 and the explicit episode context resolver when their release is
-   available. Rebuild optional runtimes after baseline/method/catalogue
-   transition; compatible calendar changes preserve observations. Keep
-   production `episodePlanning` omitted until separately qualified.
-4. Profile-2-only rollback code cannot snapshot a profile-3 database. Keep a
-   profile-3-compatible recovery implementation; reverting code alone neither
-   removes tables nor reverses quarantine. Existing receipt roots remain valid.
-
-## Local verification
-
-Validation on 27 November 2026:
-
-| Check | Result |
-| --- | --- |
-| Focused D2/D3, profile registry/receipt, baseline and export unit tests | 119 passed, 10 files |
-| Focused recovery, activation/faults/readiness, history/forecasts, epoch/restore and statistics Worker tests | 77 passed, 13 files |
-| Final graph-migration/tick/profile compatibility unit checks | 32 passed, 4 files |
-| Forecast overflow/retention and graph-change Worker checks | 9 passed, 3 files |
-| Final retention/history checks including activation rollback | 17 passed, 2 files |
-| Final cold epoch transition, retention and post-activation snapshot checks | 21 passed, 3 files |
-| `npm run typecheck` | Passed |
-| `npm run typecheck:tests` | Zero errors in all four programs |
-
-The single full `npm test` took **130.04 seconds**: **7,778 passed, one failed,
-three skipped**, 402 passing files and two failed files. The failure was the
-new document missing from the README index; adding the link made all **22**
-documentation tests pass. The three skipped WebGL tests had failed during
-suite setup because Vite denied the worktree's external dependency symlink
-(`maplibre-gl-worker.mjs?worker&url`). They also failed in isolation under the
-unmodified configuration, then **all three passed** with a temporary,
-local-only Vite `server.fs.allow` containing this worktree and the real path
-of its `node_modules`. That temporary configuration was removed; no application
-or shared dependency change was needed. There were **no timing-only failures**.
-
-Thus all **7,782 regression cases** are covered and passing across the full run
-and the focused rechecks. The full command itself was not rerun. The final
-cold-transition safeguard was also checked in the 21-case Worker run after
-that full attempt. Focused counts overlap; they are not additive.
-
-Tests use synthetic public fixtures and isolated SQLite/workerd storage; no
-production writes, release activation or remote deployment are part of this
-integration.
+The private replay record includes the source/receipt-clock assumption,
+counts for every crossing, and censored shares by witnessed visit length.
+Long-visit censoring remains visible and no candidate was promoted.

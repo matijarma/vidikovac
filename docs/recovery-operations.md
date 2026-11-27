@@ -25,9 +25,9 @@ A profile is the exact list of tables and column layouts a capture contains. Eve
 | --- | --- | --- |
 | 1 | `state`, `meta`, `patterns`, `trips`, `blocks`, `edge_time`, `stop_dwell`, `node_wait`, `stop_dwell_recent` | `metrics_hourly` |
 | 2 | profile 1, then `learning_epochs`, `learning_quarantines`, `legacy_learning_state`, `legacy_learning_state_refs`, `legacy_learning_stop_dwell`, `legacy_learning_node_wait`, `legacy_learning_dwell_recent` | unchanged |
-| 3 | profile 2, then `transit_episode_checkpoint`, `transit_history_hourly`, `transit_history_daily`, `transit_episode_learning`, `transit_observation_meta`, `forecast_issues`, `forecast_truth`, `forecast_grades`, `forecast_daily` | unchanged |
+| 3 | profile 2, then `transit_episode_checkpoint`, `transit_episode_learning`, `transit_observation_meta`, `forecast_daily` | unchanged |
 
-- New captures require the exact profile-3 layout (25 Twin tables; Metrics unchanged). Normal startup creates the nine new tables empty, so capture works before learning or history activation. Inert imported objects never run schema initialization over imported state.
+- New captures require the exact profile-3 layout (20 Twin tables; Metrics unchanged). Normal startup creates the four new authoritative tables and transient forecast tables empty, so capture works before learning or history activation. Inert imported objects never run schema initialization over imported state.
 - Captures left unfinished by older code finish under their original profile, 1 or 2, from their frozen copies. Both profiles remain verifiable and importable. Known higher-profile tables are tolerated only with their exact registered columns and only when empty; altered or unknown tables still fail. A fresh profile-1 or profile-2 layout cannot start a profile-3 capture.
 - Older code cannot import a profile newer than its registry. Profile-2-only code also refuses new captures once profile-3 tables exist; reverting code does not remove them.
 - The receipt envelope is unchanged: `{"version":1,"profileVersion":3,"snapshotId":"<uuid>","roots":{"twin":"<sha256>","metrics":"<sha256>"}}`. The status route builds it only when both objects captured under the same profile; a mixed pair is refused with `409` and `error: "snapshot-profile-mismatch"`.
@@ -86,7 +86,7 @@ Archived under one quarantine batch, as native rows:
 
 The archive is never read by the learner. `learning_epochs` records the method, rail graph, time, receipt and request key; `learning_quarantines` records each batch.
 
-After the activation, the live dwell and junction tables are empty. The newest state row is rewritten without its node/dwell minute and dwell window, and stamped with the epoch. Rail-edge cruise times, the unflushed edge minute, the tracks, the extraction marks and the published plans stay: they are not node or dwell evidence. The restored learner continues with the same algorithm. The optional episode learner may write or load planner cells only under the active baseline; the candidate selector also checks the state epoch and activation time. Activation and restored-older-epoch quarantine clear episode planner cells and pending visit context in the same transaction, retaining independent measured history and anti-replay cursors. Warm adoption drops optional runtimes and candidates; they must be rebuilt explicitly for the new epoch. The production engine still selects the restored planner. The planner uses timetable dwell times and the owner's overrides until new measurements accumulate, and the public tables show only post-activation measurements.
+After the activation, the live dwell and junction tables are empty. The newest state row is rewritten without its node/dwell minute and dwell window, and stamped with the epoch. Rail-edge cruise times, the unflushed edge minute, the tracks, the extraction marks and the published plans stay: they are not node or dwell evidence. The restored learner continues with the same algorithm. The optional episode learner may write or load planner cells only under the active baseline; the candidate selector also checks the state epoch and activation time. Activation and restored-older-epoch quarantine clear episode planner cells and pending visit context in the same transaction, retaining independent measured history and anti-replay cursors. Warm adoption drops planner candidates and their learning references; independent observation collection continues. The production engine still selects the restored planner. The planner uses timetable dwell times and the owner's overrides until new measurements accumulate, and the public tables show only post-activation measurements.
 
 A timetable change on the same rail graph keeps the epoch's evidence. A rebuilt rail graph still drops the edge and junction rows keyed by its old indices, and keeps stop dwell, as before.
 
@@ -101,6 +101,55 @@ The restore path is deliberately isolated. Recovery of a live service is a separ
 
 ## Verification record
 
-The W2.1 tests cover, on real SQLite and workerd: activation from a real verified snapshot through the Access-gated route (originally profile 2, now profile 3), every refusal above, a crash on the last archive write then resumption under the same key, idempotent retries, the warm and cold learner after activation, exact accounting of node/dwell evidence before and after an activation, a pre-activation snapshot restored into the activated object, timetable and rail-graph changes after activation, and profile-1/profile-2/profile-3 round trips. W3 adds capture and verification after activation with nonempty history, episode learning, issues, working truth, grades and daily forecast rows, plus exact retention boundaries and stale candidate/learner refusal.
+The W2.1 tests cover, on real SQLite and workerd: activation from a real verified snapshot through the Access-gated route (originally profile 2, now profile 3), every refusal above, a crash on the last archive write then resumption under the same key, idempotent retries, the warm and cold learner after activation, exact accounting of node/dwell evidence before and after an activation, a pre-activation snapshot restored into the activated object, timetable and rail-graph changes after activation, and profile-1/profile-2/profile-3 round trips. W3 adds capture and verification after activation with nonempty checkpoints, episode learning and daily forecast rows. Forecast issues, working truth and grades are deliberately excluded; their table layouts remain pinned. Retention, baseline isolation and transient profile round trips are tested.
 
 The bootstrap's local independent tests cover all current Twin tables, more than 50,000 counter rows, real workerd/R2 round trips, a valid near-2-MiB state row, pattern index zero, immutable-write conflicts, cold constructors during import, and exact receipt-root binding. Local test success does not claim that a production snapshot has already been captured; deployed verification is recorded separately in the execution log.
+
+
+## HistoryDO recovery (D5)
+
+HistoryDO is a separate SQLite Durable Object class, one object named
+`history:YYYY-MM` per Zagreb civil month of evidence. It is **not** included in
+TwinDO/MetricsDO snapshot profile 3 and cannot be restored through those fixed
+admin routes. Original GTFS service dates remain on the evidence; civil export
+boundaries handle Zagreb's 23/25-hour days independently of GTFS's noon clock.
+
+Use Cloudflare Durable Object point-in-time recovery for a shard within its
+30-day PITR window. Preserve the selected bookmark/time and shard identity in
+the private incident record. Validate restored counts and an indexed selected
+report before returning the shard to service. Do not rewind the Twin to repair
+an archive; its delivery state and checkpoints have independent ownership.
+
+The archive alarm finalizes waiting hours after their future-guard delay and
+exports each CLOSED Zagreb day after a six-hour late-delivery margin. The key
+is exactly `private/history/YYYY-MM-DD.jsonl.gz` in `RECORDINGS`. The compressed
+JSONL contains versioned cells, private boarding evidence/associations,
+original expected opportunities and coverage. It contains pseudonymous
+processing keys and is private. No public route serves this prefix.
+
+A day is durably sealed before export. Compressed chunks are staged in shard
+SQLite to bound memory and determine the length R2 requires, then streamed to
+an immutable `onlyIf: { etagDoesNotMatch: '*' }` write. Lost acknowledgements
+retry the same key; an existing object is not overwritten and its compressed
+length/SHA-256 metadata must match the reconstructed sealed day. Failed export keeps
+hourly evidence and retries on the next alarm. Hourly cleanup requires a
+successful day export. Keep this prefix outside the bucket's seven-day raw
+recording expiry policy; retain daily exports for at least 730 days. Changing
+that bucket policy is a coordinator deployment operation, not performed by
+this code change.
+
+Beyond PITR, restore the private closed-day exports into fresh month shards,
+rebuild indexed civil-day/band rollups, and preserve day seals so immutable
+history cannot be counted again. Re-derive missing/recent days from the sealed
+qualification corpus using its pinned network, trips, crossing catalogue,
+original timetable and observation method. The offline command
+`node scripts/replay-observations.mjs <corpus-day> <crossings.json>
+<timetable.json> <private-output.json>` exercises that extractor and matcher.
+It reports its receipt-clock assumption explicitly. Do not merge overlapping
+re-derived and already sealed aggregates additively.
+
+Profile 3 excludes `forecast_issues`, `forecast_truth` and `forecast_grades` as
+transient working state; their column layouts and explicit indexes remain
+checked. `forecast_daily` is authoritative. Restoring a snapshot can lose at
+most six hours of grading, an accepted recovery tradeoff. No production
+snapshot, restore, bucket write or deployment was performed for this rework.

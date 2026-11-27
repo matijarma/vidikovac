@@ -1,189 +1,148 @@
 # Transit passage observations
 
-The `transit-episodes-v1` measurement is independent of the restored planner's
-node and dwell histograms. Its estimates describe source-observed platform
-visits and physical crossing traversals. They do not measure doors opening,
-passenger behaviour, or forecast accuracy. Nothing in this package promotes a
-corrected predictor.
+`transit-episodes-v1` measures GPS passage proxies independently of restored
+node/dwell learning. It does not measure doors, passengers, or forecast
+accuracy. The production planner remains restored; this change promotes no
+candidate.
 
-## Source evidence and identities
+## Production inputs
 
-`shared/motion/episodes.ts` consumes consecutive, timestamped source reports.
-`matchedTransitFrames` joins a raw report to the engine fix with the same
-source timestamp and coordinates. It refuses missing report timestamps,
-unplaced fixes and unresolved service contexts. Feed-header fallback and
-predicted positions cannot certify an endpoint. The extractor rejects stamps
-more than 30 seconds ahead of receipt or 180 seconds behind it.
+`worker/twin/transit-production.ts` loads the crossing catalogue and resolves
+the release behind one adapter. It verifies the manifest's network and trip
+hashes, the loaded feed/graph identity, and the timetable's source ZIP hash.
+Lane B can supply its already verified identity at this boundary.
 
-The release adapter supplies served-pattern occurrences, pickup/revenue
-permissions, terminal role, mode, direction, physical compatibility, and a
-cohort service spell shared by consecutive runs. Omitted legacy permissions
-remain unknown. Depot status and non-revenue service are explicit facts;
-headsign text is not an eligibility classifier. GTFS `YYYYMMDD` is explicitly
-normalized, preserving the original service date across midnight and DST.
+`build-observation-timetable.mjs source.zip zet-network.json output.json`
+builds `zet-observation-timetable.json` from the same source as motion and
+departures. It retains original tram stop times, calendar exceptions and pickup
+permissions. GTFS's omitted pickup default is resolved in that source builder;
+conditional pickup is unknown. Pattern medians are never opportunities. The
+release builder must publish this asset with its other generated assets.
+Without it, legacy platform/revenue eligibility stays unknown.
 
-`CrossingTraversalLookup` structurally matches the crossing catalogue's
-`traversalsOnPath`, `traversalAt`, and `traversalsBetween` methods. Each traversal
-has `crossingId`, nullable `approachId`, `entryS`, `stopLineS`, and `exitS`.
-Crossing windows and the served platform windows must each be ordered and
-disjoint (clip neighbouring platform zones at their shared boundary);
-unresolved approaches are not assigned
-invented IDs. The deployed Zagrepčanka regression finds eight junction nodes
-within 33 metres. A synthetic 40-second stand, with eight additional seconds
-of slow approach/departure, produces approximately 382 seconds of restored
-planner waits and one corrected crossing episode.
+`createProductionContext` joins the actual trip to route, direction and served
+occurrence. Platform windows are 25 m either side of the served stop arc,
+clipped at neighbouring midpoints and path ends. First/last occurrences have
+outbound/inbound terminal roles. Actual no-pickup service and depot positions
+are excluded; a depot headsign alone does not exclude passenger service.
+Loop paths use the joined trip's direction. The initial collector measures
+trams; buses remain uncollected rather than inheriting tram geometry.
 
-Stationary source pairs contribute a lower duration bound; the bracketing
-source reports bound the upper duration. The spatial threshold is the existing
-GPS dead zone. These are GPS passage proxies, not exact door dwell. A
-single-fix visit and a platform crossed between reports survive as `[0, upper]`
-evidence. A source gap over 60 seconds never contributes stationary duration
-and prevents learning qualification. Platform evidence takes precedence over
-crossing stationarity in overlapping geography.
+Only a raw source timestamp and its matched fix can certify evidence. Receipt
+and header clocks never substitute for endpoint witnesses. Reports outside
+30 seconds ahead / 180 seconds behind receipt are refused. Original GTFS dates
+are normalized explicitly, including times beyond 24:00 and Zagreb DST.
 
-Open visits remain private processing state. A timeout or explicit context
-closure produces a final censored episode at the **last source witness**, with
-no invented timer endpoint. A timed-out traversal is not reopened on return.
-Only final records reach aggregates; there are no censored-to-complete additive
-updates. Terminal layovers, definite blockages of at least 300 seconds, and
-visits whose bounds might include such a blockage have separate cells. The
-public report retains those classifications as reasons and terminal roles;
-they are not pooled with ordinary dwell/signal waits.
+## Extraction and bounds
 
-## Ownership, persistence and recovery
+A physical traversal is checkpointed once. Backward scatter does not reset a
+run, and a matcher path change does not change its salted run key. Pending
+windows are reconciled by physical identity, with ambiguous evidence retained.
+A completed physical occurrence cannot reopen on exit jitter.
 
-TwinDO owns the store because it already owns matched source reports. Its
-single synchronous SQLite transaction commits final duration cells, planner
-updates, per-stream cursors and the engine state row. No cross-object RPC
-acknowledgement is part of episode deduplication. Monotonic actual-source
-cursors survive delayed/repeated frames and cold constructors. Failed writes
-roll back every component; live planner updates run only after commit.
+A stand stays anchored to its first fix within the existing 15 m dead zone;
+it is not a chain of pairwise displacements. Its lower duration excludes both
+edge intervals. Two nearby fixes alone therefore prove no positive lower
+duration. Crossing upper durations cover stand brackets only. Platform-owned
+intervals are excluded, and a crossing without a witnessed stand has unknown
+stop status rather than a manufactured zero. These remain GPS proxy bounds,
+not exact physical stopping times. A stand retains one crossing owner across
+adjacent windows. The catalogue adapter uses D1's `standOwner`, windows and
+`betweenTrips` role; terminal loop layover is excluded from signal learning.
 
-The private checkpoint is keyed by a deterministic opaque hash, contains no
-raw vehicle/trip IDs, and is never exposed by the report RPC. Its previous
-report/context is cleared after a day; the small cursor tombstone survives so
-cleanup cannot resurrect old evidence. Sequence numbers remain processing
-state. Aggregate tables explicitly project public dimensions and contain no
-vehicle, trip, event, spell, or continuity identifiers.
+After 60 seconds without receipt of a **new source report**, a visit is
+suspended/censored in private processing state. It can resume within five
+minutes, retaining its gap and ambiguity. Final archive output waits for that
+reconciliation. At expiry or actual context loss it is censored at its last
+source witness, never at the timer. No censored-to-complete additive update
+can inflate archive counts. Long blockages (lower bound at least 300 seconds),
+possibly long observations, layover and ordinary observations stay separate.
 
-Persistent tables are `transit_episode_checkpoint`, `transit_history_hourly`,
-`transit_history_daily`, `transit_episode_learning`, and
-`transit_observation_meta`. Hourly detail is retained for 90 days; UTC daily
-rollups are updated in the same transaction and retained for 730 days. Daily
-rollups retain sums, histogram endpoints and waiting integrals/masks; they are
-never attributed wholesale to a Zagreb civil day. Read requests select exact
-UTC-hour windows, including both repeated autumn hours. Missing cells remain
-unknown, with explicit completeness counts. Oversized reads fail instead of
-truncating at a row limit.
+The real D1 catalogue regressions use both feed 000396 and feed 000398. The
+legacy eight-node example still reproduces about 382 seconds of planned node
+wait. Dense reports of the same stand yield one physical crossing wait with
+discounted edge intervals, including the reviewed south-west scatter case.
 
-Duration cells are roughly 1–2 KB with short catalogue IDs, independent of the
-number of vehicles in the cell. A pending stream is typically a few KB,
-depending on served-pattern length, and is capped at 128 KB. These are sizing
-estimates, not production measurements. Each accepted vehicle stream writes
-one checkpoint per tick. Each affected duration cell writes one hourly and
-one daily aggregate; each affected planner cell writes at most once per frame.
-Planner histograms are sparse one-second midpoint bins, bounded by 28 prior
-days plus today; only affected cells are read on each tick. Pruning runs daily.
-Rows live outside the three large engine-state rows, so history is not
-duplicated into every state snapshot.
+## Ownership and failure isolation
 
-The integrated profile 3 includes all five history tables and all four forecast
-tables; profiles 1 and 2 are unchanged. Its archive envelope is 65,536 256-KiB
-chunks (16 GiB per source) and its manifest cap is 16 MiB. Per-step budgets
-stay unchanged. [The integration capacity analysis](w3-integration.md) accounts
-for retained cell cardinality, cursor tombstones, forecast bodies, snapshot
-copies and the six-hour activation deadline. Retention is not a cardinality
-bound: 1,000 different cells each hour is substantially larger than the same
-1,000 cells throughout the day.
+TwinDO commits delivery state and publication independently of measurement.
+Episode setup, per-vehicle extraction, persistence, pruning, forecasts and
+remote history failures cannot roll back that state. `twin_measurement`
+counts setup, episode, forecast and archive delivery failures. Observation meta
+also retains failure, unknown-identity and dropped-backlog counts.
 
-## Waiting evidence and read API
+TwinDO retains only `transit_episode_checkpoint`, `transit_episode_learning`
+and `transit_observation_meta`. Checkpoints have an indexed next censor deadline;
+stale closed bodies are not reparsed each tick. A persisted random, secret-free salt per deployment
+pseudonymizes stream/run keys. Private root-salted aliases move existing
+cursors across a rotation without replaying reports; aliases expire with
+inactive cursors. These are private pseudonyms,
+not anonymous identifiers. Inactive vehicle checkpoints expire after one day;
+the source age guard prevents their resurrection by an ancient replay.
 
-`arrivalPartition` takes the complete final episode list, resolved expected
-occurrences, explicit exposure, source completeness slices, and the original
-schedule including a predecessor/future guard where available. It uses both
-physical scope and epoch compatibility. It rejects duplicate/conflicting
-associations. Generic cancellation remains unresolved; trusted active-trip
-non-operation requires compatible evidence and no observed service. Original
-scheduled opportunities remain in the baseline after non-operation.
+`HistoryDO`, named `history:YYYY-MM`, owns the archive and reads. Shards use
+Zagreb civil months of the evidence/hour, while the original GTFS service date
+remains attached to each observation. Final cells, boarding visits, original
+expectations and exposure intervals move in bounded batches. The outbox,
+sequence and source checkpoints commit together. Receivers apply a source's
+monotonic sequence and batch hash transactionally: lost acknowledgements retry
+without adding evidence twice. Delivery preserves sequence order.
 
-Observed expected opportunities are owned by the actual proxy's upper stamp;
-unresolved/non-operating opportunities by their original scheduled stamp.
-Headways are qualified using the complete reusable index and owned by the
-next upper stamp. Unknown actual opportunities keep null time bounds; a
-schedule time never becomes an observed upper bound. The adapter preserves
-missing coverage, including the tail with no future guard.
+The Twin outbox holds at most 64 batches of 192,000 bytes (12.3 MB maximum),
+with counted drops beyond that bound. Four batches drain per turn, retrying
+with exponential backoff up to five minutes. Only one remote operation is
+outstanding; a slow receiver cannot grow the number of pending RPCs. The live
+tick does not await it. Per-stream checkpoints are capped at 128,000 bytes.
 
-`commitWaitHour` persists the approved kernel's public summary, opportunity
-counts, exposure, uncertainty and provenance. Final hourly summaries are
-immutable: identical retries are no-ops, conflicts fail, and a monotonic
-watermark prevents replay after retention cleanup. Hours must be finalized in
-order **per public scope/method**, after resolving the available future guard;
-an unavailable guard stays unbounded. Fresh/join coverage remains the joint
-measure when individual numerators were not preserved.
+## Coverage, waiting and reads
 
-`TwinDO.transitHistory(TransitReportQuery)` returns the frozen v2 envelope.
-`TransitHistoryStore.readCells` and `readDailyArchive` are narrower internal
-read APIs. The RPC is read-only before collection activation and cannot expose
-legacy learning as measured history. Platform names use the loaded network;
-crossing/approach display names can be enriched from the canonical catalogue
-by the HTTP adapter. Duration means and quantiles retain endpoint bounds,
-unbounded samples and separate terminal/blockage rows. Public midpoints are
-never manufactured. No forecast issuance or grading is implemented here.
+Fresh-feed and joined-source exposure are recorded per hour, with route
+exposure taking precedence over the conservative fleet fallback. A partly
+observed hour is unknown/partial, never a whole available hour. Outage receipts
+do not advance `persistedThroughMs`: it is an actual fresh, joined source
+watermark. A measurement fault makes its affected coverage unknown.
 
-## Planner experiment and integration
+History retains final stop visits, their guaranteed/possible boarding bounds,
+and salted associations to the original timetable occurrence. Closed waiting
+hours call the approved `arrivalPartition` / passenger-wait kernel with those
+records, exposure and coverage, including available predecessor/future guards.
+A schedule time is never an observed bound. Generic cancellation is unresolved.
+A missing guard, missing month-edge evidence, incomplete schedule or missing
+coverage remains unbounded/unknown. Working evidence is kept for 90 days.
 
-`EngineOptions.episodePlanning` selects `restored`, `q50-history`,
-`q75-history`, `q50-recent`, or `q75-recent`. Omission retains the restored
-providers. Corrected candidates use only the new method namespace and fall
-back to timetable/owner defaults when thin. Historical dwell requires 30
-episodes in matching hour/day cells from at most 28 prior **complete Zagreb
-civil days**. Recent precedence requires ten of the latest thirty episodes in
-ninety minutes, across hour boundaries. Midpoints exist only in planner
-learning. Terminal, censored, unknown-eligibility and possibly long dwell do
-not become ordinary planner samples.
+Selection predicates execute in SQLite using platform/crossing, route,
+direction, mode, date and hour indexes. Closed Zagreb days have exact civil-day
+and public-band rollups, including both autumn 02 hours. Hourly cells are kept
+for 90 days after a successful daily export; day/band rollups for 730 days.
+Reads compact one day at a time by measurement identity before crossing RPC;
+exact represented/available UTC buckets preserve completeness. They do not
+load a whole fleet range and then filter it in JavaScript. The 90-day selection
+regression inserts over 100,000 unrelated rows and reads fewer than 10,000
+indexed rows under a five-second budget.
 
-Crossing passage denominators and waits come from the same qualified episode
-cohort. Unknown stops and long blockages remain denominator failures. The
-planner requires 30 passages, a Wilson 95% lower stop-share bound of at least
-0.40, and uses the median of ordinary stopped passages. One canonical path
-traversal contributes one planned halt. No node histograms are consulted by a
-corrected candidate.
+`readTransitHistory(env, query)` is the Worker reader, with the existing frozen
+query/result types. F's `deps.history` can inject it. F's producer is absent
+from this integration base; apply [the exact call-site patch](integration/history-reader.patch)
+and [the coverage patch](integration/history-report.patch) when merging that
+lane. Keep its newer row metadata/finalizer. TwinDO no longer hosts a
+report/history RPC.
 
-Integration order:
+## Planner and recovery
 
-1. Profile 3 is integrated; the former `transit-profile-3.patch` has been
-   applied and superseded by the registry and tests. Do not apply it again.
-2. Load the pinned crossing catalogue. Its current structural interface fits
-   `CrossingTraversalLookup`; test the final artefact and catalogue names after
-   merge. Supply the pinned release's service/permission resolver, with missing
-   metadata left unknown.
-3. Build `createTransitObservationRuntime(storage, options, crossings,
-   contextOf)` only after profile-3 adoption. `options.learningEpoch` is null
-   for history-only collection or contains the active learning baseline number,
-   this method, activation time and physical catalogue version. The store
-   checks the learning lane's `learning:baseline:v1` marker before teaching.
-   Pass the runtime as `EngineOptions.transitObservation`; for a configured
-   candidate, use its live `learning` object in `episodePlanning`.
-4. `TwinDO.advance` already calls the optional runtime around `saveState`,
-   including outage ticks. Supply resolved hourly waiting partitions to
-   `commitWaitHour`; this package does not invent the original release's
-   expected-occurrence ledger or exposure when it is unavailable. The v2 HTTP
-   lane can call `transitHistory` directly.
+History keys include method and physical measurement compatibility, not the
+planner baseline or catalogue-build provenance. Learning remains separately
+versioned. Dwell candidates are q50/q75 crossed with recent precedence on/off:
+30 episodes from up to 28 prior complete Zagreb days; recent precedence needs
+ten of the latest thirty in ninety minutes. Crossing historical cells also
+exclude today. Qualification requires thirty **known-status** passages and a
+Wilson 95% lower stop-share bound of at least 0.40; unknowns are outside n.
+Midpoints are planner inputs only. A baseline mismatch stops teaching and
+retains collection. Lazy indexed learning lookups use an LRU of 128 cells and
+at most three recent hour/day bands.
 
-`transitionEpoch` closes pending evidence, preserves measured history and
-source cursors, empties planner inputs and checks the new baseline. A
-compatible calendar refresh keeps the same configuration and observations.
-Rollback to `restored` changes the planner switch; it does not relabel old
-node/dwell learning or erase measured history. Likely integration conflicts
-are the small `engine.ts`, `tick.ts` and `twin-do.ts` hooks; the baseline's
-state serialization and quarantine code are otherwise untouched. Production
-activation, collection coverage and promotion require their own evidence.
-
-The W3 adapter currently records `releaseId: null` in history configuration
-through `transitReleaseId()`; public aggregate `releaseIds` is empty, including
-inside waiting summaries. The frozen source-observation contract still needs
-its resolved episode epoch; an unavailable service/catalogue resolver returns
-no context. No dummy release ID or synthetic catalogue enables collection.
-Forecasts use the same release adapter. Lane B must supply a verified loaded
-release and lane D1 the physical catalogue before production history is wired.
-The source receipt clock now reaches the optional history checkpoint directly.
+Profile 3 is profile 2 plus the three small Twin tables and `forecast_daily`.
+`forecast_issues`, `forecast_truth`, `forecast_grades` are transient, with pinned
+layouts. HistoryDO is excluded. Its recovery is 30-day Durable Object PITR,
+immutable private daily R2 exports, and re-derivation from the sealed corpus;
+see [recovery operations](recovery-operations.md). Existing profiles 1/2 and
+receipt envelopes remain unchanged.

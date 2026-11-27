@@ -1,0 +1,21 @@
+diff --git a/worker/routes/statistika-v2.ts b/worker/routes/statistika-v2.ts
+--- a/worker/routes/statistika-v2.ts
++++ b/worker/routes/statistika-v2.ts
+@@ -1,7 +1,7 @@
+ import { STATISTIKA_V2, type PublicTransitReport, type PublicUsageReport, type TransitCatalogueEnvelope,
+   type TransitReportEnvelope, type TransitReportQuery, type TransitReportRow } from '../../shared/statistika-v2';
+ import type { Env } from '../env';
+-import { twinStub } from '../do/twin-do';
++import { readTransitHistory } from '../twin/history-reader';
+ import { json } from '../http';
+ import { logError } from '../log';
+ import { metricsStub } from '../metrics';
+@@ -100,7 +100,7 @@
+   const key = new Request(`${url.origin}${STATISTIKA_V2_API}?${parsed.cacheParams}&shape=${REPORT_SHAPE}`);
+   const { response } = await edgeCached(ctx, key, async () => {
+     try {
+-      const history = await (deps.history ?? ((e, query) => twinStub(e).transitHistory(query)))(env, parsed.query);
++      const history = await (deps.history ?? readTransitHistory)(env, parsed.query);
+       if (history.version !== STATISTIKA_V2) throw new Error('transit history: version mismatch');
+       if (history.status === 'unavailable' && history.reasons.includes('query-too-large')) {
+         return json({ error: 'query-too-large', message: 'Odaberi kraće razdoblje, stajalište, liniju ili raskrižje.' }, 422, CORS);
