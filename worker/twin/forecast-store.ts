@@ -1,3 +1,5 @@
+import { ensureForecastSchema } from './forecast-schema';
+export { ensureForecastSchema } from './forecast-schema';
 // Per-receipt evidence and immutable issues/grades, independent of the planner
 // state row. Only the daily cohort rollups are updated. The transaction makes
 // each grade and its rollup one write, including across a cold restart.
@@ -22,23 +24,6 @@ export const FORECAST_DAILY_KEEP_DAYS = 90;
 const TRUTH_KEEP_MS = forecastMaturesAt(60_000) + FORECAST_REPORT_MAX_AGE_MS;
 const BODY_LIMIT_BYTES = 768 * 1024;
 
-export function ensureForecastSchema(sql: SqlStorage): void {
-  sql.exec(`CREATE TABLE IF NOT EXISTS forecast_issues (
-    slot INTEGER PRIMARY KEY, issued_at INTEGER NOT NULL, body TEXT NOT NULL
-  )`);
-  sql.exec(`CREATE TABLE IF NOT EXISTS forecast_truth (
-    received_at INTEGER PRIMARY KEY, body TEXT NOT NULL
-  )`);
-  sql.exec(`CREATE TABLE IF NOT EXISTS forecast_grades (
-    horizon INTEGER NOT NULL, slot INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY (horizon, slot)
-  )`);
-  sql.exec('CREATE INDEX IF NOT EXISTS forecast_grades_slot ON forecast_grades (slot)');
-  sql.exec(`CREATE TABLE IF NOT EXISTS forecast_daily (
-    mode TEXT NOT NULL, day TEXT NOT NULL, horizon INTEGER NOT NULL, provenance TEXT NOT NULL, body TEXT NOT NULL,
-    PRIMARY KEY (mode, day, horizon, provenance)
-  )`);
-  sql.exec('CREATE INDEX IF NOT EXISTS forecast_daily_day ON forecast_daily (day)');
-}
 
 interface ForecastTick {
   issuedAtMs: number;
@@ -117,9 +102,7 @@ function rollup(sql: SqlStorage, issue: ForecastIssue, horizon: ForecastHorizon,
 
 export function collectForecasts(storage: DurableObjectStorage, input: ForecastTick): void {
   const sql = storage.sql;
-  // Lazy on this branch so instrumenting an empty object does not mutate its
-  // existing snapshot schema. Integration must register the four tables and
-  // initialize the schema for new-profile captures before shipping the lane.
+  // Normal startup creates profile 3. The fallback also supports isolated collectors.
   const initialized = hasSchema(sql);
   if (!initialized && input.frame === null) return;
   const clock = input.issuedAtMs;
@@ -154,7 +137,9 @@ export function collectForecasts(storage: DurableObjectStorage, input: ForecastT
     for (const h of FORECAST_HORIZONS) {
       const last = sql.exec<{ slot: number | null }>('SELECT MAX(slot) AS slot FROM forecast_grades WHERE horizon = ?', h).one().slot;
       const due = sql.exec<IssueRow>('SELECT slot, body FROM forecast_issues WHERE slot > ? AND issued_at < ? ORDER BY slot',
-        last ?? -1, clock - forecastMaturesAt(h * 1000)).toArray();
+        last ?? -1, clock - forecastMaturesAt(h * 1000));
+      // An outage can leave six hours of large issues due. Stream SQL rows;
+      // materializing the entire backlog can exceed the isolate memory limit.
       for (const row of due) {
         const issue = JSON.parse(row.body) as ForecastIssue;
         const release = issue.provenance;

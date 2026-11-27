@@ -5,6 +5,8 @@ import {
   type ExportStatus, type ImportStatus, type SnapshotKind, type SnapshotProfileVersion, type TableSpec,
 } from '../../worker/recovery/store';
 import { LEARNING_TABLE_SPECS, ensureLearningSchema } from '../../worker/twin/learning-schema';
+import { ensureTransitSchema } from '../../worker/twin/transit-schema';
+import { ensureForecastSchema } from '../../worker/twin/forecast-schema';
 import { RecoveryMaintenance } from '../../worker/recovery/access';
 import type { Env } from '../../worker/env';
 
@@ -198,7 +200,7 @@ describe('snapshot consistency, integrity and bounded recovery', () => {
     expect((await store.status(id)).phase).toBe('failed');
     expect((await store.status(id)).profileVersion).toBe(0);
     expect(source.sql.exec("SELECT name FROM sqlite_master WHERE name LIKE '__recovery_copy_%'").toArray()).toEqual([]);
-    expect((await store.start(crypto.randomUUID())).profileVersion).toBe(2);
+    expect((await store.start(crypto.randomUUID())).profileVersion).toBe(3);
   });
 
   it('accepts identical immutable retries after a lost acknowledgement and refuses UUID reuse after ledger loss', async () => {
@@ -247,7 +249,7 @@ const json = (bytes: Uint8Array) => JSON.parse(new TextDecoder().decode(bytes)) 
 function asProfile1Capture(source: ReturnType<typeof database>, id: string, kind: SnapshotKind) {
   const keep = SNAPSHOT_PROFILES[1][kind].length;
   source.ctx.storage.transactionSync(() => {
-    for (const spec of SNAPSHOT_PROFILES[2][kind].slice(keep)) {
+    for (const spec of TABLE_SPECS[kind].slice(keep)) {
       source.sql.exec(`DROP TABLE __recovery_copy_${spec.name}`);
       source.sql.exec(`DROP TABLE ${spec.name}`);
     }
@@ -277,11 +279,11 @@ function reissueManifest(r2: ReturnType<typeof bucket>, id: string, kind: Snapsh
 }
 
 describe('snapshot profile registry and upgrade from profile 1', () => {
-  it('registers exactly immutable profiles 1 and 2, with profile 2 appending the learning tables to Twin only', () => {
-    expect(SNAPSHOT_PROFILE_VERSION).toBe(2);
-    expect(Object.keys(SNAPSHOT_PROFILES)).toEqual(['1', '2']);
-    expect(TABLE_SPECS).toBe(SNAPSHOT_PROFILES[2]);
-    expect([0, 1, 2, 3, 1.5, -1, '2', null, undefined].map(isSnapshotProfileVersion)).toEqual([false, true, true, false, false, false, false, false, false]);
+  it('registers immutable profiles 1, 2 and 3, with profile 2 appending the learning tables to Twin only', () => {
+    expect(SNAPSHOT_PROFILE_VERSION).toBe(3);
+    expect(Object.keys(SNAPSHOT_PROFILES)).toEqual(['1', '2', '3']);
+    expect(TABLE_SPECS).toBe(SNAPSHOT_PROFILES[3]);
+    expect([0, 1, 2, 3, 1.5, -1, '2', null, undefined].map(isSnapshotProfileVersion)).toEqual([false, true, true, true, false, false, false, false, false]);
     expect(names(SNAPSHOT_PROFILES[1].twin)).toEqual(PROFILE_1_TWIN);
     expect(names(SNAPSHOT_PROFILES[2].twin)).toEqual([...PROFILE_1_TWIN, ...names(LEARNING_TABLE_SPECS)]);
     expect(SNAPSHOT_PROFILES[2].twin.slice(9)).toEqual(LEARNING_TABLE_SPECS);
@@ -313,15 +315,17 @@ describe('snapshot profile registry and upgrade from profile 1', () => {
     // Old completed jobs stay profile 1 for status, idempotent start and further steps.
     expect(await store.start(id)).toEqual(done);
     expect(await store.step(id)).toEqual(done);
-    // A new capture on the same instance is profile 2; interleaved calls never share a profile.
+    // A new capture on the same instance is profile 3; interleaved calls never share a profile.
     ensureLearningSchema(source.sql);
+    ensureTransitSchema(source.sql);
+    ensureForecastSchema(source.sql);
     const next = crypto.randomUUID();
-    expect((await store.start(next)).profileVersion).toBe(2);
+    expect((await store.start(next)).profileVersion).toBe(3);
     const [old, fresh] = await Promise.all([store.status(id), store.step(next)]);
-    expect([old.profileVersion, old.tableCount, fresh.profileVersion, fresh.tableCount]).toEqual([1, 9, 2, 9 + LEARNING_TABLE_SPECS.length]);
+    expect([old.profileVersion, old.tableCount, fresh.profileVersion, fresh.tableCount]).toEqual([1, 9, 3, TABLE_SPECS.twin.length]);
   });
 
-  it('imports and verifies a profile-1 archive into a profile-1 object and into a fresh profile-2 object with empty learning tables', async () => {
+  it('imports and verifies a profile-1 archive into a profile-1 object and into a fresh profile-3 object with empty learning tables', async () => {
     const { r2, id, store } = await profile1TwinArchive();
     const root = (await exported(store, id)).manifestHash!;
     const legacy = database('twin', 1);
@@ -368,7 +372,7 @@ describe('snapshot profile registry and upgrade from profile 1', () => {
     noJob(unknown);
   });
 
-  it('requires the exact current profile for fresh captures and for profile-2 imports', async () => {
+  it('requires the exact current profile for fresh captures and for profile-3 imports', async () => {
     const r2 = bucket();
     const legacy = database('twin', 1);
     await expect(new SnapshotStore(legacy.ctx, r2.binding, 'twin', 'source').start(crypto.randomUUID())).rejects.toMatchObject({ code: 'schema_mismatch', phase: 'capture-schema' });
@@ -383,7 +387,7 @@ describe('snapshot profile registry and upgrade from profile 1', () => {
     await expect(new SnapshotStore(database('twin', 1).ctx, r2.binding, 'twin', 'source').importStep(id, root)).rejects.toMatchObject({ code: 'schema_mismatch' });
   });
 
-  it('round-trips a profile-2 archive with a near-limit native legacy state row, preserving columns, primary key and rowid', async () => {
+  it('round-trips a profile-3 archive with a near-limit native legacy state row, preserving columns, primary key and rowid', async () => {
     const source = database('twin'), target = database('twin'), r2 = bucket(), id = crypto.randomUUID();
     const body = JSON.stringify({ state: '"💡'.repeat(330_000) });
     expect(new TextEncoder().encode(body).length).toBeGreaterThan(1_950_000);
@@ -393,18 +397,18 @@ describe('snapshot profile registry and upgrade from profile 1', () => {
     source.sql.exec('INSERT INTO legacy_learning_state_refs VALUES (5, 100, 41)');
     source.sql.exec("INSERT INTO legacy_learning_node_wait VALUES (5, 12, 4, 1, '[1,2]', 2, 9)");
     const store = new SnapshotStore(source.ctx, r2.binding, 'twin', 'source');
-    expect(await store.start(id)).toMatchObject({ profileVersion: 2, tableCount: 9 + LEARNING_TABLE_SPECS.length, rowsTotal: 5 });
+    expect(await store.start(id)).toMatchObject({ profileVersion: 3, tableCount: TABLE_SPECS.twin.length, rowsTotal: 5 });
     // The copy keeps the native layout: no added payload/sequence column, id is still the rowid.
     expect(source.sql.exec<{ name: string; pk: number }>('PRAGMA table_info(__recovery_copy_legacy_learning_state)').toArray().map(c => [c.name, c.pk]))
       .toEqual([['id', 1], ['header_ts', 0], ['etag', 0], ['body', 0]]);
     expect(source.sql.exec<{ r: number; id: number; n: number }>('SELECT rowid AS r, id, length(CAST(body AS BLOB)) AS n FROM __recovery_copy_legacy_learning_state').toArray())
       .toEqual([{ r: 41, id: 41, n: new TextEncoder().encode(body).length }]);
     const done = await exported(store, id);
-    expect(done).toMatchObject({ profileVersion: 2, tableCount: 9 + LEARNING_TABLE_SPECS.length });
-    expect(json(r2.data.get(manifestKey(id, 'twin'))!).profileVersion).toBe(2);
+    expect(done).toMatchObject({ profileVersion: 3, tableCount: TABLE_SPECS.twin.length });
+    expect(json(r2.data.get(manifestKey(id, 'twin'))!).profileVersion).toBe(3);
     expect([...r2.data].filter(([key]) => key.endsWith('.bin')).every(([, value]) => value.length <= CHUNK_MAX_BYTES)).toBe(true);
     const restored = await imported(new SnapshotStore(target.ctx, r2.binding, 'twin', 'source'), id, done.manifestHash!);
-    expect(restored).toMatchObject({ profileVersion: 2, tableCount: 9 + LEARNING_TABLE_SPECS.length, verified: true, rowsVerified: 5 });
+    expect(restored).toMatchObject({ profileVersion: 3, tableCount: TABLE_SPECS.twin.length, verified: true, rowsVerified: 5 });
     expect(target.sql.exec<{ r: number; id: number; etag: string; body: string }>('SELECT rowid AS r, id, etag, body FROM legacy_learning_state').toArray())
       .toEqual([{ r: 41, id: 41, etag: 'etag-41', body }]);
     expect(target.sql.exec<{ archive_id: number }>('SELECT archive_id FROM legacy_learning_state_refs').one().archive_id).toBe(41);
@@ -414,7 +418,7 @@ describe('snapshot profile registry and upgrade from profile 1', () => {
     const { r2, id, store } = await profile1TwinArchive();
     await exported(store, id);
     const empty = () => new SnapshotStore(database('twin').ctx, r2.binding, 'twin', 'source');
-    for (const profileVersion of [0, 3, '1']) {
+    for (const profileVersion of [0, 4, '1']) {
       const root = reissueManifest(r2, id, 'twin', manifest => { manifest.profileVersion = profileVersion; });
       await expect(empty().importStep(id, root)).rejects.toMatchObject({ code: 'manifest_invalid' });
     }
@@ -427,7 +431,7 @@ describe('snapshot profile registry and upgrade from profile 1', () => {
     const exporter = new SnapshotStore(metrics.ctx, m2.binding, 'metrics', 'source'); await exporter.start(mid);
     const root = (await exported(exporter, mid)).manifestHash!;
     const restore = new SnapshotStore(target.ctx, m2.binding, 'metrics', 'source');
-    expect((await restore.importStep(mid, root)).profileVersion).toBe(2);
+    expect((await restore.importStep(mid, root)).profileVersion).toBe(3);
     target.sql.exec('UPDATE __recovery_import_jobs SET profile_version = 0 WHERE id = ?', mid);
     await expect(restore.importStep(mid, root)).rejects.toMatchObject({ code: 'profile_mismatch' });
     expect(await restore.importStatus(mid)).toMatchObject({ profileVersion: 0, tableCount: 1, verified: false });

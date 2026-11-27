@@ -1,3 +1,10 @@
+import { TRANSIT_TABLE_SPECS } from '../../worker/twin/transit-schema';
+import { FORECAST_TABLE_SPECS } from '../../worker/twin/forecast-schema';
+import { TransitHistoryStore, transitStreamKey } from '../../worker/twin/transit-history-store';
+import { collectForecasts } from '../../worker/twin/forecast-store';
+import { emptyState } from '../../worker/twin/state';
+import { decodeFeed } from '../../worker/twin/feed-decode';
+import { START, report, lookupOf } from '../motion/episode-fixture';
 import { env, SELF, runInDurableObject } from 'cloudflare:test';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Env } from '../../worker/env';
@@ -13,7 +20,7 @@ import { frame } from '../twin/frames';
 import { corridorSpec, lonLatOf, syntheticNetwork } from '../motion/synthetic-network';
 
 // W2.1 end to end, on the production singletons and through the
-// Access-gated routes: a real profile-2 snapshot is captured and verified,
+// Access-gated routes: a real profile-3 snapshot is captured and verified,
 // then the learning baseline is activated from its receipt. The tests in
 // this file run in order on one storage (per-file isolation): first the
 // refusals in the untouched pre-activation world, then the activation, then
@@ -45,7 +52,7 @@ async function snapshot(verify: boolean): Promise<Receipt> {
     reply = await response.json() as SnapshotReply;
     expect(response.status, JSON.stringify(reply)).toBe(200);
   }
-  expect(reply?.receipt?.profileVersion).toBe(2);
+  expect(reply?.receipt?.profileVersion).toBe(3);
   for (let i = 0; verify && i < 400 && !reply?.verified; i++) {
     const response = await call(`${SNAPSHOTS}/${id}/verify`, { method: 'POST', body: { receipt: reply!.receipt } });
     reply = await response.json() as SnapshotReply;
@@ -105,7 +112,7 @@ afterAll(async () => {
 });
 
 describe('learning baseline activation (W2.1)', () => {
-  it('learns as before until an activation, and refuses every activation that lacks a verified profile-2 receipt or a settled deployment', async () => {
+  it('learns as before until an activation, and refuses every activation that lacks a verified learning-profile receipt or a settled deployment', async () => {
     await live().publish();
     await seedLegacyEvidence();
     // A cold restore puts the legacy evidence into the warm learner, as in production.
@@ -229,13 +236,48 @@ describe('learning baseline activation (W2.1)', () => {
     expect(await (await call(BASELINE_PATH)).json()).toMatchObject({ status: 'active', epoch: 1, quarantines: 1 });
   }, 120_000);
 
+  it('captures and verifies profile 3 after activation with real history, learning, issues, truth, grades and daily rows', async () => {
+    expect(activation).not.toBeNull();
+    const tables = [...TRANSIT_TABLE_SPECS, ...FORECAST_TABLE_SPECS].map(spec => spec.name);
+    const before = await runInDurableObject(live(), (_i: TwinDO, ctx) => {
+      const time = Math.ceil((activation!.activatedAt + 1000) / 10_000) * 10_000;
+      const history = new TransitHistoryStore(ctx.storage, {
+        learningVersion: `${activation!.epoch}/transit-episodes-v1`, catalogueVersion: 'test-catalogue',
+        learningEpoch: { baselineEpoch: activation!.epoch, activatedAtMs: activation!.activatedAt,
+          method: 'transit-episodes-v1', catalogueVersion: 'test-catalogue' },
+      });
+      const reports = [report(0, 80), report(10, 140), report(50, 140), report(60, 220)]
+        .map(r => ({ ...r, sourceAtMs: r.sourceAtMs - START + time, receivedAtMs: r.receivedAtMs - START + time }));
+      history.consumeFrame([{ streamKey: transitStreamKey('profile3-vehicle'), reports }], lookupOf(), time + 60_000);
+      const feed = decodeFeed(frame(time / 1000, [{ vehicleId: 'profile3-tram', tripId: 't1a', routeId: '1', at: time / 1000,
+        ...lonLatOf({ x: 400, y: 0 }) }]));
+      const input = { state: { ...emptyState(), headerTs: time / 1000 }, published: new Set<string>(),
+        engine: null, routes: { '1': { shortName: '1', longName: 'tram', type: 0 } }, releaseId: null, deploymentId: 'test-build' };
+      collectForecasts(ctx.storage, { ...input, issuedAtMs: time, frame: { feed, receivedAtMs: time } });
+      collectForecasts(ctx.storage, { ...input, issuedAtMs: time + 250_000, frame: null });
+      const rows = Object.fromEntries(tables.map(table => [table, ctx.storage.sql.exec(`SELECT * FROM ${table} ORDER BY rowid`).toArray()]));
+      for (const table of tables) expect(rows[table].length, table).toBeGreaterThan(0);
+      return rows;
+    });
+    const receipt = await snapshot(true);
+    expect(receipt.profileVersion).toBe(3);
+    const ns = testEnv.TWIN_DO as DurableObjectNamespace<TwinDO>;
+    const restored = ns.get(ns.idFromName(recoveryName('twin', receipt.snapshotId)));
+    await runInDurableObject(restored, (_i: TwinDO, ctx) => {
+      for (const table of tables) expect(ctx.storage.sql.exec(`SELECT * FROM ${table} ORDER BY rowid`).toArray(), table).toEqual(before[table]);
+      expect(JSON.parse(ctx.storage.sql.exec<{ value: string }>('SELECT value FROM meta WHERE key = ?', BASELINE_KEY).one().value).epoch).toBe(activation!.epoch);
+      expect(ctx.storage.kv.get('__recovery_inert')).toBe(true);
+    });
+  }, 120_000);
+
   it('keeps quarantined evidence out of live learning when the pre-activation snapshot is restored into the activated object', async () => {
     expect(preActivation && activation).toBeTruthy();
     const ns = testEnv.TWIN_DO as DurableObjectNamespace<TwinDO>;
     const restored = ns.get(ns.idFromName(recoveryName('twin', preActivation!.snapshotId)));
     // The verified isolated copy holds the world as it was before activation.
     const tables = ['state', 'meta', 'edge_time', 'stop_dwell', 'node_wait', 'stop_dwell_recent', 'learning_epochs', 'learning_quarantines',
-      'legacy_learning_state', 'legacy_learning_state_refs', 'legacy_learning_stop_dwell', 'legacy_learning_node_wait', 'legacy_learning_dwell_recent'];
+      'legacy_learning_state', 'legacy_learning_state_refs', 'legacy_learning_stop_dwell', 'legacy_learning_node_wait', 'legacy_learning_dwell_recent',
+      ...TRANSIT_TABLE_SPECS.map(spec => spec.name), ...FORECAST_TABLE_SPECS.map(spec => spec.name)];
     const copy = await runInDurableObject(restored, (_i: TwinDO, state) => Object.fromEntries(tables.map(table => [table, state.storage.sql.exec(`SELECT * FROM ${table}`).toArray()])));
     expect(copy.stop_dwell).toHaveLength(1);
     expect(copy.learning_epochs).toHaveLength(0);

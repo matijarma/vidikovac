@@ -40,7 +40,12 @@ export interface WaitCell extends HistoryBase {
   summary: PassengerWaitSummary;
 }
 export type HistoryCell = DurationCell | WaitCell;
-export interface HistoryVersions { learningVersion: string; catalogueVersion: string }
+export interface HistoryVersions {
+  learningVersion: string;
+  catalogueVersion: string;
+  /** Supplied by the runtime release adapter. Null must not become a made-up ID. */
+  releaseId?: string | null;
+}
 
 export function historyCellKey(cell: HistoryCell): string {
   const dimensions = cell.kind === 'passenger-wait'
@@ -68,7 +73,8 @@ export function durationCell(e: TransitEpisode, versions: HistoryVersions): Dura
     version: 1, bucketStartMs: start, bucketEndMs: start + HOUR_MS, persistedThroughMs: e.evidenceThroughMs,
     mode: e.mode, routeId: e.routeId, direction: e.direction, measurementVersion: e.epoch.methodVersion,
     learningVersion: versions.learningVersion, catalogueVersion: versions.catalogueVersion,
-    compatibilityKey: e.epoch.compatibilityKey, releaseIds: [e.epoch.releaseId],
+    compatibilityKey: e.epoch.compatibilityKey,
+    releaseIds: versions.releaseId === null ? [] : [versions.releaseId ?? e.epoch.releaseId],
     kind: e.kind === 'stop' ? 'stop-dwell' : 'crossing-wait', entityId: e.kind === 'stop' ? e.platformId : e.canonicalCrossingId,
     approachId: e.kind === 'crossing' ? e.approachId : null, terminalRole: e.kind === 'stop' ? e.terminal : null,
     classification: classifyEpisode(e), samples: 1,
@@ -88,7 +94,8 @@ export function passengerWaitCell(input: WaitPartitionInput, versions: HistoryVe
     mode: summary.scope.mode, routeId: summary.scope.routeId, direction: summary.scope.direction,
     measurementVersion: summary.methodVersion, learningVersion: versions.learningVersion,
     catalogueVersion: versions.catalogueVersion, compatibilityKey: summary.compatibilityKey,
-    releaseIds: [...summary.releaseIds], kind: 'passenger-wait', summary,
+    releaseIds: versions.releaseId === null ? [] : [...summary.releaseIds], kind: 'passenger-wait',
+    summary: versions.releaseId === null ? { ...summary, releaseIds: [] } : summary,
   };
 }
 export function mergeHistoryCells(a: HistoryCell, b: HistoryCell): HistoryCell {

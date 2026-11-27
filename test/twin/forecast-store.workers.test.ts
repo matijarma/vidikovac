@@ -127,3 +127,20 @@ it('samples once per clock slot, counts plans never issued, and expires detail a
     expect(size('forecast_daily')).toBe(0);
   });
 });
+
+
+it('rolls back an oversized fleet without partial truth, issues or rollups, then still expires retained rows', async () => {
+  await runInDurableObject(twinStub(bindings, 'forecast-fleet-overflow'), (_instance, ctx) => {
+    const feed = decodeFeed(frame(secs, Array.from({ length: 1025 }, (_, i) => ({ ...vehicle(secs, 400), vehicleId: `v${i}` }))));
+    expect(() => collectForecasts(ctx.storage, { issuedAtMs: t0, frame: { feed, receivedAtMs: t0 },
+      state: { ...emptyState(), headerTs: secs }, published: new Set(), engine: null, routes, releaseId: null, deploymentId: null,
+    })).toThrow('forecast-fleet-limit');
+    for (const table of ['forecast_issues', 'forecast_truth', 'forecast_grades', 'forecast_daily']) {
+      expect(ctx.storage.sql.exec<{ n: number }>(`SELECT count(*) AS n FROM ${table}`).one().n).toBe(0);
+    }
+    ctx.storage.sql.exec("INSERT INTO forecast_truth VALUES (?, '{}')", t0 - 500_000);
+    collectForecasts(ctx.storage, { issuedAtMs: t0, frame: null, state: emptyState(), published: new Set(), engine: null,
+      routes, releaseId: null, deploymentId: null });
+    expect(ctx.storage.sql.exec('SELECT * FROM forecast_truth').toArray()).toEqual([]);
+  });
+});

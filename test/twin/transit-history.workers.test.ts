@@ -4,7 +4,7 @@ import type { Env } from '../../worker/env';
 import { twinStub } from '../../worker/do/twin-do';
 import { TransitHistoryStore, transitStreamKey, type TransitStoreOptions } from '../../worker/twin/transit-history-store';
 import { TRANSIT_TABLE_SPECS, transitSnapshotProfile } from '../../worker/twin/transit-schema';
-import { TABLE_SPECS } from '../../worker/recovery/store';
+import { SNAPSHOT_PROFILES } from '../../worker/recovery/store';
 import { buildTransitReport } from '../../worker/twin/transit-report';
 import { DAY_MS, HOUR_MS } from '../../shared/motion/transit-history';
 import type { TransitReportQuery } from '../../shared/statistika-v2';
@@ -36,7 +36,7 @@ describe('Twin-owned transit history transactions', () => {
     expect(result.completeness.unknownBuckets).toBe(1);
     expect(JSON.stringify(result)).not.toContain('private-query');
     await runInDurableObject(object, (_instance, ctx) => {
-      expect(ctx.storage.sql.exec("SELECT name FROM sqlite_master WHERE name LIKE 'transit_%'").toArray()).toEqual([]);
+      for (const spec of TRANSIT_TABLE_SPECS) expect(ctx.storage.sql.exec<{ n: number }>('SELECT count(*) AS n FROM ' + spec.name).one().n).toBe(0);
     });
   });
   it('commits episodes and cursor exactly once across retries, delayed reports and cold constructors', async () => {
@@ -49,6 +49,8 @@ describe('Twin-owned transit history transactions', () => {
       const cells = store.readCells(query());
       expect(cells).toHaveLength(1);
       expect(cells[0]).toMatchObject({ samples: 1, lowerDurationSumSec: 40, finiteUpperDurationSumSec: 60 });
+      expect(cells[0].releaseIds).toEqual([]);
+      expect(JSON.parse(ctx.storage.sql.exec<{ value: string }>("SELECT value FROM transit_observation_meta WHERE key = 'configuration'").one().value).releaseId).toBeNull();
       const serialized = JSON.stringify(cells);
       for (const forbidden of ['private-vehicle', key, 'eventId', 'serviceSpellId', 'continuityId', 'tripId', 'vehicleId', 'learningEpoch']) expect(serialized).not.toContain(forbidden);
     });
@@ -95,6 +97,14 @@ describe('Twin-owned transit history transactions', () => {
       expect(Object.values(store.readLearning()!.cells)[0].days['2026-11-23'].passages).toBe(1);
       ctx.storage.sql.exec("UPDATE meta SET value = ? WHERE key = 'learning:baseline:v1'", JSON.stringify({ epoch: 3, activatedAt: START + 70_000 }));
       expect(() => store.consumeFrame([], lookupOf(), START + 80_000)).toThrow('active learning baseline');
+      expect(() => store.readLearning()).toThrow('active learning baseline');
+      const cold = new TransitHistoryStore(ctx.storage, configured);
+      expect(() => cold.readLearning()).toThrow('active learning baseline');
+      const next = cold.transitionEpoch({ ...configured, learningVersion: '3/transit-episodes-v1',
+        learningEpoch: { ...configured.learningEpoch!, baselineEpoch: 3, activatedAtMs: START + 70_000 } });
+      expect(next.readLearning()!.cells).toEqual({});
+      expect(next.readCells(query())[0]).toMatchObject({ samples: 1 });
+      expect(() => cold.consumeFrame([], lookupOf(), START + 80_000)).toThrow('stale configuration');
     });
   });
   it('connects matched raw frames, private cursor, history and live planner learning through the runtime hook', async () => {
@@ -196,9 +206,10 @@ describe('Twin-owned transit history transactions', () => {
           .map((c) => [c.name, c.type, c.notnull, c.pk]);
         expect(columns).toEqual(spec.columns);
       }
-      const extended = transitSnapshotProfile(TABLE_SPECS);
-      expect(extended.twin).toEqual([...TABLE_SPECS.twin, ...TRANSIT_TABLE_SPECS]);
-      expect(extended.metrics).toEqual(TABLE_SPECS.metrics);
+      const extended = transitSnapshotProfile(SNAPSHOT_PROFILES[2]);
+      expect(extended.twin).toEqual([...SNAPSHOT_PROFILES[2].twin, ...TRANSIT_TABLE_SPECS]);
+      expect(extended.metrics).toEqual(SNAPSHOT_PROFILES[3].metrics);
+      expect(SNAPSHOT_PROFILES[3].twin.slice(0, extended.twin.length)).toEqual(extended.twin);
     });
   });
 });

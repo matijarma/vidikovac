@@ -5,7 +5,7 @@ import { twinStub, type TwinDO } from '../../worker/do/twin-do';
 import { metricsStub } from '../../worker/metrics';
 import type { MetricsDO } from '../../worker/metrics-do';
 import { recoveryName } from '../../worker/recovery/access';
-import { LEARNING_TABLE_SPECS } from '../../worker/twin/learning-schema';
+import { TABLE_SPECS } from '../../worker/recovery/store';
 import { handleAuthorizedRecovery } from '../../worker/routes/recovery';
 
 const testEnv = env as unknown as Env;
@@ -15,7 +15,7 @@ interface Reply {
   snapshotId: string;
   exported: boolean;
   verified: boolean;
-  receipt?: { version: 1; profileVersion: 1 | 2; snapshotId: string; roots: { twin: string; metrics: string } };
+  receipt?: { version: 1; profileVersion: 1 | 2 | 3; snapshotId: string; roots: { twin: string; metrics: string } };
   exports: Record<string, { ok: boolean; error?: string; activeId?: string; value?: Record<string, unknown> }>;
   imports?: Record<string, { ok: boolean; error?: string; value?: Record<string, unknown> }>;
 }
@@ -111,7 +111,7 @@ describe('private recovery maintenance HTTP boundary', () => {
     // The exact unfinished ledger and copies profile-1 code leaves behind.
     await runInDurableObject(twinStub(testEnv), (_instance: TwinDO, state) => {
       state.storage.transactionSync(() => {
-        for (const spec of LEARNING_TABLE_SPECS) state.storage.sql.exec(`DROP TABLE __recovery_copy_${spec.name}`);
+        for (const spec of TABLE_SPECS.twin.slice(9)) state.storage.sql.exec(`DROP TABLE __recovery_copy_${spec.name}`);
         state.storage.sql.exec('DELETE FROM __recovery_export_tables WHERE job_id = ? AND table_index >= 9', id);
         state.storage.sql.exec('UPDATE __recovery_export_jobs SET profile_version = 1, rows_total = (SELECT sum(row_count) FROM __recovery_export_tables WHERE job_id = ?) WHERE id = ?', id, id);
       });
@@ -134,11 +134,11 @@ describe('private recovery maintenance HTTP boundary', () => {
     const created = await call(PREFIX, { method: 'POST', id: next });
     expect(created.status, JSON.stringify(await created.clone().json())).toBe(202);
     const done = await finishExport(next);
-    expect(done.receipt?.profileVersion).toBe(2);
+    expect(done.receipt?.profileVersion).toBe(3);
     expect((await finishVerify(next, done.receipt!)).verified).toBe(true);
   }
 
-  it('finishes a Twin-only profile-1 capture as profile 1 through the route, opens no Metrics capture beside it, releases the lock, then captures profile 2', async () => {
+  it('finishes a Twin-only profile-1 capture as profile 1 through the route, opens no Metrics capture beside it, releases the lock, then captures profile 3', async () => {
     const id = crypto.randomUUID();
     await leaveProfile1TwinCapture(id);
     const blocked = await call(PREFIX, { method: 'POST', id: crypto.randomUUID() });
@@ -155,13 +155,13 @@ describe('private recovery maintenance HTTP boundary', () => {
     await captureAfterwards();
   }, 120_000);
 
-  it('also finishes a profile-2 Metrics capture already opened beside such a Twin capture, then captures profile 2', async () => {
+  it('also finishes a profile-3 Metrics capture already opened beside such a Twin capture, then captures profile 3', async () => {
     const id = crypto.randomUUID();
     await leaveProfile1TwinCapture(id);
     expect((await metricsStub(testEnv).recoverySnapshotStart(id)).ok).toBe(true);
     const settled = await stepUntilSettled(id);
     expect(settled.exports.twin.value).toMatchObject({ phase: 'complete', profileVersion: 1 });
-    expect(settled.exports.metrics.value).toMatchObject({ phase: 'complete', profileVersion: 2 });
+    expect(settled.exports.metrics.value).toMatchObject({ phase: 'complete', profileVersion: 3 });
     const status = await call(`${PREFIX}/${id}`);
     expect([status.status, (await status.json() as { error?: string }).error]).toEqual([409, 'snapshot-profile-mismatch']);
     await captureAfterwards();
@@ -177,8 +177,8 @@ describe('private recovery maintenance HTTP boundary', () => {
     expect(conflict.exports.twin.ok).toBe(false);
     expect(conflict.exports.twin.activeId).toBe(id);
     const completed = await finishExport(id);
-    // New captures are profile 2: the Twin learning tables are part of them.
-    expect(completed.receipt?.profileVersion).toBe(2);
+    // New captures are profile 3: learning, transit history and forecast tables are included.
+    expect(completed.receipt?.profileVersion).toBe(3);
     expect(completed.receipt?.roots.twin).toMatch(/^[0-9a-f]{64}$/);
     expect(completed.receipt?.roots.metrics).toMatch(/^[0-9a-f]{64}$/);
     expect(completed.verified).toBe(false);

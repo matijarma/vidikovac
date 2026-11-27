@@ -80,6 +80,14 @@ export interface EpisodePlanning {
   scopeOf(track: Track): EpisodePlannerScope | null;
 }
 
+/** Restored remains the default, including before activation or when a warm
+ * candidate still holds cells from an older baseline. */
+export function activeEpisodePlanning(engine: Engine, epoch: number | undefined, nowMs: number): EpisodePlanning | undefined {
+  const candidate = engine.episodePlanning;
+  return candidate && epoch !== undefined && candidate.learning.epoch.baselineEpoch === epoch
+    && candidate.learning.epoch.activatedAtMs <= nowMs ? candidate : undefined;
+}
+
 export function createEngine(net: GraphNetwork, index: TripIndex, learned: LearnedAggregates = emptyAggregates(), options: EngineOptions = {}): Engine {
   const schedule = scheduleTimes(net, index);
   const dwellRecent = options.dwellRecent ?? {};

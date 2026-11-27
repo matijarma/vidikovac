@@ -82,6 +82,7 @@ import { readTransitHistoryCells, transitRetainedBounds } from '../twin/transit-
 import { buildTransitReport } from '../twin/transit-report';
 import { collectForecasts, readForecastAccuracy } from '../twin/forecast-store';
 import type { ForecastAccuracy, ForecastMode } from '../../shared/forecast-measurement';
+import { transitReleaseId } from '../twin/transit-release';
 import { TWIN_DO_NAME } from '../twin/twin-name';
 import { newTrack, pushFix } from '../../shared/motion/track';
 
@@ -409,6 +410,14 @@ export class TwinDO extends DurableObject<Env> {
     this.learned.nodes = {};
     this.learned.nodePasses = {};
     for (const stop of Object.keys(this.dwellRecent)) delete this.dwellRecent[stop];
+    // Optional experiments must be explicitly rebuilt for the committed epoch.
+    // Drop every shared reference before another planner or checkpoint can run.
+    if (this.engine?.episodePlanning) this.engine.episodePlanning.learning.cells = {};
+    if (this.engine?.transitObservation?.learning) this.engine.transitObservation.learning.cells = {};
+    if (this.engine) {
+      this.engine.episodePlanning = undefined;
+      this.engine.transitObservation = undefined;
+    }
     if (this.state) this.state = cleanLearningState(this.state, identity.epoch);
   }
 
@@ -748,7 +757,7 @@ export class TwinDO extends DurableObject<Env> {
     Object.assign(result.state, { motionNetwork: this.engine?.net.graphHash ?? null });
     let stateBytes = 0;
     const commitState = () => { stateBytes = saveState(this.ctx.storage.sql, result.state); };
-    if (this.engine?.transitObservation) this.engine.transitObservation.checkpoint(result.state, feed, nowMs, commitState);
+    if (this.engine?.transitObservation) this.engine.transitObservation.checkpoint(result.state, feed, receivedAtMs ?? nowMs, commitState);
     else commitState();
     this.state = result.state;
     this.payload = result.payload;
@@ -761,8 +770,7 @@ export class TwinDO extends DurableObject<Env> {
         published: new Set(result.payload.items.filter(item => item.id.startsWith('vehicle:')).map(item => item.id.slice(8))),
         engine: this.engine,
         routes,
-        // This lane's base has no pinned manifest; Wave 2 supplies the loaded release here.
-        releaseId: null,
+        releaseId: transitReleaseId(),
         deploymentId: this.env.CF_VERSION_METADATA?.id ?? null,
       });
     } catch (error) {

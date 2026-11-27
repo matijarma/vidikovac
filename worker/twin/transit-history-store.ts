@@ -5,6 +5,7 @@ import { DAY_MS, HOUR_MS, durationCell, historyCellKey, mergeHistoryCells, passe
 import type { WaitPartitionInput } from '../../shared/passenger-wait';
 import type { TransitReportQuery } from '../../shared/statistika-v2';
 import { ensureTransitSchema } from './transit-schema';
+import { transitReleaseId } from './transit-release';
 
 const MAX_BATCH_REPORTS = 10_000;
 const MAX_READ_CELLS = 100_000;
@@ -27,8 +28,9 @@ export interface TransitStoreOptions extends HistoryVersions {
  * No in-memory committed cursor is trusted after any SQLite failure. */
 export class TransitHistoryStore {
   constructor(private readonly storage: DurableObjectStorage, private readonly options: TransitStoreOptions) {
+    this.options = { ...options, releaseId: options.releaseId === undefined ? transitReleaseId() : options.releaseId };
     ensureTransitSchema(storage.sql);
-    const identity = JSON.stringify(options);
+    const identity = JSON.stringify(this.options);
     storage.transactionSync(() => {
       const previous = this.meta('configuration');
       if (previous !== null && previous !== identity) throw new Error('transit history: explicit epoch transition required');
@@ -36,6 +38,8 @@ export class TransitHistoryStore {
         this.assertBaseline();
         this.setMeta('configuration', identity);
       }
+      // An existing, stale store may be opened only to transition it after
+      // a cold start. Both readLearning and consumeFrame still check baseline.
     });
   }
 
@@ -65,6 +69,7 @@ export class TransitHistoryStore {
    * finalize old pending evidence, and start EMPTY planner inputs. Calendar
    * refreshes with the same physical catalogue do not call this method. */
   transitionEpoch(options: TransitStoreOptions): TransitHistoryStore {
+    options = { ...options, releaseId: options.releaseId === undefined ? transitReleaseId() : options.releaseId };
     this.storage.transactionSync(() => {
       this.assertConfiguration();
       this.assertBaseline(options);
@@ -91,6 +96,8 @@ export class TransitHistoryStore {
     return row ? JSON.parse(row.body) as StoredCheckpoint : { checkpoint: emptyEpisodeCheckpoint(), throughOrdinal: 0 };
   }
   readLearning(): EpisodeLearning | null {
+    this.assertConfiguration();
+    this.assertBaseline();
     if (!this.options.learningEpoch) return null;
     const state = emptyEpisodeLearning(this.options.learningEpoch);
     for (const row of this.storage.sql.exec<{ cell: string; body: string }>('SELECT cell, body FROM transit_episode_learning')) state.cells[row.cell] = JSON.parse(row.body) as PlannerCell;

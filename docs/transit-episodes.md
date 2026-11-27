@@ -87,16 +87,14 @@ days plus today; only affected cells are read on each tick. Pruning runs daily.
 Rows live outside the three large engine-state rows, so history is not
 duplicated into every state snapshot.
 
-At 1,000 active cells per hour, hourly retention alone can exceed the old
-snapshot's 1 GiB envelope. `transit-profile-3.patch` registers all five tables
-against the learning lane's immutable profile registry, preserves profiles 1
-and 2, and enlarges the bounded archive envelope to 65,536 256-KiB chunks
-(16 GiB), with a 16-MiB manifest cap. Per-step chunk, row and verification
-budgets stay unchanged. Capture still fails explicitly at its bounds; this is
-not a claim of capacity under every catalogue. Measure retained bytes, cold
-planner memory and coherent snapshot/restore time during integration. The
-patch includes four SQLite tests for profile registration, transit round trip,
-and continuation/restoration of profiles 1 and 2.
+The integrated profile 3 includes all five history tables and all four forecast
+tables; profiles 1 and 2 are unchanged. Its archive envelope is 65,536 256-KiB
+chunks (16 GiB per source) and its manifest cap is 16 MiB. Per-step budgets
+stay unchanged. [The integration capacity analysis](w3-integration.md) accounts
+for retained cell cardinality, cursor tombstones, forecast bodies, snapshot
+copies and the six-hour activation deadline. Retention is not a cardinality
+bound: 1,000 different cells each hour is substantially larger than the same
+1,000 cells throughout the day.
 
 ## Waiting evidence and read API
 
@@ -153,10 +151,8 @@ corrected candidate.
 
 Integration order:
 
-1. Merge the learning/profile-registry lane, then apply
-   `git apply docs/transit-profile-3.patch`. Update that lane's assertions about
-   the **current** capture profile to 3 while retaining explicit profile-1/2
-   compatibility cases. Run its snapshot and baseline activation regressions.
+1. Profile 3 is integrated; the former `transit-profile-3.patch` has been
+   applied and superseded by the registry and tests. Do not apply it again.
 2. Load the pinned crossing catalogue. Its current structural interface fits
    `CrossingTraversalLookup`; test the final artefact and catalogue names after
    merge. Supply the pinned release's service/permission resolver, with missing
@@ -182,3 +178,12 @@ node/dwell learning or erase measured history. Likely integration conflicts
 are the small `engine.ts`, `tick.ts` and `twin-do.ts` hooks; the baseline's
 state serialization and quarantine code are otherwise untouched. Production
 activation, collection coverage and promotion require their own evidence.
+
+The W3 adapter currently records `releaseId: null` in history configuration
+through `transitReleaseId()`; public aggregate `releaseIds` is empty, including
+inside waiting summaries. The frozen source-observation contract still needs
+its resolved episode epoch; an unavailable service/catalogue resolver returns
+no context. No dummy release ID or synthetic catalogue enables collection.
+Forecasts use the same release adapter. Lane B must supply a verified loaded
+release and lane D1 the physical catalogue before production history is wired.
+The source receipt clock now reaches the optional history checkpoint directly.

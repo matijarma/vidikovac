@@ -21,7 +21,7 @@ function fixture() {
 
 describe('baseline snapshot receipt verification', () => {
   it('keeps envelope version1 while accepting frozen profile1 and current profile2 receipts', () => {
-    expect(parseSnapshotReceipt({ ...receipt, profileVersion: 1 })).toMatchObject({ version: 1, profileVersion: 1 });
+    for (const profileVersion of [1, 2, 3]) expect(parseSnapshotReceipt({ ...receipt, profileVersion })).toMatchObject({ version: 1, profileVersion });
     expect(parseSnapshotReceipt(receipt)).toEqual(receipt);
     expect(parseSnapshotReceipt({ ...receipt, version: 2 })).toBeNull();
     expect(parseSnapshotReceipt({ ...receipt, profileVersion: 99 })).toBeNull();

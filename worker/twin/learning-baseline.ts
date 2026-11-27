@@ -18,6 +18,7 @@
 import { emptyAggregates } from '../../shared/motion/learn';
 import { deserializeState, learnedGraphHash, serializeState } from './persist';
 import type { TwinState } from './state';
+import { clearTransitLearning } from './transit-schema';
 
 /** What the new epoch learns with: shared/motion/learn.ts as it stands. A
  *  later repair of the extractor (crossing episodes) starts its own epoch. */
@@ -109,6 +110,7 @@ function quarantineInto(sql: SqlStorage, epoch: number, reason: string, nowMs: n
   sql.exec('DELETE FROM stop_dwell');
   sql.exec('DELETE FROM node_wait');
   sql.exec('DELETE FROM stop_dwell_recent');
+  clearTransitLearning(sql);
   sql.exec('DELETE FROM state');
   if (latest) {
     // An unreadable newest row is kept byte for byte in the archive above;

@@ -27,6 +27,8 @@
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { LEARNING_TABLE_SPECS } from '../twin/learning-schema';
+import { TRANSIT_TABLE_SPECS } from '../twin/transit-schema';
+import { FORECAST_TABLE_SPECS } from '../twin/forecast-schema';
 
 // ---- constants --------------------------------------------------------------
 
@@ -36,9 +38,9 @@ export const RECOVERY_PREFIX = '__recovery_';
 export const R2_ROOT = 'private/recovery/snapshots';
 export const MANIFEST_FORMAT = 'kajima-recovery-snapshot/1';
 /** Every table/column profile this code can continue, serialize, import and verify. */
-export type SnapshotProfileVersion = 1 | 2;
+export type SnapshotProfileVersion = 1 | 2 | 3;
 /** The profile NEW captures use. Existing jobs and manifests keep their own; receipts pin it. */
-export const SNAPSHOT_PROFILE_VERSION = 2 as const;
+export const SNAPSHOT_PROFILE_VERSION = 3 as const;
 /** The first profile whose Twin capture includes the learning tables (a learning baseline needs one). */
 export const FIRST_LEARNING_PROFILE: SnapshotProfileVersion = 2;
 /** Largest R2 chunk body, and largest bookkeeping BLOB row on import. */
@@ -47,8 +49,8 @@ export const CHUNK_MAX_BYTES = 256 * 1024;
 export const ROWS_PER_CHUNK = 256;
 /** Chunks written (export) or applied (import) per call, at most. */
 export const CHUNKS_PER_STEP = 4;
-export const MANIFEST_MAX_BYTES = 1024 * 1024;
-export const MAX_CHUNKS = 4096;
+export const MANIFEST_MAX_BYTES = 16 * 1024 * 1024;
+export const MAX_CHUNKS = 65536;
 /** Largest single serialized record ever assembled in memory. */
 export const RECORD_MAX_BYTES = 16 * 1024 * 1024;
 /** Rows read back per verification call, at most. */
@@ -143,14 +145,16 @@ function freezeSpecs(specs: readonly TableSpec[]): readonly TableSpec[] {
  * Every registered profile, immutable. A persisted export job, an import job
  * and a manifest each carry their own profile, and every stage derives its
  * table list from it, never from SNAPSHOT_PROFILE_VERSION. Profile 2 appends
- * the Twin learning quarantine tables; Metrics is unchanged.
+ * the Twin learning quarantine tables; profile 3 appends episode history and
+ * forecast evidence. Metrics is unchanged.
  */
 export const SNAPSHOT_PROFILES: Readonly<Record<SnapshotProfileVersion, ProfileTableSpecs>> = Object.freeze({
   1: Object.freeze({ twin: freezeSpecs(PROFILE_1_SPECS.twin), metrics: freezeSpecs(PROFILE_1_SPECS.metrics) }),
   2: Object.freeze({ twin: freezeSpecs([...PROFILE_1_SPECS.twin, ...LEARNING_TABLE_SPECS]), metrics: freezeSpecs(PROFILE_1_SPECS.metrics) }),
+  3: Object.freeze({ twin: freezeSpecs([...PROFILE_1_SPECS.twin, ...LEARNING_TABLE_SPECS, ...TRANSIT_TABLE_SPECS, ...FORECAST_TABLE_SPECS]), metrics: freezeSpecs(PROFILE_1_SPECS.metrics) }),
 });
 
-const PROFILE_VERSIONS: readonly SnapshotProfileVersion[] = Object.freeze([1, 2] as const);
+const PROFILE_VERSIONS: readonly SnapshotProfileVersion[] = Object.freeze([1, 2, 3] as const);
 
 export function isSnapshotProfileVersion(value: unknown): value is SnapshotProfileVersion {
   return typeof value === 'number' && Number.isInteger(value) && Object.prototype.hasOwnProperty.call(SNAPSHOT_PROFILES, value);

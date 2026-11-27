@@ -30,7 +30,7 @@ import { zagrebBands } from '../../shared/motion/times';
 import { lastFix, newTrack, pushFix, type FreeKnot, type PlaneFix, type Track } from '../../shared/motion/track';
 import type { FeedPayload } from '../feed/payload';
 import type { ZetRoutes } from '../feed/modules/zet-routes';
-import { kindOf, type Engine } from './engine';
+import { activeEpisodePlanning, kindOf, type Engine } from './engine';
 import type { DecodedFeed, RawFix } from './feed-decode';
 import { emptyOperator, foldOperator, type OperatorCounts } from './operator';
 import { buildPayload, fleetSeen, type TripJoin } from './publish';
@@ -313,7 +313,7 @@ export function runTick(input: TickInput): TickResult {
     const dwellOf = (stopId: string): number => dwellPlanner.plannedSec(stopId);
     const junctions = junctionWaitsAt(engine.junctions, bands.hourBand, bands.dayType);
     for (const track of all) {
-      const experiment = engine.episodePlanning;
+      const experiment = activeEpisodePlanning(engine, input.state.learningEpoch, nowMs);
       const scope = experiment?.scopeOf(track);
       const defaults = { plannedSec: (stopId: string) => engine.dwell.defaultSec(stopId) };
       const providers = !experiment || experiment.experiment === 'restored' ? { dwell: dwellPlanner, junctions }

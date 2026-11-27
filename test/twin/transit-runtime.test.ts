@@ -1,3 +1,8 @@
+import { activeEpisodePlanning, createEngine } from '../../worker/twin/engine';
+import { emptyEpisodeLearning } from '../../shared/motion/episode-learning';
+import { corridorIndex } from './engine-fixture';
+import { corridorSpec, syntheticNetwork } from '../motion/synthetic-network';
+import { lookupOf } from '../motion/episode-fixture';
 import { describe, expect, it } from 'vitest';
 import { newTrack } from '../../shared/motion/track';
 import { emptyState } from '../../worker/twin/state';
@@ -32,4 +37,18 @@ describe('matched source adapter', () => {
     expect(matchedTransitFrames(state, feed, START + 1000, () => null)).toEqual([]);
     expect(matchedTransitFrames(state, null, START + 1000, () => context())).toEqual([]);
   });
+});
+
+
+it('keeps the restored planner before activation and refuses a candidate from another epoch', () => {
+  const net = syntheticNetwork(corridorSpec());
+  const engine = createEngine(net, corridorIndex(net, [{ tripId: 't', pathId: '1_0' }]));
+  expect(engine.episodePlanning).toBeUndefined();
+  engine.episodePlanning = { experiment: 'q75-recent',
+    learning: emptyEpisodeLearning({ baselineEpoch: 2, method: 'transit-episodes-v1', activatedAtMs: START, catalogueVersion: 'cat' }),
+    crossings: lookupOf(), scopeOf: () => null };
+  expect(activeEpisodePlanning(engine, undefined, START + 1000)).toBeUndefined();
+  expect(activeEpisodePlanning(engine, 1, START + 1000)).toBeUndefined();
+  expect(activeEpisodePlanning(engine, 2, START - 1)).toBeUndefined();
+  expect(activeEpisodePlanning(engine, 2, START)).toBe(engine.episodePlanning);
 });

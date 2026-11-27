@@ -8,6 +8,8 @@ import { DWELL_RECENT_N, DWELL_RECENT_WINDOW_S, type DwellRecent } from '../../s
 import { toPlane } from '../../shared/motion/geo';
 import { emptyAggregates, emptyHistogram, histogramCount, isEmptyAggregates, mergeHistograms, parseHistogram, parseKey, serializeHistogram, type LearnedAggregates } from '../../shared/motion/learn';
 import { ensureLearningSchema } from './learning-schema';
+import { ensureTransitSchema } from './transit-schema';
+import { ensureForecastSchema } from './forecast-schema';
 import { newOrderState, type PlaneFix, type Track } from '../../shared/motion/track';
 import { emptyOperator } from './operator';
 import type { TripJoin } from './publish';
@@ -180,6 +182,8 @@ export function ensureSchema(sql: SqlStorage): void {
   );
   // W2.1: learning epochs and the quarantine archive (snapshot profile 2).
   ensureLearningSchema(sql);
+  ensureTransitSchema(sql);
+  ensureForecastSchema(sql);
 }
 
 // ---- tick state -------------------------------------------------------------

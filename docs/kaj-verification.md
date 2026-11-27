@@ -2451,3 +2451,11 @@ brojila i poredak ostaju isti.
   `nearestForecastTruth` i `forecastMovement` te odabrati zapise iste
   vožnje/linije/izdanja prije traženja najbližeg vremena. Pravila vremena,
   kretanja i predznaka treba zamrznuti prije konačne evaluacije.
+
+
+W3 integracija registrira sve četiri tablice u profilu 3 i kreira ih prazne
+pri normalnom pokretanju; profile 1 i 2 i dalje je moguće provjeriti i vratiti.
+`transitReleaseId()` je zajednički adapter za prognoze i povijest. Dok nije
+spojeno potvrđeno izdanje iz trake B, vraća `null`. Planer ostaje obnovljeni
+produkcijski model. Procjena redaka, bajtova i trajanja snimanja nalazi se u
+[bilješci integracije W3](w3-integration.md).
