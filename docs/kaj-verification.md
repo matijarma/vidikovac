@@ -2371,3 +2371,83 @@ Ručne provjere koje ne može dokazati preglednik (tri iz drugog prolaza, dvije 
 | R-SN3 | Vlasnikovo čitanje novih hrvatskih tekstova drugog prolaza i odabranih datoteka (`review.local/snimka/run/checkpoints/read-through-v2.md`): rečenice stranice, četiri nova događaja, imena mjesta, tekstovi kataloga | | | | |
 | R-SN4 | Vlasnikovih deset pasivnih minuta u načinu cijelog zaslona na 1920 px s običnim danom uključenim: podnaslov se ne mijenja češće od svake 2,5 s, kamera ne skače, BAJS se čita kao prelijevanje od pune do prazne bez brojeva pri 10 min/s, roj običnog dana vidi se ispod vozila | | | | |
 | R-SN5 | Vlasnikovo čitanje svih tekstova trećeg prolaza (`review.local/snimka/run/checkpoints/read-through-v3.md`): tekstovi stranice po ključu, tekstovi događaja, atribucija i napomene manifesta | | | | |
+
+## Provjera prognoze položaja (W3.1)
+
+Nova metoda, `receipt-physical-v1`, čuva trenutak primitka cijelog odgovora,
+trenutak objave plana u TwinDO-u, vrijeme izvornog GPS očitanja i njegovu
+starost pri objavi. Ciljevi su **objava + 10, 30 ili 60 sekundi**. Vrijeme
+zaglavlja feeda služi samo za pretvaranje cilja u koordinatu vremena plana.
+Izvanmrežni evaluator izdaje prognoze na snimljenom satu primitka: sve
+usporedbe dobivaju iste ulaze i isto izdanje GTFS-a u tom trenutku. Snimka
+laboratorijske prognoze tako može imati drugi cilj od plana koji je stvarno
+objavljen nakon obrade istog odgovora.
+
+- Prihvatljiv je GPS zapis iz prihvaćenog okvira s poznatim vozilom, vožnjom
+  i vrstom prijevoza, izvan depoa, s valjanim koordinatama i vlastitim vremenom
+  očitanja. Očitanje ne smije biti iz budućnosti ni starije od 180 s pri
+  primitku i izdavanju. Nedostajuće vrijeme ne nadomješta se zaglavljem.
+  Unutar okvira za vozilo vrijedi najnovije prihvatljivo očitanje; jednaka
+  vremena zadržavaju prvi zapis. Očitanje starije od već viđenog ne otvara
+  novi uzorak. Starost se prikazuje po razredima 0–<10, 10–<30, 30–<60 i
+  60–180 s. Kretanje se određuje iz prethodnog različitog očitanja iste
+  vožnje, unutar 90 s: pomak najmanje 10 m i brzina najmanje 1 m/s znače
+  kretanje; bez dovoljno dokaza ili iznad 35 m/s stanje je nepoznato.
+  Za brzinu služi nenegativan pomak duž planirane trase kad se obje točke
+  mogu projicirati unutar 50 m; inače služi izravni pomak.
+- Svaki horizont dozrijeva **cilj + 5 s + 180 s**. Za ocjenu se uzima
+  neobrađeno GPS očitanje istog vozila, vožnje, linije, vrste i izdanja
+  koje je vremenski najbliže cilju, najviše 5 s od njega. I vrijeme GPS
+  očitanja i primitak moraju biti strogo nakon objave; primitak na granici
+  dozrijevanja još vrijedi. Pri izjednačenju prednost ima ranije očitanje,
+  zatim prvi primitak. Prognoza bez izdane točke ili bez takvog kasnijeg
+  očitanja ostaje neocjenjiva, s posebnim razlogom. Nakon dozrijevanja
+  vrijedi: prihvatljivo = ocijenjeno + neocjenjivo.
+- Glavna greška je izravna udaljenost u metrima između prognozirane i
+  neobrađene GPS točke u lokalnoj ravnini Zagreba. Za predznak se obje točke
+  projiciraju na istu planiranu trasu izdanja (najviše 50 m od trase);
+  predznak je prognozirani minus opaženi metar trase. Ako projekcija ili
+  geometrija izdanja nedostaje, ocjena udaljenosti ostaje, a predznaka nema.
+  Udio unutar 50 m zbraja razrede `lt25` i `lt50` i dijeli ih brojem
+  ocijenjenih položaja; udio ≥50 m ispred dijeli se brojem ocjena s predznakom.
+- Produkcija uzorkuje prvi prihvatljivi okvir u svakom 10-sekundnom UTC
+  intervalu primitka, najviše jedan zapis po vozilu i horizontu u okviru.
+  Čitanja, 304 i ponavljanja zaglavlja ne stvaraju nove uzorke. Uzorak i
+  ocjena odvojeni su zapisi koji se ne prepisuju. Čuvaju se šest sati,
+  GPS radni međuspremnik 425 s, a dnevni zbrojevi 90 zagrebačkih dana.
+  Ograničenje je 1.024 vozila po okviru i 768 KiB po zapisu; prekoračenje
+  se bilježi kao greška prikupljanja, bez djelomičnog upisa ili nula.
+  Dugotrajni dokaz za kalibraciju i provjeru ostaje zapečaćeni izvorni
+  korpus; evaluator koristi sve odgovarajuće okvire, bez produkcijskog
+  ograničenja uzorkovanja.
+
+`/api/statistika` u `system.tramForecastAccuracy` daje samo tramvajske
+zbrojeve. Operaterski `GET /stats/forecasts.json?days=30&mode=tram` nudi
+iste zbrojeve, a `mode=bus` zaseban skup. Dani se pripisuju zagrebačkom datumu
+objave. `daysWithEvidence` navodi dane s dozrelim uzorcima; dan može biti
+nepotpun, a izostanak nije nula. Ćelije drže horizont, liniju, kretanje,
+starost, model i identitet izdanja odvojene. Ovo su mjerenja prikupljenih
+uzoraka; za promociju modela vrijede zasebne granice kalibracije i odgođene
+provjere. Stari redovi `twin_hindsight` i `twin_hindsight_sign` ostaju
+`legacy-v0-mixed-mode-feed-clock` u `measurementVersions` za JSON i u
+zaglavlju `X-Stats-Hindsight-Measurement-Version` za CSV. Njihovi stupci,
+brojila i poredak ostaju isti.
+
+### Integracija W3.1
+
+- Dodati `forecast_issues`, `forecast_truth`, `forecast_grades` i
+  `forecast_daily` u novi profil TwinDO snimke prema
+  `worker/twin/forecast-store.ts`. Radni GPS redovi potrebni su postojećim
+  prognozama nakon vraćanja snimke. Kreirati prazne tablice pri normalnoj
+  inicijalizaciji profila; ne mijenjati profile starih snimki ni neaktivno
+  stanje uvezene snimke. Prije objave zajedno provjeriti novi profil i povrat
+  staroga. Vraćanje koda samo po sebi ne briše tablice.
+- U integriranoj točki `TwinDO.advance` predati identitet koji
+  `vehicleReleaseId` potvrđuje za učitani indeks i mrežu. Bez manifesta
+  `releaseId` je null; podrijetlo ipak čine stvarno učitana verzija indeksa
+  i otisak grafa, ako postoje. Promjene planera ili politike učenja trebaju
+  novi `TWIN_FORECAST_MODEL`; ID isporuke dodatna je sljedivost.
+- Evaluator dijeli definicije iz `shared/forecast-measurement.ts`: koristiti
+  `nearestForecastTruth` i `forecastMovement` te odabrati zapise iste
+  vožnje/linije/izdanja prije traženja najbližeg vremena. Pravila vremena,
+  kretanja i predznaka treba zamrznuti prije konačne evaluacije.

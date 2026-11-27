@@ -1,5 +1,6 @@
 import { SELF, createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
+import { FORECAST_METHOD } from '../../shared/forecast-measurement';
 import type { PublicStats } from '../../shared/statistika';
 import type { Env } from '../../worker/env';
 import type { MetricsDailyRow, MetricsTotalRow } from '../../worker/metrics-do';
@@ -26,6 +27,7 @@ function deps(over: Partial<StatistikaDeps> = {}): StatistikaDeps & { calls: { u
     },
     loadSystem: async () => ({ totals: [] as MetricsTotalRow[], tickDaily: [] as MetricsTotalRow[] }),
     loadLive: async () => null,
+    loadTramForecasts: async () => null,
     ...over,
   };
 }
@@ -50,6 +52,20 @@ describe('/api/statistika', () => {
     expect(body.window).toEqual({ days: 7, since: '2026-09-18', today: '2026-09-24', timeZone: 'Europe/Zagreb' });
     expect(body.venue.session_start.total).toBe(25);
     expect(JSON.stringify(body)).not.toContain('"count":23');
+  });
+
+  it('keeps issued forecasts tram-only and labels the old mixed series separately', async () => {
+    for (const mode of ['tram', 'bus'] as const) {
+      const response = await call(`st-forecast-${mode}.test`, '/api/statistika', deps({
+        loadTramForecasts: async (_env, sinceDay, untilDay) => ({
+          mode, sinceDay, untilDay, measurementVersion: FORECAST_METHOD, daysWithEvidence: [], cells: [],
+        }),
+      }));
+      const body = await response!.json<PublicStats>();
+      expect(body.system.hindsightMethod).toBe('legacy-v0-mixed-mode-feed-clock');
+      if (mode === 'tram') expect(body.system.tramForecastAccuracy).toMatchObject({ mode, measurementVersion: FORECAST_METHOD });
+      else expect(body.system.tramForecastAccuracy).toBeNull();
+    }
   });
 
   it('counts the window in calendar days across a DST change', async () => {
