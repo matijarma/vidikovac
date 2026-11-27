@@ -12,7 +12,7 @@ function writeFailures(spy: { mock: { calls: unknown[][] } }): string[] {
 describe('metric vocabulary', () => {
   it('lists every server and client event exactly once', () => {
     expect([...METRIC_EVENTS].sort()).toEqual(
-      ['session_start', 'session_end', 'scan_fail', 'kiosk_online', 'source_fetch', 'hitno_view', 'over_cap', 'panel_open', 'export', 'evaluation', 'twin_tick', 'twin_hindsight', 'twin_hindsight_sign', 'twin_order', 'twin_plan', 'static_watch'].sort(),
+      ['session_start', 'session_end', 'scan_fail', 'kiosk_online', 'source_fetch', 'hitno_view', 'over_cap', 'panel_open', 'export', 'evaluation', 'twin_tick', 'twin_hindsight', 'twin_hindsight_sign', 'twin_order', 'twin_plan', 'static_watch', 'twin_acquisition', 'twin_processing'].sort(),
     );
     expect(isMetricEvent('panel_open')).toBe(true);
     expect(isMetricEvent('page_view')).toBe(false);
@@ -26,7 +26,7 @@ describe('metric vocabulary', () => {
     // TickOutcome, which is what a tick of the feed did. `regressed` and
     // `future` (October 2026, appended) are the two headers that are not a
     // new frame: older than the last one, or more than 30 s ahead of the clock.
-    expect([...TWIN_TICK_DIMS]).toEqual(['ok', 'unchanged', 'error', 'stale_index', 'overrides_unreadable', 'regressed', 'future']);
+    expect([...TWIN_TICK_DIMS]).toEqual(['ok', 'unchanged', 'error', 'stale_index', 'overrides_unreadable', 'regressed', 'future', 'deferred']);
   });
   it('export kinds and layers are closed lists', () => {
     // EXPORT_KINDS lives only in protocol.ts (R-44); metrics.ts no longer
