@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+"""Install the transit maintenance runner as a systemd user timer.
+
+    python3 scripts/install-transit-maintenance.py [--state-dir DIR] [--publish] [--access-env FILE] [--enable]
+
+By default (dry run) it only prints what it would do: the frozen runner path,
+both unit files and the commands. With --enable it first runs every check
+without writing anything (user, tools, paths, linger, state directory, Access
+env file, frozen copy, the runner's time budget against the unit's limit) and
+`systemd-analyze --user verify` on the rendered units in a temporary
+directory. Only when all of that passes does it copy
+scripts/transit-maintenance.py from this checkout to
+DIR/lib/<sha256>/transit-maintenance.py (read-only; the units run that frozen
+copy, never a mutable workspace), write the user units and enable the timer:
+00:15, 06:15, 12:15 and 18:15 UTC, up to two minutes' random delay, catching
+up on a missed run. Without --publish the installed service only checks and
+builds. Python standard library only; no token or credential is read here.
+"""
+from __future__ import annotations
+
+import argparse
+import getpass
+import hashlib
+import importlib.util
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+NAME = 'vidikovac-transit-maintenance'
+RUNNER = Path(__file__).resolve().with_name('transit-maintenance.py')
+TOOLS = ('node', 'npm', 'git', 'cf', 'gh')
+SAFE_PATH = re.compile(r'^/[A-Za-z0-9/._@+-]+$')  # nothing systemd would expand, split or quote
+UNIT_TIMEOUT_MIN = 90   # TimeoutStartSec; the runner's RUN_BUDGET + TERM_GRACE must fit inside it
+STOP_TIMEOUT_SEC = 120  # TimeoutStopSec: SIGTERM to the runner, then this long before SIGKILL
+
+
+def render_service(python: str, runner: Path, state: Path, path_env: str, publish: bool, access_env: Path | None, digest: str) -> str:
+    argv = [python, '-I', str(runner), '--state-dir', str(state)]
+    if access_env is not None:
+        argv += ['--access-env', str(access_env)]
+    if publish:
+        argv.append('--publish')
+    return '\n'.join([
+        '[Unit]',
+        f'Description=Vidikovac gated transit release maintenance (runner {digest[:12]})',
+        '',
+        '[Service]',
+        'Type=oneshot',
+        f'ExecStart={" ".join(argv)}',
+        f'WorkingDirectory={state}',
+        f'Environment=PATH={path_env}',
+        'UMask=0077',
+        f'TimeoutStartSec={UNIT_TIMEOUT_MIN}min',
+        # SIGTERM reaches the runner first; it records its state durably, then systemd kills what is left.
+        'KillMode=mixed',
+        'KillSignal=SIGTERM',
+        f'TimeoutStopSec={STOP_TIMEOUT_SEC}s',
+        'NoNewPrivileges=yes',
+        'Nice=10',
+        '',
+    ])
+
+
+def render_timer() -> str:
+    return '\n'.join([
+        '[Unit]',
+        'Description=Six-hourly Vidikovac transit release maintenance',
+        '',
+        '[Timer]',
+        'OnCalendar=*-*-* 00,06,12,18:15:00 UTC',
+        'RandomizedDelaySec=120',
+        'Persistent=true',
+        f'Unit={NAME}.service',
+        '',
+        '[Install]',
+        'WantedBy=timers.target',
+        '',
+    ])
+
+
+def tool_path(which) -> tuple[str, list]:
+    """PATH for the unit: the directories of node, npm, git, cf and gh, then /usr/bin:/bin; and what is missing."""
+    dirs, missing = [], []
+    for tool in TOOLS:
+        found = which(tool)
+        if not found:
+            missing.append(tool)
+            continue
+        folder = str(Path(found).absolute().parent)  # where the command (or its shim) is, not its symlink target
+        if folder not in dirs:
+            dirs.append(folder)
+    for folder in ('/usr/bin', '/bin'):
+        if folder not in dirs:
+            dirs.append(folder)
+    return ':'.join(dirs), missing
+
+
+def load_runner_module():
+    spec = importlib.util.spec_from_file_location('transit_maintenance', RUNNER)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def preflight(state: Path, path_env: str, missing: list, run, euid: int, access_env: Path | None,
+              frozen: Path | None = None, digest: str | None = None) -> list:
+    """What must hold before anything is written or enabled. Writes nothing; returns the problems."""
+    problems = []
+    if euid == 0:
+        problems.append('run as the maintenance user, not root: these are user units')
+    if missing:
+        problems.append(f'not on PATH: {", ".join(missing)}')
+    for value in (str(state), sys.executable, *path_env.split(':')):
+        if not SAFE_PATH.match(value):
+            problems.append(f'path needs quoting in a unit: {value!r}')
+    rc, out = run(['loginctl', 'show-user', getpass.getuser(), '--property=Linger', '--value'])
+    if rc != 0 or out.strip() != 'yes':
+        problems.append('Linger is not enabled for this user (loginctl enable-linger)')
+    try:
+        runner = load_runner_module()
+        runner.check_state_root(state, create=False)
+        if runner.UNIT_TIMEOUT != UNIT_TIMEOUT_MIN * 60:
+            problems.append(f'runner UNIT_TIMEOUT {runner.UNIT_TIMEOUT}s differs from the unit {UNIT_TIMEOUT_MIN}min')
+        if runner.RUN_BUDGET + runner.TERM_GRACE + 120 > UNIT_TIMEOUT_MIN * 60:
+            problems.append('the runner budget does not fit the unit timeout')
+        problems += [f'runner budget: {p}' for p in runner.budget_problems()]
+    except Exception as error:  # noqa: BLE001 - reported, nothing enabled
+        problems.append(f'state directory: {error}')
+    if access_env is not None:  # only its type, owner and mode are checked; the contents are never read here
+        try:
+            st = os.lstat(access_env)
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o077:
+                problems.append(f'{access_env} must be a regular file owned by this user, mode 0600 (no group/world access)')
+        except OSError:
+            problems.append(f'{access_env} (Access service token) is missing')
+    if frozen is not None and digest is not None and os.path.lexists(frozen):
+        try:
+            same = not frozen.is_symlink() and hashlib.sha256(frozen.read_bytes()).hexdigest() == digest
+        except OSError:
+            same = False
+        if not same:
+            problems.append(f'{frozen} exists with other bytes: refusing')
+    return problems
+
+
+def run_command(argv) -> tuple[int, str]:
+    try:
+        p = subprocess.run(argv, capture_output=True, text=True, check=False, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return 127, str(error)
+    return p.returncode, p.stdout + p.stderr
+
+
+def write_file(target: Path, data: bytes, mode: int):
+    tmp = target.with_name(target.name + '.tmp')
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    with os.fdopen(fd, 'wb') as f:
+        f.write(data)
+    os.chmod(tmp, mode)
+    os.replace(tmp, target)
+
+
+def main(argv=None, run=run_command, which=shutil.which, home: Path | None = None, euid: int | None = None) -> int:
+    home = home or Path.home()
+    euid = os.geteuid() if euid is None else euid
+    parser = argparse.ArgumentParser(description='Install the transit maintenance user timer (dry run unless --enable).')
+    parser.add_argument('--state-dir', default=str(home / '.local' / 'state' / NAME))
+    parser.add_argument('--publish', action='store_true', help='the installed service publishes (snapshot, R2, push); default check-only')
+    parser.add_argument('--access-env', help='Access service-token env file passed to the runner (default: its own)')
+    parser.add_argument('--enable', action='store_true', help='write the frozen runner and units and enable the timer')
+    args = parser.parse_args(argv)
+
+    data = RUNNER.read_bytes()
+    compile(data, str(RUNNER), 'exec')
+    digest = hashlib.sha256(data).hexdigest()
+    state = Path(args.state_dir).absolute()
+    frozen = state / 'lib' / digest / RUNNER.name
+    units = home / '.config' / 'systemd' / 'user'
+    path_env, missing = tool_path(which)
+    # A publishing unit names its Access env file explicitly (default ~/projects/cloudflare.env).
+    access_env = Path(args.access_env).absolute() if args.access_env else (home / 'projects' / 'cloudflare.env' if args.publish else None)
+    service = render_service(sys.executable, frozen, state, path_env, args.publish, access_env, digest)
+    timer = render_timer()
+    actions = [
+        f'systemd-analyze --user verify <tmp>/{NAME}.service <tmp>/{NAME}.timer (before anything is written)',
+        f'copy {RUNNER} -> {frozen} (0400, sha256 {digest})',
+        f'write {units / (NAME + ".service")} (0600)',
+        f'write {units / (NAME + ".timer")} (0600)',
+        'systemctl --user daemon-reload',
+        f'systemctl --user enable --now {NAME}.timer',
+    ]
+    print(f'# {NAME}.service\n{service}\n# {NAME}.timer\n{timer}')
+    print('Actions:\n  ' + '\n  '.join(actions))
+    if not args.enable:
+        print('Dry run: nothing written or enabled. Re-run with --enable after review.')
+        return 0
+
+    problems = preflight(state, path_env, missing, run, euid, access_env, frozen, digest)
+    if problems:
+        print('Not enabled:\n  ' + '\n  '.join(problems), file=sys.stderr)
+        return 1
+    # The rendered units are verified where nothing depends on them; the real unit directory is untouched until then.
+    with tempfile.TemporaryDirectory(prefix=f'{NAME}-verify-') as tmp:
+        tmp_service, tmp_timer = Path(tmp) / f'{NAME}.service', Path(tmp) / f'{NAME}.timer'
+        tmp_service.write_text(service)
+        tmp_timer.write_text(timer)
+        command = ['systemd-analyze', '--user', 'verify', str(tmp_service), str(tmp_timer)]
+        rc, out = run(command)
+        print(f'$ {" ".join(command)} -> {rc}\n{out.strip()}'.rstrip())
+        if rc != 0:
+            print('Not enabled: the rendered units do not verify; nothing was written.', file=sys.stderr)
+            return 1
+    os.umask(0o077)
+    state.mkdir(mode=0o700, parents=True, exist_ok=True)
+    frozen.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not frozen.exists():
+        write_file(frozen, data, 0o400)
+    units.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for name, text in ((NAME + '.service', service), (NAME + '.timer', timer)):
+        write_file(units / name, text.encode(), 0o600)
+    for command in (['systemctl', '--user', 'daemon-reload'],
+                    ['systemctl', '--user', 'enable', '--now', f'{NAME}.timer']):
+        rc, out = run(command)
+        print(f'$ {" ".join(command)} -> {rc}\n{out.strip()}'.rstrip())
+        if rc != 0:
+            return 1
+    print(f'Enabled {NAME}.timer running {frozen}.')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -8,3 +8,4 @@ playwright-report/
 .superpowers/
 recordings/
 .cache/
+__pycache__/
