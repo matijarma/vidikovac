@@ -117,7 +117,7 @@ describe('a DEV session never reaches the counted rows', () => {
       { event: 'evaluation', dim1: 'kiosk_online', dim2: 'zagreb', count: 1 },
       { event: 'evaluation', dim1: 'panel_open', dim2: 'kultura', count: 1 },
       { event: 'evaluation', dim1: 'session_start', dim2: 'zagreb', count: 1 },
-      { event: 'hitno_view', dim1: 'page', dim2: '', count: 1 },
+      { event: 'hitno_view', dim1: 'page', dim2: 'filtered-v2', count: 1 },
     ]);
     // What /statistika/ and grad.csv are built from: nothing but the control.
     const folded = foldPublic(rows);
