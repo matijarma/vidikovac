@@ -424,6 +424,11 @@ class World:
 
 class Run(unittest.TestCase):
     def setUp(self):
+        # Durability (fsync of every private write and its directory) is pinned by its own test; here it only
+        # costs time, so the run tests skip the disk flushes.
+        self._no_fsync = [mock.patch.object(tm.os, 'fsync', lambda fd: None), mock.patch.object(tm, 'fsync_dir', lambda d: None)]
+        for patch in self._no_fsync:
+            patch.start()
         self.tmp = tempfile.TemporaryDirectory()
         root = Path(self.tmp.name)
         self.state = root / 'state'
@@ -437,6 +442,8 @@ class Run(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+        for patch in self._no_fsync:
+            patch.stop()
 
     def fresh(self):
         self.tearDown()
@@ -558,6 +565,20 @@ class PureDecisions(unittest.TestCase):
                     {'schema': 1, 'releases': [{**good['releases'][0], 'createdAt': '2026-11-27'}]}):
             with self.assertRaises(ValueError):
                 tm.decode_retained(bad)
+
+    def test_private_writes_reach_the_disk_before_and_after_the_rename(self):
+        with tempfile.TemporaryDirectory() as d:
+            target = Path(d) / 'inflight.json'
+            calls = []
+            real_fsync, real_replace = os.fsync, os.replace
+            with mock.patch.object(tm.os, 'fsync', side_effect=lambda fd: calls.append(('fsync', os.path.realpath(f'/proc/self/fd/{fd}'))) or real_fsync(fd)), \
+                 mock.patch.object(tm.os, 'replace', side_effect=lambda a, b: calls.append(('replace', str(b))) or real_replace(a, b)):
+                tm.write_private(target, b'{}')
+            self.assertEqual([c[0] for c in calls], ['fsync', 'replace', 'fsync'])
+            self.assertTrue(calls[0][1].endswith('inflight.json.tmp'))
+            self.assertEqual(calls[2][1], os.path.realpath(d))
+            self.assertEqual(target.read_bytes(), b'{}')
+            self.assertEqual(target.stat().st_mode & 0o777, 0o600)
 
     def test_child_environment_forwards_no_credentials(self):
         env = tm.child_env({'PATH': '/usr/bin', 'HOME': '/home/u', 'GH_TOKEN': 'x', 'GITHUB_TOKEN': 'x', 'CLOUDFLARE_API_TOKEN': 'x',

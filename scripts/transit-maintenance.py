@@ -796,12 +796,26 @@ class Clock:
 
 
 # ---- local state ---------------------------------------------------------------
+def fsync_dir(directory: Path):
+    """Makes a rename or a new entry in `directory` survive a power loss, not only a process crash."""
+    fd = os.open(directory, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def write_private(path: Path, data: bytes):
+    """Atomic and durable: the bytes reach the disk (fsync) before the rename, and the rename reaches the disk
+    (fsync of the directory) before this returns, so after a power cut the file holds the old or the new bytes."""
     tmp = path.with_name(path.name + '.tmp')
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, 'wb') as f:
         f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
     os.replace(tmp, path)
+    fsync_dir(path.parent)
 
 
 def read_json(path: Path, default):
@@ -1008,6 +1022,7 @@ class Maintenance:
 
     def clear_inflight(self):
         (self.state / 'inflight.json').unlink(missing_ok=True)
+        fsync_dir(self.state)  # the removal is as durable as every write ahead of it
         self.inflight = None
         self.status['inflight'] = None
 
@@ -1182,6 +1197,7 @@ class Maintenance:
             raise Abort('clone-failed', 'no .git in the clone')
         write_private(target / '.git' / CLONE_MARKER, json.dumps({'schema': 1, 'origin': self.target.origin}).encode())
         os.rename(target, self.repo)
+        fsync_dir(self.state)
         owner.unlink()
         staging.rmdir()
 
