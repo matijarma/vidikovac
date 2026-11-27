@@ -195,4 +195,16 @@ describe('private recovery maintenance HTTP boundary', () => {
       expect(state.storage.sql.exec<{ body: string }>('SELECT body FROM state WHERE tick_at = 1').one().body).toBe(body);
     });
   });
+
+  it('preserves a conflicting immutable R2 chunk instead of overwriting it', async () => {
+    const id = crypto.randomUUID();
+    expect((await call(PREFIX, { method: 'POST', id })).status).toBe(202);
+    const key = `private/recovery/snapshots/${id}/twin/chunks/0.bin`;
+    await testEnv.RECORDINGS!.put(key, 'unrelated archive bytes');
+    const progress = await call(`${PREFIX}/${id}/step`, { method: 'POST' });
+    expect(progress.status).toBe(503);
+    expect(await progress.json()).toMatchObject({ exported: false, verified: false, exports: { twin: { ok: false, error: 'object_conflict' } } });
+    expect(await (await testEnv.RECORDINGS!.get(key))!.text()).toBe('unrelated archive bytes');
+    expect(await testEnv.RECORDINGS!.head(`private/recovery/snapshots/${id}/twin/manifest.json`)).toBeNull();
+  });
 });

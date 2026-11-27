@@ -50,21 +50,24 @@ function database(kind: 'twin' | 'metrics') {
 function bucket() {
   const data = new Map<string, Uint8Array>();
   const attempts: { key: string; sha: string }[] = [];
-  let fail = false;
+  let fail = false, lostAcknowledgement = false;
   const binding = {
-    async put(key: string, body: Uint8Array, options?: { sha256?: string }) {
+    async put(key: string, body: Uint8Array, options?: { sha256?: string; onlyIf?: { etagDoesNotMatch?: string } }) {
       const bytes = new Uint8Array(body); attempts.push({ key, sha: sha256Hex(bytes) });
       if (fail) { fail = false; throw new Error('temporary storage failure'); }
+      if (options?.onlyIf?.etagDoesNotMatch === '*' && data.has(key)) return null;
       if (options?.sha256 && sha256Hex(bytes) !== options.sha256) throw new Error('R2 checksum mismatch');
       data.set(key, bytes);
+      if (lostAcknowledgement) { lostAcknowledgement = false; throw new Error('write succeeded but acknowledgement was lost'); }
       return {};
     },
     async get(key: string) {
       const bytes = data.get(key);
       return bytes ? { size: bytes.length, arrayBuffer: async () => bytes.slice().buffer } : null;
     },
+    async head(key: string) { const bytes = data.get(key); return bytes ? { size: bytes.length } : null; },
   } as unknown as R2Bucket;
-  return { binding, data, attempts, failNextPut: () => { fail = true; } };
+  return { binding, data, attempts, failNextPut: () => { fail = true; }, loseNextAcknowledgement: () => { lostAcknowledgement = true; } };
 }
 function seedMetrics(sql: SqlStorage, rows: number) {
   for (let i = 0; i < rows; i++) sql.exec('INSERT INTO metrics_hourly VALUES (?, ?, ?, ?, ?, ?)', '2026-11-26', i % 24, 'twin_tick', 'ok', String(i), i + 1);
@@ -190,5 +193,28 @@ describe('snapshot consistency, integrity and bounded recovery', () => {
     await expect(store.step(id)).rejects.toMatchObject({ code: 'profile_mismatch' });
     expect((await store.status(id)).phase).toBe('failed');
     expect((await store.start(crypto.randomUUID())).profileVersion).toBe(1);
+  });
+
+  it('accepts identical immutable retries after a lost acknowledgement and refuses UUID reuse after ledger loss', async () => {
+    const source = database('metrics'), r2 = bucket(), id = crypto.randomUUID(); seedMetrics(source.sql, 2);
+    const store = new SnapshotStore(source.ctx, r2.binding, 'metrics', 'source'); await store.start(id);
+    r2.loseNextAcknowledgement();
+    await expect(store.step(id)).rejects.toMatchObject({ code: 'r2_error' });
+    expect(r2.data.has(chunkKey(id, 'metrics', 0))).toBe(true);
+    const done = await exported(store, id);
+    expect(r2.attempts[0]).toEqual(r2.attempts[1]);
+    source.sql.exec('DELETE FROM __recovery_export_jobs WHERE id = ?', id);
+    await expect(store.start(id)).rejects.toMatchObject({ code: 'archive_exists' });
+    expect(sha256Hex(r2.data.get(manifestKey(id, 'metrics'))!)).toBe(done.manifestHash);
+  });
+
+  it('does not overwrite a conflicting immutable chunk', async () => {
+    const source = database('metrics'), r2 = bucket(), id = crypto.randomUUID(); seedMetrics(source.sql, 2);
+    const store = new SnapshotStore(source.ctx, r2.binding, 'metrics', 'source'); await store.start(id);
+    const old = new TextEncoder().encode('unrelated bytes'); r2.data.set(chunkKey(id, 'metrics', 0), old);
+    await expect(store.step(id)).rejects.toMatchObject({ code: 'object_conflict' });
+    expect((await store.status(id)).phase).toBe('failed');
+    expect(r2.data.get(chunkKey(id, 'metrics', 0))).toEqual(old);
+    expect(r2.data.has(manifestKey(id, 'metrics'))).toBe(false);
   });
 });

@@ -124,6 +124,8 @@ export type SnapshotErrorCode =
   | 'invalid_hash'
   | 'not_found'
   | 'export_conflict'
+  | 'archive_exists'
+  | 'object_conflict'
   | 'import_conflict'
   | 'step_conflict'
   | 'schema_unknown_table'
@@ -516,6 +518,7 @@ const EXPORT_TERMINAL: ReadonlySet<SnapshotErrorCode> = new Set([
   'manifest_too_large',
   'count_mismatch',
   'bookkeeping_corrupt',
+  'object_conflict',
 ]);
 
 const IMPORT_TERMINAL: ReadonlySet<SnapshotErrorCode> = new Set([
@@ -563,6 +566,14 @@ export class SnapshotStore {
     if (existing) return this.exportStatusOf(existing);
     const active = this.activeExportId();
     if (active) throw new SnapshotError('export_conflict', 'another export is unfinished', active);
+    // A source restored from PITR may have lost its job ledger while the
+    // completed private archive still exists. Never reuse that identity.
+    try {
+      if (await this.bucket.head(manifestKey(id, this.kind))) throw new SnapshotError('archive_exists', 'completed archive exists without a source job ledger', id);
+    } catch (error) {
+      if (error instanceof SnapshotError) throw error;
+      throw new SnapshotError('r2_error', `archive lookup failed: ${errorText(error)}`, id);
+    }
 
     // Errors are caught INSIDE the callback and thrown outside: a throw out of
     // blockConcurrencyWhile resets the object, which a refused capture does not merit.
@@ -834,8 +845,18 @@ export class SnapshotStore {
 
   private async put(key: string, body: Uint8Array, sha256: string): Promise<void> {
     try {
-      await this.bucket.put(key, body, { sha256 });
+      const created = await this.bucket.put(key, body, { sha256, onlyIf: { etagDoesNotMatch: '*' } });
+      if (created !== null) return;
+      // A lost acknowledgement/checkpoint retries the same immutable bytes.
+      // Validate the real existing body, not metadata an unrelated writer
+      // could have supplied, and bound reads by our expected chunk size.
+      const existing = await this.bucket.get(key);
+      if (!existing) throw new SnapshotError('r2_error', 'existing object disappeared during retry');
+      if (existing.size !== body.length) throw new SnapshotError('object_conflict', 'existing snapshot object has a different size');
+      const bytes = new Uint8Array(await existing.arrayBuffer());
+      if (bytes.length !== body.length || sha256Hex(bytes) !== sha256) throw new SnapshotError('object_conflict', 'existing snapshot object has different bytes');
     } catch (error) {
+      if (error instanceof SnapshotError) throw error;
       throw new SnapshotError('r2_error', `put failed: ${errorText(error)}`);
     }
   }
