@@ -125,6 +125,15 @@ export function platformOptions(platform: TransitPlatform, routes: Map<string, T
   return platform.routeDirections.filter((rd) => boardable(rd) && routes.get(rd.routeId)?.mode === mode);
 }
 
+/**
+ * The selection an address without one opens on: the first of the ten frozen
+ * launch selections (docs/recovery-qualification-cohort.json, a test holds the
+ * two equal), Trg bana J. Jelačića towards Borongaj on line 17. Taken only
+ * when the catalogue offers exactly it; otherwise the catalogue's first
+ * eligible choice stands, as for any address.
+ */
+export const LAUNCH_SELECTION: Readonly<{ platform: string; route: string; direction: TransitDirection }> = { platform: '106_1', route: '17', direction: 0 };
+
 export interface ResolvedSelection {
   choice: Choice | null;
   /** True when the address named something the catalogue does not offer, and a nearer choice was taken. */
@@ -138,6 +147,17 @@ export interface ResolvedSelection {
  * platform, then route, then direction, then proxy.
  */
 export function resolveSelection(state: PageState, catalogue: TransitCatalogueEnvelope): ResolvedSelection {
+  if (state.platform === null && state.route === null && state.direction === null && state.mode === 'tram') {
+    const launch = { ...state, ...LAUNCH_SELECTION };
+    const offered = resolveAddress(launch, catalogue);
+    const c = offered.choice;
+    // Platform, route and direction came from here, not from the address: only a crossing or passage it named can be adjusted.
+    if (c && c.platform === launch.platform && c.route === launch.route && c.direction === launch.direction) return offered;
+  }
+  return resolveAddress(state, catalogue);
+}
+
+function resolveAddress(state: PageState, catalogue: TransitCatalogueEnvelope): ResolvedSelection {
   const routes = routeIndex(catalogue);
   const usable = catalogue.platforms.filter((p) => platformOptions(p, routes, state.mode).length > 0);
   const crossing = state.crossing !== null && catalogue.crossings.some((c) => c.id === state.crossing) ? state.crossing : null;

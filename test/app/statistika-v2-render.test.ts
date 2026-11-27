@@ -41,8 +41,8 @@ import {
   usageV2Fixture,
 } from '../../e2e/statistika-v2-fixtures';
 import { BLOCKAGE_MIN, REASON_TEXT, bandHours, bandLabel, dayLong, daySpan, durationText, hours, instant, percent, reasonText, share, signedWaitText, waitText } from '../../app/src/statistika/v2-format';
-import { boardable, parseState, platformChoices, proxyChoices, resolveSelection, stateSearch, type Choice } from '../../app/src/statistika/v2-state';
-import { crossingLabel, cumulativeShares, durationGroups, epochs, mapInput, waitRows } from '../../app/src/statistika/v2-report';
+import { LAUNCH_SELECTION, boardable, parseState, platformChoices, proxyChoices, resolveSelection, stateSearch, type Choice } from '../../app/src/statistika/v2-state';
+import { approachPhrase, crossingLabel, cumulativeShares, durationGroups, epochs, mapInput, waitRows } from '../../app/src/statistika/v2-report';
 import { drawMap } from '../../app/src/statistika/v2-map';
 import { toPlane } from '../../shared/motion/geo';
 import { arrivalView, arrivalViews } from '../../app/src/statistika/v2-now';
@@ -114,8 +114,44 @@ describe('words and bounds', () => {
   });
 });
 
+describe('crossing approaches in words', () => {
+  it('says where an approach comes from: iz with the genitive for a street, s for a square or an avenue', () => {
+    expect(approachPhrase('Ilica, s istoka')).toBe('iz Ilice, s istoka');
+    expect(approachPhrase('Draškovićeva, sa sjevera')).toBe('iz Draškovićeve, sa sjevera');
+    expect(approachPhrase('Maksimirska, s sjeveroistoka')).toBe('iz Maksimirske, sa sjeveroistoka');
+    expect(approachPhrase('Trg kralja Petra Krešimira IV., s jugoistoka')).toBe('s Trga kralja Petra Krešimira IV., s jugoistoka');
+    expect(approachPhrase('Avenija Dubrovnik, sa zapada')).toBe('s Avenije Dubrovnik, sa zapada');
+    expect(approachPhrase('Ulica grada Gospića, s jugoistoka')).toBe('iz Ulice grada Gospića, s jugoistoka');
+    expect(approachPhrase('Republike Austrije, s juga')).toBe('iz Ulice Republike Austrije, s juga');
+    // A side alone stays a side; a name this cannot decline keeps its own form.
+    expect(approachPhrase('s istoka')).toBe('s istoka');
+    expect(approachPhrase('s sjeveroistoka')).toBe('sa sjeveroistoka');
+    expect(approachPhrase('Nova cesta, s juga')).toBe('Nova cesta, s juga');
+  });
+  it('declines every approach the deployed crossings name, never leaving "prilaz Ilica"', () => {
+    const file = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../../app/public/data/zet-crossings.json'), 'utf8')) as { crossings: { approaches?: { label: string }[] }[] };
+    for (const c of file.crossings) for (const a of c.approaches ?? []) {
+      const phrase = approachPhrase(a.label);
+      expect(phrase, a.label).toMatch(/^(iz |s |sa )/);
+      expect(phrase, a.label).not.toMatch(/\bs (?=[sšzž])/);
+    }
+  });
+});
+
 describe('the address and the catalogue', () => {
   const catalogue = catalogueFixture('ready');
+  it('opens on the first frozen launch selection when the address names none and the catalogue offers it', () => {
+    const cohort = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../../docs/recovery-qualification-cohort.json'), 'utf8')) as { selections: { platformId: string; routeId: string; direction: number }[] };
+    const launch = cohort.selections[0]!;
+    expect(LAUNCH_SELECTION).toEqual({ platform: launch.platformId, route: launch.routeId, direction: launch.direction });
+    const withLaunch = { ...catalogue, platforms: [...catalogue.platforms, { id: '106_1', name: 'Trg bana J. Jelačića', platformName: null, lat: 45.813, lon: 15.977,
+      routeDirections: [{ routeId: '17', direction: 0 as const, headsign: 'Borongaj', terminalRole: 'none' as const, proxy: 'arrival' as const, pickupAllowed: true, revenue: null }] }],
+    routes: [...catalogue.routes, { id: '17', name: '17', shortName: '17', mode: 'tram' as const }] };
+    expect(resolveSelection(parseState(''), withLaunch)).toMatchObject({ adjusted: false, choice: { platform: '106_1', route: '17', direction: 0, proxy: 'arrival' } });
+    // An address that names a selection keeps it; a catalogue without the launch selection opens on its own first choice.
+    expect(resolveSelection(parseState(`?platform=${DEFAULT_PLATFORM}`), withLaunch).choice?.platform).toBe(DEFAULT_PLATFORM);
+    expect(resolveSelection(parseState(''), catalogue).choice).toEqual(CHOICE);
+  });
   it('parses only the closed vocabularies and defaults to fourteen completed days, daytime band, tram', () => {
     const s = parseState('?days=31&day=sunday&band=dusk&mode=ferry&direction=2&proxy=doors');
     expect(s).toMatchObject({ view: 'razdoblje', days: 14, day: 'all', band: 'day', mode: 'tram', direction: null, proxy: null, platform: null });
@@ -162,7 +198,13 @@ describe('the report, arranged', () => {
       expect(publicTransitReportProblems(reportFixture(shape)), shape).toEqual([]);
     }
     for (const shape of ['ready', 'empty', 'unavailable'] as const) expect(transitCatalogueProblems(catalogueFixture(shape)), shape).toEqual([]);
-    for (const shape of ['ready', 'timetable', 'unavailable', 'expiring'] as const) expect(publicArrivalsProblems(arrivalsFixture(shape)), shape).toEqual([]);
+    for (const shape of ['ready', 'timetable', 'unavailable', 'expiring'] as const) {
+      // The fixture smuggles a trip and a vehicle id into each row to prove the page never draws them; the contract check names them.
+      const fixture = arrivalsFixture(shape);
+      const clean = { ...fixture, rows: fixture.rows.map(({ tripId: _t, vehicleId: _v, ...row }: typeof fixture.rows[number] & { tripId?: string; vehicleId?: string }) => row) };
+      expect(publicArrivalsProblems(clean), shape).toEqual([]);
+      if (fixture.rows.length > 0) expect(publicArrivalsProblems(fixture)[0], shape).toBe('rows[0]: fields outside the contract: tripId, vehicleId');
+    }
     for (const shape of ['sparse', 'empty', 'busy'] as const) expect(publicUsageReportProblems(usageV2Fixture(shape)), shape).toEqual([]);
   });
   it('keeps methods apart by the Worker\'s method id, not the per-cohort compatibility key, and heads with the current method', () => {
@@ -198,7 +240,7 @@ describe('the report, arranged', () => {
     expect(g.crossings.map((r) => [r.method.current, r.rank])).toEqual([[true, 1], [true, 2], [true, 3], [false, 1], [true, null]]);
     expect(g.crossings[g.crossings.length - 1]!.publication.status).toBe('insufficient');
     // Two methods of one crossing approach stay two rows.
-    expect(g.crossings.filter((r) => crossingLabel(r) === 'Savska cesta – Vukovarska ulica · prilaz sa sjevera')).toHaveLength(2);
+    expect(g.crossings.filter((r) => crossingLabel(r) === 'Savska cesta – Vukovarska ulica · iz Savske, sa sjevera')).toHaveLength(2);
   });
   it('turns the boundary distributions into cumulative share bounds, keeping overflow and unbounded apart', () => {
     const h: DurationHistogram = { boundariesSec: [0, 10, 20, 30], lowerCounts: [2, 3, 3, 2], upperCounts: [0, 2, 3, 2], upperOverflow: 2, unbounded: 1 };
@@ -341,6 +383,23 @@ describe('drawing', () => {
     }
     expect(details.querySelectorAll('tbody th[scope="row"]').length).toBeGreaterThan(0);
   });
+  it('a reason every row repeats is a short mark in the cells and one sentence under the caption; the codes stay on the rows', () => {
+    const details = document.querySelector<HTMLElement>('[data-sv="details"]')!;
+    renderPeriodDetails(details, ctx(reportFixture('collecting')), null);
+    const long = reasonText('missing-hourly-evidence');
+    const marked = [...details.querySelectorAll<HTMLElement>('tr[data-reasons~="missing-hourly-evidence"]')];
+    expect(marked.length).toBeGreaterThan(1);
+    const insufficient = marked.filter((tr) => tr.getAttribute('data-status') === 'insufficient');
+    for (const tr of insufficient) {
+      expect(text(tr)).toContain('dio sati bez podataka');
+      expect(text(tr)).not.toContain(long);
+    }
+    for (const table of details.querySelectorAll('table')) {
+      const said = text(table).split(long).length - 1;
+      const short = table.querySelectorAll('tr[data-reasons~="missing-hourly-evidence"][data-status="insufficient"]').length;
+      expect(said, text(table.querySelector('caption'))).toBe(short > 0 ? 1 : 0);
+    }
+  });
   it('a report with one method per kind of row shows no epoch letters at all', () => {
     const details = document.querySelector<HTMLElement>('[data-sv="details"]')!;
     renderPeriodDetails(details, ctx(reportFixture('ready')), null);
@@ -356,6 +415,15 @@ describe('drawing', () => {
     expect(text(rows[3]!)).not.toMatch(/za \d+ min/);
     expect(text(rows[3]!)).toContain('vozni red');
     expect(root.innerHTML).not.toMatch(/SECRET/);
+  });
+  it('Sada: a run marked cancelled without proof stays listed and says so', () => {
+    const a = arrivalsFixture('timetable');
+    const marked = { ...a, rows: a.rows.map((r, i) => (i === 1 ? { ...r, reasons: ['cancellation-unconfirmed' as const] } : r)) };
+    renderNow(root, nowContext(marked));
+    const rows = [...root.querySelectorAll('.sv-arrival')];
+    expect(rows).toHaveLength(3);
+    expect(rows.map((r) => r.querySelector('[data-sv="cancel-unconfirmed"]') !== null)).toEqual([false, true, false]);
+    expect(text(rows[1]!)).toContain('označena kao otkazana, nije potvrđeno');
   });
   it('Sada after a failed refresh: stale banner, expired forecasts drawn as expired, never as current', () => {
     const a = arrivalsFixture('expiring');

@@ -292,6 +292,16 @@ export const REASON_TEXT: Readonly<Record<TransitPublicReason, string>> = {
 };
 
 /**
+ * Short forms of the codes a whole table tends to repeat row after row. A cell
+ * carries the short form; the table says the full sentence once, under its
+ * caption (v2-render.ts reasonNote).
+ */
+export const REASON_SHORT: Readonly<Partial<Record<TransitPublicReason, string>>> = {
+  'missing-hourly-evidence': 'dio sati bez podataka',
+  'provisional-hourly-evidence': 'dio sati nije zaključen',
+};
+
+/**
  * A reason code in words. Every code a producer may emit is in a closed list
  * of the contract and has its sentence above. A code from a newer producer
  * than this page is shown as itself, never dropped and never guessed at.

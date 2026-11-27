@@ -4,14 +4,15 @@
 // unavailable, insufficient, incompatible epochs, no private identifiers,
 // rapid filter changes answered in reverse order, keyboard submit, phone and
 // lagano, expired forecasts and timetable labels, the framed view inside
-// /prijava/, and the local Worker end to end (its real catalogue, report and
-// usage routes, no fixtures). With SV_SCREENS_DIR set, a block writes fixture
+// /prijava/, and the local Worker end to end (its real catalogue, report,
+// next-departures and usage routes, no fixtures). With SV_SCREENS_DIR set, a block writes fixture
 // review screenshots there (phone, desk, wall; light, dark); with
 // SV_LOCAL_SCREENS_DIR set, another writes them against the local Worker.
 import AxeBuilder from '@axe-core/playwright';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { devices, expect, test, type Page, type Route } from '@playwright/test';
+import { publicArrivalsProblems } from '../shared/statistika-v2';
 import {
   DEFAULT_PLATFORM,
   arrivalsFixture,
@@ -156,7 +157,7 @@ test.describe('/statistika/ v2', () => {
     await expect(page.locator('.sv-epochs li')).toHaveCount(4);
     await expect(page.locator('tr[data-epoch]')).toHaveCount(2);
     await expect(page.locator('tr[data-kind="crossing-wait"]')).toHaveCount(5);
-    await expect(page.locator('tr[data-kind="crossing-wait"]', { hasText: 'prilaz sa sjevera' })).toHaveCount(2);
+    await expect(page.locator('tr[data-kind="crossing-wait"]', { hasText: 'iz Savske, sa sjevera' })).toHaveCount(2);
   });
 
   test('a failed catalogue offers a retry; an unavailable report says so and keeps the timetable fallback', async ({ page }) => {
@@ -398,16 +399,36 @@ test('end to end: the Worker serves the page frameable by its own origin, and ev
   await page.locator('select[name="band"]').selectOption('night');
   await page.locator('.sv-submit').click();
   await expect(page.locator('[data-sv="period"]')).toContainText('30 završenih dana');
-  // "Sada" stays honest while its route does not exist yet (lane B).
+  // "Sada" reads the real next-departures route: rows, or a typed state that says why there are none.
   await page.locator('[data-sv="views"] a[data-view="sada"]').click();
-  await expect(page.locator('[data-sv="answer"]')).toContainText('Poslužitelj još ne nudi ove podatke.');
+  await expect(page.locator('[data-sv="answer"] .sv-arrival, [data-sv="answer"] .state').first()).toBeVisible();
+  await expect(page.locator('[data-sv="answer"]')).not.toContainText('Poslužitelj još ne nudi ove podatke.');
+  // Before promotion nothing counts down.
+  await expect(page.locator('[data-sv="answer"] .sv-arrival[data-kind="countdown"]')).toHaveCount(0);
+  const arrivals = await request.get(seen.find((r) => r.url.startsWith('/api/city/arrivals'))!.url);
+  const body = await arrivals.json();
+  expect(publicArrivalsProblems(body)).toEqual([]);
+  expect(body.rows.every((r: { minutes: number | null }) => r.minutes === null)).toBe(true);
   const report = seen.filter((r) => r.url.startsWith('/api/statistika/v2?'));
   expect(report.length).toBeGreaterThanOrEqual(2);
-  for (const r of seen) {
-    if (r.url.startsWith('/api/city/arrivals')) expect(r.status, r.url).toBe(404);
-    else if (!r.url.startsWith('/api/engagement/')) expect([200, 304], r.url).toContain(r.status);
-  }
+  for (const r of seen) if (!r.url.startsWith('/api/engagement/')) expect([200, 304], r.url).toContain(r.status);
   expect(seen.map((r) => r.url.split('?')[0])).toEqual(expect.arrayContaining(['/api/statistika/v2/catalogue', '/api/statistika/v2', '/api/statistika', '/api/statistika/v2/usage']));
+});
+
+test('Sada against the local Worker: the launch selection by default, the real route\'s rows or state, no countdown before promotion', async ({ page }) => {
+  const seen = recordApi(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/statistika/?prikaz=sada');
+  // No selection in the address: the first frozen launch selection, Trg bana J. Jelačića towards Borongaj on line 17.
+  await expect(page).toHaveURL(/platform=106_1.*route=17.*direction=0/);
+  await expect(page.locator('[data-sv="selection"]')).toContainText('linija 17');
+  await expect(page.locator('[data-sv="answer"] .sv-arrival, [data-sv="answer"] .state').first()).toBeVisible();
+  await expect(page.locator('[data-sv="answer"] .sv-live')).toHaveCount(0);
+  const calls = seen.filter((r) => r.url.startsWith('/api/city/arrivals'));
+  expect(calls.length).toBeGreaterThan(0);
+  expect(calls[0]!.url).toBe('/api/city/arrivals?platform=106_1&route=17&direction=0');
+  for (const r of calls) expect(r.status).toBe(200);
+  expect(await horizontalOverflow(page)).toBe(0);
 });
 
 // ---- screenshots against the local Worker (only with SV_LOCAL_SCREENS_DIR) ----------------------------
@@ -428,7 +449,7 @@ test.describe('local Worker screenshots', () => {
           await page.setViewportSize(viewport);
           await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
           await page.goto(view.path);
-          if (view.name === 'sada') await expect(page.locator('[data-sv="answer"] .state')).toBeVisible();
+          if (view.name === 'sada') await expect(page.locator('[data-sv="answer"] .sv-arrival, [data-sv="answer"] .state').first()).toBeVisible();
           else await expect(page.locator('[data-sv="answer"] .sv-figure')).toBeVisible();
           if (await page.locator('#detalji').isVisible()) {
             await page.locator('#detalji').scrollIntoViewIfNeeded();

@@ -122,9 +122,45 @@ export function separatelyClassified(row: DurationReportRow): boolean {
   return row.reasons.includes('blockage') || row.reasons.includes('uncertain-long');
 }
 
-/** "Savska cesta · prilaz Vodnikova", the canonical name and the named approach, never an identifier. */
+/**
+ * Where an approach comes from, in a sentence: the catalogue names it "Ilica,
+ * s istoka" (the street as the street index has it, then the side), and a
+ * reader wants "iz Ilice, s istoka". A street takes "iz" and the genitive, a
+ * square or an avenue "s": "s Trga kralja Petra Krešimira IV.", "s Avenije
+ * Dubrovnik". A street named in the genitive already ("Republike Austrije")
+ * is "iz Ulice Republike Austrije". A side alone ("s istoka") stays as it is,
+ * and a name this cannot decline keeps its own form, rather than a wrong one.
+ */
+export function approachPhrase(name: string): string {
+  const comma = name.lastIndexOf(', ');
+  if (comma <= 0) return fromSide(name);
+  const street = name.slice(0, comma);
+  const side = fromSide(name.slice(comma + 2));
+  const from = streetFrom(street);
+  return `${from ?? street}, ${side}`;
+}
+
+/** "s sjeveroistoka" is "sa sjeveroistoka": the preposition takes its vowel before s, š, z and ž. */
+function fromSide(side: string): string {
+  return side.replace(/^s (?=[sšzž])/, 'sa ');
+}
+
+const UPPER = 'A-ZČĆĐŠŽ';
+const LOWER = 'a-zčćđšž';
+function streetFrom(street: string): string | null {
+  if (/^Trg\s/.test(street)) return `s Trga${street.slice(3)}`;
+  if (/^Avenija\s/.test(street)) return `s Avenije${street.slice(7)}`;
+  if (/^Ulica\s/.test(street)) return `iz Ulice${street.slice(5)}`;
+  // One word in -a, a feminine noun or adjective: Ilica, Savska, Vodnikova, Draškovićeva.
+  if (new RegExp(`^[${UPPER}][${LOWER}]+a$`).test(street)) return `iz ${street.slice(0, -1)}e`;
+  // Two or more words in -e, all genitive: the street of something.
+  if (new RegExp(`^[${UPPER}][${LOWER}]+e( [${UPPER}][${LOWER}]+e)+$`).test(street)) return `iz Ulice ${street}`;
+  return null;
+}
+
+/** "Trg bana J. Jelačića · iz Ilice, s istoka": the canonical name and where the approach comes from, never an identifier. */
 export function crossingLabel(row: DurationReportRow): string {
-  return row.approachName ? `${row.name} · prilaz ${row.approachName}` : row.name;
+  return row.approachName ? `${row.name} · ${approachPhrase(row.approachName)}` : row.name;
 }
 
 export interface CumulativeShare {

@@ -35,6 +35,7 @@ import {
   num,
   percent,
   plural,
+  REASON_SHORT,
   reasonText,
   share,
   signedWaitText,
@@ -364,15 +365,43 @@ function estimateCell(row: DurationReportRow, named: boolean): Child {
   const p = row.publication;
   const prefix = named ? `${STATISTIC_LABEL[p.statistic].toLowerCase()} ` : '';
   // A terminal row sits in the layover table already; saying so again in each cell adds nothing.
-  const reasons = [...new Set([...row.reasons, ...p.reasons])].filter((r) => r !== 'terminal-layover');
+  const reasons = rowReasons(row).filter((r) => r !== 'terminal-layover');
   if (p.status === 'insufficient' || p.lowerSec === null) {
     const raw = durationText(p.lowerSec, p.upperSec);
-    const notes = [...reasons.map(reasonText), ...(p.lowerSec !== null ? [`dosadašnje granice ${raw}, nedovoljne za objavu`] : [])];
+    const notes = [...reasons.map(cellReason), ...(p.lowerSec !== null ? [`dosadašnje granice ${raw}, nedovoljne za objavu`] : [])];
     return h('span', { class: 'sv-insufficient' }, 'nedovoljno podataka', notes.length > 0 ? h('span', { class: 'sv-cell-note' }, notes.join('; ')) : null);
   }
   const value = `${prefix}${durationText(p.lowerSec, p.upperSec)}`;
   if (!separatelyClassified(row)) return value;
   return h('span', null, value, h('span', { class: 'sv-cell-note' }, reasons.filter((r) => r === 'blockage' || r === 'uncertain-long').map(reasonText).join('; ')));
+}
+
+/** Every code a dwell or crossing row carries, its own and its publication's, once each. */
+function rowReasons(row: DurationReportRow): string[] {
+  return [...new Set<string>([...row.reasons, ...row.publication.reasons])];
+}
+
+/** A code as a cell says it: the short form where the table explains it once. */
+function cellReason(code: string): string {
+  return (REASON_SHORT as Record<string, string | undefined>)[code] ?? reasonText(code);
+}
+
+/** The full sentence for each short form the table's cells use, said once. */
+function reasonNote(rows: readonly DurationReportRow[]): string {
+  const used = new Set(rows.filter((r) => r.publication.status === 'insufficient' || r.publication.lowerSec === null).flatMap(rowReasons));
+  const lines = Object.entries(REASON_SHORT).filter(([code]) => used.has(code)).map(([code, short]) => `„${short}”: ${reasonText(code)}.`);
+  return lines.join(' ');
+}
+
+/** The table's note: what its value is, and the sentence behind each short reason in its cells. */
+function durationNote(rows: readonly DurationReportRow[]): string {
+  const reasons = reasonNote(rows);
+  return reasons ? `${statisticNote(rows)} ${reasons}` : statisticNote(rows);
+}
+
+/** Row attributes every duration table carries: kind, status and the row's reason codes for whoever reads the markup. */
+function durationAttrs(row: DurationReportRow, kind: string): Record<string, string | number> {
+  return { 'data-kind': kind, 'data-status': row.publication.status, 'data-reasons': rowReasons(row).join(' ') };
 }
 
 function samplesCell(row: DurationReportRow): string {
@@ -470,10 +499,10 @@ export function renderPeriodDetails(root: HTMLElement, ctx: PeriodContext, cross
         ? empty('Izvještaj za ovaj izbor još nema zadržavanja na usputnim stajalištima.')
         : table({
             caption: 'Zadržavanje na usputnim stajalištima, redom kako ih izvještaj navodi',
-            note: statisticNote(groups.ordinary),
+            note: durationNote(groups.ordinary),
             columns: durationColumns('Stajalište', groups.ordinary, list),
             rows: groups.ordinary.map((r) => [r.name, ...durationCells(r, groups.ordinary, list)]),
-            rowAttrs: groups.ordinary.map((r) => ({ 'data-kind': 'stop-dwell', 'data-status': r.publication.status })),
+            rowAttrs: groups.ordinary.map((r) => durationAttrs(r, 'stop-dwell')),
           }),
     ),
   );
@@ -485,10 +514,10 @@ export function renderPeriodDetails(root: HTMLElement, ctx: PeriodContext, cross
         ? empty('Izvještaj za ovaj izbor nema redaka za okretišta.')
         : table({
             caption: 'Stajanje na okretištima',
-            note: statisticNote(groups.terminal),
+            note: durationNote(groups.terminal),
             columns: durationColumns('Okretište', groups.terminal, list, ['Uloga']),
             rows: groups.terminal.map((r) => [r.name, r.terminalRole === null ? 'uloga nepoznata' : TERMINAL_LABEL[r.terminalRole], ...durationCells(r, groups.terminal, list)]),
-            rowAttrs: groups.terminal.map((r) => ({ 'data-kind': 'terminal', 'data-status': r.publication.status })),
+            rowAttrs: groups.terminal.map((r) => durationAttrs(r, 'terminal')),
             className: 'sv-table-terminal',
           }),
     ),
@@ -506,10 +535,10 @@ export function renderPeriodDetails(root: HTMLElement, ctx: PeriodContext, cross
         ? empty('Izvještaj za ovaj izbor još nema čekanja na križanjima.')
         : table({
             caption: 'Križanja, od najduljeg čekanja',
-            note: statisticNote(crossings),
+            note: durationNote(crossings),
             columns: [{ label: 'Križanje i prilaz' }, { label: 'Mjesto', numeric: true }, ...durationColumns('', crossings, crossingEpochs).slice(1)],
             rows: crossings.map((row) => [crossingLabel(row), row.rank === null ? NONE : `${row.rank}.`, ...durationCells(row, crossings, crossingEpochs)]),
-            rowAttrs: crossings.map((row) => ({ 'data-kind': 'crossing-wait', 'data-rank': row.rank === null ? 'none' : row.rank, 'data-status': row.publication.status })),
+            rowAttrs: crossings.map((row) => ({ ...durationAttrs(row, 'crossing-wait'), 'data-rank': row.rank === null ? 'none' : row.rank })),
             className: 'sv-table-crossings',
           }),
     ),
@@ -547,6 +576,7 @@ function arrivalItem(v: ArrivalView, proxy: Choice['proxy']): HTMLLIElement {
       h('span', { class: 'sv-arrival-head' }, v.headsign ? `smjer ${v.headsign}` : NONE),
       // The heading names the passage; a row says its own only when it differs.
       v.proxy !== proxy ? h('span', { class: 'sv-arrival-kind' }, v.proxy === 'arrival' ? 'dolazak' : 'polazak s početnog stajališta') : null,
+      v.cancellationUnconfirmed ? h('span', { class: 'sv-arrival-kind', 'data-sv': 'cancel-unconfirmed' }, 'označena kao otkazana, nije potvrđeno') : null,
     ),
     h(
       'span',

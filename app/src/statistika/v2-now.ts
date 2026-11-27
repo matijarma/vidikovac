@@ -33,10 +33,13 @@ export interface ArrivalView {
   minutes: number | null;
   /** The instant the row's clock shows (a forecast for countdown rows, the timetable otherwise). */
   clockMs: number;
+  /** A generic cancellation marker without proof: the run stays listed, and says so. */
+  cancellationUnconfirmed: boolean;
 }
 
 export function arrivalView(row: PublicArrivalRow, now: number): ArrivalView | null {
-  const base = { routeName: row.routeName, headsign: row.headsign, proxy: row.proxy, source: row.source };
+  const base = { routeName: row.routeName, headsign: row.headsign, proxy: row.proxy, source: row.source,
+    cancellationUnconfirmed: Array.isArray(row.reasons) && row.reasons.includes('cancellation-unconfirmed') };
   if (row.source === 'timetable') {
     if (row.scheduledAtMs < now - PAST_GRACE_MS) return null;
     return { ...base, kind: 'timetable', minutes: null, clockMs: row.scheduledAtMs };
