@@ -83,6 +83,7 @@ export class MetricsDO extends DurableObject<Env> {
     super(ctx, env);
     this.recovery = new RecoveryMaintenance(ctx, env, 'metrics');
     ctx.blockConcurrencyWhile(async () => {
+      if (this.recovery.preserveImportedStorage) return;
       ctx.storage.sql.exec(
         `CREATE TABLE IF NOT EXISTS metrics_hourly (
            day TEXT NOT NULL,

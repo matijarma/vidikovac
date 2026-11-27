@@ -180,4 +180,15 @@ describe('snapshot consistency, integrity and bounded recovery', () => {
     target.ctx.storage.kv.put('__recovery_inert', true);
     expect(() => new RecoveryMaintenance(target.ctx, { ...environment, APP_ENV: 'test' }, 'metrics').assertRuntimeActive()).toThrow('recovery-object-inert');
   });
+
+  it('retains a captured profile identity and releases an incompatible unfinished capture without relabelling it', async () => {
+    const source = database('metrics'), r2 = bucket(), id = crypto.randomUUID();
+    const store = new SnapshotStore(source.ctx, r2.binding, 'metrics', 'source');
+    await store.start(id);
+    source.sql.exec('UPDATE __recovery_export_jobs SET profile_version = 0 WHERE id = ?', id);
+    expect((await store.status(id)).profileVersion).toBe(0);
+    await expect(store.step(id)).rejects.toMatchObject({ code: 'profile_mismatch' });
+    expect((await store.status(id)).phase).toBe('failed');
+    expect((await store.start(crypto.randomUUID())).profileVersion).toBe(1);
+  });
 });

@@ -52,11 +52,13 @@ async function attempt(work: () => Promise<unknown>): Promise<Outcome> {
 }
 function rootOf(result: Outcome): string | null {
   if (!result.ok || !record(result.value)) return null;
+  if (result.value.profileVersion !== SNAPSHOT_PROFILE_VERSION) return null;
   const hash = result.value.manifestHash;
   return typeof hash === 'string' && ROOT_HASH.test(hash) ? hash : null;
 }
-function verified(result: Outcome): boolean {
-  return result.ok && record(result.value) && result.value.phase === 'verified' && result.value.verified === true;
+function verified(result: Outcome, expectedRoot: string | null): boolean {
+  return expectedRoot !== null && result.ok && record(result.value) && result.value.phase === 'verified'
+    && result.value.verified === true && result.value.manifestHash === expectedRoot && result.value.profileVersion === SNAPSHOT_PROFILE_VERSION;
 }
 function receiptOf(value: unknown, id: string): Receipt | null {
   if (!record(value) || Object.keys(value).sort().join(',') !== 'profileVersion,roots,snapshotId,version'
@@ -69,7 +71,7 @@ function receiptOf(value: unknown, id: string): Receipt | null {
 function pair(id: string, exports: Record<RecoveryKind, Outcome>, imports?: Record<RecoveryKind, Outcome>) {
   const twin = rootOf(exports.twin), metrics = rootOf(exports.metrics);
   const receipt: Receipt | null = twin && metrics ? { version: 1, profileVersion: SNAPSHOT_PROFILE_VERSION, snapshotId: id, roots: { twin, metrics } } : null;
-  return { snapshotId: id, exported: receipt !== null, verified: imports !== undefined && KINDS.every(kind => verified(imports[kind])),
+  return { snapshotId: id, exported: receipt !== null, verified: imports !== undefined && verified(imports.twin, twin) && verified(imports.metrics, metrics),
     exports, ...(imports ? { imports } : {}), ...(receipt ? { receipt } : {}) };
 }
 async function exportStatus(env: Env, id: string): Promise<Record<RecoveryKind, Outcome>> {
@@ -129,7 +131,10 @@ export async function handleAuthorizedRecovery(request: Request, env: Env, url: 
   if (body.receipt !== undefined) {
     receipt = receiptOf(body.receipt, id);
     if (!receipt) return reply({ error: 'invalid-receipt' }, 400);
-    exports = { twin: { ok: true, value: { manifestHash: receipt.roots.twin } }, metrics: { ok: true, value: { manifestHash: receipt.roots.metrics } } };
+    exports = {
+      twin: { ok: true, value: { manifestHash: receipt.roots.twin, profileVersion: receipt.profileVersion } },
+      metrics: { ok: true, value: { manifestHash: receipt.roots.metrics, profileVersion: receipt.profileVersion } },
+    };
   } else {
     exports = await exportStatus(env, id);
     const twin = rootOf(exports.twin), metrics = rootOf(exports.metrics);

@@ -247,6 +247,7 @@ export class TwinDO extends DurableObject<Env> {
     super(ctx, env);
     this.recovery = new RecoveryMaintenance(ctx, env, 'twin');
     ctx.blockConcurrencyWhile(async () => {
+      if (this.recovery.preserveImportedStorage) return;
       ensureSchema(ctx.storage.sql);
     });
   }

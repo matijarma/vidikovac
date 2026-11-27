@@ -128,6 +128,7 @@ export type SnapshotErrorCode =
   | 'step_conflict'
   | 'schema_unknown_table'
   | 'schema_mismatch'
+  | 'profile_mismatch'
   | 'unsupported_value'
   | 'record_too_large'
   | 'too_many_chunks'
@@ -373,7 +374,7 @@ export type ExportPhase = 'exporting' | 'complete' | 'failed';
 
 export interface ExportStatus {
   role: 'export';
-  profileVersion: typeof SNAPSHOT_PROFILE_VERSION;
+  profileVersion: number;
   id: string;
   kind: SnapshotKind;
   sourceObjectId: string;
@@ -400,7 +401,7 @@ export type ImportPhase = 'importing' | 'verifying' | 'verified' | 'failed';
 
 export interface ImportStatus {
   role: 'import';
-  profileVersion: typeof SNAPSHOT_PROFILE_VERSION;
+  profileVersion: number;
   id: string;
   kind: SnapshotKind;
   sourceObjectId: string;
@@ -439,6 +440,7 @@ type ExportJobRow = {
   id: string;
   kind: string;
   source_object_id: string;
+  profile_version: number;
   phase: string;
   created_at: number;
   capture_at: number;
@@ -469,6 +471,7 @@ type ImportJobRow = {
   id: string;
   kind: string;
   source_object_id: string;
+  profile_version: number;
   manifest_hash: string;
   phase: string;
   created_at: number;
@@ -593,6 +596,11 @@ export class SnapshotStore {
     let job = this.readExportJob(id);
     if (!job) throw new SnapshotError('not_found', 'no such export job', id);
     if (job.phase !== 'exporting') return this.exportStatusOf(job);
+    if (job.profile_version !== SNAPSHOT_PROFILE_VERSION) {
+      const failure = new SnapshotError('profile_mismatch', 'unfinished capture belongs to an unsupported profile', id);
+      this.failExport(id, failure);
+      throw failure;
+    }
     try {
       const tables = this.readTables(EXPORT_TABLES, id);
       if (tables.length !== this.specs.length) throw new SnapshotError('bookkeeping_corrupt', 'export table rows do not match the allowlist');
@@ -675,12 +683,13 @@ export class SnapshotStore {
     }
     const total = counts.reduce((a, b) => a + b, 0);
     this.sql.exec(
-      `INSERT INTO ${EXPORT_JOBS} (id, kind, source_object_id, phase, created_at, capture_at, alarm_at, bookmark, bookmark_status,
+      `INSERT INTO ${EXPORT_JOBS} (id, kind, source_object_id, profile_version, phase, created_at, capture_at, alarm_at, bookmark, bookmark_status,
          table_index, row_id, byte_offset, cur_chain, cur_rows, chunk_count, rows_total, rows_emitted, bytes_emitted, updated_at)
-       VALUES (?, ?, ?, 'exporting', ?, ?, ?, ?, ?, 0, NULL, 0, ?, 0, 0, ?, 0, 0, ?)`,
+       VALUES (?, ?, ?, ?, 'exporting', ?, ?, ?, ?, ?, 0, NULL, 0, ?, 0, 0, ?, 0, 0, ?)`,
       id,
       this.kind,
       this.sourceObjectId,
+      SNAPSHOT_PROFILE_VERSION,
       captureAt,
       captureAt,
       alarmAt,
@@ -846,7 +855,7 @@ export class SnapshotStore {
   private ensureExportTables(): void {
     this.sql.exec(
       `CREATE TABLE IF NOT EXISTS ${EXPORT_JOBS} (
-         id TEXT PRIMARY KEY, kind TEXT NOT NULL, source_object_id TEXT NOT NULL, phase TEXT NOT NULL,
+         id TEXT PRIMARY KEY, kind TEXT NOT NULL, source_object_id TEXT NOT NULL, profile_version INTEGER NOT NULL, phase TEXT NOT NULL,
          created_at INTEGER NOT NULL, capture_at INTEGER NOT NULL, alarm_at INTEGER, bookmark TEXT, bookmark_status TEXT NOT NULL,
          table_index INTEGER NOT NULL, row_id INTEGER, byte_offset INTEGER NOT NULL, cur_chain TEXT NOT NULL, cur_rows INTEGER NOT NULL,
          chunk_count INTEGER NOT NULL, rows_total INTEGER NOT NULL, rows_emitted INTEGER NOT NULL, bytes_emitted INTEGER NOT NULL,
@@ -890,7 +899,7 @@ export class SnapshotStore {
     const tables = this.readTables(EXPORT_TABLES, job.id);
     return {
       role: 'export',
-      profileVersion: SNAPSHOT_PROFILE_VERSION,
+      profileVersion: job.profile_version,
       id: job.id,
       kind: this.kind,
       sourceObjectId: job.source_object_id,
@@ -933,6 +942,7 @@ export class SnapshotStore {
       job = this.mustReadImportJob(id);
     }
     if (job.manifest_hash !== expectedManifestHash) throw new SnapshotError('manifest_hash_mismatch', 'import was opened under a different manifest hash', id);
+    if (job.profile_version !== SNAPSHOT_PROFILE_VERSION) throw new SnapshotError('profile_mismatch', 'import belongs to an unsupported profile', id);
     if (job.phase === 'failed') throw new SnapshotError('import_failed', `import failed earlier (${job.error_code ?? 'unknown'})`, id);
     if (job.phase === 'verified') return this.importStatusOf(job);
     try {
@@ -1079,13 +1089,14 @@ export class SnapshotStore {
     const bootstrap = this.assertDestinationEmpty();
     const now = Date.now();
     this.sql.exec(
-      `INSERT INTO ${IMPORT_JOBS} (id, kind, source_object_id, manifest_hash, phase, created_at, updated_at, capture_at, alarm_at, bookmark_status,
+      `INSERT INTO ${IMPORT_JOBS} (id, kind, source_object_id, profile_version, manifest_hash, phase, created_at, updated_at, capture_at, alarm_at, bookmark_status,
          chunk_count, next_chunk, total_bytes, rows_total, rows_inserted, cur_table, cur_table_rows, buffer_bytes,
          verify_table, verify_after, verify_chain, verify_rows, rows_verified)
-       VALUES (?, ?, ?, ?, 'importing', ?, ?, ?, ?, ?, ?, 0, ?, ?, 0, 0, 0, 0, 0, NULL, ?, 0, 0)`,
+       VALUES (?, ?, ?, ?, ?, 'importing', ?, ?, ?, ?, ?, ?, 0, ?, ?, 0, 0, 0, 0, 0, NULL, ?, 0, 0)`,
       manifest.id,
       this.kind,
       manifest.sourceObjectId,
+      manifest.profileVersion,
       manifestHash,
       now,
       now,
@@ -1344,7 +1355,7 @@ export class SnapshotStore {
   private ensureImportTables(): void {
     this.sql.exec(
       `CREATE TABLE IF NOT EXISTS ${IMPORT_JOBS} (
-         id TEXT PRIMARY KEY, kind TEXT NOT NULL, source_object_id TEXT NOT NULL, manifest_hash TEXT NOT NULL, phase TEXT NOT NULL,
+         id TEXT PRIMARY KEY, kind TEXT NOT NULL, source_object_id TEXT NOT NULL, profile_version INTEGER NOT NULL, manifest_hash TEXT NOT NULL, phase TEXT NOT NULL,
          created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, capture_at INTEGER NOT NULL, alarm_at INTEGER, bookmark_status TEXT NOT NULL,
          chunk_count INTEGER NOT NULL, next_chunk INTEGER NOT NULL, total_bytes INTEGER NOT NULL, rows_total INTEGER NOT NULL, rows_inserted INTEGER NOT NULL,
          cur_table INTEGER NOT NULL, cur_table_rows INTEGER NOT NULL, buffer_bytes INTEGER NOT NULL,
@@ -1391,7 +1402,7 @@ export class SnapshotStore {
     const phase: ImportPhase = job.phase === 'verified' ? 'verified' : job.phase === 'verifying' ? 'verifying' : job.phase === 'failed' ? 'failed' : 'importing';
     return {
       role: 'import',
-      profileVersion: SNAPSHOT_PROFILE_VERSION,
+      profileVersion: job.profile_version,
       id: job.id,
       kind: this.kind,
       sourceObjectId: job.source_object_id,

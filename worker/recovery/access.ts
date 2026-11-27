@@ -45,6 +45,8 @@ export class RecoveryMaintenance {
   }
 
   get inert(): boolean { return this.sandbox; }
+  /** A cold constructor must not seed/migrate SQL that an import is filling. */
+  get preserveImportedStorage(): boolean { return this.ctx.storage.kv.get<boolean>(INERT_KEY) === true; }
 
   assertRuntimeActive(): void {
     if (this.sandbox) throw new RecoveryAccessError('recovery-object-inert');

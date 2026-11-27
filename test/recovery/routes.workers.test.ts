@@ -142,7 +142,7 @@ describe('private recovery maintenance HTTP boundary', () => {
     const restoredTwin = namespace.get(namespace.idFromName(recoveryName('twin', id)));
     const restoredMetrics = (testEnv.METRICS_DO as DurableObjectNamespace<MetricsDO>).get(testEnv.METRICS_DO.idFromName(recoveryName('metrics', id)));
     await runInDurableObject(restoredTwin, async (instance: TwinDO, state) => {
-      expect(state.storage.sql.exec<{ body: string }>('SELECT body FROM state').one().body).toBe(body);
+      expect(state.storage.sql.exec<{ body: string }>('SELECT body FROM state WHERE tick_at = 100').one().body).toBe(body);
       expect(state.storage.sql.exec<{ value: string }>("SELECT value FROM meta WHERE key = 'audit'").one().value).toBe('before');
       for (const table of ['state', 'patterns', 'trips', 'blocks', 'edge_time', 'stop_dwell', 'node_wait', 'stop_dwell_recent']) {
         expect(state.storage.sql.exec<{ n: number }>(`SELECT count(*) AS n FROM ${table}`).one().n).toBe(1);
@@ -192,7 +192,7 @@ describe('private recovery maintenance HTTP boundary', () => {
     const namespace = testEnv.TWIN_DO as DurableObjectNamespace<TwinDO>;
     const target = namespace.get(namespace.idFromName(recoveryName('twin', id)));
     await runInDurableObject(target, (_instance: TwinDO, state) => {
-      expect(state.storage.sql.exec<{ body: string }>('SELECT body FROM state').one().body).toBe(body);
+      expect(state.storage.sql.exec<{ body: string }>('SELECT body FROM state WHERE tick_at = 1').one().body).toBe(body);
     });
   });
 });
