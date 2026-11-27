@@ -10,6 +10,7 @@
 1. **Decide.** Reads `https://zagreb.aningfilm.hr/data/transit-release.json` and downloads `https://www.zet.hr/gtfs-scheduled/latest` once, with an identified User-Agent, timeouts, a 256 MiB cap and a SHA-256. A rebuild is due when:
    - no release is served;
    - the archive's SHA-256 changed;
+   - the manifest's `builderVersion` differs from the installed runner (including a manifest with no builder version);
    - the served shards' `departures.validUntil` is less than 7 days away (a rolling horizon; the source calendar's reach does not count).
 
    `--built-at` is the archive's `Last-Modified` and `--now` is the run clock. A failed `(archive sha256, base tree)` fingerprint is not retried until either changes, or until `--retry-failed`. The base **tree** is used rather than the commit, so the revert commit of a failed activation has the same fingerprint and the failure does not repeat on it.
@@ -28,7 +29,7 @@
 4. **Snapshot**, by the protocol of `docs/recovery-operations.md` (`worker/routes/recovery.ts`):
    - the server keeps one unfinished export at a time and refuses every other id (`export_conflict`, naming the holder) until that export is stepped to its end, with no expiry. So the runner first finishes its own outstanding capture, if `snapshots/outstanding.json` names one (status, then steps until no source export of it is unfinished: exported, failed, absent, or an incompatible profile stepped to its end while the server answers 409 `snapshot-profile-mismatch`), only to release that lock; its receipt is never used. A capture the runner did not open is never stepped or adopted: the run stops at `snapshot-foreign-capture`;
    - a fresh UUIDv4, saved first under `snapshots/` and recorded as outstanding before the request, is both the `Idempotency-Key` of `POST /api/admin/recovery/snapshots` (body `{}`) and the snapshot id; the outstanding record is removed once the capture is verified;
-   - `POST …/<id>/step` (body `{}`) until the answer says `exported: true`; its `receipt` must be exactly `{"version": 1, "profileVersion": 1 | 2, "snapshotId": "<that uuid>", "roots": {"twin": "<sha256>", "metrics": "<sha256>"}}` (profile 2 adds the learning tables) and is saved;
+   - `POST …/<id>/step` (body `{}`) until the answer says `exported: true`; its `receipt` must be exactly `{"version": 1, "profileVersion": 1 | 2 | 3, "snapshotId": "<that uuid>", "roots": {"twin": "<sha256>", "metrics": "<sha256>"}}` (profile 2 adds learning tables; profile 3 adds observation checkpoints/meta and forecast daily aggregates) and is saved;
    - `POST …/<id>/verify` with `{"receipt": …}` until `verified: true`, and then both `imports.twin` and `imports.metrics` must be ok, in phase `verified`, `verified: true`, with the receipt's root and profile.
 
    The verify endpoint is reviewed, owned server code that restores both objects into isolated recovery copies and re-derives the roots from the stored rows, so the runner does not download the rows itself. A 409 (a refused capture, for example `schema_unknown_table`; the error codes are logged), any other refusal, an invalid id or receipt, recovery copies that do not verify the receipt, or 2,000 steps without an answer abort the run. 503 and 429 are retried with backoff.
@@ -216,7 +217,7 @@ Fake command and HTTP adapters stand in for git, node, npm, cf, gh, the app (man
 - **Post-push faults:** transport errors, 5xx, 429 and hangs on every post-push endpoint; unknown, absent, pending and cancelled checks (no early revert); a crash after the push.
 - **Resume:** a pending activation resumed through the full gate, and a resumed one that proves bad; kills before and after the push landed; SIGTERM while waiting for the build and before the push; pending expiry.
 - **Reverts:** a repeat on the actual revert head stays blocked; a concurrent human head during activation and during the revert; a failed revert push, a pending revert build, a failed revert build, and a revert that does not restore the previous release.
-- **Precheck and snapshot:** readiness missing, denied, malformed or not ready; the Worker's real document (deployment and collector beside the contract); a deployment-only document; an unreachable component; profile 1 and 2 receipts; wrong, missing and partial snapshot roots; non-strict receipts.
+- **Precheck and snapshot:** readiness missing, denied, malformed or not ready; the Worker's real document (deployment and collector beside the contract); a deployment-only document; an unreachable component; profile 1, 2 and 3 receipts; wrong, missing and partial snapshot roots; non-strict receipts.
 - **R2:** registry read errors that are not absence; an absent registry with a known release; a registry without release 0.
 - **Push, clone and budget:** non-fast-forward push; interrupted and foreign clone staging; pre-push budget exhaustion; revert inside the reserve after slow gates; the unit timeout against the runner's budget; the install before the builder.
 - **Rehearsal target:** the full flow against local targets only, replaced gates, the injected crash before and after the push and the resume, and every config that could reach production refused.
@@ -252,3 +253,24 @@ These are assumptions to confirm on the VM before enabling `--publish`:
 - `git push` authenticates through `gh auth git-credential`, and the bot identity may push to `main` (branch protection, signed-commit rules).
 - `gh api repos/matijarma/vidikovac/commits/<sha>/check-runs` reports a run named exactly `Workers Builds: vidikovac` within about 20 minutes, and its deploy reaches the static manifest and catalogue (60 s cache) well inside the gate's 10 minutes.
 - `scripts/check-transit-joins.mjs` exits 0 when joins are valid, run with no arguments from the clone root after the build; it then reads the last hour of recordings from R2 through `cf` (the rehearsal uses `--frames` and `--now` instead).
+
+## Observation release builder (version 2)
+
+`scripts/transit-builder-version.json` and the frozen runner's `BUILDER_VERSION`
+are changed together whenever builder behavior changes. The version enters the
+release identity and rebuild decision even when the source ZIP and horizon are
+unchanged. Reinstall the reviewed frozen runner when updating this version.
+
+The builder runs canonical crossings immediately after the network, refuses
+all crossing-generation problems and graph mismatches, and builds the observation
+timetable from the same pinned ZIP. It also emits the current boarding tail in
+ZET departure shards. The manifest binds five assets: network, trips, expectation,
+crossings and observation timetable. The Worker verifies every declared digest,
+the crossing graph, and the timetable source hash before starting collection.
+Older manifests remain readable for rollback but cannot enable collection.
+
+All five assets are retained in the release staging directory (`artefacts.json`)
+and uploaded/read back under `transit/releases/artefacts/<releaseId>/`. Their
+paths, sizes and hashes are checked before any upload. Keep this prefix for at
+least thirty days and the latest three releases, alongside the manifests and
+shards; the runner does not delete it.

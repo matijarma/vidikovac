@@ -37,6 +37,9 @@ import { pathToFileURL } from 'node:url';
 import { extractEntry, parseCsv, readZipEntries } from './gtfs-routes.mjs';
 import { servicesByDate, zagrebDayKey } from './gtfs-lastrun.mjs';
 
+import builderVersion from './transit-builder-version.json' with { type: 'json' };
+export const BUILDER_VERSION = builderVersion.version;
+
 const ROOT = resolve(import.meta.dirname, '..');
 export const MANIFEST_PATH = 'app/public/data/transit-release.json';
 export const STAGING_DIR = '.cache/transit-releases';
@@ -50,12 +53,15 @@ export const MOTION_ARTEFACTS = {
   networkSha256: 'app/public/data/zet-network.json',
   tripsSha256: 'app/public/data/zet-trips.json',
   expectSha256: 'app/public/data/zet-expect.json',
+  crossingsSha256: 'app/public/data/zet-crossings.json',
+  observationTimetableSha256: 'app/public/data/zet-observation-timetable.json',
 };
 /** What the builders write into the worktree: restored, not shipped, after a failed build. */
 export const INTERIM_ARTEFACTS = [
   'app/src/data/zet-routes.json', 'app/public/data/zet-network.json', 'app/src/motion/network-meta.ts', 'app/public/data/zet-trips.json',
   'worker/data/zet-stops.json', 'app/public/data/stops.json', 'app/public/data/zet-schema.json', 'app/src/data/zet-line-colours.json',
-  'app/public/data/zet-expect.json', 'app/public/data/lastrun/',
+  'app/public/data/zet-expect.json', 'app/public/data/zet-crossings.json',
+  'app/public/data/zet-observation-timetable.json', 'app/public/data/lastrun/',
 ];
 const USAGE = 'usage: node scripts/build-transit-release.mjs --zip <archive.zip> --built-at <archive Last-Modified, ISO> --now <release clock, ISO>';
 const DAY_MS = 86_400_000;
@@ -194,9 +200,9 @@ export function departureCoverage(chunks) {
 /** The manifest object, decoded (so validated) by the same decoder the Worker uses. */
 export function assembleRelease(shared, { releaseId, feedVersion, sourceZipSha256, builtAt, calendar, graphHash, motion, departures, zet }) {
   return shared.decodeTransitRelease({
-    schema: shared.TRANSIT_RELEASE_SCHEMA, releaseId, feedVersion, sourceZipSha256, builtAt,
+    schema: shared.TRANSIT_RELEASE_SCHEMA, builderVersion: BUILDER_VERSION, releaseId, feedVersion, sourceZipSha256, builtAt,
     calendar: { start: calendar.start, end: calendar.end }, graphHash,
-    motion: { networkSha256: motion.networkSha256, tripsSha256: motion.tripsSha256, expectSha256: motion.expectSha256 },
+    motion: { ...motion },
     departures: { from: departures.from, through: departures.through, validUntil: departures.validUntil }, zet,
   });
 }
@@ -278,6 +284,14 @@ export async function main({ argv = process.argv.slice(2), root = ROOT, log = co
   const network = JSON.parse(await readFile(resolve(root, shapes.OUTPUT_PATH), 'utf8'));
   same('zet-network.json feedVersion', network.feedVersion, feedVersion);
   same('zet-network.json builtAt', network.builtAt, args.builtAt);
+  log('-- crossings');
+  const crossings = await (await import('./build-crossings.mjs')).main({ cwd: root, log });
+  same('zet-crossings.json graphHash', crossings.wire.graphHash, network.graphHash);
+  same('zet-crossings.json feedVersion', crossings.wire.feedVersion, feedVersion);
+  log('-- observation timetable');
+  const timetable = await (await import('./build-observation-timetable.mjs')).buildObservationTimetable(bytes, feedVersion);
+  same('observation timetable source', timetable.sourceSha256, sourceZipSha256);
+  await atomicWrite(resolve(root, MOTION_ARTEFACTS.observationTimetableSha256), JSON.stringify(timetable) + '\n');
   log('-- trips');
   const trips = await (await import('./gtfs-trips.mjs')).main({ zipPath, cwd: root, log, now: () => new Date(args.builtAt) });
   same('zet-trips.json feedVersion', trips.feedVersion, feedVersion);
@@ -305,7 +319,7 @@ export async function main({ argv = process.argv.slice(2), root = ROOT, log = co
   log('-- departure shards');
   const { module: shared, builderSha256 } = await loadReleaseModules(root);
   const calendar = { start: coverage.start, end: coverage.end };
-  const releaseId = releaseIdOf(shared, { feedVersion, sourceZipSha256, builtAt: args.builtAt, generatedAt: args.now, calendar, graphHash: network.graphHash, builderSha256, motion });
+  const releaseId = releaseIdOf(shared, { builderVersion: BUILDER_VERSION, feedVersion, sourceZipSha256, builtAt: args.builtAt, generatedAt: args.now, calendar, graphHash: network.graphHash, builderSha256, motion });
   const source = shared.REFERENCE_SOURCES.find((s) => s.id === shared.TRANSIT_RELEASE_SOURCE_ID);
   const nowMs = Date.parse(args.now);
   const imported = await shared.importSchedule(source, bytes, nowMs, { updatedAt: new Date(args.builtAt).toUTCString(), releaseId });
@@ -339,6 +353,14 @@ export async function main({ argv = process.argv.slice(2), root = ROOT, log = co
     const body = await readFile(resolve(root, object.file));
     if (sha256Hex(body) !== object.sha256 || body.byteLength !== entry.bytes || entry.hash !== object.sha256) throw new Error(`Staged ${object.file} does not match the manifest`);
   }
+  const artefacts = [];
+  for (const [field, path] of Object.entries(MOTION_ARTEFACTS)) {
+    const body = await readFile(resolve(root, path), 'utf8');
+    const file = resolve(stage, 'artefacts', path.split('/').at(-1));
+    await stageImmutable(root, file, body);
+    artefacts.push({ key: `transit/releases/artefacts/${releaseId}/${path.split('/').at(-1)}`, file: relative(root, file), bytes: Buffer.byteLength(body), sha256: motion[field] });
+  }
+  await stageImmutable(root, resolve(stage, 'artefacts.json'), JSON.stringify({ releaseId, artefacts }, null, 1) + '\n');
   await stageImmutable(root, resolve(stage, 'objects.json'), JSON.stringify({ releaseId, contentType: 'application/json', cacheControl: 'public, max-age=31536000, immutable', objects }, null, 1) + '\n');
   await stageImmutable(root, resolve(stage, 'transit-release.json'), text);
 

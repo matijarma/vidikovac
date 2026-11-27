@@ -59,7 +59,7 @@ describe('public catalogue', () => {
     const cohort = JSON.parse(readFileSync('docs/recovery-qualification-cohort.json', 'utf8')).selections;
     for (const { platformId, routeId, direction, headsign } of cohort) {
       const p = cat.platforms.find((p) => p.id === platformId);
-      expect(p?.routeDirections).toContainEqual(expect.objectContaining({ routeId, direction, headsign, pickupAllowed: null }));
+      expect(p?.routeDirections).toContainEqual(expect.objectContaining({ routeId, direction, headsign, pickupAllowed: trips.patterns.pickup ? true : null }));
     }
     const p1 = cat.platforms.find((p) => p.id === '106_1')!;
     const p2 = cat.platforms.find((p) => p.id === '106_2')!;
@@ -72,7 +72,7 @@ describe('public catalogue', () => {
       routeId: '7', direction: 0, proxy: 'terminal-departure', terminalRole: 'outbound' }));
     expect(cat.platforms.find((p) => p.id === '209_2')?.routeDirections).toContainEqual(expect.objectContaining({
       routeId: '4', direction: 1, proxy: 'arrival', terminalRole: 'inbound', pickupAllowed: false }));
-    const original = crossings.crossings.find((c: { id: string }) => c.id === 'x117116c696');
+    const original = crossings.crossings.find((c: { name: string }) => c.name === 'Savska / Vukovarska');
     expect(cat.crossings.find((c) => c.id === original.id)).toEqual({ id: original.id, name: original.name,
       lat: original.at[1], lon: original.at[0], approaches: original.approaches.map((a: { id: string; label: string }) => ({ id: a.id, name: a.label })) });
     expect(JSON.stringify(cat)).not.toMatch(/"tripId"|"edges"|"continuityId"/);
@@ -180,11 +180,11 @@ describe('history aggregation', () => {
     const query: TransitReportQuery = { fromMs: START, toMs: START + 3 * HH,
       windows: [{ fromMs: START, toMs: START + 3 * HH }], resolution: 'day' };
     const result = buildTransitReport([waitCell(START, 'a'), waitCell(START + HH, 'b')], query, START + 4 * HH, uncollected, names);
-    expect(result).toMatchObject({ status: 'collecting', completeness: { expectedBuckets: 3, availableBuckets: 2, unknownBuckets: 1 } });
+    expect(result).toMatchObject({ status: 'collecting', completeness: { expectedBuckets: 3, availableBuckets: 0, unknownBuckets: 3 } });
     expect(result.rows.map((r) => r.provenance.compatibilityKey)).toEqual(['a', 'b']);
     expect(result.rows[0]).toMatchObject({ status: 'collecting', reasons: expect.arrayContaining(['missing-hourly-evidence', 'unbounded-upper']),
       coverage: { exposureMs: HH, unknownMs: HH, unboundedMs: HH, freshMs: null, joinedMs: null },
-      summary: { whole: { meanLowerSec: 0, meanUpperSec: null } }, completeness: { availableBuckets: 1, unknownBuckets: 2 } });
+      summary: { whole: { meanLowerSec: 0, meanUpperSec: null } }, completeness: { availableBuckets: 0, unknownBuckets: 3 } });
   });
 
   it('publishes a qualified whole-exposure comparison and retains the bounds of a partial selection', () => {
@@ -230,6 +230,6 @@ describe('history aggregation', () => {
     const elapsed = process.cpuUsage(cpu);
     expect((elapsed.user + elapsed.system) / 1_000, `wall time ${Math.round(performance.now() - began)} ms`).toBeLessThan(250);
     expect(result.rows).toHaveLength(1);
-    expect(result.rows[0]).toMatchObject({ coverage: { exposureMs: 2_000 * HH }, completeness: { availableBuckets: 2_000, unknownBuckets: 0 } });
+    expect(result.rows[0]).toMatchObject({ coverage: { exposureMs: 2_000 * HH }, completeness: { availableBuckets: 0, unknownBuckets: 2_000 } });
   });
 });

@@ -9,6 +9,7 @@ import type { BoardingScope, TimeWindow } from '../../shared/transit-observation
 import type { Env } from '../env';
 import { scheduleInstant, stopShard, type SchedulePart } from '../city/schedules';
 import { addCivilDays, isCivilDay } from '../open/time';
+import { loadTransitRelease } from '../city/transit-release';
 import { CITY_PREFIX } from '../city/catalogue';
 
 export interface PublicNetworkWire {
@@ -44,9 +45,9 @@ export async function loadTimetableCatalogue(env: Pick<Env, 'ASSETS'>) {
     asset<TripIndexWire>(env, '/data/zet-trips.json'),
     asset<CrossingsWire>(env, CROSSINGS_PATH),
   ]);
-  // Replace this legacy source with Lane B's verified loadTransitRelease when
-  // the release owner lands. Its manifest has the same motion artefact paths.
-  return { network, trips, crossings, releaseId: null as string | null };
+  const release = await loadTransitRelease(env);
+  if (release.mode === 'invalid') throw new Error(release.error);
+  return { network, trips, crossings, releaseId: release.mode === 'release' ? release.release.releaseId : null };
 }
 
 /** Structural subset of the verified Lane B manifest; identity must come from

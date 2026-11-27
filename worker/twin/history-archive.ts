@@ -77,6 +77,30 @@ const scopeKey = (s: BoardingScope) => JSON.stringify([s.platformId, s.routeId, 
 
 /** Month shard. The only owner of archived cells, final boarding evidence and
  * report reads; never instantiated by TwinDO. */
+/** Entity filters apply to their own measurement section; a platform/route
+ * selection also includes that route's crossings, matching the public API. */
+function selectionClauses(query: TransitReportQuery, prefix = '') {
+  const clauses: string[] = [], bindings: (string | number)[] = [];
+  const column = (name: string) => prefix + name;
+  for (const [field, value] of [['route', query.routeId], ['direction', query.direction], ['mode', query.mode]] as const)
+    if (value !== undefined) { clauses.push(column(field) + '=?'); bindings.push(value); }
+  const entities: string[] = [];
+  if (query.platformId !== undefined) {
+    entities.push(`(${column('kind')}!='crossing-wait' AND ${column('entity')}=?)`);
+    bindings.push(query.platformId);
+  }
+  if (query.crossingId !== undefined || (query.platformId !== undefined && query.routeId !== undefined)) {
+    entities.push(`(${column('kind')}='crossing-wait'${query.crossingId === undefined ? '' : ` AND ${column('entity')}=?`})`);
+    if (query.crossingId !== undefined) bindings.push(query.crossingId);
+  }
+  if (entities.length) clauses.push('(' + entities.join(' OR ') + ')');
+  if (query.proxy !== undefined) {
+    clauses.push(`(${column('kind')}!='passenger-wait' OR ${column('proxy')}=?)`);
+    bindings.push(query.proxy);
+  }
+  return { clauses, bindings };
+}
+
 export class HistoryArchive {
   constructor(private readonly storage: DurableObjectStorage) {
     ensureHistoryArchive(storage.sql);
@@ -258,21 +282,7 @@ export class HistoryArchive {
   }
   private readHourly(query: TransitReportQuery): { cells: HistoryCell[]; rowsRead: number } {
     validateHistoryQuery(query);
-    const clauses: string[] = [],
-      bindings: (string | number)[] = [];
-    for (const [field, value] of [
-      ['entity', query.platformId ?? query.crossingId],
-      ['route', query.routeId],
-      ['direction', query.direction],
-      ['mode', query.mode],
-      ['proxy', query.proxy],
-    ] as const)
-      if (value !== undefined) {
-        clauses.push(`c.${field}=?`);
-        bindings.push(value);
-      }
-    if (query.crossingId) clauses.push("kind='crossing-wait'");
-    if (query.platformId) clauses.push("kind!='crossing-wait'");
+    const { clauses, bindings } = selectionClauses(query, 'c.');
     const cells: HistoryCell[] = [];
     let rowsRead = 0;
     for (const window of query.windows) {
@@ -343,19 +353,9 @@ export class HistoryArchive {
       if (rolled) {
         const clauses = ['service_date=?', 'band=?'],
           args: (string | number)[] = [date, band];
-        for (const [field, value] of [
-          ['entity', query.platformId ?? query.crossingId],
-          ['route', query.routeId],
-          ['direction', query.direction],
-          ['mode', query.mode],
-          ['proxy', query.proxy],
-        ] as const)
-          if (value !== undefined) {
-            clauses.push(field + '=?');
-            args.push(value);
-          }
-        if (query.platformId) clauses.push("kind!='crossing-wait'");
-        if (query.crossingId) clauses.push("kind='crossing-wait'");
+        const selection = selectionClauses(query);
+        clauses.push(...selection.clauses);
+        args.push(...selection.bindings);
         const rows = this.storage.sql.exec<{ body: string }>(
           'SELECT body FROM history_rollups WHERE ' + clauses.join(' AND '),
           ...args,

@@ -81,6 +81,7 @@ import { emptyState, type TwinState } from '../twin/state';
 import { runTick } from '../twin/tick';
 import { collectForecasts, readForecastAccuracy } from '../twin/forecast-store';
 import type { ForecastAccuracy, ForecastMode } from '../../shared/forecast-measurement';
+import { transitReleaseId } from '../twin/transit-release';
 import { wireProductionObservations } from '../twin/transit-production';
 import { TWIN_DO_NAME } from '../twin/twin-name';
 import { newTrack, pushFix } from '../../shared/motion/track';
@@ -788,8 +789,8 @@ export class TwinDO extends DurableObject<Env> {
         published: new Set(result.payload.items.filter(item => item.id.startsWith('vehicle:')).map(item => item.id.slice(8))),
         engine: this.engine,
         routes,
-        // The release the loaded artefacts belong to (Wave 2), null without one.
-        releaseId: vehicleReleaseId(this.transitRelease, this.index, this.net),
+        // The release verified against the assets this collector loaded.
+        releaseId: transitReleaseId(this.transitRelease, this.index, this.net),
         deploymentId: this.env.CF_VERSION_METADATA?.id ?? null,
       });
     } catch (error) {

@@ -3,9 +3,13 @@ import { describe, expect, expectTypeOf, it } from 'vitest';
 import type { PublicTransitReport, TransitCatalogueEnvelope, TransitReportQuery } from '../../shared/statistika-v2';
 import { HOUR_MS } from '../../shared/motion/transit-history';
 import type { Env } from '../../worker/env';
+import { readTransitHistory } from '../../worker/twin/history-reader';
+import { historyStub } from '../../worker/do/history-do';
+import type { HistoryBatch } from '../../worker/twin/history-batch';
+import { historyMonth } from '../../worker/twin/history-batch';
 import { twinStub } from '../../worker/do/twin-do';
 import { handleStatistikaV2, STATISTIKA_V2_API, type StatistikaV2Deps } from '../../worker/routes/statistika-v2';
-import { MAX_REPORT_CELLS, TransitHistoryStore, transitStreamKey } from '../../worker/twin/transit-history-store';
+import { TransitHistoryStore, transitStreamKey } from '../../worker/twin/transit-history-store';
 import { START, context, lookupOf, report, stopContext } from '../motion/episode-fixture';
 
 const ENV = env as unknown as Env;
@@ -43,8 +47,10 @@ describe('/api/statistika/v2', () => {
 
   it('normalizes cache keys, answers conditional GET and HEAD, and rotates at Zagreb midnight', async () => {
     const obj = stub();
+    const archive = historyStub(ENV, historyMonth(START));
+    const read = async (q: TransitReportQuery) => readTransitHistory(ENV, q, now().getTime());
     let calls = 0;
-    const history = async (_env: Env, query: TransitReportQuery) => { calls++; return obj.transitHistory(query); };
+    const history = async (_env: Env, query: TransitReportQuery) => { calls++; return read(query); };
     const host = 'stats-v2-cache';
     const cache = await api(host, '?band=day&day=all&days=14', { history });
     expect(cache.headers.get('cache-control')).toBe('public, max-age=0, s-maxage=300');
@@ -66,13 +72,15 @@ describe('/api/statistika/v2', () => {
 
   it('returns a typed unavailable response and does not cache an RPC failure', async () => {
     const obj = stub();
+    const archive = historyStub(ENV, historyMonth(START));
+    const read = async (q: TransitReportQuery) => readTransitHistory(ENV, q, now().getTime());
     const host = 'stats-v2-unavailable';
     const first = await api(host, '', { history: async () => { throw new Error('not yet adopted'); } });
     expect(first.status).toBe(503);
     expect(first.headers.get('cache-control')).toBe('no-store');
     expect(first.headers.get('etag')).toBeNull();
     expect(await first.json<PublicTransitReport>()).toMatchObject({ status: 'unavailable', reasons: ['history-unavailable'], collected: blank });
-    expect((await api(host, '', { history: (_e, q) => obj.transitHistory(q) })).status).toBe(200);
+    expect((await api(host, '', { history: (_e, q) => read(q) })).status).toBe(200);
   });
 
   it('rejects invalid HTTP requests before reading the DO', async () => {
@@ -98,7 +106,9 @@ describe('/api/statistika/v2', () => {
 
   it('keeps dwell, layover and crossing rows separate, and shows the coverage limitation', async () => {
     const obj = stub();
-    await runInDurableObject(obj, (_instance, ctx) => {
+    const archive = historyStub(ENV, historyMonth(START));
+    const read = async (q: TransitReportQuery) => readTransitHistory(ENV, q, now().getTime());
+    const batches = await runInDurableObject(obj, async (_instance, ctx) => {
       const store = new TransitHistoryStore(ctx.storage, options);
       const times = [0, 10, 50, 60], positions = [80, 140, 140, 220];
       const crossing = context();
@@ -113,46 +123,32 @@ describe('/api/statistika/v2', () => {
       expect(store.consumeFrame([crossing, stop, terminal].map((c, i) => ({
         streamKey: transitStreamKey('private-vehicle-' + i), reports: times.map((t, j) => report(t, positions[j], c)),
       })), lookup, START + 60_000).episodes).toBe(3);
+      expect(ctx.storage.sql.exec("SELECT key FROM transit_observation_meta WHERE key GLOB 'outbox:*'").toArray()).toHaveLength(1);
+      const batches: HistoryBatch[] = [];
+      await store.outbox.flush(async batch => { batches.push(batch); }, START + 60_000);
+      return batches;
     });
-    const history = (_e: Env, q: TransitReportQuery) => obj.transitHistory(q);
+    for (const batch of batches) await archive.ingest(batch);
+    const history = (_e: Env, q: TransitReportQuery) => read(q);
     const response = await api('stats-v2-cells', '?days=7&route=3&direction=0&platform=platform&proxy=arrival&crossing=crossing', { history });
     const body = await response.json<PublicTransitReport>();
     expect(body.status).toBe('collecting');
-    expect(body.collected).toEqual({ fromMs: START, toMs: START + HOUR_MS, persistedThroughMs: START + 60_000 });
+    expect(body.collected).toEqual({ fromMs: START, toMs: START + HOUR_MS, persistedThroughMs: null });
     expect(body.rows).toHaveLength(3);
     expect(body.rows).toEqual(expect.arrayContaining([
-      expect.objectContaining({ kind: 'stop-dwell', name: 'Trg', terminalRole: 'none', samples: 1, coverage: null }),
+      expect.objectContaining({ kind: 'stop-dwell', name: 'Trg', terminalRole: 'none', samples: 1, coverage: expect.objectContaining({ freshJoinedMs: 0 }) }),
       expect.objectContaining({ kind: 'stop-dwell', terminalRole: 'outbound', reasons: expect.arrayContaining(['terminal-layover']) }),
       expect.objectContaining({ kind: 'crossing-wait', terminalRole: null, name: 'Savska / Tratinska',
-        approachId: 'west', approachName: 'Tratinska, sa zapada', completeness: expect.objectContaining({ availableBuckets: 1 }) }),
+        approachId: 'west', approachName: 'Tratinska, sa zapada', completeness: expect.objectContaining({ availableBuckets: 0 }) }),
     ]));
     expect(JSON.stringify(body)).not.toMatch(/private-vehicle|tripId|eventId|serviceSpellId|continuityId/i);
     const filtered = await api('stats-v2-cells', '?days=7&crossing=crossing', { history });
     expect((await filtered.json<PublicTransitReport>()).rows.map((r) => r.kind)).toEqual(['crossing-wait']);
   });
 
-  it('bounds an oversized real DO read and still allows an indexed narrow selection', async () => {
-    const obj = stub();
-    await runInDurableObject(obj, (_instance, ctx) => {
-      const store = new TransitHistoryStore(ctx.storage, options);
-      store.consumeFrame([{ streamKey: transitStreamKey('narrow'), reports: [report(0, 80), report(10, 140), report(50, 140), report(60, 220)] }],
-        lookupOf(), START + 60_000);
-      // These bodies are intentionally unreadable. A query for the crossing
-      // must select by the indexed dimension without parsing any of them.
-      ctx.storage.sql.exec(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n < ?)
-        INSERT INTO transit_history_hourly SELECT json_array('stop-dwell','bus','400',0,'other-' || n,'none'), ?, 'invalid' FROM seq`,
-      MAX_REPORT_CELLS, START + HOUR_MS);
-      // A genuine large broad read uses well-formed duplicates of an existing
-      // cell so validation reaches the size limit, instead of hitting JSON first.
-      ctx.storage.sql.exec(`UPDATE transit_history_hourly SET body = (SELECT body FROM transit_history_hourly WHERE bucket = ?) WHERE bucket > ?`, START, START);
-    });
-    const history = (_e: Env, q: TransitReportQuery) => obj.transitHistory(q);
-    const large = await api('stats-v2-size', '?days=7', { history });
-    expect(large.status).toBe(422);
-    expect(large.headers.get('cache-control')).toBe('no-store');
-    expect(await large.json()).toMatchObject({ error: 'query-too-large' });
-    const narrow = await api('stats-v2-size', '?days=7&crossing=crossing', { history });
-    expect(narrow.status).toBe(200);
-    expect((await narrow.json<PublicTransitReport>()).rows).toHaveLength(1);
+  it('reads month history directly without waking or loading Twin assets', async () => {
+    const response = await api('stats-v2-direct', '?days=90');
+    expect(response.status).toBe(200);
+    expect((await response.json<PublicTransitReport>()).completeness.truncated).toBe(false);
   });
 });

@@ -32,9 +32,11 @@ export function buildTransitReport(cells: readonly HistoryCell[], query: Transit
     const known = new Set(group.flatMap(c => c.availableBuckets ?? (c.kind === 'passenger-wait'
       ? c.summary.whole.freshJoinedMs >= c.summary.whole.exposureMs ? [c.bucketStartMs] : []
       : c.coverage && c.coverage.freshJoinedMs >= c.coverage.exposureMs ? [c.bucketStartMs] : [])));
-    const provisional = [...known].filter((start) => start + HOUR_MS > nowMs).length;
-    return { expectedBuckets, availableBuckets: known.size - provisional, provisionalBuckets: provisional,
-      unknownBuckets: expectedBuckets - known.size, truncated: false };
+    const observed = new Set(group.flatMap(c => c.observedBuckets ?? [c.bucketStartMs]));
+    const provisional = [...observed].filter(start => start + HOUR_MS > nowMs).length;
+    const available = [...known].filter(start => start + HOUR_MS <= nowMs).length;
+    return { expectedBuckets, availableBuckets: available, provisionalBuckets: provisional,
+      unknownBuckets: expectedBuckets - available - provisional, truncated: false };
   };
   const groups = new Map<string, HistoryCell[]>();
   for (const cell of cells) {

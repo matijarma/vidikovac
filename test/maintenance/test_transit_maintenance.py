@@ -64,7 +64,7 @@ def chunks(tag: str):
 
 def release(rid, source_sha, valid_until, tag):
     entries, bodies = chunks(tag)
-    manifest = {'schema': 1, 'releaseId': rid, 'feedVersion': rid.split('-')[0], 'sourceZipSha256': source_sha,
+    manifest = {'schema': 1, 'builderVersion': tm.BUILDER_VERSION, 'releaseId': rid, 'feedVersion': rid.split('-')[0], 'sourceZipSha256': source_sha,
                 'builtAt': BUILT_AT, 'calendar': {'start': '2026-11-26', 'end': '2030-12-31'}, 'graphHash': '0' * 16,
                 'motion': {}, 'departures': {'from': '2026-11-26', 'through': '2026-12-10', 'validUntil': valid_until},
                 'zet': {'id': 'zet-schedule', 'name': 'ZET GTFS', 'url': 'u', 'licence': 'l', 'kind': 'schedules',
@@ -320,6 +320,14 @@ class World:
             rel = f'{tm.STAGING_DIR}/{CANDIDATE_ID}/chunks/{c["hash"]}.json'
             (self.repo / rel).write_bytes(body)
             objects.append({'key': f'{tm.CHUNK_PREFIX}{c["hash"]}.json', 'file': rel, 'bytes': c['bytes'], 'sha256': c['hash']})
+        (stage / 'artefacts').mkdir(exist_ok=True)
+        artefacts = []
+        for field, path in tm.MOTION.items():
+            rel = f'{tm.STAGING_DIR}/{CANDIDATE_ID}/artefacts/{Path(path).name}'
+            (self.repo / rel).write_bytes(files[path])
+            artefacts.append({'key': f'transit/releases/artefacts/{CANDIDATE_ID}/{Path(path).name}',
+                              'file': rel, 'bytes': len(files[path]), 'sha256': sha(files[path])})
+        (stage / 'artefacts.json').write_text(json.dumps({'releaseId': CANDIDATE_ID, 'artefacts': artefacts}))
         (stage / 'objects.json').write_text(json.dumps({'releaseId': CANDIDATE_ID, 'contentType': 'application/json', 'objects': objects}))
         (stage / 'transit-release.json').write_bytes(text)
         self.candidate_bytes = text
@@ -609,8 +617,11 @@ class PureDecisions(unittest.TestCase):
         self.assertEqual(tm.disallowed_paths(paths), sorted(paths[3:]))
 
     def test_rebuild_on_source_change_or_short_departure_coverage_only(self):
-        deployed = {'sourceZipSha256': ZIP_SHA, 'validUntil': NOW + dt.timedelta(days=8)}
+        deployed = {'builderVersion': tm.BUILDER_VERSION, 'sourceZipSha256': ZIP_SHA, 'validUntil': NOW + dt.timedelta(days=8)}
         self.assertIsNone(tm.rebuild_reason(deployed, ZIP_SHA, NOW))
+        self.assertEqual(tm.rebuild_reason({**deployed, 'builderVersion': 1}, ZIP_SHA, NOW), 'builder-changed')
+        self.assertEqual(tm.rebuild_reason({**deployed, 'builderVersion': None}, ZIP_SHA, NOW), 'builder-changed')
+        self.assertEqual(tm.BUILDER_VERSION, json.loads((SCRIPT.parent / 'transit-builder-version.json').read_text())['version'])
         self.assertEqual(tm.rebuild_reason(None, ZIP_SHA, NOW), 'no-release')
         self.assertEqual(tm.rebuild_reason(deployed, 'c' * 64, NOW), 'source-changed')
         rolling = {**deployed, 'validUntil': NOW + dt.timedelta(days=7) - dt.timedelta(minutes=1)}
@@ -671,9 +682,10 @@ class PureDecisions(unittest.TestCase):
         self.assertEqual(tm.validate_receipt(good, SNAPSHOT_ID), good)
         # Profile 2 (worker/recovery/store.ts: profile 1 plus the learning tables) is the same shape.
         self.assertEqual(tm.validate_receipt({**good, 'profileVersion': 2}, SNAPSHOT_ID), {**good, 'profileVersion': 2})
+        self.assertEqual(tm.validate_receipt({**good, 'profileVersion': 3}, SNAPSHOT_ID), {**good, 'profileVersion': 3})
         for receipt in ({**good, 'extra': 1}, {k: v for k, v in good.items() if k != 'roots'},
                         {**good, 'version': True}, {**good, 'version': 2}, {**good, 'profileVersion': '1'},
-                        {**good, 'profileVersion': 3}, {**good, 'profileVersion': 0}, {**good, 'profileVersion': True},
+                        {**good, 'profileVersion': 4}, {**good, 'profileVersion': 0}, {**good, 'profileVersion': True},
                         {**good, 'snapshotId': '00000000-0000-4000-8000-000000000000'},
                         {**good, 'roots': {'twin': ROOTS['twin']}}, {**good, 'roots': {**ROOTS, 'graph': 'ef' * 32}},
                         {**good, 'roots': {**ROOTS, 'metrics': 'CD' * 32}}, {**good, 'roots': {**ROOTS, 'twin': '../etc'}}, 'text'):
@@ -983,6 +995,21 @@ class Publish(Run):
         self.assertEqual(self.world.pushed, [])
         log = next(self.state.glob('runs/*/run.log')).read_text()
         self.assertIn('twin:schema_unknown_table', log)
+
+    def test_a_profile_3_snapshot_is_captured_and_verified(self):
+        self.world.profile = 3
+        code, result = self.main('--publish')
+        self.assertEqual((code, result['outcome']), (0, 'published'), result['status']['errors'])
+        saved = json.loads(next((self.state / 'snapshots').iterdir()).read_text())
+        self.assertEqual(saved['receipt']['profileVersion'], 3)
+
+    def test_unknown_evidence_exit_does_not_block_the_recovered_candidate(self):
+        self.world.join_exits = [70]
+        code, result = self.main()
+        self.assertEqual((code, result['status']['errors']), (1, ['gate-joins-infrastructure']))
+        self.assertNotIn(FINGERPRINT, self.failed())
+        code, result = self.main()
+        self.assertEqual((code, result['outcome']), (0, 'candidate-ready'))
 
     def test_a_profile_2_snapshot_is_captured_and_verified(self):
         self.world.profile = 2

@@ -1,4 +1,5 @@
-import { createHash } from 'node:crypto';
+import { loadTransitRelease } from '../city/transit-release';
+import { vehicleReleaseId } from './transit-identity';
 import type { Env } from '../env';
 import type { Engine } from './engine';
 import { decodeCrossings } from '../../shared/motion/crossings';
@@ -13,9 +14,7 @@ import { createTransitObservationRuntime } from './transit-runtime';
 import { historyStub } from '../do/history-do';
 import { recordMetric } from '../metrics';
 
-/** B may replace just this resolver with its verified vehicleReleaseId.
- * During integration this checks the pinned manifest against BOTH loaded
- * motion assets, and rejects a timetable built from another source archive. */
+/** Collection starts only with the verified release and its bound source timetable. */
 export async function loadObservationRelease(
   env: Env,
   engine: Engine,
@@ -25,33 +24,11 @@ export async function loadObservationRelease(
     if (!r.ok) throw new Error('observation asset unavailable');
     return r;
   };
-  let manifest: {
-    releaseId: string;
-    feedVersion: string;
-    graphHash: string;
-    sourceZipSha256: string;
-    motion: { networkSha256: string; tripsSha256: string };
-  };
-  try {
-    manifest = await (await get('transit-release.json')).json();
-  } catch {
-    return null;
-  }
-  if (
-    !manifest.releaseId ||
-    manifest.feedVersion !== engine.net.feedVersion ||
-    manifest.feedVersion !== engine.index.feedVersion ||
-    manifest.graphHash !== engine.net.graphHash
-  )
-    return null;
-  for (const [path, expected] of [
-    ['zet-network.json', manifest.motion.networkSha256],
-    ['zet-trips.json', manifest.motion.tripsSha256],
-  ]) {
-    const bytes = new Uint8Array(await (await get(path)).arrayBuffer());
-    if (createHash('sha256').update(bytes).digest('hex') !== expected)
-      throw new Error('observation release identity mismatch');
-  }
+  const verified = await loadTransitRelease(env);
+  if (verified.mode !== 'release') return null;
+  const manifest = verified.release;
+  if (!vehicleReleaseId(verified, engine.index, engine.net)
+    || !manifest.motion.crossingsSha256 || !manifest.motion.observationTimetableSha256) return null;
   const crossings = decodeCrossings(await (await get('zet-crossings.json')).json(), engine.net);
   let timetable: ObservationTimetable | null = null;
   try {

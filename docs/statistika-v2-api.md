@@ -30,10 +30,11 @@ Both routes support HEAD and conditional GET with ETag. Successful responses
 cache at the edge for up to five minutes. History cache keys rotate at Zagreb
 midnight. Invalid requests return 400; oversized reads return 422 with
 instructions to narrow the selection; a temporary failure returns 503 with an
-unavailable envelope. TwinDO filters by indexed public cell dimensions and
-selected UTC hours before loading bodies. The report rejects more than 2,400
-hourly cells, 4 million serialized characters, 160 result cohorts, or a cell
-over 32,000 characters. It never presents a truncated answer.
+unavailable envelope. The Worker reads Zagreb-month HistoryDOs directly, using
+indexed public dimensions and selected UTC hours. Completed civil-day/band
+rollups compact the ninety-day window, preserving exact observed and fully
+covered UTC buckets. Broad windows no longer fail at 160 cohorts or 2,400 hourly
+cells. The report never presents a truncated answer.
 
 `collecting` means there is insufficient measured history. Collected bounds
 describe retained history on the envelope and measured cells on each row.
@@ -48,7 +49,7 @@ genuinely empty hours explicitly when a verified ledger proves no exposure.
 Duration histories without a coverage ledger return null coverage.
 
 Historical waiting integrates residual wait until the next eligible passage
-under uniform passenger arrival over declared exposure. TwinDO pools compatible
+under uniform passenger arrival over declared exposure. The report pools compatible
 summaries by summing exposure and integral areas; its publication gate uses the
 original timetable accounting and supported observations. Unknown expected runs
 remain possible with no invented actual time. Generic GTFS CANCELED does not
@@ -202,30 +203,21 @@ typed, uncached 503 (`usage-unavailable`). The `/statistika` page reads this
 route for page openings and the v1 report for sessions and Sigurnost
 requests.
 
-## Integration
+## Collection and release integration
 
-- Merge Lane B's verified release loader into the timetable adapter
-  (`worker/stats/transit-timetable.ts`). Use the verified release ID for the
-  catalogue and a verified original manifest for hourly collection. The
-  pre-release fallback intentionally reports `releaseId: null` and does not use
-  the mutable city schedule as historical accounting.
-- Preserve Lane B's departure response fields and shard sequence/direction
-  tuple positions (merged by lane X3b: a ZET row with a certain sequence
-  carries `[…, sequence, direction|null, boarding tail]`, every other row
-  Lane B's form). Lane F appends exact passenger timing and pickup metadata
-  to the tuple and adds `boardingComplete` to the ZET stop in
-  `worker/city/schedules.ts`. Rebuild the motion artefacts, shards and manifests
-  together. The trips builder also writes optional per-pattern pickup flags.
-  Old shards can still serve the departure board but cannot prove a complete
-  passenger plan. An older original release needs its own hash-matched
-  expectation artefact; if that asset is unavailable, historical results use
-  the originally persisted summaries rather than the currently deployed plan.
-- After D2 profile-3 registration and collection activation, call
-  `TransitHistoryStore.commitScheduledWaitHour` with the verified original
-  release, resolved service spells, exposure and coverage, and the scoped
-  occurrence association. The adapter reads only the matching shard, with a
-  cap of 2,000 expected or evidence items per batch; it uses the GTFS clock
-  and the pinned expectation calendar. It cannot infer service spells,
-  original release identity, or coverage from a report request. The GET routes
-  are read-only. Newly deployed empty history remains collecting until the
-  collector supplies finalized cells.
+The catalogue and arrivals adapters use the verified release loader. The source
+observation timetable, canonical crossings, motion assets and boarding-tail
+shards are rebuilt together. A pre-collection release remains readable and keeps
+its identity, but its missing observation assets cannot enable collection.
+
+TwinDO extracts episodes and places bounded batches in its outbox. HistoryDO
+owns expected opportunities, boarding evidence, coverage, completed waiting
+hours and civil-day/band rollups. GET routes are read-only. The source timetable
+provides service spells and occurrence identities; a report request never
+creates those facts or substitutes the current plan for historical evidence.
+
+Public report windows contain completed Zagreb days. On collection's first day,
+`collected` may already name real evidence while the completed-day selection has
+no rows. After midnight, retained evidence appears with its measured coverage;
+a partly observed hour is never called fully available. Measurements do not
+qualify either position prediction or arrival countdowns.

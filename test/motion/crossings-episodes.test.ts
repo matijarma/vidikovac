@@ -1,14 +1,15 @@
 import { readFileSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { decodeCrossings } from '../../shared/motion/crossings';
 import { decodeNetwork } from '../../shared/motion/network';
 import { junctionsOnPath } from '../../shared/motion/junction';
 import { context, extract, report } from './episode-fixture';
-const read = (path: string) => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
+const read = (path: string) => { const bytes = readFileSync(new URL(path, import.meta.url)); return JSON.parse((path.endsWith('.gz') ? gunzipSync(bytes) : bytes).toString()); };
 for (const feed of ['000396', '000398'])
   describe(`real D1 ${feed} catalogue (inverted R1/R2)`, () => {
     const net = decodeNetwork(
-      read(feed === '000396' ? '../../app/public/data/zet-network.json' : `../fixtures/crossings/network-${feed}.json`),
+      read(feed === '000396' ? '../fixtures/networks/zet-network-000396.json.gz' : `../fixtures/crossings/network-${feed}.json`),
     );
     const index = decodeCrossings(read(`../fixtures/crossings/catalogue-${feed}.json`), net);
     it('the audit eight-node stand belongs to one physical crossing', () => {

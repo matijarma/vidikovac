@@ -99,14 +99,18 @@ STAGING_MARKER = 'vidikovac-transit-maintenance-staging.json'
 MANIFEST_PATH = 'app/public/data/transit-release.json'
 STAGING_DIR = '.cache/transit-releases'
 BUILDER = 'scripts/build-transit-release.mjs'
+BUILDER_VERSION = 2  # scripts/transit-builder-version.json; bump and reinstall the frozen runner together
 JOIN_VALIDATOR = 'scripts/check-transit-joins.mjs'
 MOTION = {'networkSha256': 'app/public/data/zet-network.json', 'tripsSha256': 'app/public/data/zet-trips.json',
-          'expectSha256': 'app/public/data/zet-expect.json'}
+          'expectSha256': 'app/public/data/zet-expect.json',
+          'crossingsSha256': 'app/public/data/zet-crossings.json',
+          'observationTimetableSha256': 'app/public/data/zet-observation-timetable.json'}
 GENERATED = frozenset([
     'app/src/data/zet-routes.json', 'app/src/motion/network-meta.ts', 'app/src/data/zet-line-colours.json',
     'worker/data/zet-stops.json',
     'app/public/data/stops.json', 'app/public/data/zet-network.json', 'app/public/data/zet-trips.json',
     'app/public/data/zet-schema.json', 'app/public/data/zet-expect.json', MANIFEST_PATH,
+    'app/public/data/zet-crossings.json', 'app/public/data/zet-observation-timetable.json',
 ])
 LASTRUN = re.compile(r'^app/public/data/lastrun/[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.json$')
 GATES = [('typecheck', ['npm', 'run', 'typecheck']), ('typecheck-tests', ['npm', 'run', 'typecheck:tests']),
@@ -411,8 +415,8 @@ def gate_failure(rc: int, evidence: bool) -> str:
     'infrastructure'."""
     if rc < 0 or rc >= 124:
         return 'infrastructure'
-    if evidence and rc in (2, 3, 4):
-        return {2: 'usage', 3: 'insufficient', 4: 'unavailable'}[rc]
+    if evidence and rc != 1:
+        return {2: 'usage', 3: 'insufficient', 4: 'unavailable'}.get(rc, 'infrastructure')
     return 'candidate'
 
 
@@ -471,6 +475,8 @@ def rebuild_reason(deployed: dict | None, source_sha: str, now: dt.datetime) -> 
         return 'no-release'
     if deployed['sourceZipSha256'] != source_sha:
         return 'source-changed'
+    if deployed.get('builderVersion') != BUILDER_VERSION:
+        return 'builder-changed'
     if deployed['validUntil'] - now < MIN_COVERAGE:
         return 'horizon'
     return None
@@ -514,6 +520,7 @@ def decode_deployed(data) -> dict:
         raise ValueError('departures')
     chunks = chunk_list((data.get('zet') or {}).get('chunks'))
     return {'releaseId': rid, 'feedVersion': fv, 'sourceZipSha256': src, 'validUntil': valid_until,
+            'builderVersion': data.get('builderVersion'),
             'fetchedAt': (data.get('zet') or {}).get('fetchedAt'), 'chunks': chunks}
 
 
@@ -661,6 +668,8 @@ def validate_candidate(manifest: dict, *, source_sha: str, built_at: str, now: d
     if not (isinstance(fv, str) and FEED_VERSION.match(fv) and isinstance(rid, str) and RELEASE_ID.match(rid)
             and rid.startswith(fv + '-')):
         return ['candidate-identity']
+    if manifest.get('builderVersion') != BUILDER_VERSION:
+        problems.append('candidate-builder-version')
     if manifest.get('sourceZipSha256') != source_sha:
         problems.append('candidate-source-sha256')
     if manifest.get('builtAt') != built_at:
@@ -723,6 +732,29 @@ def verify_staged(repo: Path, manifest: dict, manifest_bytes: bytes) -> list:
         out.append({'key': o['key'], 'file': file, 'sha256': digest})
     if set(seen) != set(expected):
         raise bad('manifest chunk not staged')
+    if manifest.get('builderVersion') is not None:
+        try:
+            assets = json.loads((stage / 'artefacts.json').read_bytes())
+        except (OSError, ValueError):
+            raise bad('unreadable artefacts')
+        if assets.get('releaseId') != rid or not isinstance(assets.get('artefacts'), list):
+            raise bad('artefacts header')
+        expected_assets = {Path(path).name: manifest['motion'].get(field) for field, path in MOTION.items()}
+        found = set()
+        for o in assets['artefacts']:
+            name = Path(str(o.get('file', ''))).name
+            file = (repo / str(o.get('file', ''))).resolve()
+            if (name not in expected_assets or name in found or file != stage / 'artefacts' / name
+                    or o.get('key') != f'transit/releases/artefacts/{rid}/{name}'
+                    or o.get('sha256') != expected_assets[name]):
+                raise bad('artefact identity')
+            data = file.read_bytes()
+            if sha256(data) != expected_assets[name] or len(data) != o.get('bytes'):
+                raise bad('artefact bytes')
+            found.add(name)
+            out.append({'key': o['key'], 'file': file, 'sha256': o['sha256']})
+        if found != set(expected_assets):
+            raise bad('manifest artefact not staged')
     return out
 
 
@@ -810,11 +842,11 @@ def snapshot_roots(value) -> dict:
     return {'twin': value['twin'], 'metrics': value['metrics']}
 
 
-SNAPSHOT_PROFILES = (1, 2)  # worker/recovery/store.ts: profile 2 adds the learning tables; both verify
+SNAPSHOT_PROFILES = (1, 2, 3)  # immutable legacy profiles and current observation/forecast profile
 
 
 def validate_receipt(receipt, snapshot_id: str) -> dict:
-    """The export receipt, exactly {version: 1, profileVersion: 1 | 2, snapshotId: <this uuid>, roots: {twin, metrics}}."""
+    """The export receipt, exactly {version: 1, profileVersion: 1 | 2 | 3, snapshotId: <this uuid>, roots: {twin, metrics}}."""
     if not isinstance(receipt, dict) or set(receipt) != {'version', 'profileVersion', 'snapshotId', 'roots'}:
         raise Abort('snapshot-receipt-invalid', 'fields')
     if type(receipt['version']) is not int or receipt['version'] != 1:

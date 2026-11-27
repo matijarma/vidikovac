@@ -33,7 +33,7 @@
       { "name": "INDEX_DO", "class_name": "IndexDO" }, // singleton: code -> beacon | room
       { "name": "METRICS_DO", "class_name": "MetricsDO" }, // singleton: identifier-free counters
       { "name": "TWIN_DO", "class_name": "TwinDO" },
-      { "name": "HISTORY_DO", "class_name": "HistoryDO" },
+      { "name": "HISTORY_DO", "class_name": "HistoryDO" }, // Zagreb-month observation archive
       { "name": "CATALOGUE_DO", "class_name": "CatalogueDO" } // serialized reference/schedule ingestion
     ]
   },

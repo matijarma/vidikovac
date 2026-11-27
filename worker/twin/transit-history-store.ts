@@ -24,7 +24,6 @@ import { zagrebBands } from '../../shared/motion/bands';
 import { DAY_MS, HOUR_MS, durationCell, type HistoryVersions } from '../../shared/motion/transit-history';
 import type { TransitReportQuery } from '../../shared/statistika-v2';
 import { ensureTransitSchema } from './transit-schema';
-import { transitReleaseId } from './transit-release';
 import { HistoryOutbox } from './history-outbox';
 import { historyMonth, type HistoryBatch, type HistoryCoverage } from './history-batch';
 import type { ExpectedBoardingOccurrence } from '../../shared/motion/arrival-opportunities';
@@ -50,7 +49,7 @@ export class TransitHistoryStore {
     private readonly options: TransitStoreOptions,
     deploymentId?: string,
   ) {
-    this.options = { ...options, releaseId: options.releaseId === undefined ? transitReleaseId() : options.releaseId };
+    this.options = { ...options, releaseId: options.releaseId ?? null };
     ensureTransitSchema(storage.sql);
     this.outbox = new HistoryOutbox(storage.sql);
     const randomSalt = () => Array.from(randomBytes(32), (b) => b.toString(16).padStart(2, '0')).join('');
@@ -119,7 +118,7 @@ export class TransitHistoryStore {
     );
   }
   transitionEpoch(options: TransitStoreOptions): TransitHistoryStore {
-    options = { ...options, releaseId: options.releaseId === undefined ? transitReleaseId() : options.releaseId };
+    options = { ...options, releaseId: options.releaseId ?? null };
     this.storage.transactionSync(() => {
       this.assertConfiguration();
       if (JSON.stringify(options) === JSON.stringify(this.options)) return;

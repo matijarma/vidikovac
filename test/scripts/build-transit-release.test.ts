@@ -70,8 +70,8 @@ describe('build-transit-release source calendar',()=>{
   });
 });
 describe('build-transit-release metadata',()=>{
-  const motion={networkSha256:sha256Hex('network'),tripsSha256:sha256Hex('trips'),expectSha256:sha256Hex('expect')};
-  const input={feedVersion:'000400',sourceZipSha256:sha256Hex(archive),builtAt:'2026-11-20T08:00:00.000Z',generatedAt:NOW,
+  const motion={networkSha256:sha256Hex('network'),tripsSha256:sha256Hex('trips'),expectSha256:sha256Hex('expect'),crossingsSha256:sha256Hex('crossings'),observationTimetableSha256:sha256Hex('observations')};
+  const input={builderVersion:2,feedVersion:'000400',sourceZipSha256:sha256Hex(archive),builtAt:'2026-11-20T08:00:00.000Z',generatedAt:NOW,
     calendar:{start:'2026-11-23',end:'2026-12-06'},graphHash:'0123456789abcdef',builderSha256:'e'.repeat(64),motion};
   const departures={from:'2026-11-25',through:'2026-12-09',validUntil:'2026-12-06T23:00:00.000Z'};
   const zet={id:'zet-schedule',name:'ZET GTFS',url:'https://www.zet.hr/odredbe/datoteke-u-gtfs-formatu/669',licence:'OD',kind:'schedules' as const,status:'live' as const,count:3,
@@ -83,6 +83,8 @@ describe('build-transit-release metadata',()=>{
     expect(releaseIdOf(shared,{...input,generatedAt:'2026-11-27T09:00:00.000Z'})).not.toBe(id);
     expect(releaseIdOf(shared,{...input,sourceZipSha256:sha256Hex(zip({'feed_info.txt':'feed_version\n000400\n'}))})).not.toBe(id);
     expect(releaseIdOf(shared,{...input,builderSha256:'f'.repeat(64)})).not.toBe(id);
+    expect(releaseIdOf(shared,{...input,builderVersion:3})).not.toBe(id);
+    expect(releaseIdOf(shared,{...input,motion:{...motion,crossingsSha256:sha256Hex('changed crossings')}})).not.toBe(id);
     expect(releaseIdOf(shared,{...input,motion:{...motion,tripsSha256:sha256Hex('other trips')}})).not.toBe(id);
   });
   it('assembles a manifest the Worker decodes, byte for byte the same on a second run',()=>{

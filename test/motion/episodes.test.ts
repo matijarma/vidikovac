@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { censorEpisodeCheckpoint, emptyEpisodeCheckpoint, extractEpisodeStep, gtfsServiceDate } from '../../shared/motion/episodes';
 import { projectBoardingProxy, validateTransitEpisode } from '../../shared/transit-observations';
@@ -113,7 +114,7 @@ describe('source passage episodes', () => {
 });
 
 it('rebuilds Zagrepčanka from deployed geometry: eight node waits become one passage wait', () => {
-  const net = decodeNetwork(JSON.parse(readFileSync(new URL('../../app/public/data/zet-network.json', import.meta.url), 'utf8')));
+  const net = decodeNetwork(JSON.parse(gunzipSync(readFileSync(new URL('../fixtures/networks/zet-network-000396.json.gz', import.meta.url))).toString()));
   const platforms = net.stops.filter((s) => s.name.includes('Zagrepčanka'));
   expect(platforms.length).toBeGreaterThan(0);
   let found: { path: number; nodes: { node: number; s: number }[] } | null = null;
@@ -150,4 +151,20 @@ it('rebuilds Zagrepčanka from deployed geometry: eight node waits become one pa
   expect(booked.reduce((sum, w) => sum + w.waitSec, 0)).toBeCloseTo(381.58375, 4);
   // The real-catalogue half is in crossings-episodes.test.ts for both
   // 000396 and 000398 builds, with dense witnesses and edge discounting.
+});
+
+it('uses the full standing range once when GPS scatters across adjacent crossing windows', () => {
+  const first = { crossingId: 'first', approachId: 'west', entryS: 100, stopLineS: 140, exitS: 150 };
+  const second = { crossingId: 'second', approachId: 'west', entryS: 150, stopLineS: 180, exitS: 210 };
+  const ranges: number[][] = [];
+  const lookup = { ...lookupOf([first, second]), standOwner: (_path: number, from: number, to: number) => {
+    ranges.push([from, to]);
+    return to >= second.entryS && from < second.exitS ? second : from >= first.entryS && to < first.exitS ? first : null;
+  } };
+  const out = extract([report(0, 80), report(10, 149), report(20, 149), report(30, 151),
+    report(40, 150), report(50, 151), report(60, 152), report(70, 230)], lookup);
+  expect(ranges).toContainEqual([149, 151]);
+  const stopped = out.filter(x => x.episode.kind === 'crossing' && x.episode.stopped);
+  expect(stopped).toHaveLength(1);
+  expect(stopped[0].episode).toMatchObject({ canonicalCrossingId: 'second', wait: { lowerSec: 30 } });
 });

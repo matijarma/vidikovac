@@ -1,6 +1,8 @@
-/** Shared W3 integration seam. Lane B must replace this only with the identity
- * verified against BOTH loaded motion assets; a feed version is not a release.
- * Until that integration, forecasts and history explicitly record no release. */
-export function transitReleaseId(): string | null {
-  return null;
+import type { TransitReleaseState } from '../city/transit-release';
+import type { GraphNetwork } from '../../shared/motion/network';
+import type { TripIndex } from '../../shared/motion/trips';
+import { vehicleReleaseId } from './transit-identity';
+/** Identity of the verified release loaded by this collector. */
+export function transitReleaseId(state: TransitReleaseState | null = null, index: TripIndex | null = null, net: GraphNetwork | null = null): string | null {
+  return vehicleReleaseId(state, index, net);
 }

@@ -10,6 +10,8 @@ export const TRANSIT_RELEASE_URL = 'https://catalogue.internal/data/transit-rele
 export const TRANSIT_RELEASE_MOTION = [
   { name: 'network', url: 'https://catalogue.internal/data/zet-network.json', sha: 'networkSha256', graph: true },
   { name: 'trips', url: 'https://catalogue.internal/data/zet-trips.json', sha: 'tripsSha256', graph: false },
+  { name: 'crossings', url: 'https://catalogue.internal/data/zet-crossings.json', sha: 'crossingsSha256', graph: true },
+  { name: 'observation-timetable', url: 'https://catalogue.internal/data/zet-observation-timetable.json', sha: 'observationTimetableSha256', graph: false },
   { name: 'expect', url: 'https://catalogue.internal/data/zet-expect.json', sha: 'expectSha256', graph: false },
 ] as const;
 /** The publisher's registry of releases whose chunks are never garbage (private, MAPS). */
@@ -50,6 +52,7 @@ async function sha256Hex(bytes: ArrayBuffer): Promise<string> {
  *  with, and say so: same feed, same archive stamp, and (network) same graph. */
 async function verifyMotion(assets: Fetcher, release: TransitRelease): Promise<{ error: string; transient: boolean } | null> {
   for (const artefact of TRANSIT_RELEASE_MOTION) {
+    if (release.motion[artefact.sha] === undefined) continue; // pre-collection release
     const error = (what: string) => ({ error: `transit-release-motion-${artefact.name}-${what}`, transient: false });
     let response: Response;
     try { response = await assets.fetch(new Request(artefact.url)); }
@@ -67,7 +70,9 @@ async function verifyMotion(assets: Fetcher, release: TransitRelease): Promise<{
     if (typeof identity !== 'object' || identity === null || Array.isArray(identity)) return error('json');
     const stated = identity as Record<string, unknown>;
     if (stated.feedVersion !== release.feedVersion) return error('feed-version');
-    if (stated.builtAt !== release.builtAt) return error('built-at');
+    if (artefact.name === 'observation-timetable') {
+      if (stated.version !== 1 || stated.sourceSha256 !== release.sourceZipSha256) return error('source');
+    } else if (artefact.name !== 'crossings' && stated.builtAt !== release.builtAt) return error('built-at');
     if (artefact.graph && stated.graphHash !== release.graphHash) return error('graph-hash');
   }
   return null;
@@ -89,8 +94,11 @@ export async function loadTransitRelease(env: TransitReleaseEnv): Promise<Transi
     await response.body?.cancel();
     return { mode: 'invalid', error: 'transit-release-http-' + response.status, transient: true };
   }
+  let body: string;
+  try { body = await response.text(); }
+  catch { return { mode: 'invalid', error: 'transit-release-unreachable', transient: true }; }
   let release: TransitRelease;
-  try { release = decodeTransitRelease(await response.json()); }
+  try { release = decodeTransitRelease(JSON.parse(body)); }
   catch (error) {
     const state: TransitReleaseState = { mode: 'invalid', error: error instanceof Error && error.message.startsWith('transit-release-') ? error.message : 'transit-release-json' };
     settled.set(assets, state);

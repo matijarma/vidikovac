@@ -28,7 +28,8 @@ export interface CrossingTraversal {
   terminal?: boolean;
 }
 export interface CrossingTraversalLookup {
-  /** D1 ownership adapter; older catalogues use traversalAt. */
+  standOwner?(pathIdx: number, fromM: number, toM: number): CrossingTraversal | null;
+  /** Legacy lookup fallback. */
   waitOwnerAt?(pathIdx: number, alongM: number): CrossingTraversal | null;
   traversalsOnPath(pathIdx: number): readonly CrossingTraversal[];
   traversalAt(pathIdx: number, alongM: number): CrossingTraversal | null;
@@ -107,7 +108,7 @@ export interface EpisodeCheckpoint {
   passedAlongM: number;
   suspended?: boolean;
   /** A stand owns at most one crossing, including boundary scatter. */
-  owner?: { anchor: number; key: string | null };
+  owner?: { anchor: number; fromM?: number; toM?: number; key: string | null };
   completed?: string[];
 }
 export type EpisodeClass = 'ordinary-dwell' | 'terminal-layover' | 'crossing-wait' | 'blockage' | 'uncertain-long';
@@ -328,13 +329,25 @@ export function extractEpisodeStep(
     return { checkpoint: next, finalized, accepted: true };
   }
   const atPlatform = (s: number) => report.context.platforms.some((p) => s >= p.entryS && s < p.exitS);
-  if (!next.owner || Math.abs(report.alongM - next.owner.anchor) >= DEAD_ZONE_M) {
-    const owner = (lookup.waitOwnerAt ?? lookup.traversalAt).call(lookup, report.context.pathIdx, report.alongM);
-    next.owner = {
-      anchor: report.alongM,
-      key: owner ? JSON.stringify(['crossing', owner.crossingId, owner.approachId]) : null,
-    };
+  const continuingStand = next.owner && Math.abs(report.alongM - next.owner.anchor) < DEAD_ZONE_M;
+  const fromM = continuingStand ? Math.min(next.owner!.fromM ?? next.owner!.anchor, report.alongM) : report.alongM;
+  const toM = continuingStand ? Math.max(next.owner!.toM ?? next.owner!.anchor, report.alongM) : report.alongM;
+  const owner = lookup.standOwner
+    ? lookup.standOwner(report.context.pathIdx, fromM, toM)
+    : (lookup.waitOwnerAt ?? lookup.traversalAt).call(lookup, report.context.pathIdx, report.alongM);
+  const ownerKey = owner ? JSON.stringify(['crossing', owner.crossingId, owner.approachId]) : null;
+  // A stand can jitter across adjacent windows. Transfer its accumulated
+  // evidence to D1's single range owner before either traversal is finalized.
+  let transferred: PendingVisit['stand'] = null;
+  if (continuingStand && next.owner!.key !== ownerKey) {
+    const prior = next.pending.find(p => p.window.key === next.owner!.key);
+    if (prior?.stand) {
+      transferred = prior.stand;
+      prior.stationaryMs -= transferred.lower;
+      prior.stand = null;
+    }
   }
+  next.owner = { anchor: continuingStand ? next.owner!.anchor : report.alongM, fromM, toM, key: ownerKey };
   for (const w of candidates) {
     let pending = next.pending.find((p) => p.window.key === w.key);
     if (!pending) {
@@ -369,6 +382,11 @@ export function extractEpisodeStep(
     const platform = atPlatform(report.alongM);
     if (platform && w.crossing) pending.touchedPlatform = true;
     const eligible = inside && (w.stop !== null || (!platform && next.owner.key === w.key));
+    if (transferred && w.key === ownerKey) {
+      pending.stand = transferred;
+      pending.stationaryMs += transferred.lower;
+      transferred = null;
+    }
     const stand = pending.stand;
     const extendsStand =
       eligible && stand && at - stand.last <= SOURCE_GAP_MS && Math.abs(report.alongM - stand.anchor) < DEAD_ZONE_M;

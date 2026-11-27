@@ -33,6 +33,8 @@ export const TRANSIT_RELEASE_MAX_DEPARTURE_DAYS = 31;
 
 export interface TransitRelease {
   schema: typeof TRANSIT_RELEASE_SCHEMA;
+  /** Absent only on releases built before observation collection. */
+  builderVersion?: number;
   /** `<feedVersion>-<16 hex>`: the feed, then a digest of everything the build was given. */
   releaseId: string;
   /** feed_info.txt feed_version, as zet-network.json and zet-trips.json state it. */
@@ -47,7 +49,7 @@ export interface TransitRelease {
   /** zet-network.json graphHash of the same build. */
   graphHash: string;
   /** SHA-256 of the deployed motion artefacts' bytes, as the build wrote them. */
-  motion: { networkSha256: string; tripsSha256: string; expectSha256: string };
+  motion: { networkSha256: string; tripsSha256: string; expectSha256: string; crossingsSha256?: string; observationTimetableSha256?: string };
   /** What the generated departure shards actually cover, as all 32 of them state it:
    *  their first and last service day and their common validUntil. Past
    *  validUntil the release has no ZET departures, whatever the calendar says. */
@@ -62,7 +64,7 @@ const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const DAY_MS = 86_400_000;
 const MAX_CHUNK_BYTES = 64_000_000;
 const MAX_EXTRA_CHUNKS = 64;
-const TOP_KEYS = ['schema', 'releaseId', 'feedVersion', 'sourceZipSha256', 'builtAt', 'calendar', 'graphHash', 'motion', 'departures', 'zet'];
+const TOP_KEYS = ['builderVersion', 'schema', 'releaseId', 'feedVersion', 'sourceZipSha256', 'builtAt', 'calendar', 'graphHash', 'motion', 'departures', 'zet'];
 const ENTRY_KEYS = ['id', 'name', 'url', 'licence', 'kind', 'status', 'count', 'fetchedAt', 'updatedAt', 'etag', 'lastModified', 'chunks'];
 
 function fail(field: string): never {
@@ -167,8 +169,13 @@ export function decodeTransitRelease(value: unknown): TransitRelease {
   const calendar = { start: day(c.start, 'calendar-start'), end: day(c.end, 'calendar-end') };
   if (calendar.start > calendar.end) fail('calendar-order');
   if (daysBetween(calendar.start, calendar.end) + 1 > TRANSIT_RELEASE_MAX_CALENDAR_DAYS) fail('calendar-span');
-  const m = record(r.motion, 'motion', ['networkSha256', 'tripsSha256', 'expectSha256']);
-  const motion = { networkSha256: sha(m.networkSha256, 'motion-network-sha256'), tripsSha256: sha(m.tripsSha256, 'motion-trips-sha256'), expectSha256: sha(m.expectSha256, 'motion-expect-sha256') };
+  if (r.builderVersion !== undefined && (!Number.isSafeInteger(r.builderVersion) || (r.builderVersion as number) < 2)) fail('builder-version');
+  const m = record(r.motion, 'motion', ['networkSha256', 'tripsSha256', 'expectSha256', 'crossingsSha256', 'observationTimetableSha256']);
+  const motion: TransitRelease['motion'] = { networkSha256: sha(m.networkSha256, 'motion-network-sha256'), tripsSha256: sha(m.tripsSha256, 'motion-trips-sha256'), expectSha256: sha(m.expectSha256, 'motion-expect-sha256') };
+  if (r.builderVersion !== undefined || m.crossingsSha256 !== undefined || m.observationTimetableSha256 !== undefined) {
+    motion.crossingsSha256 = sha(m.crossingsSha256, 'motion-crossings-sha256');
+    motion.observationTimetableSha256 = sha(m.observationTimetableSha256, 'motion-observation-timetable-sha256');
+  }
   const d = record(r.departures, 'departures', ['from', 'through', 'validUntil']);
   const departures = { from: day(d.from, 'departures-from'), through: day(d.through, 'departures-through'), validUntil: instant(d.validUntil, 'departures-valid-until') };
   if (departures.from > departures.through) fail('departures-order');
@@ -189,7 +196,7 @@ export function decodeTransitRelease(value: unknown): TransitRelease {
   if (Date.parse(departures.validUntil) <= Date.parse(zet.fetchedAt!)) fail('departures-valid-until');
   const lastServed = departures.through < calendar.end ? departures.through : calendar.end;
   if (departures.validUntil.slice(0, 10) > shiftDay(lastServed, 2) || departures.validUntil.slice(0, 10) < departures.from) fail('departures-valid-until');
-  return { schema: TRANSIT_RELEASE_SCHEMA, releaseId, feedVersion, sourceZipSha256, builtAt, calendar, graphHash, motion, departures, zet };
+  return { schema: TRANSIT_RELEASE_SCHEMA, ...(r.builderVersion === undefined ? {} : { builderVersion: r.builderVersion as number }), releaseId, feedVersion, sourceZipSha256, builtAt, calendar, graphHash, motion, departures, zet };
 }
 
 /** Everything a release is cut from, as one canonical string: the build hashes
@@ -197,13 +204,15 @@ export function decodeTransitRelease(value: unknown): TransitRelease {
  *  artefact bytes and builder code always name the same release and anything
  *  else a new one. */
 export function transitReleaseIdMaterial(input: {
+  builderVersion?: number;
   feedVersion: string; sourceZipSha256: string; builtAt: string; generatedAt: string;
   calendar: { start: string; end: string }; graphHash: string; builderSha256: string;
-  motion: { networkSha256: string; tripsSha256: string; expectSha256: string };
+  motion: { networkSha256: string; tripsSha256: string; expectSha256: string; crossingsSha256?: string; observationTimetableSha256?: string };
 }): string {
   return JSON.stringify([TRANSIT_RELEASE_SCHEMA, input.feedVersion, input.sourceZipSha256, input.builtAt, input.generatedAt,
     input.calendar.start, input.calendar.end, input.graphHash, input.builderSha256,
-    input.motion.networkSha256, input.motion.tripsSha256, input.motion.expectSha256]);
+    input.motion.networkSha256, input.motion.tripsSha256, input.motion.expectSha256,
+    ...(input.builderVersion === undefined ? [] : [input.builderVersion, input.motion.crossingsSha256, input.motion.observationTimetableSha256])]);
 }
 
 /** `<feedVersion>-<first 16 hex of the identity digest>`. */

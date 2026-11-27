@@ -117,7 +117,7 @@ export function observationCrossings(index: CrossingIndex): CrossingTraversalLoo
   return {
     traversalsOnPath: (p) => index.traversalsOnPath(p).map((t) => adapt(t)!),
     traversalAt: (p, s) => adapt(index.traversalAt(p, s)),
-    waitOwnerAt: (p, s) => adapt(index.standOwner(p, s, s)),
+    standOwner: (p, from, to) => adapt(index.standOwner(p, from, to)),
     traversalsBetween: (p, a, b) => index.traversalsBetween(p, a, b).map((t) => adapt(t)!),
   };
 }

@@ -123,6 +123,31 @@ describe('transit release loader',()=>{
     expect(await loadTransitRelease({ASSETS:flaky.binding})).toEqual({mode:'invalid',error:'transit-release-motion-http-503',transient:true});
     busy=false;expect((await loadTransitRelease({ASSETS:flaky.binding})).mode).toBe('release');
   });
+  it('keeps a failed manifest body transient and retries the same binding', async () => {
+    let failed = false;
+    const flaky = assets(() => {
+      if (failed) return new Response(JSON.stringify(release('3')));
+      failed = true;
+      return new Response(new ReadableStream({ start(controller) { controller.error(new Error('interrupted')); } }));
+    });
+    expect(await loadTransitRelease({ ASSETS: flaky.binding })).toEqual({ mode: 'invalid', error: 'transit-release-unreachable', transient: true });
+    expect((await loadTransitRelease({ ASSETS: flaky.binding })).mode).toBe('release');
+  });
+  it('verifies crossing graph and original timetable source as well as their bytes', async () => {
+    const crossing = JSON.stringify({ version: 2, feedVersion: '000400', graphHash: '0123456789abcdef' });
+    const observation = JSON.stringify({ version: 1, feedVersion: '000400', sourceSha256: 'd'.repeat(64) });
+    const motion = { ...MOTION, crossingsSha256: await contentHash(crossing), observationTimetableSha256: await contentHash(observation) };
+    const manifest = { ...release('3', [], motion), builderVersion: 2 };
+    const load = (cross = crossing, obs = observation, hashes = motion) => loadTransitRelease({ ASSETS: assets(JSON.stringify({ ...manifest, motion: hashes }), {
+      '/data/zet-crossings.json': cross, '/data/zet-observation-timetable.json': obs,
+    }).binding });
+    expect((await load()).mode).toBe('release');
+    expect(await load(crossing + ' ')).toMatchObject({ mode: 'invalid', error: 'transit-release-motion-crossings-sha256' });
+    const otherGraph = crossing.replace('0123456789abcdef', '1111111111111111');
+    expect(await load(otherGraph, observation, { ...motion, crossingsSha256: await contentHash(otherGraph) })).toMatchObject({ error: 'transit-release-motion-crossings-graph-hash' });
+    const otherSource = observation.replace('d'.repeat(64), 'e'.repeat(64));
+    expect(await load(crossing, otherSource, { ...motion, observationTimetableSha256: await contentHash(otherSource) })).toMatchObject({ error: 'transit-release-motion-observation-timetable-source' });
+  });
   it('reads a malformed, mis-shaped or unreachable release as unavailable, never as no release',async()=>{
     expect(await loadTransitRelease({ASSETS:assets('{"schema":1,').binding})).toEqual({mode:'invalid',error:'transit-release-json'});
     expect(await loadTransitRelease({ASSETS:assets(JSON.stringify({...release('2'),schema:2})).binding})).toEqual({mode:'invalid',error:'transit-release-schema'});
