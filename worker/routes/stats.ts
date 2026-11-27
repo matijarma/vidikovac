@@ -6,7 +6,16 @@
 // that the route exists.
 //
 // What each path reads, none of it capped:
-//   /stats              MetricsDO.summary: totals, per-day and per-hour sums, coverage.
+//   /stats              MetricsDO.summary: totals, per-day and per-hour sums, coverage;
+//                       and, for the "Stanje sustava" section (worker/stats/ops.ts),
+//                       read-only and each allowed to fail on its own into "nije
+//                       dostupno": GET /api/admin/transit/health answered in
+//                       process by the admin route itself (same Access JWT, so
+//                       the same body the maintenance runner and the soak
+//                       monitor read), the maintenance runner's R2 heartbeat
+//                       (MAPS transit/maintenance/status.json), one ZET
+//                       departure shard's validUntil (what the boards serve),
+//                       and MetricsDO.observationHours (observation gaps).
 //   /stats/data.json    MetricsDO.page, page after page, streamed (streamRawJson).
 //   /stats/export.csv   the same pages as CSV (streamRawCsv).
 //   /stats/grad.csv     MetricsDO.publicCells().city: the City fold over every
@@ -22,7 +31,12 @@ import { zagrebHour, zagrebWindow } from '../open/time';
 import { verifyAccess } from '../pairing/access';
 import { STATS_SECURITY_HEADERS, withSecurityHeaders } from '../security-headers';
 import { cityCsvFromCells, exportHeaders, streamRawCsv, streamRawJson, type CityRow, type ExportWindow } from '../stats/export';
-import { DEFAULT_DAYS, MAX_DAYS, renderStatsPage } from '../stats/page';
+import { DEFAULT_DAYS, MAX_DAYS, renderStatsPage, type OpsView } from '../stats/page';
+import { parseMaintenance, parseTransitHealth, type DeparturesRead, type MaintenanceRead } from '../stats/ops';
+import { observationSince } from '../stats/observation';
+import type { ObservationRecord } from '../metrics-rows';
+import { CITY_PREFIX, readManifest } from '../city/catalogue';
+import { handleAdmin } from './admin';
 
 export const STATS_PATHS = ['/stats', '/stats/data.json', '/stats/export.csv', '/stats/grad.csv'] as const;
 type StatsPath = (typeof STATS_PATHS)[number];
@@ -42,8 +56,23 @@ export interface StatsDeps {
    *  than failing the page: /stats is where an operator goes when something
    *  is wrong with the twin. */
   loadTwin?: (env: Env) => Promise<TwinTables | null>;
+  /** Test seam; production answers GET /api/admin/transit/health in process
+   *  (handleAdmin, with this request's own Access headers). Null: no answer. */
+  loadHealth?: (env: Env, request: Request, ctx: ExecutionContext) => Promise<{ status: number; body: unknown } | null>;
+  /** Test seam; production reads MAPS transit/maintenance/status.json. */
+  loadMaintenance?: (env: Env) => Promise<MaintenanceRead>;
+  /** Test seam; production reads the smallest ZET departure shard the catalogue names. */
+  loadDepartures?: (env: Env, nowMs: number) => Promise<DeparturesRead>;
+  /** Test seam; production asks the MetricsDO singleton for observationHours(since, until). */
+  loadObservation?: (env: Env, sinceDay: string, untilDay: string) => Promise<ObservationRecord>;
   now?: () => Date;
 }
+
+/** The R2 key the maintenance runner writes its heartbeat to (scripts/transit-maintenance.py STATUS_KEY). */
+export const MAINTENANCE_STATUS_KEY = 'transit/maintenance/status.json';
+/** Larger than any heartbeat the runner writes; anything bigger is not one. */
+const MAINTENANCE_MAX_BYTES = 16_384;
+const HEALTH_PATH = '/api/admin/transit/health';
 
 const NO_STORE = { 'cache-control': 'no-store', 'x-robots-tag': 'noindex' } as const;
 
@@ -90,6 +119,88 @@ async function defaultLoadCityCells(env: Env, sinceDay: string): Promise<CityRow
   return (await metrics(env).publicCells(sinceDay)).city;
 }
 
+/** The health endpoint's own answer, so /stats judges exactly what the
+ *  maintenance runner and the soak monitor read; a 503 still has its body. */
+async function defaultLoadHealth(env: Env, request: Request, ctx: ExecutionContext): Promise<{ status: number; body: unknown } | null> {
+  const url = new URL(HEALTH_PATH, request.url);
+  const response = await handleAdmin(new Request(url, { method: 'GET', headers: request.headers }), env, ctx, url);
+  if (response === null) return null;
+  return { status: response.status, body: await response.json().catch(() => null) };
+}
+
+async function defaultLoadMaintenance(env: Env): Promise<MaintenanceRead> {
+  if (!env.MAPS) return 'unreadable';
+  const object = await env.MAPS.get(MAINTENANCE_STATUS_KEY);
+  if (object === null) return 'absent';
+  if (object.size > MAINTENANCE_MAX_BYTES) return 'malformed';
+  const raw = await object.text();
+  try {
+    return parseMaintenance(JSON.parse(raw));
+  } catch {
+    return 'malformed';
+  }
+}
+
+/** One chunk of the city catalogue, as worker/routes/city.ts serves it: R2 first, then the deployed bootstrap copy. */
+async function readChunk(env: Env, hash: string): Promise<string | null> {
+  const stored = await env.MAPS?.get(`${CITY_PREFIX}chunks/${hash}.json`);
+  if (stored) return await stored.text();
+  const response = await env.ASSETS.fetch(new Request(`https://catalogue.internal/data/city/chunks/${hash}.json`));
+  return response.ok ? await response.text() : null;
+}
+
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const text = (v: unknown): string | null => (typeof v === 'string' && v.length > 0 && v.length <= 64 ? v : null);
+
+/** Every ZET shard states the same validUntil (worker/city/schedules.ts), so the smallest one answers for all. */
+async function defaultLoadDepartures(env: Env, nowMs: number): Promise<DeparturesRead> {
+  const manifest = await readManifest(env);
+  const source = manifest.sources.find((s) => s.id === 'zet-schedule');
+  if (!source) return { kind: 'no-source', readAtMs: nowMs };
+  const shards = source.chunks.filter((c) => typeof c.part === 'string');
+  if (shards.length === 0) return { kind: 'no-shards', readAtMs: nowMs };
+  const smallest = shards.reduce((a, b) => (b.bytes < a.bytes ? b : a));
+  const body = await readChunk(env, smallest.hash);
+  if (body === null) return { kind: 'unreadable', readAtMs: nowMs };
+  const part = JSON.parse(body) as { generatedAt?: unknown; days?: unknown; validUntil?: unknown };
+  const days = Array.isArray(part.days) ? part.days.filter((d): d is string => typeof d === 'string' && DAY_RE.test(d)) : [];
+  return {
+    kind: 'read',
+    readAtMs: nowMs,
+    sourceStatus: source.status,
+    fetchedAt: text(source.fetchedAt),
+    generatedAt: text(part.generatedAt),
+    firstDay: days[0] ?? null,
+    lastDay: days[days.length - 1] ?? null,
+    validUntil: text(part.validUntil),
+  };
+}
+
+async function defaultLoadObservation(env: Env, sinceDay: string, untilDay: string): Promise<ObservationRecord> {
+  return await metrics(env).observationHours(sinceDay, untilDay);
+}
+
+/** Runs one evidence read; a failure is logged and becomes the given fallback, never a failed page. */
+async function settle<T>(what: string, read: () => Promise<T>, fallback: T): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    console.error(`[vidikovac] stats-${what}-failed ${describe(error)}`);
+    return fallback;
+  }
+}
+
+async function loadOps(request: Request, env: Env, ctx: ExecutionContext, deps: StatsDeps, nowMs: number, since: string, today: string): Promise<OpsView> {
+  const obsSince = observationSince(since, today);
+  const [health, maintenance, departures, observation] = await Promise.all([
+    settle('health', () => (deps.loadHealth ?? defaultLoadHealth)(env, request, ctx), null),
+    settle<MaintenanceRead>('maintenance', () => (deps.loadMaintenance ?? defaultLoadMaintenance)(env), 'unreadable'),
+    settle<DeparturesRead | null>('departures', () => (deps.loadDepartures ?? defaultLoadDepartures)(env, nowMs), null),
+    settle<ObservationRecord | null>('observation', () => (deps.loadObservation ?? defaultLoadObservation)(env, obsSince, today), null),
+  ]);
+  return { nowMs, health: parseTransitHealth(health), maintenance, departures, observation, observationSince: obsSince };
+}
+
 function isStatsPath(path: string): path is StatsPath {
   return (STATS_PATHS as readonly string[]).includes(path);
 }
@@ -113,7 +224,7 @@ function logStreamFailure(error: unknown): void {
 async function handleStatsInner(
   request: Request,
   env: Env,
-  _ctx: ExecutionContext,
+  ctx: ExecutionContext,
   url: URL,
   deps: StatsDeps = {},
 ): Promise<Response | null> {
@@ -137,11 +248,12 @@ async function handleStatsInner(
         return attachment(cityCsvFromCells(cells), `vidikovac-grad-${since}-${today}.csv`);
       }
       case '/stats': {
-        const [summary, twin] = await Promise.all([
+        const [summary, twin, ops] = await Promise.all([
           (deps.loadSummary ?? defaultLoadSummary)(env, since, today),
           (deps.loadTwin ?? defaultLoadTwin)(env),
+          loadOps(request, env, ctx, deps, now.getTime(), since, today),
         ]);
-        return new Response(renderStatsPage({ days, since, today, hour, summary, twin }), {
+        return new Response(renderStatsPage({ days, since, today, hour, summary, twin, ops }), {
           status: 200,
           headers: { 'content-type': 'text/html; charset=utf-8', 'content-language': 'hr', ...NO_STORE },
         });

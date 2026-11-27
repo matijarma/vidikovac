@@ -3,8 +3,10 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import type { Env } from '../../worker/env';
 import { metricsStub } from '../../worker/metrics';
 import type { MetricsDO } from '../../worker/metrics-do';
-import { rowKey, summarizeRows, type MetricsDailyRow, type MetricsRowKey } from '../../worker/metrics-rows';
-import { handleStats, type StatsDeps } from '../../worker/routes/stats';
+import { observationOf, rowKey, summarizeRows, type MetricsDailyRow, type MetricsRowKey } from '../../worker/metrics-rows';
+import { MAINTENANCE_STATUS_KEY, handleStats, type StatsDeps } from '../../worker/routes/stats';
+import { JOIN_FAULT_UNKNOWN_SHARE } from '../../worker/stats/ops';
+import { STALE_INDEX_SHARE } from '../../worker/do/twin-do';
 import { foldPublic } from '../../worker/stats/public';
 
 const testEnv = env as unknown as Env;
@@ -209,8 +211,8 @@ describe('/stats over the real store, past the old cap', () => {
     await write();
     const html = await (await call('/stats?days=365', deps))!.text();
     expect(html).toContain(`Spremljeni retci postoje za 250 od 365 dana razdoblja, od ${FIRST} do ${LAST}`);
-    expect(html).toMatch(new RegExp(`<th scope="row">${FIRST}</th><td class="num">`));
-    expect(html).toMatch(/<th scope="row">2024-12-31<\/th><td class="dim" colspan="8">nedostupno: prije prvog spremljenog retka u razdoblju</);
+    expect(html).toMatch(new RegExp(`<th scope="row"><span class="nw">${FIRST}</span></th><td class="num">`));
+    expect(html).toMatch(/<th scope="row"><span class="nw">2024-12-31<\/span><\/th><td class="dim" colspan="10">nedostupno: prije prvog spremljenog retka u razdoblju</);
   });
 
   it('data.json and export.csv carry all of them, oldest first', async () => {
@@ -261,5 +263,148 @@ describe('/stats over the real store, past the old cap', () => {
     expect(body.rows.reduce((sum, r) => sum + r.count, 0)).toBe(expected.total);
     const csv = await (await call('/stats/export.csv?days=365', oneRowPages))!.text();
     expect(csv).toBe(`day,hour,event,dim1,dim2,count\r\n${FIRST},1,hitno_view,\uE000,,29\r\n${FIRST},1,hitno_view,\u{10000},,17\r\n`);
+  });
+});
+
+/** The status section's cards in page order, as (id, level). */
+function cards(html: string): [string, string][] {
+  return [...html.matchAll(/<li class="check lvl-([a-z]+)" id="provjera-([a-z]+)">/g)].map((m) => [m[2]!, m[1]!]);
+}
+
+describe('/stats: Stanje sustava', () => {
+  const AT = () => new Date('2026-11-27T13:00:00Z'); // 14:00 Zagreb
+  const nowMs = AT().getTime();
+  const collector = {
+    version: 1, deploymentId: 'v1', sampledAtMs: nowMs, state: 'backoff', requestInFlight: false, sequence: 9,
+    lastAttemptAtMs: nowMs - 10_000, lastResponseAtMs: nowMs - 10_000, lastReceivedAtMs: nowMs - 40_000, lastHttpSuccessAtMs: nowMs - 40_000,
+    lastHttpStatus: 429, lastAcquisitionOutcome: 'rate_limited', consecutiveFailures: 2, nextFetchAtMs: nowMs + 50_000,
+    backoffUntilMs: nowMs + 50_000, retryAfterAtMs: null, lastObservedHeaderSec: nowMs / 1000 - 45, lastAcceptedHeaderSec: nowMs / 1000 - 45,
+    lastGoodProcessingAtMs: nowMs - 40_000, lastPublishedAtMs: nowMs - 2_000, lastProcessingOutcome: 'aged', lastProcessingError: null,
+    rawRecording: 'stored', receiptRecording: 'stored', recordingIssue: null, tripCount: 236, unknownTripCount: 236,
+    acceptedDataAgeSeconds: 45, metadataInvalid: false, hindsightMethod: 'legacy-v0-mixed-mode-feed-clock',
+  };
+  const ready = { state: 'ready', deploymentId: 'v1' };
+  const health = { deployment: { state: 'ready', expectedDeploymentId: 'v1', settleWithinSeconds: 360, twin: ready, metrics: ready, catalogue: ready }, collector };
+  const hours: MetricsDailyRow[] = [];
+  for (const day of ['2026-11-26', '2026-11-27']) {
+    for (let h = 0; h < 24; h++) {
+      hours.push({ day, hour: h, event: 'twin_acquisition', dim1: 'http_success', dim2: '200', count: 300 });
+      hours.push({ day, hour: h, event: 'twin_processing', dim1: 'accepted', dim2: '', count: 250 });
+    }
+  }
+  const RECENT = seams([{ day: '2026-11-26', hour: 10, event: 'session_start', dim1: 'kiosk', dim2: 'trnje', count: 4 }]);
+  const evidence: StatsDeps = {
+    verify: allow, ...RECENT, loadTwin: async () => null, now: AT,
+    loadHealth: async () => ({ status: 200, body: health }),
+    loadMaintenance: async () => 'absent',
+    loadDepartures: async (_env, at) => ({ kind: 'read', readAtMs: at, sourceStatus: 'live', fetchedAt: null, generatedAt: '2026-09-18T19:34:10.700Z', firstDay: '2026-09-18', lastDay: '2026-10-01', validUntil: '2026-10-02T01:00:00.000Z' }),
+    loadObservation: async (_env, since, until) => observationOf(hours, since, until),
+  };
+
+  it('puts faults first, each card with its state and the time of its evidence', async () => {
+    const response = await call('/stats?days=7', evidence);
+    expect(response!.status).toBe(200);
+    const html = await response!.text();
+    expect(cards(html)).toEqual([
+      ['joins', 'fault'], ['departures', 'fault'],
+      ['acquisition', 'warn'], ['freshness', 'warn'],
+      ['release', 'unknown'], ['maintenance', 'unknown'], ['learning', 'unknown'],
+      ['gaps', 'ok'], ['deployment', 'ok'], ['recording', 'ok'],
+    ]);
+    expect(html).toContain('<title>Kvar (2) · Kaj ima? · Stanje i statistika</title>');
+    expect(html).toContain('Prvo pogledaj: <a href="#provjera-joins">Vožnje u voznom redu</a>, <a href="#provjera-departures">Valjanost polazaka</a>');
+    expect(html).toContain('Dohvat je odgođen nakon 2 neuspjela pokušaja (zadnji odgovor HTTP 429); zadnji uspjeh prije 40 s.');
+    expect(html).toContain('Dokaz: očitanje blizanca · danas 14:00:00 (upravo)');
+    expect(html).toContain('Automatsko održavanje voznog reda još se nije javilo.');
+    expect(html.indexOf('<h2 id="stanje">')).toBeLessThan(html.indexOf('<h2 id="prikupljanje">'));
+  });
+
+  it('asks the observation hours from yesterday when the window is shorter, so the last 24 hours are whole', async () => {
+    const asked: string[] = [];
+    await call('/stats?days=1', { ...evidence, loadObservation: async (_env, since, until) => { asked.push(`${since}..${until}`); return observationOf(hours, since, until); } });
+    expect(asked).toEqual(['2026-11-26..2026-11-27']);
+  });
+
+  it('lets every evidence read fail on its own: the page renders and says "nije dostupno"', async () => {
+    const response = await call('/stats?days=7', {
+      verify: allow, ...RECENT, loadTwin: async () => null, now: AT,
+      loadHealth: fail, loadMaintenance: fail, loadDepartures: fail, loadObservation: fail,
+    });
+    expect(response!.status).toBe(200);
+    const html = await response!.text();
+    expect(cards(html).every(([, level]) => level === 'unknown')).toBe(true);
+    expect(cards(html)).toHaveLength(10);
+    expect(html).toContain('Satni zapisi blizanca nisu pročitani, pa se praznine ne mogu prikazati.');
+  });
+
+  it('reads the health answer in process from the admin route with the caller\'s own Access headers', async () => {
+    const headers = { 'x-e2e-admin-bypass': String((testEnv as unknown as { E2E_ADMIN_BYPASS: string }).E2E_ADMIN_BYPASS) };
+    const viaRoute = await call('/stats?days=7', { ...RECENT, loadTwin: async () => null, now: AT, loadMaintenance: async () => 'absent', loadDepartures: async () => ({ kind: 'unreadable', readAtMs: nowMs }) }, { headers });
+    const html = await viaRoute!.text();
+    expect(cards(html)).toContainEqual(['deployment', 'ok']);
+    expect(html).not.toContain('Stanje objave nije pročitano.');
+    expect(html).toContain('id="provjera-acquisition"');
+    expect(html).not.toMatch(/id="provjera-acquisition">[^]*?Blizanac nije odgovorio, pa ovo nije poznato\./);
+  });
+
+  it('reads the maintenance heartbeat the runner writes to R2', async () => {
+    const maps = testEnv.MAPS!;
+    await maps.put(MAINTENANCE_STATUS_KEY, JSON.stringify({
+      schema: 1, runId: 'r', mode: 'publish', phase: 'done', startedAt: '2026-11-27T06:00:00Z', updatedAt: '2026-11-27T06:30:00Z',
+      finishedAt: '2026-11-27T06:30:00Z', active: null, candidate: null, reason: null, commit: null, inflight: null, outcome: 'up-to-date', errors: [],
+    }));
+    try {
+      const { loadMaintenance: _skip, ...rest } = evidence;
+      const html = await (await call('/stats?days=7', rest))!.text();
+      expect(html).toMatch(/<li class="check lvl-ok" id="provjera-maintenance">/);
+      expect(html).toContain('Održavanje: vozni red je aktualan; zadnji znak prije 6 h 30 min.');
+      await maps.put(MAINTENANCE_STATUS_KEY, JSON.stringify({ schema: 1, phase: 'done', updatedAt: '2026-11-27T00:30:00Z', outcome: 'up-to-date', errors: [] }).replace('00:30', '00:59'));
+      const stale = await (await call('/stats?days=7', { ...rest, now: () => new Date('2026-11-27T13:30:00Z') }))!.text();
+      expect(stale).toMatch(/<li class="check lvl-fault" id="provjera-maintenance">/);
+    } finally {
+      await maps.delete(MAINTENANCE_STATUS_KEY);
+    }
+    const absent = await (await call('/stats?days=7', (({ loadMaintenance: _skip, ...rest }) => rest)(evidence)))!.text();
+    expect(absent).toMatch(/<li class="check lvl-unknown" id="provjera-maintenance">/);
+  });
+
+  it('judges trip joins with the engine\'s own stale-index share', () => {
+    expect(JOIN_FAULT_UNKNOWN_SHARE).toBe(STALE_INDEX_SHARE);
+  });
+});
+
+describe('MetricsDO.observationHours over the real store', () => {
+  beforeEach(async () => {
+    await runInDurableObject(metricsStub(testEnv), (_instance: MetricsDO, state) => {
+      state.storage.sql.exec('DELETE FROM metrics_hourly');
+    });
+  });
+
+  it('sums the engine counters per hour exactly as the reference does, and names the first engine hour ever', async () => {
+    const rows: MetricsDailyRow[] = [
+      { day: '2026-11-01', hour: 5, event: 'twin_tick', dim1: 'ok', dim2: 'warm', count: 7 },
+      { day: '2026-11-26', hour: 9, event: 'twin_tick', dim1: 'ok', dim2: 'warm', count: 300 },
+      { day: '2026-11-26', hour: 9, event: 'twin_tick', dim1: 'error', dim2: 'cold', count: 4 },
+      { day: '2026-11-26', hour: 9, event: 'twin_tick', dim1: 'overrides_unreadable', dim2: 'warm', count: 1 },
+      { day: '2026-11-26', hour: 9, event: 'twin_acquisition', dim1: 'rate_limited', dim2: '429', count: 41 },
+      { day: '2026-11-26', hour: 9, event: 'twin_acquisition', dim1: 'timeout', dim2: 'none', count: 2 },
+      { day: '2026-11-26', hour: 9, event: 'twin_acquisition', dim1: 'http_success', dim2: '200', count: 250 },
+      { day: '2026-11-26', hour: 9, event: 'twin_processing', dim1: 'accepted', dim2: '', count: 200 },
+      { day: '2026-11-26', hour: 9, event: 'twin_processing', dim1: 'unchanged', dim2: '', count: 50 },
+      { day: '2026-11-26', hour: 10, event: 'session_start', dim1: 'kiosk', dim2: 'trnje', count: 3 },
+      { day: '2026-11-27', hour: 0, event: 'twin_processing', dim1: 'aged', dim2: '', count: 9 },
+    ];
+    await runInDurableObject(metricsStub(testEnv), (_instance: MetricsDO, state) => {
+      for (const r of rows) {
+        state.storage.sql.exec('INSERT INTO metrics_hourly (day, hour, event, dim1, dim2, count) VALUES (?, ?, ?, ?, ?, ?)', r.day, r.hour, r.event, r.dim1, r.dim2, r.count);
+      }
+    });
+    const answer = await metricsStub(testEnv).observationHours('2026-11-26', '2026-11-27');
+    expect(answer).toEqual(observationOf(rows, '2026-11-26', '2026-11-27'));
+    expect(answer.first).toEqual({ day: '2026-11-01', hour: 5 });
+    expect(answer.hours).toEqual([
+      { day: '2026-11-26', hour: 9, ticks: 304, ticksFresh: 300, ticksError: 4, attempts: 293, failures: 43, rateLimited: 41, processed: 250, accepted: 200 },
+      { day: '2026-11-27', hour: 0, ticks: 0, ticksFresh: 0, ticksError: 0, attempts: 0, failures: 0, rateLimited: 0, processed: 9, accepted: 0 },
+    ]);
   });
 });

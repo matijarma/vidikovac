@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { summarizeRows, type MetricsDailyRow, type MetricsSummary } from '../../worker/metrics-rows';
+import { observationOf, summarizeRows, type MetricsDailyRow, type MetricsSummary } from '../../worker/metrics-rows';
+import { parseTransitHealth } from '../../worker/stats/ops';
 import { DEFAULT_DAYS, MAX_DAYS, renderStatsPage, type StatsView } from '../../worker/stats/page';
 
 const row = (day: string, hour: number, event: string, dim1: string, dim2: string, count: number): MetricsDailyRow => ({
@@ -51,7 +52,7 @@ describe('renderStatsPage', () => {
 
   it('is Croatian, zero-JS, self-contained HTML', () => {
     expect(html).toContain('<html lang="hr">');
-    expect(html).toContain('Statistika');
+    expect(html).toContain('<title>Kaj ima? · Stanje i statistika</title>');
     expect(html).not.toContain('<script');
     expect(html).not.toContain('<link');
     expect(html).not.toMatch(/url\(\s*['"]?https?:/);
@@ -69,15 +70,17 @@ describe('renderStatsPage', () => {
     }
   });
 
-  it('leads with the vitals: sessions, ended, failed scans, hitno views, screens, source health', () => {
-    expect(html).toContain('<div class="vital-k">Sesije</div>');
-    expect(html).toContain('<div class="vital-v">31</div>'); // 23 + 3 + 5 session_start
-    expect(html).toContain('<div class="vital-k">Neuspjeli skenovi</div>');
-    expect(html).toContain('<div class="vital-k">Zahtjevi /hitno</div>');
-    expect(html).toContain('<div class="vital-k">Zasloni online</div>');
-    expect(html).toContain('<div class="vital-k">Dohvati izvora u redu</div>');
-    expect(html).toContain('98,3 %'); // 118 of 120
-    expect(html.indexOf('class="vitals"')).toBeLessThan(html.indexOf('<h2>'));
+  it('leads with the system status, then states the window; the old mixed vitals strip is gone', () => {
+    expect(html.indexOf('<h2 id="stanje">Stanje sustava</h2>')).toBeGreaterThan(-1);
+    expect(html.indexOf('<h2 id="stanje">')).toBeLessThan(html.indexOf('class="lede coverage"'));
+    expect(html.indexOf('class="lede coverage"')).toBeLessThan(html.indexOf('<table'));
+    expect(html).not.toContain('class="vitals"');
+    expect(html).not.toContain('Dohvati izvora u redu'); // a cache-outcome share that read like upstream health
+    expect(html).not.toContain('Blizanac u redu'); // a share of ticks that hid thousands of failed fetches
+    // The three kinds of use, each with its own unit, in its own section.
+    expect(html).toContain('U razdoblju: 31 sesija (26 završenih), 2 neuspjela skena'); // 23 + 3 + 5 session_start
+    expect(html).toContain('Zahtjevi /hitno u razdoblju: 12');
+    expect(html).toContain('U razdoblju: 0 kvalificiranih otvaranja');
   });
 
   it('breaks sessions down by screen type and district, and sources by status', () => {
@@ -100,42 +103,43 @@ describe('renderStatsPage', () => {
   });
 
   it('renders every day of the window, newest first; a day with no stored row is unavailable, never zero', () => {
-    const dayTable = html.slice(html.indexOf('<h2>Po danu</h2>'));
+    const dayTable = html.slice(html.indexOf('<h2 id="po-danu">Uporaba po danu</h2>'));
     expect(dayTable.indexOf('2026-09-11')).toBeLessThan(dayTable.indexOf('2026-09-10'));
     expect(dayTable).toContain('2026-09-05');
     // 09-05..09-09 come before the first stored row of the window: one spanning cell, no numbers.
-    expect(dayTable).toMatch(/<th scope="row">2026-09-07<\/th><td class="dim" colspan="8">nedostupno: prije prvog spremljenog retka u razdoblju<\/td>/);
-    expect(dayTable).not.toMatch(/<th scope="row">2026-09-07<\/th><td class="num/);
+    expect(dayTable).toMatch(/<th scope="row"><span class="nw">2026-09-07<\/span><\/th><td class="dim" colspan="10">nedostupno: prije prvog spremljenog retka u razdoblju<\/td>/);
+    expect(dayTable).not.toMatch(/<th scope="row"><span class="nw">2026-09-07<\/span><\/th><td class="num/);
     expect(dayTable).not.toContain('stvarna nula');
   });
 
   it('says "0 recorded" only on a day that has stored rows, and marks today as still counting', () => {
-    const dayTable = html.slice(html.indexOf('<h2>Po danu</h2>'));
+    const dayTable = html.slice(html.indexOf('<h2 id="po-danu">Uporaba po danu</h2>'));
     // 09-11 (today) has rows but no session_end: a recorded 0, dimmed, beside its 5 sessions.
-    expect(dayTable).toMatch(/<th scope="row">2026-09-11 <span class="dim">\(u tijeku\)<\/span><\/th><td class="num">5<\/td><td class="num dim">0<\/td>/);
+    expect(dayTable).toMatch(/<th scope="row"><span class="nw">2026-09-11<\/span> <span class="dim">\(u tijeku\)<\/span><\/th><td class="num">5<\/td><td class="num dim">0<\/td>/);
     expect(dayTable).toContain('0 zabilježenih događaja te vrste, a ne dokazanu nulu');
   });
 
   it('tells a gap after the first record from the time before it, and today without rows from both', () => {
     const rows = [row('2026-09-06', 9, 'hitno_view', 'page', '', 4), row('2026-09-09', 9, 'hitno_view', 'page', '', 2)];
     const page = renderStatsPage(viewOf(rows));
-    const dayTable = page.slice(page.indexOf('<h2>Po danu</h2>'));
-    expect(dayTable).toMatch(/<th scope="row">2026-09-05<\/th><td class="dim" colspan="8">nedostupno: prije prvog spremljenog retka u razdoblju</);
-    expect(dayTable).toMatch(/<th scope="row">2026-09-07<\/th><td class="dim" colspan="8">nedostupno: nema spremljenih redaka</);
-    expect(dayTable).toMatch(/<th scope="row">2026-09-10<\/th><td class="dim" colspan="8">nedostupno: nema spremljenih redaka</);
-    expect(dayTable).toMatch(/<th scope="row">2026-09-11 <span class="dim">\(u tijeku\)<\/span><\/th><td class="dim" colspan="8">nedostupno: danas još nema spremljenih redaka</);
-    expect(dayTable).toMatch(/<th scope="row">2026-09-09<\/th><td class="num dim">0<\/td><td class="num dim">0<\/td><td class="num dim">0<\/td><td class="num">2<\/td>/);
+    const dayTable = page.slice(page.indexOf('<h2 id="po-danu">Uporaba po danu</h2>'));
+    expect(dayTable).toMatch(/<th scope="row"><span class="nw">2026-09-05<\/span><\/th><td class="dim" colspan="10">nedostupno: prije prvog spremljenog retka u razdoblju</);
+    expect(dayTable).toMatch(/<th scope="row"><span class="nw">2026-09-07<\/span><\/th><td class="dim" colspan="10">nedostupno: nema spremljenih redaka</);
+    expect(dayTable).toMatch(/<th scope="row"><span class="nw">2026-09-10<\/span><\/th><td class="dim" colspan="10">nedostupno: nema spremljenih redaka</);
+    expect(dayTable).toMatch(/<th scope="row"><span class="nw">2026-09-11<\/span> <span class="dim">\(u tijeku\)<\/span><\/th><td class="dim" colspan="10">nedostupno: danas još nema spremljenih redaka</);
+    // The /hitno requests are the eighth column, after six session columns and screens.
+    expect(dayTable).toMatch(/<th scope="row"><span class="nw">2026-09-09<\/span><\/th>(<td class="num dim">0<\/td>){7}<td class="num">2<\/td>/);
   });
 
   it('states the coverage before any number, as evidence of records and not of healthy collectors', () => {
     expect(html).toContain('Spremljeni retci postoje za 2 od 7 dana razdoblja, od 2026-09-10 do 2026-09-11 (25 satnih redaka).');
     expect(html).toContain('ne dokazuje da je svaki sakupljač radio');
     expect(html).toContain('Danas (2026-09-11) i tekući sat (14 h) još se broje.');
-    expect(html.indexOf('class="lede coverage"')).toBeLessThan(html.indexOf('class="vitals"'));
+    expect(html.indexOf('class="lede coverage"')).toBeLessThan(html.indexOf('<h2 id="prikupljanje">'));
   });
 
   it('renders a 24-row hour table in Zagreb time, the current hour marked as still counting', () => {
-    expect(html).toContain('Po satu (Europe/Zagreb)');
+    expect(html).toContain('Uporaba po satu (Europe/Zagreb)');
     expect(html).toMatch(/<th scope="row">10<\/th><td class="num">26<\/td>/); // 23 + 3 sessions at 10h
     expect(html).toMatch(/<th scope="row">23<\/th><td class="num dim">0<\/td>/);
     expect(html).toMatch(/<th scope="row">14 <span class="dim">\(u tijeku\)<\/span><\/th>/);
@@ -153,11 +157,11 @@ describe('renderStatsPage', () => {
       coverage: { firstDay: '2026-09-10', lastDay: '2026-09-10', days: ['2026-09-10'], dayCount: 1, rowCount: 3 },
     };
     const page = renderStatsPage({ ...VIEW, summary });
-    expect(page).toContain('<div class="vital-k">Sesije</div><div class="vital-v">7</div>');
-    expect(page).toMatch(/<th scope="row">2026-09-10<\/th><td class="num">11<\/td>/);
+    expect(page).toContain('U razdoblju: 7 sesija');
+    expect(page).toMatch(/<th scope="row"><span class="nw">2026-09-10<\/span><\/th><td class="num">11<\/td>/);
     expect(page).toMatch(/<th scope="row">9<\/th><td class="num">13<\/td>/);
-    // 7 + 11, 7 + 13, 11 + 13, 7 + 11 + 13: no vital adds another part in.
-    expect(page).not.toMatch(/class="vital-v">(18|20|24|31)</);
+    // 7 + 11, 7 + 13, 11 + 13, 7 + 11 + 13: no total adds another part in.
+    expect(page).not.toMatch(/U razdoblju: (18|20|24|31) sesij/);
   });
 
   it('links the three exports for the same window', () => {
@@ -179,7 +183,9 @@ describe('renderStatsPage', () => {
   it('labels source fetches as cache and pipeline outcomes, not upstream health', () => {
     expect(html).toContain('kako ih bilježe predmemorija i cjevovod aplikacije');
     expect(html).toContain('To ne dokazuje zdravlje ZET-ova ni drugog izvornog poslužitelja');
-    expect(html).toContain('ishoda predmemorije, ne zdravlje izvora');
+    expect(html).toContain('<h2 id="izvori">Izvori grada (predmemorija)</h2>');
+    // The real requests to ZET come first, in their own section, apart from the cache outcomes.
+    expect(html.indexOf('<h2 id="prikupljanje">')).toBeLessThan(html.indexOf('<h2 id="izvori">'));
   });
 
   it('exports the window constants the route clamps against', () => {
@@ -190,12 +196,10 @@ describe('renderStatsPage', () => {
 
 // A7 (R-TE3, R-TE18): the twin's health on the operator page and the static-feed drift with its runbook.
 describe('renderStatsPage: the twin', () => {
-  it('leads with the share of good ticks, tabulates ticks by outcome and start, and names the static-feed drift', () => {
+  it('tabulates ticks by outcome and start, and names the static-feed drift', () => {
     const html = renderStatsPage(VIEW);
-    expect(html).toContain('<div class="vital-k">Blizanac u redu</div>');
-    expect(html).toContain('<div class="vital-v">99,7 %</div>'); // (800 + 60) / 863 ticks, hr-HR
-    expect(html).toContain('863 otkucaja');
-    expect(html).toContain('<h2>Blizanac</h2>');
+    expect(html).toMatch(/Otkucaji blizanca po ishodu i startu[\s\S]*?<td class="num">863<\/td>/);
+    expect(html).toContain('<h2 id="model">Model tramvaja</h2>');
     expect(html).toContain('>800<');
     expect(html).toContain('>unchanged<');
     expect(html).toContain('>cold<');
@@ -203,7 +207,7 @@ describe('renderStatsPage: the twin', () => {
     expect(html).toContain('2 od 23 provjera');
     expect(html).toContain('npm run build:network &amp;&amp; npm run build:trips');
     // Hindsight: the histogram and the percentiles stated against the bucket bounds (80 % under 25 m, 95 % under 50 m).
-    expect(html).toContain('<h3>Ocjena unatrag</h3>');
+    expect(html).toContain('<details class="drill"><summary>Ocjena unatrag (naslijeđeno: tramvaji i autobusi zajedno)</summary>');
     expect(html).toContain('miješaju tramvaje i autobuse');
     expect(html).toContain('>lt25<');
     expect(html).toContain('30 s: p50 ispod 25 m, p95 ispod 50 m');
@@ -309,7 +313,7 @@ describe('the twin tables on /stats', () => {
         junctions: [],
       },
     });
-    expect(html).not.toContain('nije pročitana');
+    expect(html).not.toContain('stop-dwell-overrides.json nije pročitana');
   });
 
   it('says so plainly when the twin answered with empty tables', () => {
@@ -329,5 +333,121 @@ describe('the twin tables on /stats', () => {
   it('labels the live tables as the current state only, and legacy diagnostics', () => {
     const html = renderStatsPage(view);
     expect(html).toContain('Samo trenutačno stanje u času učitavanja stranice, ne zbroj razdoblja, i naslijeđena dijagnostika, ne provjerena točnost.');
+  });
+});
+
+// W5.1: the status section and the observation drilldown, from a view that
+// carries its operations evidence.
+describe('/stats: Stanje sustava and Promatranje po satu', () => {
+  const NOW = Date.parse('2026-09-11T12:00:00Z'); // 14:00 Zagreb (CEST)
+  const tick = (day: string, hour: number, dim1: string, count: number): MetricsDailyRow => row(day, hour, 'twin_tick', dim1, 'warm', count);
+  const engine: MetricsDailyRow[] = [];
+  for (const day of ['2026-09-10', '2026-09-11']) {
+    for (let h = 0; h < 24; h++) {
+      if (day === '2026-09-11' && h > 14) break;
+      if (day === '2026-09-10' && h < 6) {
+        engine.push(tick(day, h, 'ok', 300), tick(day, h, 'error', 12)); // legacy hours: ticks only
+        continue;
+      }
+      if (day === '2026-09-11' && h === 11) continue; // no record at all
+      if (day === '2026-09-11' && h === 12) {
+        engine.push(row(day, h, 'twin_acquisition', 'rate_limited', '429', 140), row(day, h, 'twin_processing', 'aged', '', 40));
+        continue;
+      }
+      engine.push(row(day, h, 'twin_acquisition', 'http_success', '200', 300), row(day, h, 'twin_processing', 'accepted', '', 260));
+    }
+  }
+  const usage = [...ROWS, row('2026-09-11', 9, 'page_visible', 'statistika', 'public', 14), row('2026-09-11', 9, 'page_engaged', 'statistika', 'public', 6)];
+  const ops = (over: Partial<NonNullable<StatsView['ops']>> = {}): NonNullable<StatsView['ops']> => ({
+    nowMs: NOW,
+    health: parseTransitHealth(null),
+    maintenance: 'absent',
+    departures: null,
+    observation: observationOf(engine, '2026-09-05', '2026-09-11'),
+    observationSince: '2026-09-05',
+    ...over,
+  });
+  const view = (over: Partial<NonNullable<StatsView['ops']>> = {}): StatsView => ({ ...viewOf([...usage, ...engine], '2026-09-05', '2026-09-11', 7, 14), ops: ops(over) });
+
+  it('leads the page with one card per check, each with a state, a headline and its evidence', () => {
+    const html = renderStatsPage(view());
+    expect(html.match(/<li class="check lvl-/g)).toHaveLength(10);
+    expect(html.match(/<p class="evidence">Dokaz: /g)).toHaveLength(10);
+    // The gap in the last 24 hours is a warning; the latest complete hour (13 h) is fine.
+    expect(html).toMatch(/<li class="check lvl-warn" id="provjera-gaps"><h3><span class="check-title">Praznine u promatranju<\/span> <span class="badge lvl-warn"><span class="glyph" aria-hidden="true">!<\/span>Pozor<\/span><\/h3>/);
+    expect(html).toContain('U zadnja 24 sata: 1 sat bez zapisa i 1 sat bez novih podataka.');
+    expect(html).toContain('<title>Pozor (1) · Kaj ima? · Stanje i statistika</title>');
+    expect(html).toContain('Prvo pogledaj: <a href="#provjera-gaps">Praznine u promatranju</a>.');
+    // Unknown and OK cards keep their facts one click away; a warning shows them.
+    expect(html).toMatch(/id="provjera-gaps">[^]*?<dl class="facts">[^]*?<\/li>/);
+    expect(html).toMatch(/id="provjera-release">[^]*?<details class="more"><summary>Pojedinosti<\/summary>/);
+  });
+
+  it('draws the hour grid with a text legend, and gives every cell its class in words', () => {
+    const html = renderStatsPage(view());
+    const grid = html.slice(html.indexOf('<h2 id="promatranje">'), html.indexOf('<h2 id="zahtjevi">'));
+    expect(grid).toContain('<caption id="sati-naslov">Sati zadnjih 7 dana razdoblja, najnoviji gore (Europe/Zagreb)</caption>');
+    expect(grid).toContain('<td class="h h-missing" title="11. 9. 2026. 11 h · bez ijednog zapisa"><span class="sr">bez ijednog zapisa</span></td>');
+    expect(grid).toContain('title="11. 9. 2026. 12 h · zabilježeno, bez novih podataka · 0 novih okvira · 140 neuspjelih dohvata, od toga 140 × HTTP 429"');
+    expect(grid).toContain('<td class="h h-observed h-legacy" title="10. 9. 2026. 0 h · prihvaćeni novi podaci · 300 novih okvira · 12 neuspjelih dohvata · stara metoda: samo otkucaji">');
+    expect(grid).toMatch(/<td class="h h-provisional"[^>]*><span class="sr">sat u tijeku<\/span><\/td><td class="h h-none"><span class="sr">još nije počeo<\/span>/);
+    for (const words of ['prihvaćeni novi podaci', 'zabilježeno, bez novih podataka', 'bez ijednog zapisa', 'prije prvog zapisa', 'sat u tijeku', 'stara metoda (samo otkucaji)']) {
+      expect(grid).toContain(`</span>${words}</li>`);
+    }
+  });
+
+  it('rolls the hours up per day and never shows an unknown 429 count as zero', () => {
+    const html = renderStatsPage(view());
+    const days = html.slice(html.indexOf('aria-label="Promatranje po danu"'));
+    // 10 Sep: six legacy hours (ticks only), eighteen new-method hours; the mix is named.
+    expect(days).toMatch(/<th scope="row"><span class="nw">2026-09-10<\/span><\/th><td class="num">6.480<\/td><td class="num bad">72<\/td><td class="num dim">0<\/td><td class="num">24<\/td><td class="num dim">0<\/td><td class="num dim">0<\/td><td>djelomično stara metoda \(HTTP 429 samo iz sati nove metode\)<\/td>/);
+    expect(days).toMatch(/<th scope="row"><span class="nw">2026-09-11<\/span> <span class="dim">\(u tijeku\)<\/span><\/th><td class="num">3.380<\/td><td class="num bad">140<\/td><td class="num bad">140<\/td><td class="num">12<\/td><td class="num bad">1<\/td><td class="num bad">1<\/td>/);
+    expect(days).toMatch(/<th scope="row"><span class="nw">2026-09-09<\/span><\/th><td class="dim" colspan="7">prije prvog zapisa blizanca<\/td>/);
+    const legacyOnly = renderStatsPage({ ...viewOf([tick('2026-09-10', 8, 'ok', 5)], '2026-09-10', '2026-09-11', 2, 14), ops: ops({ observation: observationOf([tick('2026-09-10', 8, 'ok', 5)], '2026-09-10', '2026-09-11'), observationSince: '2026-09-10' }) });
+    expect(legacyOnly).toMatch(/<th scope="row"><span class="nw">2026-09-10<\/span><\/th><td class="num">5<\/td><td class="num dim">0<\/td><td class="num dim">nepoznato<\/td>/);
+  });
+
+  it('keeps requests, anonymous openings and sessions in their own sections with their own units', () => {
+    const html = renderStatsPage(view());
+    const traffic = html.slice(html.indexOf('<h2 id="zahtjevi">'), html.indexOf('<h2 id="otvaranja">'));
+    const engagement = html.slice(html.indexOf('<h2 id="otvaranja">'), html.indexOf('<h2 id="sesije">'));
+    const sessions = html.slice(html.indexOf('<h2 id="sesije">'), html.indexOf('<h2 id="izvori">'));
+    expect(traffic).toContain('Jedinica je <em>zahtjev</em>');
+    expect(engagement).toContain('Jedinica je <em>otvaranje dokumenta</em>');
+    expect(engagement).toContain('U razdoblju: 14 kvalificiranih otvaranja, od toga 6 s interakcijom.');
+    expect(engagement).toMatch(/Kvalificirana otvaranja po stranici i skupini[^]*?<th scope="col" class="num">javno<\/th>[^]*?<th scope="row">\/statistika<\/th><td class="num">14<\/td>/);
+    expect(engagement).not.toContain('session_start');
+    expect(sessions).toContain('Jedinica je <em>sesija</em>');
+    expect(traffic).not.toContain('page_visible');
+    // No line anywhere adds the three units together (12 hitno + 14 openings + 31 sessions).
+    expect(html).not.toMatch(/\b57\b/);
+  });
+
+  it('escapes whatever a source said before it reaches the page', () => {
+    const health = parseTransitHealth({
+      status: 200,
+      body: {
+        collector: {
+          version: 1, deploymentId: null, sampledAtMs: NOW, state: 'processing-error', requestInFlight: false, sequence: 1,
+          lastAttemptAtMs: null, lastResponseAtMs: null, lastReceivedAtMs: null, lastHttpSuccessAtMs: null, lastHttpStatus: null,
+          lastAcquisitionOutcome: '<img src=x>', consecutiveFailures: 0, nextFetchAtMs: NOW, backoffUntilMs: null, retryAfterAtMs: null,
+          lastObservedHeaderSec: null, lastAcceptedHeaderSec: null, lastGoodProcessingAtMs: null, lastPublishedAtMs: null,
+          lastProcessingOutcome: '<b>x</b>', lastProcessingError: '<script>alert(1)</script>', rawRecording: 'never', receiptRecording: 'never',
+          recordingIssue: null, tripCount: 0, unknownTripCount: 0, acceptedDataAgeSeconds: null, metadataInvalid: false,
+          hindsightMethod: 'legacy-v0-mixed-mode-feed-clock',
+        },
+      },
+    });
+    const html = renderStatsPage(view({ health }));
+    expect(html).not.toContain('<script>alert');
+    expect(html).not.toContain('<img src=x>');
+    expect(html).toContain('Obrada nije uspjela: &lt;script&gt;alert(1)&lt;/script&gt;.');
+  });
+
+  it('still says what it knows now when the window holds no counters', () => {
+    const html = renderStatsPage({ ...viewOf([]), ops: ops() });
+    expect(html).toContain('<h2 id="stanje">Stanje sustava</h2>');
+    expect(html).toContain('Nema spremljenih brojača u ovom razdoblju');
+    expect(html).not.toContain('<table');
   });
 });
