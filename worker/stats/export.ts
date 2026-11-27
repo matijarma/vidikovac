@@ -23,6 +23,7 @@
 // writes grad.csv from the cells MetricsDO.publicCells already folded (its
 // `city` part) with cityCsvFromCells, which never folds again: a second fold
 // over rounded cells would round and threshold twice.
+import { LEGACY_FORECAST_METHOD } from '../../shared/forecast-measurement';
 import { compareMetricText, type MetricsCoverage, type MetricsDailyRow, type MetricsRowKey, type MetricsRowPage } from '../metrics-rows';
 
 export const RAW_COLUMNS = ['day', 'hour', 'event', 'dim1', 'dim2', 'count'] as const;
@@ -233,6 +234,7 @@ export function exportHeaders(w: ExportWindow): Record<string, string> {
     'x-stats-provisional-day': w.provisional.day,
     'x-stats-provisional-hour': String(w.provisional.hour),
     'x-stats-consistency': EXPORT_CONSISTENCY,
+    'x-stats-hindsight-measurement-version': LEGACY_FORECAST_METHOD,
   };
 }
 
@@ -346,15 +348,15 @@ export async function streamRawCsv(pager: RowPager, options?: StreamOptions): Pr
 /**
  * /stats/data.json, every row of the window. The top level keeps its fields
  * (days, since, today, timeZone, rows) and adds: generatedAt, provisional (the
- * Zagreb day and hour still counting), consistency (EXPORT_CONSISTENCY), and,
- * after the rows, coverage of the rows written and `complete: true`, the last
- * thing written, so a reader holding a document without it holds a cut one.
+ * Zagreb day and hour still counting), consistency (EXPORT_CONSISTENCY),
+ * and forecast measurement versions. After the rows come coverage and
+ * `complete: true`: a reader holding a document without it holds a cut one.
  */
 export async function streamRawJson(pager: RowPager, w: ExportWindow, options?: StreamOptions): Promise<ReadableStream<Uint8Array>> {
   const head =
     `{"days":${JSON.stringify(w.days)},"since":${JSON.stringify(w.since)},"today":${JSON.stringify(w.today)},"timeZone":"Europe/Zagreb",` +
     `"generatedAt":${JSON.stringify(w.generatedAt)},"provisional":${JSON.stringify({ day: w.provisional.day, hour: w.provisional.hour })},` +
-    `"consistency":${JSON.stringify(EXPORT_CONSISTENCY)},"rows":[`;
+    `"consistency":${JSON.stringify(EXPORT_CONSISTENCY)},"measurementVersions":{"twin_hindsight":"${LEGACY_FORECAST_METHOD}","twin_hindsight_sign":"${LEGACY_FORECAST_METHOD}"},"rows":[`;
   return streamPages(
     pager,
     {

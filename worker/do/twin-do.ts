@@ -74,6 +74,8 @@ import { FEED_VERSION } from '../../app/src/motion/network-meta';
 import { twinExpectSource, twinIndexSource, twinNetworkSource, twinOverridesSource, twinUpstream, twinRecordingBucket, twinRoutes } from '../twin/seams';
 import { emptyState, type TwinState } from '../twin/state';
 import { runTick } from '../twin/tick';
+import { collectForecasts, readForecastAccuracy } from '../twin/forecast-store';
+import type { ForecastAccuracy, ForecastMode } from '../../shared/forecast-measurement';
 import { TWIN_DO_NAME } from '../twin/twin-name';
 import { newTrack, pushFix } from '../../shared/motion/track';
 
@@ -280,6 +282,12 @@ export class TwinDO extends DurableObject<Env> {
     return this.decoratePayload(this.payload!);
   }
 
+  /** Recent position accuracy, for one mode. Does not load planner assets or fetch ZET. */
+  forecastAccuracy(mode: ForecastMode, sinceDay: string, untilDay: string): ForecastAccuracy {
+    this.recovery.assertRuntimeActive();
+    return readForecastAccuracy(this.ctx.storage.sql, mode, sinceDay, untilDay, this.now());
+  }
+
   /** Read-only: no source request, alarm write, restore or model execution. */
   health(): CollectorHealth {
     this.recovery.assertRuntimeActive();
@@ -387,7 +395,7 @@ export class TwinDO extends DurableObject<Env> {
       await this.ensureAssets(this.now(), !this.warm);
       const routes = await twinRoutes();
       const result = this.advance(this.state ?? emptyState(), null, this.now(), routes);
-      this.collector.lastPublishedAtMs = this.now();
+      this.collector.lastPublishedAtMs = result.publishedAtMs;
       this.collector.lastProcessingOutcome = 'aged';
       this.persistCollector();
       return result;
@@ -508,8 +516,8 @@ export class TwinDO extends DurableObject<Env> {
           : header * 1000 > nowMs + FUTURE_TOLERANCE_S * 1000 ? 'future' : null;
       const unchanged = decoded === null || header === previous.headerTs;
       const result = this.advance({ ...previous, etag: refused ? previous.etag : response.headers.get('etag') ?? previous.etag },
-        refused || unchanged ? null : decoded, nowMs, routes);
-      const publishedAt = this.now();
+        refused || unchanged ? null : decoded, nowMs, routes, receivedAt);
+      const publishedAt = result.publishedAtMs;
       const accepted = decoded !== null && refused === null && !unchanged;
       const processing: ProcessingOutcome = refused ?? (accepted ? 'accepted' : 'unchanged');
       this.collector.lastProcessingOutcome = processing;
@@ -545,7 +553,8 @@ export class TwinDO extends DurableObject<Env> {
     feed: ReturnType<typeof decodeFeed> | null,
     nowMs: number,
     routes: ZetRoutes,
-  ): { state: TwinState; newFixes: number; evicted: number; order: OrderReport | null; unknownTrips: number; tripIds: number; hindsightSamples: number; stateBytes: number; learned: TickReport['learned']; learnedFlushed: boolean; plan: PlanCountsByKind } {
+    receivedAtMs: number | null = null,
+  ): { state: TwinState; publishedAtMs: number; newFixes: number; evicted: number; order: OrderReport | null; unknownTrips: number; tripIds: number; hindsightSamples: number; stateBytes: number; learned: TickReport['learned']; learnedFlushed: boolean; plan: PlanCountsByKind } {
     const headerTs = feed?.headerTs ?? prev.headerTs;
     // The joins for every trip in view: the frame's trips plus the tracks already followed.
     const tripIds = new Set<string>();
@@ -605,8 +614,24 @@ export class TwinDO extends DurableObject<Env> {
     // can commit before an isolate dies, while the old state row remains.
     Object.assign(result.state, { motionNetwork: this.engine?.net.graphHash ?? null });
     this.state = result.state;
-    this.payload = result.payload;
     const stateBytes = saveState(this.ctx.storage.sql, result.state);
+    this.payload = result.payload;
+    const publishedAtMs = this.now();
+    try {
+      collectForecasts(this.ctx.storage, {
+        issuedAtMs: publishedAtMs,
+        frame: feed !== null && receivedAtMs !== null ? { feed, receivedAtMs } : null,
+        state: result.state,
+        published: new Set(result.payload.items.filter(item => item.id.startsWith('vehicle:')).map(item => item.id.slice(8))),
+        engine: this.engine,
+        routes,
+        // This lane's base has no pinned manifest; Wave 2 supplies the loaded release here.
+        releaseId: null,
+        deploymentId: this.env.CF_VERSION_METADATA?.id ?? null,
+      });
+    } catch (error) {
+      logError('twin_forecast_measurement_failed', error);
+    }
     // An unavailable engine leaves reports unplaced; retry the rematch when
     // assets arrive, never resurrecting a retained old arc.
     if (this.engine) this.graphChanged = false;
@@ -640,6 +665,7 @@ export class TwinDO extends DurableObject<Env> {
     }
     return {
       state: result.state,
+      publishedAtMs,
       newFixes: result.newFixes,
       evicted: result.evicted,
       order: result.order,

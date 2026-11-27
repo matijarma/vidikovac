@@ -13,6 +13,7 @@
 //                       row of the window, written as folded (cityCsvFromCells).
 // A stream reads its first page before the response exists, so a store that
 // cannot answer is still the 404; a failure after that cuts the stream off.
+import type { ForecastAccuracy, ForecastMode } from '../../shared/forecast-measurement';
 import type { Env } from '../env';
 import type { TwinTables } from '../do/twin-do';
 import { twinStub } from '../do/twin-do';
@@ -24,7 +25,7 @@ import { STATS_SECURITY_HEADERS, withSecurityHeaders } from '../security-headers
 import { cityCsvFromCells, exportHeaders, streamRawCsv, streamRawJson, type CityRow, type ExportWindow } from '../stats/export';
 import { DEFAULT_DAYS, MAX_DAYS, renderStatsPage } from '../stats/page';
 
-export const STATS_PATHS = ['/stats', '/stats/data.json', '/stats/export.csv', '/stats/grad.csv'] as const;
+export const STATS_PATHS = ['/stats', '/stats/data.json', '/stats/export.csv', '/stats/grad.csv', '/stats/forecasts.json'] as const;
 type StatsPath = (typeof STATS_PATHS)[number];
 
 export interface StatsDeps {
@@ -42,6 +43,7 @@ export interface StatsDeps {
    *  than failing the page: /stats is where an operator goes when something
    *  is wrong with the twin. */
   loadTwin?: (env: Env) => Promise<TwinTables | null>;
+  loadForecastAccuracy?: (env: Env, mode: ForecastMode, sinceDay: string, untilDay: string) => Promise<ForecastAccuracy>;
   now?: () => Date;
 }
 
@@ -144,6 +146,15 @@ async function handleStatsInner(
         return new Response(renderStatsPage({ days, since, today, hour, summary, twin }), {
           status: 200,
           headers: { 'content-type': 'text/html; charset=utf-8', 'content-language': 'hr', ...NO_STORE },
+        });
+      }
+      case '/stats/forecasts.json': {
+        const mode = url.searchParams.get('mode') ?? 'tram';
+        if (mode !== 'tram' && mode !== 'bus') return notFound();
+        const load = deps.loadForecastAccuracy ?? ((e, m, sinceDay, untilDay) => twinStub(e).forecastAccuracy(m, sinceDay, untilDay));
+        const accuracy = await load(env, mode, since, today);
+        return new Response(JSON.stringify(accuracy), {
+          status: 200, headers: { 'content-type': 'application/json; charset=utf-8', ...NO_STORE },
         });
       }
       case '/stats/data.json':
