@@ -49,7 +49,7 @@ function seed(): TwinState {
 async function restore(net: GraphNetwork | null, changed = true) {
   const engine = net && createEngine(net, corridorIndex(net, [{ tripId: 't6', pathId }]), emptyAggregates());
   const twin = Object.assign(Object.create(TwinDO.prototype), {
-    ctx: { storage: { sql: {} } }, env: {}, net, engine, graphChanged: changed,
+    ctx: { storage: { sql: { exec: () => ({ toArray: () => [] }) } } }, env: {}, net, engine, graphChanged: changed,
     collector: emptyCollectorState(), collectorLoaded: true,
     learned: emptyAggregates(), dwellRecent: {}, now: () => T * 1000,
     ensureAssets: async () => {}, loadLearnedOnce: () => {}, flushLearnedIfDue: () => false,

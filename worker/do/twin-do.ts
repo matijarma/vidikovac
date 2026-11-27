@@ -23,7 +23,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { RECOVERY_UUID, RecoveryMaintenance, sourceId } from '../recovery/access';
 import { parseSnapshotReceipt, receiptKey, verifyBaselineReceipt } from '../recovery/receipt';
-import { activateLearningBaseline, cleanLearningState, kvMarker, reconcileLearningEpoch, replayActivation, type ActivationResult, type BaselineIdentity } from '../twin/learning-baseline';
+import { activateLearningBaseline, cleanLearningState, kvMarker, reconcileLearningEpoch, replayActivation, storedBaseline, type ActivationResult, type BaselineIdentity } from '../twin/learning-baseline';
 import type { OrderReport } from '../../shared/motion/order';
 import { emptyPlanCountsByKind, FUTURE_TOLERANCE_S, PLAN_EVENTS, type PlanCountsByKind } from '../../shared/motion/plan';
 import type { ExpectIndex } from '../../shared/motion/expect';
@@ -344,16 +344,49 @@ export class TwinDO extends DurableObject<Env> {
     const receipt = parseSnapshotReceipt(value);
     if (!receipt) throw new Error('baseline-receipt-invalid');
     const request = { receipt: receiptKey(receipt), requestKey };
+    // A retry also repairs a key-value marker that is missing or behind.
+    this.syncEpochWithStorage(true);
     if (this.epoch) return this.activationView(replayActivation(this.epoch, request));
     const captured = await verifyBaselineReceipt(this.env, receipt, this.now(), await this.recovery.status(receipt.snapshotId));
     // A concurrent request may have activated during those awaits.
+    this.syncEpochWithStorage(true);
     if (this.epoch) return this.activationView(replayActivation(this.epoch, request));
     // The snapshot must be a rollback point of THIS world: captured before
     // any activation and under the rail graph the tables are keyed by now.
     if (captured.learningBaseline !== null || captured.graphHash !== learnedGraphHash(this.ctx.storage.sql)) throw new Error('baseline-snapshot-context-changed');
-    const result = activateLearningBaseline(this.ctx.storage, kvMarker(this.ctx.storage), this.now(), request);
-    this.adoptBaseline(result.identity);
+    let result: ActivationResult;
+    try {
+      result = activateLearningBaseline(this.ctx.storage, kvMarker(this.ctx.storage), this.now(), request);
+    } catch (error) {
+      // Synchronously, before anything else can run: should the epoch have
+      // committed after all, memory adopts it rather than keep legacy state.
+      this.syncEpochWithStorage();
+      throw error;
+    }
+    // Adopt unless memory already holds this epoch (adoption clears memory).
+    if ((this.epoch as BaselineIdentity | null)?.epoch !== result.identity.epoch) this.adoptBaseline(result.identity);
     return this.activationView(result);
+  }
+
+  /**
+   * Memory never runs behind a committed epoch. Called synchronously at every
+   * decision that reads or writes learned state (a tick, an ageing pass, a
+   * restore, an activation): one `meta` read, and only when SQL holds a newer
+   * epoch than memory does memory adopt it -- dropping its node/dwell minute,
+   * aggregates and dwell window -- and the key-value marker get repaired.
+   */
+  private syncEpochWithStorage(repairMarker = false): void {
+    const stored = storedBaseline(this.ctx.storage.sql);
+    const behind = stored !== null && (this.epoch === null || this.epoch.epoch < stored.epoch);
+    if (behind) this.adoptBaseline(stored);
+    if (!behind && !repairMarker) return;
+    try {
+      const identity = reconcileLearningEpoch(this.ctx.storage, kvMarker(this.ctx.storage), this.now());
+      if (identity && this.epoch?.epoch !== identity.epoch) this.adoptBaseline(identity);
+    } catch (error) {
+      // The `meta` epoch already governs memory; the marker is repaired on the next attempt.
+      logError('learning_epoch_reconcile_failed', error);
+    }
   }
 
   /** Memory follows the committed quarantine, in place: the engine's dwell
@@ -478,6 +511,7 @@ export class TwinDO extends DurableObject<Env> {
       if (!this.state) await this.restore();
       await this.ensureAssets(this.now(), !this.warm);
       const routes = await twinRoutes();
+      this.syncEpochWithStorage();
       const result = this.advance(this.state ?? emptyState(), null, this.now(), routes);
       this.collector.lastPublishedAtMs = this.now();
       this.collector.lastProcessingOutcome = 'aged';
@@ -593,6 +627,7 @@ export class TwinDO extends DurableObject<Env> {
       const routes = await twinRoutes();
       // Dependencies are settled. Select the newest state/clock and decide
       // and advance synchronously, so an ageing tick cannot be overwritten.
+      this.syncEpochWithStorage();
       const previous = this.state ?? emptyState();
       const nowMs = this.now();
       const refused: TickOutcome | null = header === null ? null
@@ -829,6 +864,7 @@ export class TwinDO extends DurableObject<Env> {
     await this.ensureAssets(loadAt, true);
     const routes = await twinRoutes();
     if (this.state) return;
+    this.syncEpochWithStorage();
     // A learning activation during those awaits quarantined and rewrote the
     // row; the copy read before them must not carry its old minute back.
     if (this.learningGeneration !== generation) {

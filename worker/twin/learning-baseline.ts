@@ -127,13 +127,16 @@ export function replayActivation(existing: BaselineIdentity, request: Activation
 }
 
 /**
- * Starts epoch 1 (or the next) in one SQLite transaction: the epoch row, the
- * quarantine, the clean state row and the `meta` identity commit together or
- * not at all. The key-value marker follows the commit; a restart between the
- * two is repaired by reconcileLearningEpoch from the committed `meta` row.
+ * Starts epoch 1 (or the next) in one transaction: the epoch row, the
+ * quarantine, the clean state row, the `meta` identity and, last, the
+ * key-value marker commit together or not at all. A failure anywhere --
+ * the marker write included -- throws with the old world untouched. (Should
+ * the marker ever outlive a failed commit, the next start reads it as a
+ * restored older world and quarantines again: the safe direction.) Every
+ * call first reconciles the two records, so a retry repairs a missing marker.
  */
 export function activateLearningBaseline(storage: DurableObjectStorage, marker: BaselineMarker, nowMs: number, request: ActivationRequest): ActivationResult {
-  const existing = storedBaseline(storage.sql) ?? parseBaselineIdentity(marker.get());
+  const existing = reconcileLearningEpoch(storage, marker, nowMs);
   if (existing) return replayActivation(existing, request);
   const sql = storage.sql;
   const identity = storage.transactionSync(() => {
@@ -143,9 +146,9 @@ export function activateLearningBaseline(storage: DurableObjectStorage, marker: 
       created.epoch, created.method, created.graphHash, created.activatedAt, created.receipt, created.requestKey);
     quarantineInto(sql, epoch, 'activation', nowMs);
     sql.exec('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)', BASELINE_KEY, JSON.stringify(created));
+    marker.put(created);
     return created;
   });
-  marker.put(identity);
   return { identity, created: true };
 }
 

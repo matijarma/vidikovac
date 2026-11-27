@@ -147,6 +147,28 @@ describe('learning epochs: activation', () => {
     expect(f.count('legacy_learning_state')).toBe(2);
   });
 
+  it('rolls the whole activation back when the key-value marker write fails, and a retry with the same key then completes', () => {
+    const f = fixture();
+    seedLegacy(f);
+    const tables = ['stop_dwell', 'node_wait', 'stop_dwell_recent', 'state', 'meta', 'learning_epochs', 'learning_quarantines', 'legacy_learning_state'];
+    const before = tables.map(table => f.sql.exec(`SELECT * FROM ${table}`).toArray());
+    const failing: BaselineMarker = { get: f.marker.get, put: () => { throw new Error('marker-write-failed'); } };
+    expect(() => activateLearningBaseline(f.storage, failing, 110_000, request)).toThrow('marker-write-failed');
+    expect(tables.map(table => f.sql.exec(`SELECT * FROM ${table}`).toArray())).toEqual(before);
+    expect(activateLearningBaseline(f.storage, f.marker, 111_000, request)).toMatchObject({ created: true, identity: { epoch: 1 } });
+    expect(parseBaselineIdentity(f.marker.value())).toMatchObject({ epoch: 1 });
+  });
+
+  it('repairs a missing marker on a replayed activation', () => {
+    const f = fixture();
+    seedLegacy(f);
+    const { identity } = activateLearningBaseline(f.storage, f.marker, 110_000, request);
+    f.marker.clear();
+    expect(activateLearningBaseline(f.storage, f.marker, 120_000, request)).toEqual({ identity, created: false });
+    expect(parseBaselineIdentity(f.marker.value())).toEqual(identity);
+    expect(f.count('learning_quarantines')).toBe(1);
+  });
+
   it('keeps an unreadable newest state body byte for byte and starts the epoch without a state row', () => {
     const f = fixture(), body = '{"broken":';
     f.sql.exec('INSERT INTO state VALUES (123, 22, ?, ?)', 'etag', body);
