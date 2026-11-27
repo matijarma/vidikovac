@@ -119,6 +119,8 @@ export interface TripIndexPatternsWire {
   stops: string[][];
   sched: SchedWire[];
   dwell: number[][];
+  /** Regular GTFS pickup on at least one trip of the pattern; absent on old artefacts. */
+  pickup?: (boolean | null)[][];
   trips: number[];
 }
 

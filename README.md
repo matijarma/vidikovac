@@ -213,6 +213,8 @@ The broader proposal would reuse screens venues already own, bring local publish
 
 - [Product](PRODUCT.md) and [design](DESIGN.md): governing decisions.
 - [Statistics recovery](docs/statistics-recovery-2026-11.md): the implementation waves, measurement contracts and qualification gates; [recovery operations](docs/recovery-operations.md): private state snapshots and isolated restore verification.
+- [Transit episodes](docs/transit-episodes.md): bounded passage evidence, independent history, planner candidates and integration requirements.
+- [Public transit statistics API](docs/statistika-v2-api.md): catalogue, historical filters, evidence limits and the legacy API.
 - [Architecture](docs/arhitektura.md), [public screens](docs/kiosk.md), and [sources and licences](docs/izvori.md): technical and operational detail.
 - [Companion brief](docs/companion-2026-09-22.md): the research, interviews and plan of the September 22 round.
 - [Upgrade brief, October 2026](docs/upgrade-2026-10.md): the round that added an expectation of the city, the operator's own voice and more local facts.

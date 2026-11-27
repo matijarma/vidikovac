@@ -270,6 +270,7 @@ export function buildPublicStats(input: PublicStatsInput): PublicStats {
 
   return {
     version: 1,
+    legacy: true,
     generatedAt: input.now.toISOString(),
     window: { days: input.days, since: input.since, today: input.today, timeZone: 'Europe/Zagreb' },
     days,

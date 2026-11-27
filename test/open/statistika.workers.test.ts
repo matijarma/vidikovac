@@ -111,6 +111,7 @@ describe('/api/statistika', () => {
     expect(response.status).toBe(200);
     const body = (await response.json()) as PublicStats;
     expect(body.version).toBe(1);
+    expect(body.legacy).toBe(true);
     expect(body.days).toHaveLength(7);
   });
 
