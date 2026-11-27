@@ -106,7 +106,7 @@ describe('transit release loader',()=>{
     expect(deployed.calls).toEqual(['/data/transit-release.json','/data/zet-network.json','/data/zet-trips.json','/data/zet-expect.json']);
   });
   it('refuses a release whose motion artefacts are missing or not the ones it was built with',async()=>{
-    const load=async(motion:Record<string,Body>,over:typeof MOTION=MOTION)=>loadTransitRelease({ASSETS:assets(JSON.stringify(release('m',[],over)),motion).binding,APP_ENV:'test'});
+    const load=async(motion:Record<string,Body>,over:typeof MOTION=MOTION)=>loadTransitRelease({ASSETS:assets(JSON.stringify(release('e',[],over)),motion).binding,APP_ENV:'test'});
     expect(await load({'/data/zet-trips.json':null})).toEqual({mode:'invalid',error:'transit-release-motion-trips-missing'});
     expect(await load({'/data/zet-expect.json':MOTION_BODIES['/data/zet-expect.json']+' '})).toEqual({mode:'invalid',error:'transit-release-motion-expect-sha256'});
     // The very bytes the release names, but of another feed or another graph.
@@ -118,7 +118,7 @@ describe('transit release loader',()=>{
     expect(await load({'/data/zet-expect.json':otherStamp},{...MOTION,expectSha256:await contentHash(otherStamp)})).toEqual({mode:'invalid',error:'transit-release-motion-expect-built-at'});
     // A motion artefact that cannot be fetched right now is not remembered.
     let busy=true;
-    const flaky=assets(JSON.stringify(release('m')),{'/data/zet-network.json':()=>busy?new Response('busy',{status:503}):new Response(MOTION_BODIES['/data/zet-network.json'])});
+    const flaky=assets(JSON.stringify(release('e')),{'/data/zet-network.json':()=>busy?new Response('busy',{status:503}):new Response(MOTION_BODIES['/data/zet-network.json'])});
     expect(await loadTransitRelease({ASSETS:flaky.binding})).toEqual({mode:'invalid',error:'transit-release-motion-http-503'});
     busy=false;expect((await loadTransitRelease({ASSETS:flaky.binding})).mode).toBe('release');
   });
@@ -284,7 +284,8 @@ describe('CatalogueDO under a release',()=>{
     const state={current:{mode:'release',release:decoded('a')} as TransitReleaseState},imported:string[]=[];
     await install(state,imported);
     const pass=async()=>{await retire([garbage],old);await due('culture');await alarm();expect(await stored(garbage)).toBe(true);};
-    // No registry.
+    // No registry; this file shares its local R2 store between cases.
+    await testEnv.MAPS!.delete(RETAINED_RELEASES_KEY);
     await pass();
     // A registry that does not decode, or is no JSON at all.
     await testEnv.MAPS!.put(RETAINED_RELEASES_KEY,registry(['A'.repeat(64)]));

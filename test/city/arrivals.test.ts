@@ -236,7 +236,7 @@ describe('arrivalsAt on a release-tagged board', () => {
 
   it('leaves an old ZET board on trip-id matching and an HŽ board on clock times, and never folds the two operators', () => {
     const old = [board('100_1', [dep({ tripId: 'T1', at: at(3) })])];
-    expect(arrivalsAt(old, [live({ id: 'v', delaySeconds: 120 })], NOW, { stopIds: ['100_1'] }).rows.map((r) => [r.minutes, r.live])).toEqual([[5, true]]);
+    expect(arrivalsAt(old, [vehicle({ id: 'v', tripId: 'T1', delaySeconds: 120 })], NOW, { stopIds: ['100_1'] }).rows.map((r) => [r.minutes, r.live])).toEqual([[5, true]]);
     const hz: DepartureBoard = { operator: 'hz', stopId: 'HZ-GK', stopName: 'Glavni kolodvor', status: 'live', generatedAt: new Date(NOW).toISOString(),
       departures: [{ operator: 'hz', tripId: 'T1', routeId: 'R1', routeName: 'R1', headsign: 'Dugo Selo', at: at(3), serviceDate: DAY, stopSequence: 5 }] };
     const both = arrivalsAt([hz, tagged([call({ tripId: 'T1', at: at(3) })])], [live({ id: 'v', delaySeconds: 120 })], NOW, { stopIds: ['HZ-GK', '100_1'] });
@@ -341,5 +341,22 @@ describe('arrivalsAt and the trips ZET cancelled', () => {
       expect(out.rows).toEqual([]);
       expect(out.cancelledRoutes).toEqual(['8', '2', '3']);
     });
+  });
+});
+
+describe('cached timetable release boundaries', () => {
+  it('does not enrich a legacy cached board from a newly tagged vehicle', () => {
+    const b = board('100_1', [dep({ tripId: 'T1', at: at(5) })]);
+    const v = vehicle({ id: 'v', tripId: 'T1', releaseId: 'new-release', serviceDate: '2026-09-19',
+      delaySeconds: 180, nextStopId: '100_1', nextStopSequence: 3, nextStopEtaMs: NOW + 60_000 });
+    expect(arrivalsAt([b], [v], NOW, { stopIds: ['100_1'] }).rows[0]).toMatchObject({ live: false, atMs: NOW + 300_000 });
+  });
+
+  it('does not silently fold mixed-release occurrences into one arrival', () => {
+    const d = dep({ tripId: 'T1', at: at(5), serviceDate: '2026-09-19', stopSequence: 3 });
+    const old = { ...board('100_1', [d], 'stale'), releaseId: 'old-release' };
+    const current = { ...board('100_1', [{ ...d, at: at(6) }]), releaseId: 'new-release' };
+    expect(arrivalsAt([old, current], [], NOW, { stopIds: ['100_1'] }).rows.map(r => r.atMs))
+      .toEqual([NOW + 300_000, NOW + 360_000]);
   });
 });

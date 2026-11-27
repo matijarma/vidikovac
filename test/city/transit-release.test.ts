@@ -21,6 +21,13 @@ describe('transit release decoder',()=>{
     expect(encodeTransitRelease(decodeTransitRelease(reordered))).toBe(encodeTransitRelease(decoded));
     expect(JSON.parse(encodeTransitRelease(decoded))).toEqual(r);
   });
+  it('accepts identical empty content shared by distinct partition IDs',()=>{
+    const r=fixture();
+    for (const c of r.zet.chunks) if(c.part!==undefined){c.hash=hex(1);c.bytes=100;}
+    const decoded=decodeTransitRelease(r);
+    expect(decoded.zet.chunks.filter(c=>c.part!==undefined)).toHaveLength(32);
+    expect(new Set(decoded.zet.chunks.filter(c=>c.part!==undefined).map(c=>c.hash)).size).toBe(1);
+  });
   it('accepts the multi-year ZET 000398 calendar, with departures cut from its first weeks',()=>{
     const current=broken(r=>{r.calendar={start:'2026-11-26',end:'2030-12-31'};r.builtAt='2026-11-25T08:00:00.000Z';
       r.departures={from:'2026-11-25',through:'2026-12-09',validUntil:'2026-12-10T00:30:00.000Z'};});
@@ -62,7 +69,7 @@ describe('transit release decoder',()=>{
     ['a missing shard',r=>{r.zet.chunks=r.zet.chunks.filter(c=>c.part!=='17');},'transit-release-zet-shards'],
     ['a duplicated shard',r=>{r.zet.chunks[1].part='00';},'transit-release-zet-chunk-part'],
     ['a shard past the last',r=>{r.zet.chunks[31].part='32';},'transit-release-zet-chunk-part'],
-    ['a repeated chunk hash',r=>{r.zet.chunks[1].hash=r.zet.chunks[0].hash;},'transit-release-zet-chunk-hash'],
+    ['inconsistent sizes for a shared chunk hash',r=>{r.zet.chunks[1].hash=r.zet.chunks[0].hash;},'transit-release-zet-chunk-hash'],
     ['a chunk hash that is no SHA-256',r=>{r.zet.chunks[0].hash='a'.repeat(40);},'transit-release-zet-chunk-hash'],
     ['an empty chunk',r=>{r.zet.chunks[0].bytes=0;},'transit-release-zet-chunk-bytes'],
     ['an unknown chunk field',r=>{(r.zet.chunks[0] as Record<string,unknown>).url='https://elsewhere';},'transit-release-zet-chunk-unknown-url'],

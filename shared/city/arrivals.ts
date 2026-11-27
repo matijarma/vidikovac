@@ -155,7 +155,12 @@ export function arrivalsAt(
       const tagged = departure.operator === 'zet' && board.releaseId !== undefined;
       let vehicle: LiveVehicleRef | undefined;
       if (departure.operator === 'zet' && departure.tripId !== '') {
-        if (!tagged) vehicle = byTrip.get(departure.tripId);
+        if (!tagged) {
+          const candidate = byTrip.get(departure.tripId);
+          // A cached legacy board cannot certify a newly released trip.
+          // Trip-id-only compatibility applies only when both sides are legacy.
+          if (candidate?.releaseId === undefined) vehicle = candidate;
+        }
         else if (board.releaseId && departure.serviceDate) vehicle = byOccurrence.get(occurrenceKey(board.releaseId, departure.serviceDate, departure.tripId));
       }
       // ZET said it will not run this trip and no vehicle has taken it: the
@@ -198,7 +203,7 @@ export function arrivalsAt(
       // trip id alone as before.
       const key = departure.tripId === '' ? `${board.stopId}|${departure.routeId}|${departure.at}`
         : departure.serviceDate !== undefined && departure.stopSequence !== undefined
-          ? `${departure.operator}|${departure.serviceDate}|${departure.tripId}|${departure.stopSequence}`
+          ? `${departure.operator}|${board.releaseId ?? 'legacy'}|${departure.serviceDate}|${departure.tripId}|${departure.stopSequence}`
           : departure.tripId;
       const held = best.get(key);
       if (!held || row.atMs < held.row.atMs) best.set(key, { row, fromLive: fromLive || (held?.fromLive ?? false) });

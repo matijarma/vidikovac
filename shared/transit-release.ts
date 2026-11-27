@@ -118,13 +118,17 @@ function entry(value: unknown): CatalogueEntry {
   if (e.status !== 'live') fail('zet-status');
   if (typeof e.count !== 'number' || !Number.isSafeInteger(e.count) || e.count < 1) fail('zet-count');
   if (!Array.isArray(e.chunks)) fail('zet-chunks');
-  const hashes = new Set<string>(), parts = new Set<string>();
+  const hashes = new Map<string, { bytes: number; partitioned: boolean }>(), parts = new Set<string>();
   let extra = 0;
   const chunks = e.chunks.map((raw: unknown) => {
     const c = record(raw, 'zet-chunk', ['hash', 'bytes', 'part']);
-    if (typeof c.hash !== 'string' || !HEX64.test(c.hash) || hashes.has(c.hash)) fail('zet-chunk-hash');
+    if (typeof c.hash !== 'string' || !HEX64.test(c.hash)) fail('zet-chunk-hash');
     if (typeof c.bytes !== 'number' || !Number.isSafeInteger(c.bytes) || c.bytes < 1 || c.bytes > MAX_CHUNK_BYTES) fail('zet-chunk-bytes');
-    hashes.add(c.hash);
+    const prior = hashes.get(c.hash);
+    // Empty partitions can have identical bytes. Their part IDs still cover
+    // distinct buckets, while content addressing intentionally shares the object.
+    if (prior && (prior.bytes !== c.bytes || !prior.partitioned || c.part === undefined)) fail('zet-chunk-hash');
+    hashes.set(c.hash, { bytes: c.bytes, partitioned: c.part !== undefined });
     if (c.part === undefined) {
       if (++extra > MAX_EXTRA_CHUNKS) fail('zet-chunks');
       return { hash: c.hash, bytes: c.bytes };
