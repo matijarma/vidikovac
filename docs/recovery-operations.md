@@ -9,18 +9,94 @@ These maintenance routes require the existing Cloudflare Access gate and the Wor
 3. Save the returned `receipt` outside the source objects and outside the R2 archive. It pins the snapshot ID, format/profile, and the two manifest root hashes. The expected hash must not be learned from the archive being verified.
 4. Repeat `POST /api/admin/recovery/snapshots/<uuid>/verify` with `{ "receipt": <saved receipt> }` until `verified: true`. The destination objects have fixed, UUID-derived recovery names. They cannot poll feeds, publish live updates, or record new usage.
 
+`create` and `step` first check deployment readiness, the same verdict as `GET /api/admin/transit/health`: every Durable Object must answer with the Worker's own deployment ID. Cloudflare may defer object code updates for up to five minutes after a deploy, so while they converge these two requests return `503` with `error: "snapshot-runtime-updating"` and start or continue nothing; retry with the same UUID. Status and verify remain available throughout.
+
 Each source object takes its own coherent SQLite cut. Twin and Metrics have separate capture instants and bookmarks; their pair is not an atomic cross-object transaction. Ordinary source work continues while the frozen copies are exported in bounded chunks.
 
 Archives live under the private `private/recovery/snapshots/` prefix of the existing recordings bucket. That prefix has a 31-day object-expiry rule, allowing a completed bounded capture at least thirty days of recovery time. The bucket has no enabled public domain; its existing seven-day raw-recording policy is separate. Chunks and manifests are immutable: retries accept identical bytes and reject changed bytes. The manifest is published last. Verification checks the externally saved root, all chunk hashes and counts, then reads the restored tables back and checks their content chains. A transport row may span chunks, including state records near SQLite's row-size limit.
 
 The captured alarm and SQLite schema text are evidence, not instructions to execute. Verification never restores the production alarm or executes SQL supplied by an archive. A failed or incomplete import cannot report successful verification. Preserve failure responses and the receipt privately; do not put source state or credentials in this public repository.
 
-## Schema changes and recovery
+## Snapshot profiles
 
-The bootstrap profile covers the application's current Twin and Metrics SQL tables. An unexpected application table or changed column layout stops capture. Before introducing persistent forecast, observation, or other authoritative tables, update the snapshot profile and test old/new recovery behavior. Short-lived engagement anti-replay records must be explicitly identified as transient and excluded; they must not silently become long-lived backup records.
+A profile is the exact list of tables and column layouts a capture contains. Every export job, import job, manifest and receipt carries the profile it was captured under, and each stage derives its table list from that number, never from the code's current profile.
+
+| Profile | Twin | Metrics |
+| --- | --- | --- |
+| 1 | `state`, `meta`, `patterns`, `trips`, `blocks`, `edge_time`, `stop_dwell`, `node_wait`, `stop_dwell_recent` | `metrics_hourly` |
+| 2 | profile 1, then `learning_epochs`, `learning_quarantines`, `legacy_learning_state`, `legacy_learning_state_refs`, `legacy_learning_stop_dwell`, `legacy_learning_node_wait`, `legacy_learning_dwell_recent` | unchanged |
+
+- New captures are profile 2. The Twin creates the learning tables, empty, as soon as this code runs, so a profile-2 capture works before any activation.
+- A capture left unfinished by older code finishes as profile 1 from its existing copies. Profile-1 receipts and archives still verify, and import into a fresh object of this code (whose learning tables must then be empty).
+- Older code cannot import a profile-2 archive.
+- The receipt envelope is unchanged: `{"version":1,"profileVersion":2,"snapshotId":"<uuid>","roots":{"twin":"<sha256>","metrics":"<sha256>"}}`. The status route builds it only when both objects captured under the same profile; a mixed pair is refused with `409` and `error: "snapshot-profile-mismatch"`.
+- The Metrics table `engagement_nonces` (anonymous engagement anti-replay records) is transient in every profile. It is never captured, and its layout and expiry index are pinned so a change fails capture. It is not a general exemption for unknown tables.
+
+An unexpected application table or changed column layout stops capture. Before introducing persistent forecast, observation, or other authoritative tables, register a new profile and test old/new recovery behavior.
+
+## Learning baseline (W2.1)
+
+The Twin learns rail-edge cruise times, stop dwell and junction waits (`shared/motion/learn.ts`). Stop dwell and junction waits learned before November 2026 are known to be defective. The activation quarantines that node and dwell evidence, so it cannot reach repaired learning, and starts a new learning epoch. Until the activation, nothing changes: the Twin learns exactly as before and its state rows carry no epoch.
+
+### Activation
+
+Prerequisites: this code is deployed, `GET /api/admin/transit/health` answers `200` with `deployment.state: "ready"`, and no rail-graph change is pending.
+
+1. Capture and verify a snapshot as above. It must be profile 2, verified (both isolated restores), and captured at most six hours before the activation. Save its receipt.
+2. Generate and save a UUID v4 as the activation key **before** the first request.
+3. Activate. Every request carries the Cloudflare Access service-token headers.
+
+   ```sh
+   curl -sS -X POST "$APP/api/admin/transit/baseline" \
+     -H "CF-Access-Client-Id: $ACCESS_ID" -H "CF-Access-Client-Secret: $ACCESS_SECRET" \
+     -H "Idempotency-Key: $ACTIVATION_KEY" -H 'content-type: application/json' \
+     --data "{\"receipt\": $(cat receipt.json)}"
+   ```
+
+   Success is `200`: `{"status":"active","created":true,"epoch":1,"method":"learn-histograms-v1","activatedAt":<ms>,"snapshotId":"<uuid>","quarantines":1}`.
+4. A lost response is retried with the **same** key and receipt. It is a no-op that returns the same epoch with `created: false`.
+5. Confirm with `GET /api/admin/transit/baseline` (same headers). Before an activation it answers `{"status":"legacy"}`; afterwards it gives the epoch without `created`.
+
+Refusals change nothing:
+
+| Status | `error` | Meaning |
+| --- | --- | --- |
+| 400 | `invalid-idempotency-key`, `invalid-body`, `invalid-receipt` | Malformed request; the body must be exactly `{"receipt": …}` |
+| 409 | `baseline-snapshot-profile-required` | A profile-1 receipt |
+| 503 | `baseline-runtime-updating` | Some object still runs another deployment; retry after `retry-after` |
+| 409 | `baseline-snapshot-mismatch-or-expired` | The receipt's roots, profile, snapshot ID or source do not match both completed exports and both verified restores, or the capture is older than six hours |
+| 409 | `baseline-snapshot-context-changed` | The snapshot was taken under another rail graph or after an activation |
+| 503 | `snapshot-verification-unavailable`, `baseline-activation-unavailable` | A ledger or the Twin could not be reached; retry with the same key |
+| 409 | `baseline-already-active` | Another key already activated; the existing epoch stands |
+| 409 | `baseline-request-key-reused` | The key was used with a different receipt |
+| 409 | `baseline-activation-failed` | A storage failure; the transaction rolled back completely. Retry with the same key |
+
+The Twin rechecks the receipt itself against the export and import ledgers; it never trusts a client's `verified` flag. All network checks finish before one SQLite transaction archives, clears, writes the epoch and records it, so a crash or a cold start leaves either the old world or the new one, never a mixture. The epoch is recorded in `meta` (part of every later snapshot) and in the object's own key-value storage, which snapshots do not contain. A restart between the commit and the key-value write is repaired from `meta` on the next start.
+
+### What the quarantine keeps
+
+Archived under one quarantine batch, as native rows:
+
+- `stop_dwell` and `node_wait` histograms (including junction pass counts) and the `stop_dwell_recent` samples;
+- every stored `state` row, byte for byte, in `legacy_learning_state`, which has the live `state` layout. A row at SQLite's row-size limit therefore still fits; the batch and original tick are in `legacy_learning_state_refs`. These bodies hold the unflushed node/dwell minute and the in-row recent dwell window.
+
+The archive is never read by the learner. `learning_epochs` records the method, rail graph, time, receipt and request key; `learning_quarantines` records each batch.
+
+After the activation, the live dwell and junction tables are empty. The newest state row is rewritten without its node/dwell minute and dwell window, and stamped with the epoch. Rail-edge cruise times, the unflushed edge minute, the tracks, the extraction marks and the published plans stay: they are not node or dwell evidence. The learner continues with the same algorithm. The planner uses timetable dwell times and the owner's overrides until new measurements accumulate, and the public tables show only post-activation measurements.
+
+A timetable change on the same rail graph keeps the epoch's evidence. A rebuilt rail graph still drops the edge and junction rows keyed by its old indices, and keeps stop dwell, as before.
+
+### Restores and rollback
+
+- **Restoring a pre-activation snapshot into the activated object.** On its next start, the Twin compares `meta` with its key-value record. If the SQL tables come from an older world, it quarantines their node/dwell evidence and state rows again, reason `restored-older-epoch`, and restores the epoch record before anything reads them. Restoring into a **new** object (the original lost) has no such record, so it starts as a pre-activation world: activate it again.
+- **Restoring a post-activation snapshot** carries the epoch in `meta`; the quarantined evidence stays in the archive tables.
+- **Reverting code to a version before this change** does not undo the data migration. The archive stays, and the live node/dwell evidence stays quarantined: old code reads only the live tables and state rows, which hold post-activation evidence. Old code learns with the same algorithm, so going forward again keeps that evidence in the epoch. However, old code does not know the learning tables: its snapshot capture fails with `schema_unknown_table` and it cannot import profile-2 archives. Take snapshots only with this code or newer. Do not drop the learning tables to work around this; they hold the only live copy of the quarantined audit evidence beyond retained snapshots.
+- An activation cannot be undone through the API. Returning to the legacy evidence needs a separate, reviewed restore of the pre-activation snapshot into a new object.
 
 The restore path is deliberately isolated. Recovery of a live service is a separate, reviewed operation using a compatible release and a verified data snapshot. Reverting application code does not undo a data migration. A Cloudflare PITR bookmark, when available, is an additional recovery reference rather than a substitute for the independent export and restore proof.
 
 ## Verification record
+
+The W2.1 tests cover, on real SQLite and workerd: activation from a real verified profile-2 snapshot through the Access-gated route, every refusal above, a crash on the last archive write then resumption under the same key, idempotent retries, the warm and cold learner after activation, exact accounting of node/dwell evidence before and after an activation, a pre-activation snapshot restored into the activated object, timetable and rail-graph changes after activation, and profile-1/profile-2 round trips.
 
 The bootstrap's local independent tests cover all current Twin tables, more than 50,000 counter rows, real workerd/R2 round trips, a valid near-2-MiB state row, pattern index zero, immutable-write conflicts, cold constructors during import, and exact receipt-root binding. Local test success does not claim that a production snapshot has already been captured; deployed verification is recorded separately in the execution log.
