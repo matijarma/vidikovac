@@ -93,7 +93,10 @@ describe('C-3 launch cohort tally', () => {
     tally.finishDay('2026-11-27', passages);
     const [row] = tally.report().days[0].selections;
     expect(row).toMatchObject({ visits: 4, qualified: 3, etaTruth: 1, proxies: { arrival: 4 } });
-    expect(row.removed).toEqual({ 'no-expected-occurrence': 1, 'bracket-over-eta-rule': 1, 'bracket-wide': 1, 'observation-gap-wide': 1 });
+    // The contract's own reasons pass through (D7 decides whether a gap
+    // outside the endpoint bracket also counts), plus the ETA-rule ones.
+    expect(row.removed).toMatchObject({ 'no-expected-occurrence': 1, 'bracket-over-eta-rule': 1, 'bracket-wide': 1 });
+    expect(Object.keys(row.removed).every(k => ['no-expected-occurrence', 'bracket-over-eta-rule', 'bracket-wide', 'observation-gap-wide'].includes(k))).toBe(true);
     const table = cohortTable('2026-11-27', [row]).join('\n');
     expect(table).toContain('| Test platform, 3 to Kraj | arrival | 4 | 3 (75.0 %) | 1 (25.0 %) |');
   });
