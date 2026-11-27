@@ -255,7 +255,7 @@ function collectorTable(health: CollectorHealth | null, nowMs: number): string {
     ['Zadnje prihvaćeno vrijeme izvora', at(health.lastAcceptedHeaderSec === null ? null : health.lastAcceptedHeaderSec * 1000)],
     ['Zadnja uspješna obrada', at(health.lastGoodProcessingAtMs)],
     ['Zadnja objava modela', at(health.lastPublishedAtMs)],
-    ['Sljedeći dohvat najranije', at(health.nextFetchAtMs)],
+    ['Sljedeći dohvat najranije', health.nextFetchAtMs > 0 ? at(health.nextFetchAtMs) : 'nije zakazan'],
     ['Odgoda do', at(health.backoffUntilMs)],
     ['Rok koji je zadao ZET (Retry-After)', at(health.retryAfterAtMs)],
     ['Uzastopni neuspjesi dohvata', String(health.consecutiveFailures)],
@@ -844,7 +844,7 @@ h2{margin:0 0 .35rem;font-size:1.3rem}h3{margin:1.25rem 0 .35rem;font-size:1.05r
 .tbl tfoot th,.tbl tfoot td{border-bottom:0;font-weight:600}
 .tbl.kv{min-width:min(100%,40rem)}.tbl.kv th{font-weight:400;color:var(--muted)}.tbl.kv tbody th{padding-right:2rem}
 .nw,.tbl tbody th .dim{white-space:nowrap}
-.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.num,.tbl .num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .dim{color:var(--muted)}.empty{color:var(--muted);margin:.25rem 0}.bad{color:var(--fault-fg)}
 .scroll{overflow-x:auto;max-width:100%}
 .legend{display:flex;flex-wrap:wrap;gap:.35rem 1.1rem;margin:.5rem 0 .75rem;padding:0;list-style:none;font-size:.85rem;color:var(--muted)}

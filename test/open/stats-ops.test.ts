@@ -115,7 +115,9 @@ describe('acquisition', () => {
   });
 
   it('never succeeded, invalid saved state and an absent twin are told apart', () => {
-    expect(acquisitionCheck(collector({ lastHttpSuccessAtMs: null }), NOW)).toMatchObject({ level: 'fault', headline: 'Još nijedan dohvat od ZET-a nije uspio.' });
+    const never = acquisitionCheck(collector({ lastHttpSuccessAtMs: null, lastAttemptAtMs: null, nextFetchAtMs: 0 }), NOW);
+    expect(never).toMatchObject({ level: 'fault', headline: 'Još nijedan dohvat od ZET-a nije uspio.' });
+    expect(never.facts).toContainEqual({ label: 'Sljedeći dohvat najranije', value: 'nije zakazan' }); // a fresh object's 0 is not 1 Jan 1970
     expect(acquisitionCheck(collector({ metadataInvalid: true }), NOW).level).toBe('fault');
     expect(acquisitionCheck(null, NOW)).toMatchObject({ level: 'unknown', evidence: { atMs: null } });
   });

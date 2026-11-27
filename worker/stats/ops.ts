@@ -338,7 +338,7 @@ export function acquisitionCheck(c: CollectorHealth | null, nowMs: number): OpsC
     { label: 'Uzastopni neuspjesi', value: String(c.consecutiveFailures) },
     { label: 'Odgoda do', value: backoff ? atAgo(c.backoffUntilMs, nowMs) : 'nema odgode' },
     { label: 'ZET traži pauzu do', value: c.retryAfterAtMs === null ? 'nije tražio' : atAgo(c.retryAfterAtMs, nowMs) },
-    { label: 'Sljedeći dohvat najranije', value: atAgo(c.nextFetchAtMs, nowMs) },
+    { label: 'Sljedeći dohvat najranije', value: c.nextFetchAtMs > 0 ? atAgo(c.nextFetchAtMs, nowMs) : 'nije zakazan' },
     { label: 'Zadnji pokušaj', value: atAgo(c.lastAttemptAtMs, nowMs, 'još nijedan') },
   ];
   const evidence = { label: COLLECTOR_EVIDENCE, atMs: c.sampledAtMs };
