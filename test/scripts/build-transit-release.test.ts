@@ -1,4 +1,4 @@
-import {describe,expect,it,vi} from 'vitest';
+import {describe,expect,it} from 'vitest';
 import {MAX_CALENDAR_DAYS,MIN_FUTURE_SERVICE_DAYS,assembleRelease,calendarCoverage,checkCoverage,departureCoverage,feedVersionOfZip,parseArgs,releaseIdOf,sha256Hex} from '../../scripts/build-transit-release.mjs';
 import * as shared from '../../shared/transit-release';
 /** A stored (uncompressed) ZIP: the builders read it exactly as they read ZET's archive. */
@@ -105,29 +105,5 @@ describe('build-transit-release metadata',()=>{
     expect(()=>departureCoverage(late)).toThrow('Shard 07');
     const shifted=[...all];shifted[20]=shard(20,{days:days.slice(1)});
     expect(()=>departureCoverage(shifted)).toThrow('not one release');
-  });
-});
-describe('build-transit-release determinism',()=>{
-  // The whole build is proven byte for byte on a real archive by scripts/check-transit-release-determinism.mjs
-  // (two clones at two paths); here, the part every artefact flows through: the shard cut reads no wall clock.
-  it('cuts the same shards and entry for the same archive and stamps whatever the wall clock says',async()=>{
-    const {importSchedule}=await import('../../worker/city/catalogue');
-    const {REFERENCE_SOURCES}=await import('../../worker/city/sources');
-    const zet=REFERENCE_SOURCES.find(s=>s.id==='zet-schedule')!;
-    const feed=zip({
-      'calendar_dates.txt':'service_id,date,exception_type\ns,20261126,1\n',
-      'routes.txt':'route_id,route_short_name,route_long_name\n6,6,Črnomerec - Sopot\n',
-      'trips.txt':'route_id,service_id,trip_id,trip_headsign\n6,s,t1,Sopot\n',
-      'stops.txt':'stop_id,stop_name,stop_lat,stop_lon\na,Trg,45.81,15.97\nb,Sopot,45.79,15.99\n',
-      'stop_times.txt':'trip_id,departure_time,stop_id,stop_sequence\nt1,10:00:00,a,3\nt1,10:20:00,b,4\n',
-    });
-    const cut=async(wall:string)=>{
-      vi.useFakeTimers({toFake:['Date']});vi.setSystemTime(new Date(wall));
-      try{return await importSchedule(zet,feed,Date.parse(NOW),{releaseId:'000400-0123456789abcdef',updatedAt:'Fri, 20 Nov 2026 08:00:00 GMT'});}
-      finally{vi.useRealTimers();}
-    };
-    const first=await cut('2026-11-26T09:00:00Z'),second=await cut('2031-01-01T00:00:00Z');
-    expect(second).toEqual(first);
-    expect(first.chunks.filter(c=>c.part)).toHaveLength(32);
   });
 });

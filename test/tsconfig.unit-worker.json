@@ -18,7 +18,8 @@
     "./twin/**/*.test.ts",
     "./docs/prijava.test.ts",
     "./e2e/local-network.test.ts",
-    "./scripts/frames-sample.test.ts"
+    "./scripts/frames-sample.test.ts",
+    "./scripts/transit-release-determinism.test.ts"
   ],
   "exclude": ["./**/*.workers.test.ts", "./pairing/place-contract.test.ts"]
 }

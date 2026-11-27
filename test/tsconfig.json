@@ -26,6 +26,7 @@
     "./docs/prijava.test.ts",
     "./e2e/local-network.test.ts",
     "./scripts/frames-sample.test.ts",
+    "./scripts/transit-release-determinism.test.ts",
     // both: tsconfig.unit-mixed.json
     "./city/city.test.ts",
     "./city/reliability.test.ts"
