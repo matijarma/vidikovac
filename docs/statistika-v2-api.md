@@ -59,6 +59,69 @@ non-revenue or no-pickup observations cannot certify boarding.
 includes earlier usage, health and planner-derived data; its legacy motion
 numbers do not represent the v2 observational measurements.
 
+## Reasons, statistics, methods and order
+
+Every reason code on the public wire belongs to a closed list in
+`shared/statistika-v2.ts`: report envelope (`TRANSIT_REPORT_REASONS`),
+catalogue (`TRANSIT_CATALOGUE_REASONS`), passenger-wait rows
+(`TRANSIT_WAIT_ROW_REASONS`, which includes every publication-gate code),
+dwell and crossing rows (`TRANSIT_DURATION_REASONS`), next departures
+(`ARRIVALS_REASONS`, `ARRIVAL_ROW_REASONS`) and usage (`PUBLIC_USAGE_REASONS`).
+The field types use these lists, so a producer cannot emit an unlisted code.
+A new code is appended to its list first; the page has a Croatian sentence for
+each one. `publicTransitReportProblems`, `transitCatalogueProblems`,
+`publicArrivalsProblems` and `publicUsageReportProblems` check a body at run
+time; the tests run them on producer output and fixtures.
+
+A dwell or crossing row's `publication` names its statistic
+(`statistic: 'median'`) and how its two numbers bound it
+(`bounds: 'histogram-outer'`): the median's outer bounds read at histogram
+boundaries, with lower durations floored and finite uppers ceiled. They are
+not a midpoint or a confidence interval. An upper bound is null when too few
+episodes have a finite upper bound.
+
+Each row carries `method: { id, current }`. The provenance's
+`compatibilityKey` names one cohort, so it cannot say whether rows of different
+platforms or crossings are comparable. `method.id` is equal exactly for rows
+of one kind from the same measurement, learning and catalogue versions.
+`method.current` marks, per kind, the method whose evidence reaches the latest
+hour among the report's rows; ties are all current. Rows of different methods
+are never pooled, averaged or ranked together. `activeProvenance` stays null,
+because one provenance cannot describe dwell, crossing and passenger-wait
+methods at once.
+
+The producer fixes the row order, and readers keep it: passenger-wait rows,
+then stop-dwell rows, then crossing waits. Within a kind, the current method
+comes first, then earlier methods by their latest evidence. Crossing waits
+list every ranked row first. A ranked row is publishable and not separately
+classified, and rows are ranked method by method by `publication.lowerSec`,
+longest first. Ties go to the higher or unbounded upper bound, then the cohort
+key. Separately classified publishable rows (`blockage`, `uncertain-long`)
+come next, and insufficient rows come last. `rank` is the 1-based place within
+the row's method; it is null for dwell, separately classified and insufficient
+rows. The report's edge cache key carries a shape tag, so a deployment that
+adds fields never serves a body cached by the previous one.
+
+## Public usage
+
+`GET /api/statistika/v2/usage?days=7|30|90` (default 30) publishes the
+anonymous page-engagement aggregates as `PublicUsageReport`. Each cohort gets
+qualified openings (`page_visible`, ten foreground seconds) and interacted
+openings (`page_engaged`, a trusted activation), per completed Zagreb day and
+over the window. The three cohorts are public pages, sessions opened from
+venue screens, and sessions opened from temporary screens. A count of
+openings is not a count of people. `MetricsDO.engagementCells` folds each
+cohort on its own under the City's rule: a cell needs at least 10, is rounded
+to 5, and what cannot be protected is dropped. Cohorts are never summed with
+one another or with request traffic such as `hitno_view`. A day or window with
+no published cell is null, never 0. The current day is never published,
+because its count would grow under watch. The response is edge-cached for five
+minutes under a key that rotates at Zagreb midnight, and it supports ETag
+revalidation. Any other query parameter returns 400, and an outage returns a
+typed, uncached 503 (`usage-unavailable`). The `/statistika` page reads this
+route for page openings and the v1 report for sessions and Sigurnost
+requests.
+
 ## Integration
 
 - Merge Lane B's verified release loader into the timetable adapter
