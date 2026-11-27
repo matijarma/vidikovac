@@ -149,7 +149,7 @@ function busyRows(days: readonly string[], r: () => number, scale: number): { us
   return { usage, totals, tickDaily };
 }
 
-export function statistikaFixture(shape: FixtureShape, days: StatistikaWindow = 30, today = '2026-09-24'): PublicStats {
+export function statistikaFixture(shape: FixtureShape, days: StatistikaWindow, today = '2026-09-24'): PublicStats {
   const list = daysBack(today, days);
   const now = new Date(`${today}T15:45:00Z`);
   if (shape === 'empty') {

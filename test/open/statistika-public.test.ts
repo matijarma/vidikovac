@@ -264,10 +264,11 @@ describe('the model live tables, shaped for the public', () => {
 describe('windows and days', () => {
   it('normalises dani to an offered window', () => {
     expect(statistikaWindow('7')).toBe(7);
+    expect(statistikaWindow('30')).toBe(30);
     expect(statistikaWindow('365')).toBe(365);
-    expect(statistikaWindow('31')).toBe(30);
-    expect(statistikaWindow(null)).toBe(30);
-    expect(statistikaWindow('abc')).toBe(30);
+    expect(statistikaWindow('31')).toBe(90);
+    expect(statistikaWindow(null)).toBe(90);
+    expect(statistikaWindow('abc')).toBe(90);
   });
 
   it('lists every Zagreb day of the window', () => {

@@ -4,7 +4,7 @@
 // hash), so a link shows exactly what its sender saw. ?ugradeno=1 is the
 // framed view /prijava/ opens in a dialog: no page chrome, and every link
 // that would leave the page opens a new tab instead of navigating the frame.
-import { STATISTIKA_WINDOWS, statistikaWindow, type PublicStats, type StatistikaWindow } from '../../../shared/statistika';
+import { STATISTIKA_DEFAULT_WINDOW, STATISTIKA_WINDOWS, statistikaWindow, type PublicStats, type StatistikaWindow } from '../../../shared/statistika';
 import { engage } from '../engagement-hooks';
 import { detectLagano, markLagano } from '../ui/lagano';
 import { createThemeController } from '../ui/theme';
@@ -67,7 +67,7 @@ function markRange(): void {
     if (on) a.setAttribute('aria-current', 'true');
     else a.removeAttribute('aria-current');
     const q = new URLSearchParams(location.search);
-    q.set('dani', a.dataset.days ?? '30');
+    q.set('dani', a.dataset.days ?? String(STATISTIKA_DEFAULT_WINDOW));
     a.href = `?${q.toString()}`;
   }
 }

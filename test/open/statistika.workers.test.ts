@@ -59,12 +59,12 @@ describe('/api/statistika', () => {
     expect(body.days).toHaveLength(7);
   });
 
-  it('reads any other dani as the 30-day window, from the same cache entry', async () => {
+  it('uses the same 90-day cache entry for an absent or unsupported dani', async () => {
     const d = deps();
     const first = (await (await call('st-b.test', '/api/statistika?dani=31', d))!.json()) as PublicStats;
     const second = (await (await call('st-b.test', '/api/statistika', d))!.json()) as PublicStats;
-    expect(first.window.days).toBe(30);
-    expect(second.window.days).toBe(30);
+    expect(first.window).toEqual({ days: 90, since: '2026-06-27', today: '2026-09-24', timeZone: 'Europe/Zagreb' });
+    expect(second.window).toEqual(first.window);
     expect(d.calls.usage).toBe(1);
   });
 
