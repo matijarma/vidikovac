@@ -48,43 +48,43 @@ app/src/city/next-departures.ts:131 #departuresBlock → vetExternal('name', sto
 app/src/city/next-departures.ts:132 #departuresBlock → vetExternal('name', rail.station.name, 'row')
 app/src/city/next-departures.ts:135 #departuresBlock → e(label)
 app/src/city/next-departures.ts:136 #departuresBlock → e(stopName)
-app/src/kiosk.ts:189 #shellMarkup → escapeHtml(s.appName)
-app/src/kiosk.ts:200 #shellMarkup → escapeHtml(s.basics.title)
-app/src/kiosk.ts:200 #shellMarkup → escapeHtml(s.basics.hint)
-app/src/kiosk.ts:201 #shellMarkup → escapeHtml(s.basics.close)
-app/src/kiosk.ts:212 #noticeMarkup → escapeHtml(s.appName)
-app/src/kiosk.ts:212 #noticeMarkup → escapeHtml(title)
-app/src/kiosk.ts:212 #noticeMarkup → escapeHtml(body)
-app/src/kiosk.ts:212 #noticeMarkup → escapeHtml(s.notice.setupAgain)
-app/src/kiosk.ts:397 #renderAlert → alertBox.textContent = text ?? ''
-app/src/kiosk.ts:407 #paintClock → dateEl.textContent = date
-app/src/kiosk.ts:410 #paintClock → clockEl.textContent = time
-app/src/kiosk.ts:423 #clearPairingNotice → pairingNote.textContent = ''
-app/src/kiosk.ts:435 #setText → node.textContent = value
-app/src/kiosk.ts:441 #sentenceOverflows → setText(probeKicker, s.sentence.kicker[sentence.kicker])
-app/src/kiosk.ts:442 #sentenceOverflows → setText(probeText, sentence.text)
-app/src/kiosk.ts:475 #paintSentence → setText(sentenceKicker, s.sentence.kicker[next.kicker])
-app/src/kiosk.ts:476 #paintSentence → setText(sentenceText, next.text)
-app/src/kiosk.ts:666 #paintContext → contextEl.textContent = !credentials ? '' : vetExternal('name', wall.place?.name ?? CITY_AREA.name, 'row') ?? ''
-app/src/kiosk.ts:666 #paintContext → vetExternal('name', wall.place?.name ?? CITY_AREA.name, 'row')
-app/src/kiosk.ts:690 #paintSessionLabel → until.textContent = presentation?.target ? i18n.t('presentation.showing', { name: vetExternal(presentationLabelKind(presentation.target), presentationTargetLabel(i18n, presentation.target,mergedSnapshots(),stops??[],cityStore.snapshot()), 'row') ?? '' }) : fill(s.header.unlockedUntil, { time: clock(sessionExpiresAt) })
-app/src/kiosk.ts:691 #paintSessionLabel → vetExternal(presentationLabelKind(presentation.target), presentationTargetLabel(i18n, presentation.target,mergedSnapshots(),stops??[],cityStore.snapshot()), 'row')
-app/src/kiosk.ts:695 #paintSessionLabel → layer.textContent = presentation?.target ? ` · ${i18n.t('presentation.until', { time: clock(sessionExpiresAt) })}` : ` · ${s.layers[activeLayer]}`
-app/src/kiosk.ts:857 #paintMap → vetExternal('name', stop.name, 'row')
-app/src/kiosk.ts:1087 #touchVariants → escapeHtml(i18n.t(touchContentFailed ? 'presentation.unavailable' : 'status.loading'))
-app/src/kiosk.ts:1259 #paintCode → escapeHtml(screenDead ? s.notice.endsAfterSession : s.invitation.qrWaiting)
-app/src/kiosk.ts:1260 #paintCode → codeA.textContent = '····'
-app/src/kiosk.ts:1261 #paintCode → codeB.textContent = '····'
-app/src/kiosk.ts:1263 #paintCode → link.textContent = ''
-app/src/kiosk.ts:1273 #paintCode → codeA.textContent = display.slice(0, 4)
-app/src/kiosk.ts:1274 #paintCode → codeB.textContent = display.slice(5)
-app/src/kiosk.ts:1278 #paintCode → link.textContent = payload
-app/src/kiosk.ts:1296 #swapCode → escapeHtml(previous)
-app/src/kiosk.ts:1297 #swapCode → escapeHtml(previous.slice(0, dash))
-app/src/kiosk.ts:1297 #swapCode → escapeHtml(previous.slice(dash + 1))
-app/src/kiosk.ts:1386 #mountPairedPhase → escapeHtml(i18n.t('status.loading'))
-app/src/kiosk.ts:1393 #mountPairedPhase → setText(placeholder.querySelector<HTMLElement>('[role=status]')!, i18n.t('presentation.unavailable'))
-app/src/kiosk.ts:1577 #startBeacon → pairingNote.textContent = i18n.t('presentation.connected')
+app/src/kiosk.ts:191 #shellMarkup → escapeHtml(s.appName)
+app/src/kiosk.ts:202 #shellMarkup → escapeHtml(s.basics.title)
+app/src/kiosk.ts:202 #shellMarkup → escapeHtml(s.basics.hint)
+app/src/kiosk.ts:203 #shellMarkup → escapeHtml(s.basics.close)
+app/src/kiosk.ts:214 #noticeMarkup → escapeHtml(s.appName)
+app/src/kiosk.ts:214 #noticeMarkup → escapeHtml(title)
+app/src/kiosk.ts:214 #noticeMarkup → escapeHtml(body)
+app/src/kiosk.ts:214 #noticeMarkup → escapeHtml(s.notice.setupAgain)
+app/src/kiosk.ts:399 #renderAlert → alertBox.textContent = text ?? ''
+app/src/kiosk.ts:409 #paintClock → dateEl.textContent = date
+app/src/kiosk.ts:412 #paintClock → clockEl.textContent = time
+app/src/kiosk.ts:425 #clearPairingNotice → pairingNote.textContent = ''
+app/src/kiosk.ts:437 #setText → node.textContent = value
+app/src/kiosk.ts:443 #sentenceOverflows → setText(probeKicker, s.sentence.kicker[sentence.kicker])
+app/src/kiosk.ts:444 #sentenceOverflows → setText(probeText, sentence.text)
+app/src/kiosk.ts:477 #paintSentence → setText(sentenceKicker, s.sentence.kicker[next.kicker])
+app/src/kiosk.ts:478 #paintSentence → setText(sentenceText, next.text)
+app/src/kiosk.ts:668 #paintContext → contextEl.textContent = !credentials ? '' : vetExternal('name', wall.place?.name ?? CITY_AREA.name, 'row') ?? ''
+app/src/kiosk.ts:668 #paintContext → vetExternal('name', wall.place?.name ?? CITY_AREA.name, 'row')
+app/src/kiosk.ts:692 #paintSessionLabel → until.textContent = presentation?.target ? i18n.t('presentation.showing', { name: vetExternal(presentationLabelKind(presentation.target), presentationTargetLabel(i18n, presentation.target,mergedSnapshots(),stops??[],cityStore.snapshot()), 'row') ?? '' }) : fill(s.header.unlockedUntil, { time: clock(sessionExpiresAt) })
+app/src/kiosk.ts:693 #paintSessionLabel → vetExternal(presentationLabelKind(presentation.target), presentationTargetLabel(i18n, presentation.target,mergedSnapshots(),stops??[],cityStore.snapshot()), 'row')
+app/src/kiosk.ts:697 #paintSessionLabel → layer.textContent = presentation?.target ? ` · ${i18n.t('presentation.until', { time: clock(sessionExpiresAt) })}` : ` · ${s.layers[activeLayer]}`
+app/src/kiosk.ts:859 #paintMap → vetExternal('name', stop.name, 'row')
+app/src/kiosk.ts:1089 #touchVariants → escapeHtml(i18n.t(touchContentFailed ? 'presentation.unavailable' : 'status.loading'))
+app/src/kiosk.ts:1261 #paintCode → escapeHtml(screenDead ? s.notice.endsAfterSession : s.invitation.qrWaiting)
+app/src/kiosk.ts:1262 #paintCode → codeA.textContent = '····'
+app/src/kiosk.ts:1263 #paintCode → codeB.textContent = '····'
+app/src/kiosk.ts:1265 #paintCode → link.textContent = ''
+app/src/kiosk.ts:1275 #paintCode → codeA.textContent = display.slice(0, 4)
+app/src/kiosk.ts:1276 #paintCode → codeB.textContent = display.slice(5)
+app/src/kiosk.ts:1280 #paintCode → link.textContent = payload
+app/src/kiosk.ts:1298 #swapCode → escapeHtml(previous)
+app/src/kiosk.ts:1299 #swapCode → escapeHtml(previous.slice(0, dash))
+app/src/kiosk.ts:1299 #swapCode → escapeHtml(previous.slice(dash + 1))
+app/src/kiosk.ts:1389 #mountPairedPhase → escapeHtml(i18n.t('status.loading'))
+app/src/kiosk.ts:1396 #mountPairedPhase → setText(placeholder.querySelector<HTMLElement>('[role=status]')!, i18n.t('presentation.unavailable'))
+app/src/kiosk.ts:1580 #startBeacon → pairingNote.textContent = i18n.t('presentation.connected')
 app/src/kiosk/arrival-cells.ts:34 #etaMarkup → escapeHtml(clock(row.atMs))
 app/src/kiosk/arrival-cells.ts:35 #etaMarkup → escapeHtml(row.minutes === 0 ? s.arrivals.now : fill(s.arrivals.inMinutes, { n: row.minutes }))
 app/src/kiosk/arrival-cells.ts:37 #etaMarkup → escapeHtml(row.live?s.arrivals.live:s.arrivals.scheduled)

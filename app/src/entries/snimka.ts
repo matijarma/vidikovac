@@ -14,7 +14,7 @@ import {
   type EventsFile, type NewsFile, type NoticesFile, type PlacesFile, type RoutesFile, type SeriesFile, type SnimkaManifest,
 } from '../../../shared/snimka';
 import { SnimkaError } from '../../../shared/snimka-codec';
-import { startEngagement } from '../engagement';
+import { engage } from '../engagement-hooks';
 import { detectLagano, markLagano } from '../ui/lagano';
 import { createThemeController } from '../ui/theme';
 import { readAddress, writeAddress } from '../snimka/address';
@@ -57,7 +57,7 @@ markLagano(document.documentElement, lightweight);
 const theme = createThemeController();
 if (!lightweight) void import('../ui/fonts.css');
 // The optional, once-per-document engagement count (app/src/engagement.ts); a retry of the replay's load never restarts it.
-startEngagement({ surface: 'snimka' });
+engage({ surface: 'snimka' });
 
 const reducedMotion = ((): boolean => {
   try { return globalThis.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch { return false; }

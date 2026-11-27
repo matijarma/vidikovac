@@ -5,6 +5,6 @@
 // alone, so the file never carries it. The live statistics the page opens in a
 // dialog are part of this page, never a count of their own (the framed
 // /statistika/ excludes itself).
-import { startEngagement } from '../engagement';
+import { engage } from '../engagement-hooks';
 
-startEngagement({ surface: 'proposal' });
+engage({ surface: 'proposal' });

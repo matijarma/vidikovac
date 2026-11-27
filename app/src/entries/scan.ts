@@ -14,7 +14,7 @@
 import { scan as scanRequest } from '../api';
 import { bootPage } from '../boot';
 import { readDevMode, showDev, withDevFlag } from '../core/dev-mode';
-import { startEngagement } from '../engagement';
+import { engage } from '../engagement-hooks';
 import { activateDashboardGraph } from '../prefetch-dashboard';
 import { codeFromHash, createScanPage, type ScanPageHandle } from '../scan';
 import { isQrScanSupported } from '../ui/qrScanner';
@@ -39,8 +39,8 @@ if (dev) void showDev(i18n, null);
 // The optional, once-per-document engagement count (app/src/engagement.ts): here, at the entry, so the remount a
 // language switch does never restarts it. DEV counts nothing. Never beside a redemption in flight (the same rule as the
 // warm-up below): with a code on its way the page is about to leave, and it begins only if the code is refused.
-const engage = (): void => { if (!dev) startEngagement({ surface: 'code-entry' }); };
-if (!codeOnItsWay) engage();
+const startCount = (): void => { if (!dev) engage({ surface: 'code-entry' }); };
+if (!codeOnItsWay) startCount();
 let page = mount();
 // The one Manrope family, at once: a slow link never finishes it before the hop and the hop cancels it, a fast link
 // has it cached for /d/, which then never swaps its fonts (round 3 review, N3).
@@ -61,7 +61,7 @@ function mount(): ScanPageHandle {
     scannerSupported: isQrScanSupported(),
     scan: async (code) => {
       const result = await scanRequest(code);
-      if ('error' in result) { activateDashboardGraph(document); engage(); }
+      if ('error' in result) { activateDashboardGraph(document); startCount(); }
       return result;
     },
   });

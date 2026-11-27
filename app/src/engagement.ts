@@ -1,6 +1,8 @@
 // The optional first-party page-engagement collector (shared/engagement.ts is
 // the contract; worker/routes/engagement.ts and MetricsDO.recordEngagement are
-// the server). Per document it can say two facts to the Worker, once each:
+// the server). Pages never import it: engagement-hooks.ts loads it after the
+// page itself, so it is never part of a screen's initial load. Per document it
+// can say two facts to the Worker, once each:
 //   visible  (page_visible) this document was in the foreground for
 //            ENGAGEMENT_VISIBLE_MS (ten seconds), counted cumulatively, only
 //            after the collector started and only while the surface was active;
@@ -157,88 +159,6 @@ export function startEngagement(options: EngagementOptions, env: EngagementEnv |
   } catch {
     return EXCLUDED;
   }
-}
-
-/** The surface of a prose page served by entries/static.ts, from its path; null for any other path. */
-export function staticPageSurface(pathname: string): EngagementSurface | null {
-  const path = pathname.replace(/\/index\.html$/, '').replace(/\/+$/, '');
-  if (path === '/izvori') return 'sources';
-  if (path === '/privatnost') return 'privacy';
-  if (path === '/pristupacnost') return 'accessibility';
-  return null;
-}
-
-/** The session surface the /d/ entry hands over: only the subscriptions and the snapshot this needs. */
-export interface EngagementSession {
-  onJoined(listener: (snapshot: { phase: string; dataToken: string | null }) => void): () => void;
-  onClose(listener: (code: number) => void): () => void;
-  onExpired(listener: () => void): () => void;
-  onError(listener: (error: string) => void): () => void;
-  snapshot(): { phase: string };
-}
-
-/**
- * /d/: starts only once the room has authenticated this tab (onJoined), with the
- * data token the session already holds; counts only while the session is live;
- * a reconnect resumes the same collector; expiry or a closed session ends it.
- * The session's own counters (panel_open, export) are untouched by this.
- */
-export function watchSessionEngagement(session: EngagementSession, start: (options: EngagementOptions) => EngagementHandle = (o) => startEngagement(o)): () => void {
-  let handle: EngagementHandle | null = null;
-  let ended = false;
-  const offs: (() => void)[] = [];
-  const end = (): void => {
-    if (ended) return;
-    ended = true;
-    handle?.stop();
-    for (const off of offs.splice(0)) { try { off(); } catch { /* already gone */ } }
-  };
-  try {
-    offs.push(session.onJoined((snapshot) => {
-      if (ended || snapshot.phase !== 'live' || typeof snapshot.dataToken !== 'string' || !snapshot.dataToken) return;
-      handle ??= start({ surface: 'dashboard', bearer: snapshot.dataToken });
-      handle.setActive(true);
-    }));
-    offs.push(session.onClose(() => {
-      if (session.snapshot().phase === 'connecting') handle?.setActive(false);
-      else end();
-    }));
-    offs.push(session.onExpired(end));
-    offs.push(session.onError(() => {
-      const phase = session.snapshot().phase;
-      if (phase === 'closed' || phase === 'expired') end();
-    }));
-  } catch {
-    // A session without these hooks (an older bundle, a test double) is simply not counted.
-    end();
-  }
-  return end;
-}
-
-/**
- * /kiosk/: the setup wizard alone is a surface, and only once somebody uses it.
- * The collector is created the first time the phase is 'setup' and waits there
- * for a trusted activation (a screen showing the wizard to an empty room is not
- * a visitor); it ends for good when the screen starts running (invitation,
- * paired, a notice), and a later return to setup cannot restart it. A screen
- * running on its credentials never reaches 'setup' unless a person presses
- * start-over on it.
- */
-export function kioskSetupEngagement(start: (options: EngagementOptions) => EngagementHandle = (o) => startEngagement(o)): (phase: string) => void {
-  let handle: EngagementHandle | null = null;
-  let ended = false;
-  return (phase) => {
-    try {
-      if (ended) return;
-      if (phase === 'setup') {
-        handle ??= start({ surface: 'kiosk-setup', startOn: 'activation' });
-        handle.setActive(true);
-      } else if (handle !== null) {
-        ended = true;
-        handle.stop();
-      }
-    } catch { /* optional */ }
-  };
 }
 
 // --- Exclusions ----------------------------------------------------------------

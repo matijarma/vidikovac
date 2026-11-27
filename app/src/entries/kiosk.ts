@@ -10,7 +10,7 @@ import { BEACON_STORAGE_KEY } from '../beacon';
 import { bootPage } from '../boot';
 import { devScopedStorage, readDevMode, requestDevScreen, showDev, withDevFlag } from '../core/dev-mode';
 import { createMapModeStore } from '../core/map-mode-store';
-import { kioskSetupEngagement } from '../engagement';
+import { kioskSetupEngagement } from '../engagement-hooks';
 import { mountKiosk } from '../kiosk';
 import { parseKioskMapMode } from '../core/map-mode-store';
 import { createMapRenderer } from '../map/renderers';

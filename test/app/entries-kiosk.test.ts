@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mountKiosk } from '../../app/src/kiosk';
 import { THEME_STORAGE_KEY } from '../../app/src/ui/theme';
 import { ENGAGEMENT_START_PATH } from '../../shared/engagement';
+import { loadEngagement } from '../../app/src/engagement-hooks';
 import { stubLocalStorage } from './helpers';
 
 stubLocalStorage();
@@ -78,7 +79,7 @@ describe('the /kiosk/ entry: the solar default and ?tema=', () => {
   });
 });
 
-// The optional engagement count (app/src/engagement.ts) covers the setup wizard alone, from the first time somebody
+// The optional engagement count (app/src/engagement-hooks.ts) covers the setup wizard alone, from the first time somebody
 // uses it. happy-dom reports an automated browser (navigator.webdriver), which the collector excludes; these tests
 // present an ordinary one. happy-dom has no isTrusted, so the press below is marked as a browser's own.
 describe('the setup wizard alone carries the optional engagement count', () => {
@@ -102,13 +103,17 @@ describe('the setup wizard alone carries the optional engagement count', () => {
     press();
     expect(starts()).toHaveLength(0);
     onPhaseChange!('setup');
-    // The wizard on its own, with nobody touching it, asks for nothing.
+    // The collector arrives with a dynamic import once the wizard shows; on its own, with nobody touching it, it asks
+    // for nothing.
+    await loadEngagement();
+    await new Promise((resolve) => setTimeout(resolve, 20));
     expect(starts()).toHaveLength(0);
     press();
     expect(starts()).toHaveLength(1);
     onPhaseChange!('invitation');
     onPhaseChange!('setup');
     press();
+    await new Promise((resolve) => setTimeout(resolve, 20));
     expect(starts()).toHaveLength(1);
     expect(JSON.parse(String(starts()[0]![1]!.body))).toEqual({ surface: 'kiosk-setup' });
   });

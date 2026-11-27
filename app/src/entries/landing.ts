@@ -2,7 +2,7 @@
 // selection, four-chapter motion, and the separately labelled public data.
 import { fetchTeaser } from '../api';
 import { bootPage } from '../boot';
-import { startEngagement } from '../engagement';
+import { engage } from '../engagement-hooks';
 import { syncCaptureImages, watchCaptureErrors } from '../landing/images';
 import { mountLandingLive, type LandingLive } from '../landing/live';
 import { mountStory, type StoryHandle } from '../landing/story';
@@ -31,7 +31,7 @@ if (typeof document !== 'undefined' && document.body?.classList.contains('ld-pag
   });
   markLagano(document.documentElement, lightweight);
   // The optional, once-per-document engagement count (app/src/engagement.ts); a locale switch never restarts it.
-  startEngagement({ surface: 'landing' });
+  engage({ surface: 'landing' });
   let live: LandingLive | undefined;
   let story: StoryHandle | undefined;
   const { i18n, theme } = bootPage({

@@ -16,15 +16,14 @@ import {
   ENGAGEMENT_REQUEST_TIMEOUT_MS,
   ENGAGEMENT_RETRY_DELAYS_MS,
   isTrustedActivation,
-  kioskSetupEngagement,
   startEngagement,
-  staticPageSurface,
-  watchSessionEngagement,
   type EngagementEnv,
+  type EngagementHandle,
   type EngagementOptions,
-  type EngagementSession,
   type VisibilityHistoryEntry,
 } from '../../app/src/engagement';
+import { engage, kioskSetupEngagement, loadEngagement, staticPageSurface } from '../../app/src/engagement-hooks';
+import { watchSessionEngagement, type EngagementSession } from '../../app/src/engagement-session';
 import { DEV_FLAG, DEV_STORAGE_KEY } from '../../app/src/core/dev-mode';
 
 type Fn = (event: never) => void;
@@ -853,6 +852,15 @@ describe('/kiosk/: the setup wizard alone, and only once somebody uses it', () =
     expect(h.listeners()).toBe(0);
   });
 
+  it('creates its collector with the activation gate, once', async () => {
+    const seen: EngagementOptions[] = [];
+    const h = harness();
+    const phase = kioskSetupEngagement((o) => { seen.push(o); return h.start(o); });
+    phase('setup');
+    phase('setup');
+    expect(seen).toEqual([{ surface: 'kiosk-setup', startOn: 'activation' }]);
+  });
+
   it('a wizard that is left unused ends without a request and without listeners', async () => {
     const h = harness();
     const phase = kioskSetupEngagement((o) => h.start(o));
@@ -870,14 +878,14 @@ describe('/kiosk/: the setup wizard alone, and only once somebody uses it', () =
 describe('the entries that carry the count', () => {
   const read = (path: string): string => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
   it.each([
-    ['landing.ts', "startEngagement({ surface: 'landing' })"],
-    ['static.ts', 'if (surface) startEngagement({ surface })'],
-    ['statistika.ts', "startEngagement({ surface: 'statistika' })"],
-    ['snimka.ts', "startEngagement({ surface: 'snimka' })"],
-    ['scan.ts', "if (!dev) startEngagement({ surface: 'code-entry' })"],
-    ['scan.ts', 'if (!codeOnItsWay) engage()'],
-    ['scan.ts', "if ('error' in result) { activateDashboardGraph(document); engage(); }"],
-    ['prijava.ts', "startEngagement({ surface: 'proposal' })"],
+    ['landing.ts', "engage({ surface: 'landing' })"],
+    ['static.ts', 'if (surface) engage({ surface })'],
+    ['statistika.ts', "engage({ surface: 'statistika' })"],
+    ['snimka.ts', "engage({ surface: 'snimka' })"],
+    ['scan.ts', "if (!dev) engage({ surface: 'code-entry' })"],
+    ['scan.ts', 'if (!codeOnItsWay) startCount()'],
+    ['scan.ts', "if ('error' in result) { activateDashboardGraph(document); startCount(); }"],
+    ['prijava.ts', "engage({ surface: 'proposal' })"],
   ])('%s starts its surface once, at the entry', (file, call) => {
     const source = read(`app/src/entries/${file}`);
     expect(source.split(call).length - 1).toBe(1);
@@ -885,12 +893,80 @@ describe('the entries that carry the count', () => {
   it('the DEV grid and the head theme module carry nothing', () => {
     for (const file of ['dev.ts', 'theme-init.ts']) expect(read(`app/src/entries/${file}`), file).not.toMatch(/engagement/i);
   });
+  it('no entry imports the collector itself: it always arrives through the hooks, after the page', () => {
+    for (const file of ['landing.ts', 'static.ts', 'statistika.ts', 'snimka.ts', 'scan.ts', 'prijava.ts', 'dashboard.ts', 'kiosk.ts']) {
+      const source = read(`app/src/entries/${file}`);
+      expect(source, file).toMatch(/from '\.\.\/engagement-(?:hooks|session)'/);
+      expect(source, file).not.toMatch(/from '\.\.\/engagement'/);
+    }
+    for (const file of ['engagement-hooks.ts', 'engagement-session.ts']) {
+      expect(read(`app/src/${file}`), file).not.toMatch(/^import (?!type )[^;]*from '\.\/engagement';/m);
+    }
+  });
   it('the proposal\'s hosted page loads its entry from the builder; the submitted file never does', async () => {
     const { render } = await import('../../scripts/build-prijava.mjs');
     const { hosted, file } = render();
     expect(hosted).toContain('<script type="module" src="./prijava.js"></script>\n<script type="module" src="/src/entries/prijava.ts"></script>');
     expect(file).not.toContain('entries/prijava');
     expect(read('docs/prijava/src/prijava.js')).not.toMatch(/engagement/i);
+  });
+});
+
+describe('engage: the collector loads after the page', () => {
+  function deferred() {
+    let resolve!: (value: { startEngagement: (o: EngagementOptions) => EngagementHandle }) => void;
+    let reject!: (error: unknown) => void;
+    const promise = new Promise<{ startEngagement: (o: EngagementOptions) => EngagementHandle }>((res, rej) => { resolve = res; reject = rej; });
+    return { promise, resolve, reject };
+  }
+
+  it('answers at once, starts the collector when the module arrives, and forwards to it', async () => {
+    const h = harness();
+    const module = deferred();
+    const handle = engage({ surface: 'landing' }, () => module.promise);
+    expect(handle.status()).toBe('waiting');
+    expect(h.calls).toEqual([]);
+    module.resolve({ startEngagement: (o) => h.start(o) });
+    await h.flush();
+    expect(h.starts().map((c) => c.body)).toEqual([{ surface: 'landing' }]);
+    expect(handle.status()).toBe('running');
+    handle.stop();
+    expect(handle.status()).toBe('stopped');
+  });
+
+  it('remembers a pause from before the module arrived', async () => {
+    const h = harness();
+    const module = deferred();
+    const handle = engage({ surface: 'dashboard', bearer: 'dt' }, () => module.promise);
+    handle.setActive(false);
+    module.resolve({ startEngagement: (o) => h.start(o) });
+    await h.advance(60_000);
+    expect(h.calls).toEqual([]);
+    handle.setActive(true);
+    await h.advance(ENGAGEMENT_VISIBLE_MS);
+    expect(h.events()).toEqual(['visible']);
+  });
+
+  it('a stop before the module arrives means it never starts; a module that fails to load leaves the page alone', async () => {
+    const h = harness();
+    const late = deferred();
+    const stopped = engage({ surface: 'landing' }, () => late.promise);
+    stopped.stop();
+    late.resolve({ startEngagement: (o) => h.start(o) });
+    await h.advance(60_000);
+    expect(h.calls).toEqual([]);
+    const broken = deferred();
+    const failed = engage({ surface: 'landing' }, () => broken.promise);
+    broken.reject(new TypeError('chunk failed'));
+    await h.flush();
+    expect(failed.status()).toBe('stopped');
+    expect(() => engage({ surface: 'landing' }, () => { throw new Error('no import'); })).not.toThrow();
+  });
+
+  it('the real loader fetches the collector module once', async () => {
+    const first = loadEngagement();
+    expect(loadEngagement()).toBe(first);
+    expect(typeof (await first).startEngagement).toBe('function');
   });
 });
 

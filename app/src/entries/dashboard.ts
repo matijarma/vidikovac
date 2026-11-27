@@ -10,7 +10,7 @@ import { readDevMode, requestDevSession, showDev, withDevFlag } from '../core/de
 import { createMapModeStore } from '../core/map-mode-store';
 import { rememberScreenLabel } from '../core/screen-label';
 import { mountDashboard, parseSessionHash, type DashboardHandle, type SessionHashParams } from '../dashboard';
-import { watchSessionEngagement } from '../engagement';
+import { watchSessionEngagement } from '../engagement-session';
 import { canExportCalendarItem, copyWithAttribution, geojsonFile, icsFile, icsForItem, itemExportText, printAct, shareLink } from '../export';
 import { fillAttribution } from '../attribution';
 import { wordmarkMarkup } from '../experience/chrome';

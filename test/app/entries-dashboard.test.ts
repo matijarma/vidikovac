@@ -215,7 +215,7 @@ describe('the composed no-room page', () => {
   });
 });
 
-// The optional engagement count (app/src/engagement.ts) starts on /d/ only once the room has joined this tab, with
+// The optional engagement count (app/src/engagement-hooks.ts) starts on /d/ only once the room has joined this tab, with
 // the data token the session already holds. happy-dom reports an automated browser (navigator.webdriver), which the
 // collector excludes; this test presents an ordinary one.
 describe('the optional engagement count waits for a joined session', () => {
@@ -243,6 +243,9 @@ describe('the optional engagement count waits for a joined session', () => {
     for (const listener of [...joined]) listener({ phase, dataToken: 'data-token-1' });
     // A reconnect joins again: the same collector, no second start.
     for (const listener of [...joined]) listener({ phase, dataToken: 'data-token-2' });
+    // The collector arrives with a dynamic import after the join, and asks then.
+    await vi.waitFor(() => expect(starts()).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 20));
     expect(starts()).toHaveLength(1);
     expect(starts()[0]![1]!.headers).toEqual({ 'content-type': 'application/json', authorization: 'Bearer data-token-1' });
     expect(JSON.parse(String(starts()[0]![1]!.body))).toEqual({ surface: 'dashboard' });

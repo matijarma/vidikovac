@@ -5,7 +5,7 @@
 // framed view /prijava/ opens in a dialog: no page chrome, and every link
 // that would leave the page opens a new tab instead of navigating the frame.
 import { STATISTIKA_WINDOWS, statistikaWindow, type PublicStats, type StatistikaWindow } from '../../../shared/statistika';
-import { startEngagement } from '../engagement';
+import { engage } from '../engagement-hooks';
 import { detectLagano, markLagano } from '../ui/lagano';
 import { createThemeController } from '../ui/theme';
 import { defaultScope, renderAll, renderError, renderScope, renderUsage, renderValues, type ScopeName } from '../statistika/render';
@@ -14,7 +14,7 @@ import '../ui/print.css';
 import '../ui/statistika.css';
 
 // The optional once-per-document count (app/src/engagement.ts); ?ugradeno=1 and a framed copy exclude themselves.
-startEngagement({ surface: 'statistika' });
+engage({ surface: 'statistika' });
 
 function safeLocalStorage(): Storage | undefined {
   try { return window.localStorage; } catch { return undefined; }

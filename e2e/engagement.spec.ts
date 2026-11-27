@@ -83,7 +83,10 @@ test.describe('anonymous page engagement against the local Worker', () => {
       const page = await context.newPage();
       const seen = watch(page);
       const started = page.waitForResponse(isStart);
+      const collector = page.waitForRequest((r) => /\/assets\/engagement-(?!hooks)/.test(new URL(r.url()).pathname));
       await page.goto('/privatnost/?dani=7#tocka-4');
+      // The collector arrives after the page, from this origin.
+      expect(new URL((await collector).url()).origin).toBe(APP_URL);
       const start = await started;
       const startedAt = Date.now();
       expect(start.status()).toBe(200);
@@ -206,6 +209,9 @@ test.describe('anonymous page engagement against the local Worker', () => {
       const kiosk = await kioskContext.newPage();
       await kiosk.setViewportSize({ width: 1920, height: 1080 });
       const kioskSeen = watch(kiosk);
+      // The collector's own chunk (not the small hooks module every page carries).
+      const collectorLoads: string[] = [];
+      kiosk.on('request', (r) => { const path = new URL(r.url()).pathname; if (/\/assets\/engagement-(?!hooks)/.test(path)) collectorLoads.push(path); });
       await kiosk.goto(kioskUrl);
       const { scanUrl } = await readPairing(kiosk, APP_URL);
       const phone = await phoneContext.newPage();
@@ -230,6 +236,7 @@ test.describe('anonymous page engagement against the local Worker', () => {
       // The code page handed over to /d/ without a collector of its own; the running screen asked for nothing.
       expect(phoneSeen.filter((s) => s.path === ENGAGEMENT_START_PATH).map((s) => [s.body.surface, new URL(s.page).pathname])).toEqual([['dashboard', '/d/']]);
       expect(kioskSeen).toEqual([]);
+      expect(collectorLoads, 'a running screen never even loads the collector').toEqual([]);
     } finally {
       await phoneContext.close();
       await kioskContext.close();

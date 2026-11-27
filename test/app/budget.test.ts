@@ -38,6 +38,11 @@ const MAP_RUNTIME_ENTRIES = ['src/motion/integrator.ts', '../shared/motion/netwo
 const TOUCH_RUNTIME_ENTRY = 'src/kiosk/touch-content.ts';
 /** Decision 16: deferred session-sheet bytes remain in the comparable phone map-open budget. */
 const SESSION_RUNTIME_ENTRY = 'src/experience/session-sheet.ts';
+/** The optional engagement collector: app/src/engagement-hooks.ts loads it after the page, so no screen's initial load
+ *  carries it (the filed figure is HTML, CSS and JavaScript of the initial load); its deferred bytes are reported and
+ *  bounded on their own instead. */
+const ENGAGEMENT_COLLECTOR = 'src/engagement.ts';
+const ENGAGEMENT_DEFERRED_BUDGET_BYTES = 5_000;
 /** Manifest keys of the chunks the lightweight path must never reference. */
 const FORBIDDEN_CHUNKS = ['src/ui/fonts.css', 'src/map/maplibre-entry.ts', 'src/motion/schema-map.ts'] as const;
 const NETWORK_ARTEFACT = 'zet-network.json';
@@ -152,6 +157,19 @@ describe('lightweight transfer: 200 kB, kiosk 210 kB under reveal-pass decision 
       const js = readFileSync(join(outDir, manifest[key]!.file), 'utf8');
       // Row ids only city/nearby.ts writes.
       expect(js, `${key} carries the U blizini selection`).not.toContain('always:heritage:');
+    }
+  });
+  it('loads the optional engagement collector after the page, never on a screen\u2019s initial load, and keeps it small', () => {
+    expect(manifest[ENGAGEMENT_COLLECTOR]?.isDynamicEntry).toBe(true);
+    for (const entry of [...LIGHTWEIGHT_ENTRIES, 'snimka/index.html', 'statistika/index.html', 'prijava/index.html', 's/index.html']) {
+      expect(staticGraph(entry), entry).not.toContain(ENGAGEMENT_COLLECTOR);
+    }
+    for (const entry of LIGHTWEIGHT_ENTRIES) {
+      const initial = new Set(staticGraph(entry));
+      const deferred = staticGraph(ENGAGEMENT_COLLECTOR).filter((key) => !initial.has(key));
+      const total = deferred.reduce((sum, key) => sum + measure(manifest[key]!.file).gzip, 0);
+      console.log(`[budget] /${entry.replace('index.html', '')} engagement collector, loaded after the page (diagnostic): ${total} gzip bytes`);
+      expect(total, `the deferred engagement collector of ${entry}`).toBeLessThan(ENGAGEMENT_DEFERRED_BUDGET_BYTES);
     }
   });
   it('defers the phone session sheet without hiding its bytes from comparable map accounting', () => {
