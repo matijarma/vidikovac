@@ -18,7 +18,7 @@
    - `node scripts/build-transit-release.mjs` (deterministic: the same archive and stamps give the same bytes and release id in any clone, `scripts/check-transit-release-determinism.mjs`);
    - the changed paths must all be generated artefacts (the `GENERATED` set and `app/public/data/lastrun/*.json`); overrides, sources, workflows and config abort the run;
    - offline checks of the manifest and of every staged object (key, size, SHA-256, motion hashes);
-   - `npm run typecheck`, `npm run typecheck:tests`, `npm test`, `npm run build`;
+   - `npm run typecheck`, `npm run typecheck:tests`, `npm test`, `npm run build`. `npm test` also writes a JSON report; when a red run names at most 8 red files there, exactly those files get **one** rerun alone, on two workers, and the gate passes only if all of them pass it (a test that ran past its timeout on a loaded host passes alone, a defect fails again). No usable report, a red run without a red file, or more files: no rerun;
    - `node scripts/check-transit-joins.mjs` and the configured acceptance command.
 
    A missing validator or acceptance command **fails closed**. It is not counted as the candidate's failure, so the run is retried once they exist. Without `--publish` the run ends here (`candidate-ready`) and changes nothing remote.
@@ -130,7 +130,7 @@ Default `~/.local/state/vidikovac-transit-maintenance`, mode 0700, owned by the 
 | `repo/` | managed clone; `repo/.git/vidikovac-transit-maintenance.json` marks it. A clone without the marker is refused, never deleted |
 | `clone-staging/` | a clone in progress, renamed to `repo/` only once complete and marked. A leftover from an interrupted clone is removed only when it is our private directory holding `vidikovac-transit-maintenance-staging.json`; anything else there is refused (`clone-staging-unmanaged`) |
 | `lib/<sha256>/transit-maintenance.py` | frozen runner the unit executes (written by the installer) |
-| `config.json` | `{"acceptanceCommand": ["npm", "run", "…"]}`, set by root; first word `npm` or `node`, no shell |
+| `config.json` | `{"acceptanceCommand": ["node", "scripts/check-artefacts.mjs", "--offline"]}`, written by the installer when absent (`ACCEPTANCE_COMMAND`); an existing file is never rewritten; first word `npm` or `node`, no shell |
 | `runs/<runId>/` | `run.log`, `cmd-NNN-*.log`, `result.json`; the last 20 are kept |
 | `status.json`, `last-run.json`, `last-good.json` | latest status, result and verified release |
 | `failed.json` | blocked `(archive, tree)` fingerprints with their error codes |
@@ -164,8 +164,8 @@ It finishes with `daemon-reload` and `enable --now` on the timer. Without `--pub
 
 Before enabling `--publish`:
 - the Wave 2 Worker (release 0 without a manifest, the readiness contract, CatalogueDO no longer importing ZET) must be deployed and the contract answering `ready` with null identities; `scripts/check-transit-joins.mjs` then exists on `main` too;
-- `config.json` must name the acceptance command, for example `{"acceptanceCommand": ["node", "scripts/check-artefacts.mjs", "--offline"]}` (feed versions agree across the artefacts, last-tram files valid for seven more days);
-- `npm test` must pass on a candidate of the current feed (see "The gate on feed 000398" below: today it does not);
+- `config.json` must name the acceptance command; the installer writes the reviewed one, `{"acceptanceCommand": ["node", "scripts/check-artefacts.mjs", "--offline"]}` (feed versions agree across the artefacts, last-tram files valid for seven more days);
+- `npm test` must pass on a candidate of the current feed (see "The gate on feed 000398" below);
 - one manual run without `--publish` should end `candidate-ready` comfortably within 45 minutes.
 
 ## Release 0 and the first activation
@@ -174,7 +174,10 @@ Without `app/public/data/transit-release.json` the Worker serves the stored cata
 
 ## The gate on feed 000398
 
-On a 000398 candidate (27 November 2026) the production gate `npm test` fails 16 tests in 15 files. About half read `app/public/data` as if it were frozen at feed 000396 (strike-day replays, September lastrun files, pinned counts) and would fail every future feed; they need pinned fixtures or feed-independent properties. The rest are network invariants that really changed in 000398 (412 to 363 edges, 141 to 109 tram patterns, no route-6 path from Zrinjevac to Botanički vrt, five fewer terminus loops, a stop moved about 100 m at Kvaternikov trg) and need a person's review. Until both are done every candidate stops at `gate-test`, is recorded as failed and blocks its fingerprint; nothing is pushed.
+On a 000398 candidate (27 November 2026) the production gate `npm test` first failed 16 tests in 15 files, and now passes (W2F). Two kinds of failure, both resolved in the tests, none in the data:
+
+- **Tests that read `app/public/data` as if it were frozen at feed 000396** (strike-day replays, a September last-tram file) now read pinned copies in `test/fixtures/feed-000396` (README there: source archive, sizes, how they rebuild byte for byte). A count that is a fact about one feed (stop names, matched dwell platforms) became a property plus a pin per reviewed feed, and the street index tolerates a few stops a newer feed retired. One was a bug of the test: `gtfs-expect` read 07:02 at the winter offset after 28 March 2027.
+- **Network measurements that really changed in 000398** were checked against both GTFS archives. Today's builder rebuilds every 000396 network, schema and expectation artefact byte for byte, so every difference comes from the source: 000398 runs 109 of 000396's 141 tram shapes (108 with identical points), and the 32 that left were run only on 3 and 4 October 2026 (services `0_31`, `0_32`, a weekend diversion). With them go 49 rail edges (412 to 363), 32 tram patterns (141 to 109), the Botanički vrt to Zrinjevac hops of lines 6 and 9 and five undrawn terminus loops (18 to 13); shape `3_3` became a valid polyline, so no tram path is synthetic; `stops.txt` moves platform 236_1 at Kvaternikov trg 97.7 m. `test/fixtures/reviewed-feeds.ts` lists the reviewed feeds (000396, 000398): each such test keeps its properties on every feed and checks its exact numbers on a reviewed one, so a newer feed is held to the properties and not failed for being newer.
 
 ## Outcomes
 

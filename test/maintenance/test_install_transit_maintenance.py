@@ -6,6 +6,7 @@ import contextlib
 import hashlib
 import importlib.util
 import io
+import json
 import os
 import tempfile
 import unittest
@@ -160,9 +161,20 @@ class Installer(unittest.TestCase):
         self.assertEqual([c[:3] for c in self.calls], [['loginctl', 'show-user', self.calls[0][2]], ['systemd-analyze', '--user', 'verify'],
                                                        ['systemctl', '--user', 'daemon-reload'], ['systemctl', '--user', 'enable']])
         self.assertEqual(self.calls[-1][-1], f'{inst.NAME}.timer')
-        # Re-running with the same runner is idempotent.
+        # The reviewed acceptance command, which the runner reads and fails closed without.
+        config = self.state / 'config.json'
+        self.assertEqual(json.loads(config.read_text()), {'acceptanceCommand': ['node', 'scripts/check-artefacts.mjs', '--offline']})
+        self.assertEqual(config.stat().st_mode & 0o777, 0o600)
+        # Re-running with the same runner is idempotent, and never rewrites an operator's own config.json.
+        config.write_text('{"acceptanceCommand": ["npm", "run", "accept:own"]}')
         self.calls.clear()
         self.assertEqual(self.install('--enable', '--publish')[0], 0)
+        self.assertEqual(json.loads(config.read_text()), {'acceptanceCommand': ['npm', 'run', 'accept:own']})
+
+    def test_the_acceptance_command_is_one_the_runner_accepts(self):
+        self.assertIn(inst.ACCEPTANCE_COMMAND[0], ('npm', 'node'))
+        self.assertTrue(all(isinstance(a, str) and a for a in inst.ACCEPTANCE_COMMAND))
+        self.assertTrue((SCRIPT.parents[1] / inst.ACCEPTANCE_COMMAND[1]).is_file())
 
 
 if __name__ == '__main__':

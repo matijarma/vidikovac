@@ -14,7 +14,9 @@ DIR/lib/<sha256>/transit-maintenance.py (read-only; the units run that frozen
 copy, never a mutable workspace), write the user units and enable the timer:
 00:15, 06:15, 12:15 and 18:15 UTC, up to two minutes' random delay, catching
 up on a missed run. Without --publish the installed service only checks and
-builds. Python standard library only; no token or credential is read here.
+builds. It also writes DIR/config.json with the reviewed acceptance command
+(ACCEPTANCE_COMMAND) when no config.json exists; an existing one is never
+touched. Python standard library only; no token or credential is read here.
 """
 from __future__ import annotations
 
@@ -22,6 +24,7 @@ import argparse
 import getpass
 import hashlib
 import importlib.util
+import json
 import os
 import re
 import shutil
@@ -37,6 +40,10 @@ TOOLS = ('node', 'npm', 'git', 'cf', 'gh')
 SAFE_PATH = re.compile(r'^/[A-Za-z0-9/._@+-]+$')  # nothing systemd would expand, split or quote
 UNIT_TIMEOUT_MIN = 90   # TimeoutStartSec; the runner's RUN_BUDGET + TERM_GRACE must fit inside it
 STOP_TIMEOUT_SEC = 120  # TimeoutStopSec: SIGTERM to the runner, then this long before SIGKILL
+# The runner's acceptance gate (DIR/config.json acceptanceCommand), reviewed for production (W2F, 27 Nov 2026):
+# every versioned artefact names network-meta.ts's feed, and the median last-tram file is valid for seven more
+# days. Offline: the archive's HEAD is the runner's own business. Exit 1 is a stale or mixed candidate.
+ACCEPTANCE_COMMAND = ['node', 'scripts/check-artefacts.mjs', '--offline']
 
 
 def render_service(python: str, runner: Path, state: Path, path_env: str, publish: bool, access_env: Path | None, digest: str) -> str:
@@ -191,6 +198,7 @@ def main(argv=None, run=run_command, which=shutil.which, home: Path | None = Non
         f'copy {RUNNER} -> {frozen} (0400, sha256 {digest})',
         f'write {units / (NAME + ".service")} (0600)',
         f'write {units / (NAME + ".timer")} (0600)',
+        f'write {state / "config.json"} (0600) with acceptanceCommand {ACCEPTANCE_COMMAND}, only if absent',
         'systemctl --user daemon-reload',
         f'systemctl --user enable --now {NAME}.timer',
     ]
@@ -220,6 +228,9 @@ def main(argv=None, run=run_command, which=shutil.which, home: Path | None = Non
     frozen.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     if not frozen.exists():
         write_file(frozen, data, 0o400)
+    config = state / 'config.json'
+    if not config.exists() and not config.is_symlink():
+        write_file(config, (json.dumps({'acceptanceCommand': ACCEPTANCE_COMMAND}) + '\n').encode(), 0o600)
     units.mkdir(mode=0o700, parents=True, exist_ok=True)
     for name, text in ((NAME + '.service', service), (NAME + '.timer', timer)):
         write_file(units / name, text.encode(), 0o600)
