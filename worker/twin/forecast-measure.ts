@@ -1,13 +1,13 @@
 import { dist, toPlane, type XY } from '../../shared/motion/geo';
-import { inDepot } from '../../shared/motion/depots';
 import { evalFreePlan, evalPathPlan } from '../../shared/motion/plan';
 import { at } from '../../shared/motion/polyline';
 import { lastFix, type Track } from '../../shared/motion/track';
 import {
-  FORECAST_HORIZONS, FORECAST_PROJECTION_MAX_M, FORECAST_REPORT_MAX_AGE_MS, forecastMovement, nearestForecastTruth,
+  FORECAST_HORIZONS, FORECAST_PROJECTION_MAX_M, FORECAST_REPORT_MAX_AGE_MS, forecastMovement, nearestForecastTruth, forecastReportExclusion, forecastTargetAt,
   type ForecastHorizon, type ForecastMode, type ForecastMovement, type ForecastProvenance, type ForecastTimes, type ForecastUngradable,
 } from '../../shared/forecast-measurement';
 import type { ZetRoutes } from '../feed/modules/zet-routes';
+import type { GraphNetwork } from '../../shared/motion/network';
 import type { Engine } from './engine';
 import type { DecodedFeed } from './feed-decode';
 import type { TwinState } from './state';
@@ -51,24 +51,20 @@ export interface ForecastIssue {
   vehicles: IssuedVehicle[];
 }
 
-const validId = (s: string | undefined): s is string => typeof s === 'string' && s.length > 0 && s.length <= 64;
-
 /** Only genuinely timed, known-mode raw reports. Select the newest eligible
  * report per vehicle this receipt; ties keep the first entity. */
 export function rawForecastFrame(feed: DecodedFeed, receivedAtMs: number, engine: Engine | null, routes: ZetRoutes, release: Release): ForecastFrame {
   const reports = new Map<string, ForecastRaw>();
   for (const raw of feed.vehicles) {
     const { vehicleId, tripId, routeId, atSec, lon, lat } = raw;
-    if (!validId(vehicleId) || !validId(tripId) || !validId(routeId) || atSec === null || !Number.isSafeInteger(atSec)
-      || !Number.isFinite(lon) || !Number.isFinite(lat) || Math.abs(lon) > 180 || Math.abs(lat) > 90 || inDepot(lon, lat)) continue;
-    const observedAtMs = atSec * 1000;
-    if (observedAtMs > receivedAtMs || receivedAtMs - observedAtMs > FORECAST_REPORT_MAX_AGE_MS) continue;
-    const kind = engine?.net.routes.get(routeId)?.type ?? routes[routeId]?.type;
+    if (forecastReportExclusion(raw, receivedAtMs) !== null) continue;
+    const observedAtMs = atSec! * 1000;
+    const kind = engine?.net.routes.get(routeId!)?.type ?? routes[routeId!]?.type;
     const mode = kind === 0 || kind === '0' ? 'tram' : kind === 3 || kind === '3' ? 'bus' : null;
     if (mode === null) continue;
     const old = reports.get(vehicleId);
     if (!old || old.observedAtMs < observedAtMs) reports.set(vehicleId, {
-      vehicle: vehicleId, trip: tripId, route: routeId, mode, observedAtMs, receivedAtMs, point: toPlane(lon, lat),
+      vehicle: vehicleId, trip: tripId!, route: routeId!, mode, observedAtMs, receivedAtMs, point: toPlane(lon, lat),
     });
     if (reports.size > FORECAST_FLEET_LIMIT) throw new Error('forecast-fleet-limit');
   }
@@ -92,12 +88,13 @@ export function forecastReportsByVehicle(frames: readonly ForecastFrame[], relea
   return out;
 }
 
-function pathArc(engine: Engine, pathIdx: number, point: XY): number | null {
-  const p = engine.net.projectOntoPath(pathIdx, point);
+export function forecastPathArc(net: GraphNetwork, pathIdx: number, point: XY): number | null {
+  const p = net.projectOntoPath(pathIdx, point);
   return p.d <= FORECAST_PROJECTION_MAX_M ? p.s : null;
 }
 
-function measurePlan(track: Track | undefined, engine: Engine | null, tRel: number): XY | null {
+export function forecastPlanPoint(track: Track | undefined, engine: Engine | null, targetAtMs: number, originSec: number): XY | null {
+  const tRel = targetAtMs / 1000 - originSec;
   const plan = track?.plan;
   if (!plan || plan.knots.length === 0) return null;
   if (plan.on === 'free') return toPlane(...evalFreePlan(plan.knots, tRel));
@@ -130,11 +127,11 @@ export function snapshotForecasts(
     const trip = engine?.index.tripsById.get(report.trip);
     const pathId = trip === undefined ? null : engine?.patternPathIds[trip.pattern];
     let pathIdx = pathId ? pathIndices.get(pathId) ?? null : null;
-    const hereArc = pathIdx !== null && engine ? pathArc(engine, pathIdx, report.point) : null;
+    const hereArc = pathIdx !== null && engine ? forecastPathArc(engine.net, pathIdx, report.point) : null;
     if (hereArc === null) pathIdx = null;
     let movement: ForecastMovement = 'unknown';
     if (prior && prior.trip === report.trip) {
-      const oldArc = pathIdx !== null && engine ? pathArc(engine, pathIdx, prior.point) : null;
+      const oldArc = pathIdx !== null && engine ? forecastPathArc(engine.net, pathIdx, prior.point) : null;
       movement = forecastMovement(report.point, prior.point, (report.observedAtMs - prior.observedAtMs) / 1000,
         oldArc === null || hereArc === null ? null : hereArc - oldArc);
     }
@@ -146,10 +143,10 @@ export function snapshotForecasts(
       && last.x === report.point.x && last.y === report.point.y ? track : undefined;
     const targets = {} as IssuedVehicle['targets'];
     for (const horizon of FORECAST_HORIZONS) {
-      const targetAtMs = issuedAtMs + horizon * 1000;
-      const point = measurePlan(publishedTrack, engine, targetAtMs / 1000 - originSec);
+      const targetAtMs = forecastTargetAt(issuedAtMs, horizon);
+      const point = forecastPlanPoint(publishedTrack, engine, targetAtMs, originSec);
       targets[horizon] = { targetAtMs, estimate: point === null || !Number.isFinite(point.x) || !Number.isFinite(point.y) ? null : {
-        point, arc: pathIdx !== null && engine ? pathArc(engine, pathIdx, point) : null,
+        point, arc: pathIdx !== null && engine ? forecastPathArc(engine.net, pathIdx, point) : null,
       } };
     }
     vehicles.push({ vehicle: report.vehicle, trip: report.trip, route: report.route, mode: report.mode, movement,
@@ -169,7 +166,7 @@ export function gradeForecast(
   if (estimate === null) return { reason: 'candidate-did-not-issue' };
   const truth = nearestForecastTruth(reports.filter(r => r.trip === v.trip && r.route === v.route && r.mode === v.mode), issuedAtMs, targetAtMs);
   if (truth === null) return { reason: 'no-later-raw-gps-within-tolerance' };
-  const arc = estimate.arc !== null && v.pathIdx !== null && engine?.net.paths[v.pathIdx] ? pathArc(engine, v.pathIdx, truth.point) : null;
+  const arc = estimate.arc !== null && v.pathIdx !== null && engine?.net.paths[v.pathIdx] ? forecastPathArc(engine.net, v.pathIdx, truth.point) : null;
   return { observedAtMs: truth.observedAtMs, receivedAtMs: truth.receivedAtMs, distanceM: dist(estimate.point, truth.point),
     signedM: estimate.arc === null || arc === null ? null : estimate.arc - arc };
 }

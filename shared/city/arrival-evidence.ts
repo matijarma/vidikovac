@@ -188,17 +188,16 @@ function scopeQualified(inputs: ArrivalInputs, source: ArrivalPredictionSource, 
 }
 
 /** The clock a call is shown and forecast at: its arrival for an arrival passage when known, else its departure. */
-export function callClock(call: ScheduledCall): number {
+export function callClock(call: Pick<ScheduledCall, 'proxy' | 'scheduledArrivalMs' | 'scheduledDepartureMs'>): number {
   return call.proxy === 'arrival' ? (call.scheduledArrivalMs ?? call.scheduledDepartureMs) : call.scheduledDepartureMs;
 }
 
-function freshness(live: LiveEvidence, vehicle: VehicleObservation, nowMs: number): { fresh: boolean; validUntilMs: number } {
-  const frame = live.frameObservedAtMs;
-  const issued = live.issuedAtMs;
+export function arrivalFreshness(frame: number | null, observedAtMs: number, issued: number | null, nowMs: number):
+  { fresh: boolean; validUntilMs: number } {
   if (frame === null || issued === null) return { fresh: false, validUntilMs: nowMs };
   // A clock from the future is not evidence; a report after the issuance it fed is not its basis.
-  const ordered = frame <= nowMs && vehicle.observedAtMs <= nowMs && issued <= nowMs && vehicle.observedAtMs <= issued;
-  const validUntilMs = Math.min(frame + ARRIVAL_SOURCE_MAX_AGE_MS, vehicle.observedAtMs + ARRIVAL_SOURCE_MAX_AGE_MS, issued + ARRIVAL_ISSUE_MAX_AGE_MS);
+  const ordered = frame <= nowMs && observedAtMs <= nowMs && issued <= nowMs && observedAtMs <= issued;
+  const validUntilMs = Math.min(frame + ARRIVAL_SOURCE_MAX_AGE_MS, observedAtMs + ARRIVAL_SOURCE_MAX_AGE_MS, issued + ARRIVAL_ISSUE_MAX_AGE_MS);
   return { fresh: ordered && nowMs <= validUntilMs, validUntilMs };
 }
 
@@ -261,7 +260,7 @@ function evidenceFor(call: ScheduledCall, inputs: ArrivalInputs, byOccurrence: R
     });
   }
 
-  const fresh = freshness(live, vehicle, nowMs);
+  const fresh = arrivalFreshness(live.frameObservedAtMs, vehicle.observedAtMs, live.issuedAtMs, nowMs);
   // The model first: it is computed for this very platform; the operator's delay was measured elsewhere.
   const ranked = [...out.predictions].sort((a, b) => (a.source === b.source ? 0 : a.source === 'model' ? -1 : 1));
   for (const p of ranked) {

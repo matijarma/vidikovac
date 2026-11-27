@@ -18,6 +18,9 @@ export function transitStreamKey(vehicleId: string, salt = ''): string {
     .update(vehicleId)
     .digest('hex');
 }
+function episodeRunKey(salt: string, raw: RawFix) {
+  return createHash('sha256').update(JSON.stringify([salt, raw.tripId ?? null, raw.startDate ?? null])).digest('hex');
+}
 export function matchedTransitFrames(
   state: TwinState,
   feed: DecodedFeed | null,
@@ -46,6 +49,7 @@ export function matchedTransitFrames(
     if (!resolved) continue;
     const key = keyOf?.(raw.vehicleId) ?? transitStreamKey(raw.vehicleId, salt),
       reports = byStream.get(key) ?? [];
+    const runKey = episodeRunKey(salt, raw);
     reports.push({
       sourceAtMs: raw.atSec * 1000,
       receivedAtMs,
@@ -54,12 +58,8 @@ export function matchedTransitFrames(
         ...resolved,
         pathIdx,
         serviceDate: gtfsServiceDate(raw.startDate),
-        continuityKey: createHash('sha256')
-          .update(JSON.stringify([continuitySalt, raw.tripId ?? null, raw.startDate ?? null]))
-          .digest('hex'),
-        runKey: createHash('sha256')
-          .update(JSON.stringify([salt, raw.tripId ?? null, raw.startDate ?? null]))
-          .digest('hex'),
+        continuityKey: continuitySalt === salt ? runKey : episodeRunKey(continuitySalt, raw),
+        runKey,
       },
     });
     byStream.set(key, reports);

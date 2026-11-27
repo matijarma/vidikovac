@@ -1,5 +1,6 @@
 // Constants and scoring definitions shared by live and offline position evaluation.
 import { dist, type XY } from './motion/geo';
+import { inDepot } from './motion/depots';
 
 export const LEGACY_FORECAST_METHOD = 'legacy-v0-mixed-mode-feed-clock';
 export const FORECAST_METHOD = 'receipt-physical-v1';
@@ -13,6 +14,23 @@ export type ForecastMode = 'tram' | 'bus';
 export type ForecastMovement = 'moving' | 'standing' | 'unknown';
 export type ForecastAgeBand = '0-10s' | '10-30s' | '30-60s' | '60-180s';
 export type ForecastUngradable = 'candidate-did-not-issue' | 'no-later-raw-gps-within-tolerance';
+
+export const validForecastId = (s: string | undefined): s is string => typeof s === 'string' && s.length > 0 && s.length <= 64;
+export function forecastReportExclusion(raw: {
+  vehicleId?: string; tripId?: string; routeId?: string; atSec: number | null; lon: number; lat: number;
+}, receivedAtMs: number): 'invalid-report' | 'future-report' | 'stale-report' | 'depot' | null {
+  const { vehicleId, tripId, routeId, atSec, lon, lat } = raw;
+  if (!validForecastId(vehicleId) || !validForecastId(tripId) || !validForecastId(routeId) || atSec === null || !Number.isSafeInteger(atSec) ||
+      !Number.isFinite(lon) || !Number.isFinite(lat) || Math.abs(lon) > 180 || Math.abs(lat) > 90) return 'invalid-report';
+  const age = receivedAtMs - atSec * 1000;
+  if (age < 0) return 'future-report';
+  if (age > FORECAST_REPORT_MAX_AGE_MS) return 'stale-report';
+  return inDepot(lon, lat) ? 'depot' : null;
+}
+
+export function forecastTargetAt(issuedAtMs: number, horizon: ForecastHorizon): number {
+  return issuedAtMs + horizon * 1000;
+}
 
 export function forecastAgeBand(ms: number): ForecastAgeBand {
   return ms < 10_000 ? '0-10s' : ms < 30_000 ? '10-30s' : ms < 60_000 ? '30-60s' : '60-180s';

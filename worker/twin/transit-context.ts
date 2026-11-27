@@ -36,6 +36,8 @@ export function createProductionContext(
   salt = '',
 ): EpisodeContextResolver {
   const cache = new Map<string, PlatformWindow[]>();
+  const keysByRun = new Map<string, string[]>();
+  const dates = new Map<string, string | null>();
   return (raw, track, pathIdx) => {
     const trip = raw.tripId ? index.tripsById.get(raw.tripId) : undefined;
     const pattern = trip ? index.patterns[trip.pattern] : undefined,
@@ -82,7 +84,23 @@ export function createProductionContext(
       if (cache.size >= 256) cache.delete(cache.keys().next().value!);
       cache.set(key, platforms);
     }
-    const date = gtfsServiceDate(raw.startDate);
+    const dateKey = raw.startDate ?? '';
+    if (!dates.has(dateKey)) {
+      if (dates.size >= 32) dates.delete(dates.keys().next().value!);
+      dates.set(dateKey, gtfsServiceDate(raw.startDate));
+    }
+    const date = dates.get(dateKey)!;
+    let expectedKeys: string[] = [];
+    if (date && raw.tripId) {
+      const run = JSON.stringify([raw.tripId, date]);
+      const cached = keysByRun.get(run);
+      if (cached) expectedKeys = cached;
+      else {
+        expectedKeys = pattern.stops.map((_, i) => occurrenceKey(salt, raw.tripId!, date, i));
+        if (keysByRun.size >= 1024) keysByRun.delete(keysByRun.keys().next().value!);
+        keysByRun.set(run, expectedKeys);
+      }
+    }
     const serviceMatched = !!date && !!release.timetable && operates(release.timetable, trip.service, date);
     // Actual permission rows establish passenger service; depot headsigns do not.
     const revenue = originalValid
@@ -100,7 +118,7 @@ export function createProductionContext(
       revenue,
       depot: inDepot(raw.lon, raw.lat) || track.bedTripId === raw.tripId,
       platforms,
-      expectedKeys: date && raw.tripId ? pattern.stops.map((_, i) => occurrenceKey(salt, raw.tripId!, date, i)) : [],
+      expectedKeys,
       serviceSpellId: JSON.stringify([pattern.route, pattern.direction, date]),
       epoch: {
         releaseId: release.releaseId,
@@ -114,8 +132,13 @@ export function createProductionContext(
 /** The D1 adapter owns all catalogue role/window interpretation. */
 export function observationCrossings(index: CrossingIndex): CrossingTraversalLookup {
   const adapt = (t: ReturnType<CrossingIndex['traversalAt']>) => (t ? { ...t, terminal: t.betweenTrips } : null);
+  const traversals = new Map<number, ReturnType<CrossingTraversalLookup['traversalsOnPath']>>();
   return {
-    traversalsOnPath: (p) => index.traversalsOnPath(p).map((t) => adapt(t)!),
+    traversalsOnPath: (p) => {
+      let list = traversals.get(p);
+      if (!list) { list = index.traversalsOnPath(p).map((t) => adapt(t)!); traversals.set(p, list); }
+      return list;
+    },
     traversalAt: (p, s) => adapt(index.traversalAt(p, s)),
     standOwner: (p, from, to) => adapt(index.standOwner(p, from, to)),
     traversalsBetween: (p, a, b) => index.traversalsBetween(p, a, b).map((t) => adapt(t)!),

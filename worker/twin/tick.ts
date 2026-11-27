@@ -19,7 +19,7 @@ import { countGrades, countSignGrades, emptyCounts, emptySignCounts, gradeFix, r
 import { enforceOrder, type OrderReport } from '../../shared/motion/order';
 import { extractEvidence, recordEvidence, type DwellDropped, type DwellEvidence, type EdgeEvidence, type NodePassEvidence, type NodeWaitEvidence } from '../../shared/motion/learn';
 import { dwellPlannerAt, pushDwellRecent, trimDwellRecent, type DwellRecent } from '../../shared/motion/dwell';
-import { episodePlannerProviders } from '../../shared/motion/episode-learning';
+import { episodePlannerCache, episodePlannerProviders } from '../../shared/motion/episode-learning';
 import type { GraphNetwork } from '../../shared/motion/network';
 import { OFF_GRAPH_M, type MatchContext } from '../../shared/motion/match';
 import { buildPlan, CONFIDENCE_FREE_CAP, emptyPlanCountsByKind, evalPathPlan, EVICT_S, FUTURE_TOLERANCE_S, PLAN_AHEAD_S, silenceDecay, type NextStopUpdate, type PlanCountsByKind } from '../../shared/motion/plan';
@@ -313,16 +313,25 @@ export function runTick(input: TickInput): TickResult {
     // per stop (F8) rather than a flat 20 s, the planner books it, and the
     // learner prices the other stops inside a dwell sample with it, so no two
     // parts of the engine disagree about one platform.
-    const dwellPlanner = dwellPlannerAt(engine.dwell, headerSec, bands.hourBand, bands.dayType);
+    const dwell = dwellPlannerAt(engine.dwell, headerSec, bands.hourBand, bands.dayType);
+    const dwellMemo = new Map<string, number>();
+    const dwellPlanner = { plannedSec(id: string) {
+      const cached = dwellMemo.get(id);
+      if (cached !== undefined) return cached;
+      const seconds = dwell.plannedSec(id);
+      dwellMemo.set(id, seconds);
+      return seconds;
+    } };
     const dwellOf = (stopId: string): number => dwellPlanner.plannedSec(stopId);
     const junctions = junctionWaitsAt(engine.junctions, bands.hourBand, bands.dayType);
+    const experiment = activeEpisodePlanning(engine, input.state.learningEpoch, nowMs);
+    const episodeCache = experiment ? episodePlannerCache(nowMs) : undefined;
     for (const track of all) {
-      const experiment = activeEpisodePlanning(engine, input.state.learningEpoch, nowMs);
       const scope = experiment?.scopeOf(track);
       const defaults = { plannedSec: (stopId: string) => engine.dwell.defaultSec(stopId) };
       const providers = !experiment || experiment.experiment === 'restored' ? { dwell: dwellPlanner, junctions }
         : scope ? episodePlannerProviders({ ...experiment, nowMs, scope, restoredDwell: dwellPlanner,
-          restoredJunctions: junctions, defaultDwell: defaults })
+          restoredJunctions: junctions, defaultDwell: defaults, cache: episodeCache })
           : { dwell: defaults, junctions: { aheadOf: () => [] } };
       track.speed = estimateSpeed(track.fixes, { stopsBetween: engine.matcher.stopsBetween, dwellOf: (id) => providers.dwell.plannedSec(id) });
       const update = track.tripId !== null ? tripUpdates[track.tripId] : undefined;

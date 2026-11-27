@@ -209,6 +209,10 @@ export interface EpisodePlannerScope {
   /** Physical scope compatibility, not merely release equality. */
   compatibilityKey(kind: 'stop' | 'crossing', entityId: string, approachId: string | null): string | null;
 }
+/** Per-tick memo: all tracks see the same committed cells until the tick ends. */
+export function episodePlannerCache(nowMs: number) {
+  return { bands: zagrebBands(nowMs / 1000), seconds: new Map<string, number | null>() };
+}
 /** Per-track context for buildPlan. The restored branch returns precisely its
  * old providers. Corrected candidates fall back to timetable/owner defaults,
  * never the old dwell/node histograms. */
@@ -221,19 +225,27 @@ export function episodePlannerProviders(input: {
   restoredDwell: DwellPlanner;
   restoredJunctions: { aheadOf(pathIdx: number, s: number): { s: number; waitSec: number }[] };
   defaultDwell: DwellPlanner;
+  cache?: ReturnType<typeof episodePlannerCache>;
 }) {
   if (input.experiment === 'restored') return { dwell: input.restoredDwell, junctions: input.restoredJunctions };
   const candidate = input.experiment;
   if (!(DWELL_CANDIDATES as readonly string[]).includes(candidate))
     throw new TypeError('episode learning: unknown candidate');
-  const bands = zagrebBands(input.nowMs / 1000);
-  const cell = (kind: 'stop' | 'crossing', id: string, approach: string | null) => {
+  const cache = input.cache ?? episodePlannerCache(input.nowMs);
+  const { bands } = cache;
+  const estimate = (kind: 'stop' | 'crossing', id: string, approach: string | null) => {
     const compatibility = input.scope.compatibilityKey(kind, id, approach);
-    if (!compatibility) return undefined;
+    if (!compatibility) return null;
     const prefix = [kind, id, approach, input.scope.mode, input.scope.routeId, input.scope.direction, compatibility];
     const key = JSON.stringify([...prefix, bands.hourBand, bands.dayType]);
+    if (cache.seconds.has(key)) return cache.seconds.get(key)!;
     const historicalCell = input.learning.loadCell ? input.learning.loadCell(key) : input.learning.cells[key];
-    if (kind === 'crossing') return historicalCell;
+    if (kind === 'crossing' || !candidate.endsWith('recent')) {
+      const seconds = kind === 'crossing' ? learnedCrossingWait(historicalCell, input.nowMs)
+        : learnedEpisodeDwell(historicalCell, input.nowMs, candidate);
+      cache.seconds.set(key, seconds);
+      return seconds;
+    }
     // Recent precedence crosses civil hour/day boundaries. Historical cells
     // retain their matching band/day; the recent thirty share physical scope.
     const scoped = (
@@ -249,20 +261,22 @@ export function episodePlannerProviders(input: {
         c.latestAtMs <= input.nowMs,
     );
     const first = historicalCell ?? scoped[0];
-    if (!first) return undefined;
-    return {
+    const cell = first ? {
       ...first,
       days: historicalCell?.days ?? {},
       recent: scoped
         .flatMap((c) => c.recent)
         .sort((a, b) => a[0] - b[0])
         .slice(-30),
-    };
+    } : undefined;
+    const seconds = learnedEpisodeDwell(cell, input.nowMs, candidate);
+    cache.seconds.set(key, seconds);
+    return seconds;
   };
   return {
     dwell: {
       plannedSec: (stopId: string) =>
-        learnedEpisodeDwell(cell('stop', stopId, null), input.nowMs, candidate) ??
+        estimate('stop', stopId, null) ??
         input.defaultDwell.plannedSec(stopId),
     },
     junctions: {
@@ -274,7 +288,7 @@ export function episodePlannerProviders(input: {
           const key = JSON.stringify([crossing.crossingId, crossing.approachId, crossing.entryS]);
           if (seen.has(key)) continue;
           seen.add(key);
-          const waitSec = learnedCrossingWait(cell('crossing', crossing.crossingId, crossing.approachId), input.nowMs);
+          const waitSec = estimate('crossing', crossing.crossingId, crossing.approachId);
           if (waitSec !== null && waitSec > 0) out.push({ s: crossing.stopLineS, waitSec });
         }
         return out;

@@ -63,10 +63,10 @@ export interface EpisodeContext {
   expectedKeys?: readonly string[];
 }
 export interface EpisodeReport {
-  sourceAtMs: number;
-  receivedAtMs: number;
-  alongM: number;
-  context: EpisodeContext;
+  readonly sourceAtMs: number;
+  readonly receivedAtMs: number;
+  readonly alongM: number;
+  readonly context: EpisodeContext;
 }
 interface VisitWindow {
   key: string;
@@ -290,7 +290,13 @@ export function extractEpisodeStep(
     return { checkpoint, finalized: [], accepted: false };
   }
   if (at <= checkpoint.cursorMs) return { checkpoint, finalized: [], accepted: false };
-  const next = structuredClone(checkpoint);
+  // Reports and resolved geometry are read-only. Only the cursor's working
+  // visits, stands and completion list are mutated in this transition.
+  const next: EpisodeCheckpoint = {
+    ...checkpoint,
+    pending: checkpoint.pending.map(p => ({ ...p, stand: p.stand ? { ...p.stand } : null })),
+    completed: checkpoint.completed?.slice(),
+  };
   const finalized: FinalEpisode[] = [];
   let prev = next.previous;
   if (prev && (!sameRun(prev.context, report.context) || report.receivedAtMs - prev.receivedAtMs > RESUME_GAP_MS)) {
@@ -323,7 +329,7 @@ export function extractEpisodeStep(
     next.suspended = false;
   }
   next.cursorMs = at;
-  next.previous = structuredClone(report);
+  next.previous = report;
   if (report.context.depot || report.context.revenue === false) {
     next.pending = [];
     return { checkpoint: next, finalized, accepted: true };
