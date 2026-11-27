@@ -5,6 +5,7 @@ import { json } from '../http';
 import { RECOVERY_UUID, ROOT_HASH, recoveryName, recoveryNamespace, sourceId, type RecoveryKind } from '../recovery/access';
 import { isSnapshotProfileVersion } from '../recovery/store';
 import { parseSnapshotReceipt, type SnapshotReceipt } from '../recovery/receipt';
+import { maintenanceReadiness } from '../recovery/readiness';
 import { readCappedBody } from './pairing';
 
 const PREFIX = '/api/admin/recovery/snapshots';
@@ -82,7 +83,7 @@ async function exportStatus(env: Env, id: string): Promise<Record<RecoveryKind, 
   return { twin, metrics };
 }
 
-export async function handleAuthorizedRecovery(request: Request, env: Env, url: URL): Promise<Response | null> {
+export async function handleAuthorizedRecovery(request: Request, env: Env, url: URL, readiness: typeof maintenanceReadiness = maintenanceReadiness): Promise<Response | null> {
   if (url.pathname !== PREFIX && !url.pathname.startsWith(PREFIX + '/')) return null;
   const tail = url.pathname.slice(PREFIX.length);
   const match = /^\/([^/]+)(?:\/(step|verify))?$/.exec(tail);
@@ -117,6 +118,10 @@ export async function handleAuthorizedRecovery(request: Request, env: Env, url: 
   }
 
   if (action === 'create' || action === 'step') {
+    // A step may idempotently open a missing capture too, so it needs the
+    // same gate. Existing status/verify remain available across upgrades.
+    const deployment = await readiness(env);
+    if (deployment.state !== 'ready') return reply({ error: 'snapshot-runtime-updating', deployment }, 503);
     // Fixed order prevents concurrent A/B requests capturing Twin under A
     // and Metrics under B. A lost response retries the saved UUID.
     const twin = await attempt(() => stub(env, 'twin').recoverySnapshotStart(id));

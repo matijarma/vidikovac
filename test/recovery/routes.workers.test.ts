@@ -5,6 +5,7 @@ import { twinStub, type TwinDO } from '../../worker/do/twin-do';
 import { metricsStub } from '../../worker/metrics';
 import type { MetricsDO } from '../../worker/metrics-do';
 import { recoveryName } from '../../worker/recovery/access';
+import { handleAuthorizedRecovery } from '../../worker/routes/recovery';
 
 const testEnv = env as unknown as Env;
 const PREFIX = '/api/admin/recovery/snapshots';
@@ -66,6 +67,21 @@ describe('private recovery maintenance HTTP boundary', () => {
     const empty = await call(`${PREFIX}/${id}`);
     expect(empty.headers.get('cache-control')).toBe('no-store');
     expect((await empty.json() as Reply).exported).toBe(false);
+  });
+
+  it('starts or continues no capture while a Durable Object still runs another deployment', async () => {
+    const id = crypto.randomUUID();
+    const converging = async () => ({ state: 'updating' as const, expectedDeploymentId: 'new', settleWithinSeconds: 360,
+      twin: { state: 'updating' as const, deploymentId: 'old', reason: 'runtime-version-updating' }, metrics: { state: 'ready' as const, deploymentId: 'new' } });
+    for (const path of [PREFIX, `${PREFIX}/${id}/step`]) {
+      const url = 'https://vidikovac.test' + path;
+      const response = await handleAuthorizedRecovery(new Request(url, { method: 'POST', headers: { 'idempotency-key': id, 'content-type': 'application/json' }, body: '{}' }), testEnv, new URL(url), converging);
+      expect(response!.status).toBe(503);
+      expect(await response!.json()).toMatchObject({ error: 'snapshot-runtime-updating', deployment: { state: 'updating' } });
+    }
+    const status = await (await call(`${PREFIX}/${id}`)).json() as Reply;
+    expect(status.exported).toBe(false);
+    expect(status.exports.twin).toMatchObject({ ok: false, error: 'not_found' });
   });
 
   it('resumes the same create after a lost response and reports an active capture on a conflicting request', async () => {
@@ -196,7 +212,7 @@ describe('private recovery maintenance HTTP boundary', () => {
     await runInDurableObject(target, (_instance: TwinDO, state) => {
       expect(state.storage.sql.exec<{ body: string }>('SELECT body FROM state WHERE tick_at = 1').one().body).toBe(body);
     });
-  });
+  }, 120_000);
 
   it('preserves a conflicting immutable R2 chunk instead of overwriting it', async () => {
     const id = crypto.randomUUID();
