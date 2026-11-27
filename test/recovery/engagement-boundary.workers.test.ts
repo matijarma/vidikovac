@@ -48,3 +48,21 @@ it('archives aggregates without transient nonce rows and restores a genuinely in
     expect(() => inspectSchema(ctx.storage.sql, 'metrics')).toThrow('unknown application table');
   });
 });
+
+it('keeps expiry cleanup active when ingestion is disabled', async () => {
+  const ns = e.METRICS_DO as DurableObjectNamespace<MetricsDO>;
+  const stub = ns.get(ns.idFromName('disabled-cleanup-' + crypto.randomUUID()));
+  await runInDurableObject(stub, async (instance, ctx) => {
+    const runtimeEnv = (instance as unknown as { env: Env }).env;
+    const before = runtimeEnv.ENGAGEMENT_ENABLED;
+    try {
+      runtimeEnv.ENGAGEMENT_ENABLED = 'off';
+      ctx.storage.sql.exec('INSERT INTO engagement_nonces VALUES (?, ?, ?)', 'b'.repeat(64), 1, Date.now() - 1);
+      expect(await instance.recordEngagement('not-a-token', 'visible')).toBe('unavailable');
+      await ctx.storage.deleteAlarm(); // Simulate the runtime consuming the firing alarm.
+      await instance.alarm();
+      expect(ctx.storage.sql.exec<{ n: number }>('SELECT count(*) AS n FROM engagement_nonces').one().n).toBe(0);
+      expect(await ctx.storage.getAlarm()).toBeNull();
+    } finally { runtimeEnv.ENGAGEMENT_ENABLED = before; }
+  });
+});
