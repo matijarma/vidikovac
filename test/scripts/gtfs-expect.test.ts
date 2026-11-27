@@ -112,6 +112,12 @@ function miniZip(stopTimes = STOP_TIMES_TXT): Uint8Array<ArrayBuffer> {
 }
 
 const slot = (hh: number, mm = 0) => (hh * 60 + mm) / 5;
+/** Zagreb's UTC offset on a date's morning, as `+01:00` or `+02:00` (05:00 UTC is past either change of the clocks). */
+const zagrebOffset = (date: string): string => {
+  const name = new Intl.DateTimeFormat('en-US', { timeZone: 'Europe/Zagreb', timeZoneName: 'shortOffset' })
+    .formatToParts(new Date(`${date}T05:00:00Z`)).find((part) => part.type === 'timeZoneName')!.value; // "GMT+1" / "GMT+2"
+  return `+0${name.slice(4)}:00`;
+};
 
 describe('the expectation builder on a mini feed', () => {
   it('writes the documented shape: version, feed, slots, services, calendar, routes, blocks by mode, trips by route', async () => {
@@ -273,8 +279,10 @@ describe('the committed zet-expect.json', () => {
       if (at7 < 250) continue;
       weekdays++;
       expect(at7, date).toBeLessThanOrEqual(500);
-      // What expectedAt answers at 07:02 Zagreb on that date is the same service day's slot.
-      const nowSec = Date.parse(`${date}T07:02:00+0${date < '2026-10-25' ? 2 : 1}:00`) / 1000;
+      // What expectedAt answers at 07:02 Zagreb on that date is the same service day's slot. The
+      // offset is Zagreb's on that date: a calendar can reach past the next change of the clocks
+      // (feed 000398 runs to 31 March 2027; summer time starts on 28 March 2027).
+      const nowSec = Date.parse(`${date}T07:02:00${zagrebOffset(date)}`) / 1000;
       expect(expectedAt(index, nowSec).blocks.all, date).toBe(at7);
     }
     expect(weekdays).toBeGreaterThan(40);
