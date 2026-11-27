@@ -28,10 +28,11 @@ export class CatalogueDO extends DurableObject<Env> {
       if (!this.env.MAPS) return;
       const now = Date.now();
       const attempts = await this.ctx.storage.get<Record<string, number>>('attempts') ?? {};
-      // A deployed transit release owns ZET's timetable: it is cut with the
-      // network and trips from one archive, never refreshed here on its own.
+      // ZET's timetable is never refreshed here: it is the deployed transit
+      // release's, cut with the network and trips from one archive, or with no
+      // release deployed the stored entry (release 0), left as it is.
       const release = await this.transitRelease();
-      const sources = refreshableSources(release);
+      const sources = refreshableSources();
       const source = sources.find(s => now - (attempts[s.id] ?? 0) >= 86_400_000);
       if (!source) {
         nextAlarm=Math.max(now+60_000,Math.min(...sources.map(s=>(attempts[s.id]??now)+86_400_000)));

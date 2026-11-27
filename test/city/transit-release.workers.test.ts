@@ -89,14 +89,14 @@ async function board(binding:Fetcher,operator:'zet'|'hz',stop:string,appEnv='tes
   return await response!.json() as DepartureBoard;
 }
 describe('transit release loader',()=>{
-  it('reads a missing manifest as no release only under APP_ENV=test, and as unavailable anywhere else',async()=>{
+  it('reads a missing manifest as no release (release 0 as stored) in every environment',async()=>{
     const missing=assets(null);
-    expect(await loadTransitRelease({ASSETS:missing.binding,APP_ENV:'test'})).toEqual({mode:'legacy'});
-    await loadTransitRelease({ASSETS:missing.binding,APP_ENV:'test'});
-    expect(await loadTransitRelease({ASSETS:missing.binding})).toEqual({mode:'invalid',error:'transit-release-missing'});
-    expect(await loadTransitRelease({ASSETS:missing.binding,APP_ENV:'production'})).toEqual({mode:'invalid',error:'transit-release-missing'});
+    expect(await loadTransitRelease({ASSETS:missing.binding})).toEqual({mode:'legacy'});
+    expect(await loadTransitRelease({ASSETS:missing.binding})).toEqual({mode:'legacy'});
     // The 404 is one fact of the deployment, asked once.
     expect(missing.calls).toEqual(['/data/transit-release.json']);
+    const production=assets(null);
+    expect(await loadTransitRelease({ASSETS:production.binding,APP_ENV:'production'} as Pick<Env,'ASSETS'>)).toEqual({mode:'legacy'});
   });
   it('reads a release whose motion artefacts are the bytes it names, once per deployment',async()=>{
     const deployed=assets(JSON.stringify(release('1')));
@@ -106,7 +106,7 @@ describe('transit release loader',()=>{
     expect(deployed.calls).toEqual(['/data/transit-release.json','/data/zet-network.json','/data/zet-trips.json','/data/zet-expect.json']);
   });
   it('refuses a release whose motion artefacts are missing or not the ones it was built with',async()=>{
-    const load=async(motion:Record<string,Body>,over:typeof MOTION=MOTION)=>loadTransitRelease({ASSETS:assets(JSON.stringify(release('e',[],over)),motion).binding,APP_ENV:'test'});
+    const load=async(motion:Record<string,Body>,over:typeof MOTION=MOTION)=>loadTransitRelease({ASSETS:assets(JSON.stringify(release('e',[],over)),motion).binding});
     expect(await load({'/data/zet-trips.json':null})).toEqual({mode:'invalid',error:'transit-release-motion-trips-missing'});
     expect(await load({'/data/zet-expect.json':MOTION_BODIES['/data/zet-expect.json']+' '})).toEqual({mode:'invalid',error:'transit-release-motion-expect-sha256'});
     // The very bytes the release names, but of another feed or another graph.
@@ -123,14 +123,14 @@ describe('transit release loader',()=>{
     busy=false;expect((await loadTransitRelease({ASSETS:flaky.binding})).mode).toBe('release');
   });
   it('reads a malformed, mis-shaped or unreachable release as unavailable, never as no release',async()=>{
-    expect(await loadTransitRelease({ASSETS:assets('{"schema":1,').binding,APP_ENV:'test'})).toEqual({mode:'invalid',error:'transit-release-json'});
-    expect(await loadTransitRelease({ASSETS:assets(JSON.stringify({...release('2'),schema:2})).binding,APP_ENV:'test'})).toEqual({mode:'invalid',error:'transit-release-schema'});
-    expect(await loadTransitRelease({ASSETS:assets(()=>new Response('busy',{status:503})).binding,APP_ENV:'test'})).toEqual({mode:'invalid',error:'transit-release-http-503'});
+    expect(await loadTransitRelease({ASSETS:assets('{"schema":1,').binding})).toEqual({mode:'invalid',error:'transit-release-json'});
+    expect(await loadTransitRelease({ASSETS:assets(JSON.stringify({...release('2'),schema:2})).binding})).toEqual({mode:'invalid',error:'transit-release-schema'});
+    expect(await loadTransitRelease({ASSETS:assets(()=>new Response('busy',{status:503})).binding})).toEqual({mode:'invalid',error:'transit-release-http-503'});
     // A failed fetch is not remembered: the next request asks again.
     let fail=true;
     const flaky=assets(()=>{if(fail)throw new Error('down');return new Response(JSON.stringify(release('3')));});
-    expect((await loadTransitRelease({ASSETS:flaky.binding,APP_ENV:'test'})).mode).toBe('invalid');
-    fail=false;expect((await loadTransitRelease({ASSETS:flaky.binding,APP_ENV:'test'})).mode).toBe('release');
+    expect((await loadTransitRelease({ASSETS:flaky.binding})).mode).toBe('invalid');
+    fail=false;expect((await loadTransitRelease({ASSETS:flaky.binding})).mode).toBe('release');
   });
 });
 describe('catalogue overlay',()=>{
@@ -147,7 +147,7 @@ describe('catalogue overlay',()=>{
     // The raw catalogue CatalogueDO keeps is never rewritten by the overlay.
     expect((await (await testEnv.MAPS!.get(MANIFEST_KEY))!.json<CatalogueManifest>()).version).toBe('stored');
   });
-  it('serves the stored manifest unchanged without a release under test, and an unavailable ZET entry for a malformed or (production) missing one',async()=>{
+  it('serves the stored manifest unchanged without a release, in production too, and an unavailable ZET entry for a malformed one',async()=>{
     const stored=legacyEntry([{hash:'a'.repeat(64),bytes:5,part:'00'}]);
     await storeManifest([culture,stored]);
     const legacy=await readManifest({...testEnv,ASSETS:assets(null).binding});
@@ -157,7 +157,7 @@ describe('catalogue overlay',()=>{
     expect(broken.sources.find(s=>s.id==='culture')).toEqual(culture);
     expect(broken.sources.find(s=>s.id==='zet-schedule')).toMatchObject({status:'down',chunks:[],count:0,note:TRANSIT_RELEASE_UNAVAILABLE});
     const production=await readManifest({...testEnv,APP_ENV:undefined,ASSETS:assets(null).binding});
-    expect(production.sources.find(s=>s.id==='zet-schedule')).toMatchObject({status:'down',chunks:[],note:TRANSIT_RELEASE_UNAVAILABLE});
+    expect(production.sources).toEqual([culture,stored]);expect(production.version).toBe('stored');
   });
   it('marks ZET down with no chunks outside the release\'s departure window, whatever its calendar says, and leaves HŽ alone',()=>{
     const state:TransitReleaseState={mode:'release',release:decoded('5')};
@@ -215,15 +215,15 @@ describe('ZET departures under a release',()=>{
     const sized=await board(assets(JSON.stringify(release('8',[{...good,bytes:good.bytes-1}]))).binding,'zet','105_1');
     expect(sized).toMatchObject({status:'down',departures:[]});
   });
-  it('serves ZET as down under a malformed release or, outside the test environment, no release, even with a good legacy timetable stored',async()=>{
+  it('serves ZET as down under a malformed release even with a good legacy timetable stored, and that timetable (release 0) with no release at all',async()=>{
     const legacy=await shard('104_1');
     await storeManifest([legacyEntry([{hash:legacy.hash,bytes:legacy.bytes,part:legacy.part}])]);
     const broken=await board(assets('{"schema":1}').binding,'zet','104_1');
     expect(broken).toMatchObject({status:'down',departures:[]});expect(broken.releaseId).toBeUndefined();
-    const production=await board(assets(null).binding,'zet','104_1','production');
-    expect(production).toMatchObject({status:'down',departures:[]});
-    const before=await board(assets(null).binding,'zet','104_1');
-    expect(before.status).toBe('live');expect(before.releaseId).toBeUndefined();expect(before.departures[0].serviceDate).toBe(legacy.day);
+    for(const appEnv of ['production','test']){
+      const before=await board(assets(null).binding,'zet','104_1',appEnv);
+      expect(before.status).toBe('live');expect(before.releaseId).toBeUndefined();expect(before.departures[0].serviceDate).toBe(legacy.day);
+    }
   });
 });
 type Seams={importSource(source:ReferenceSource,now:number,previous?:CatalogueEntry):Promise<{chunks:{body:string;hash:string}[];entry:CatalogueEntry}>;transitRelease():Promise<TransitReleaseState>};
@@ -247,7 +247,7 @@ describe('CatalogueDO under a release',()=>{
   const retired=()=>runInDurableObject(stub(),async(_,s)=>(await s.storage.get<{at:number;hash:string}[]>('retired')??[]).map(r=>r.hash));
   const stored=async(hash:string)=>(await testEnv.MAPS!.get(`${CITY_PREFIX}chunks/${hash}.json`))!==null;
   const registry=(chunks:string[])=>JSON.stringify({schema:1,releases:[{releaseId:'000398-fedcba9876543210',createdAt:new Date(NOW_MS-40*DAY_MS).toISOString(),chunks}]});
-  it('never imports ZET on its own while a release, readable or not, is deployed',async()=>{
+  it('never imports ZET on its own: under a release, readable or not, nor with no release deployed',async()=>{
     await testEnv.MAPS!.put(MANIFEST_KEY,JSON.stringify(emptyManifest()));
     const state={current:{mode:'release',release:decoded('8')} as TransitReleaseState},imported:string[]=[];
     await install(state,imported);
@@ -259,10 +259,13 @@ describe('CatalogueDO under a release',()=>{
     state.current={mode:'release',release:decoded('8')};
     await due('hz-schedule');await alarm();
     expect(imported).toEqual(['hz-schedule']);
-    // Without a release, ZET is CatalogueDO's again.
+    // Without a release the stored ZET entry is release 0: it stays as it is,
+    // and a newer timetable is never activated beside the deployed network.
     state.current={mode:'legacy'};
     await due('zet-schedule');await alarm();
-    expect(imported).toEqual(['hz-schedule','zet-schedule']);
+    expect(imported).toEqual(['hz-schedule']);
+    await due('hz-schedule');await alarm();
+    expect(imported).toEqual(['hz-schedule','hz-schedule']);
   });
   it('never collects a chunk of the deployed release or of a retained prior release, and collects other garbage',async()=>{
     const old=Date.now()-8*DAY_MS;
@@ -299,7 +302,7 @@ describe('CatalogueDO under a release',()=>{
     expect(imported).toEqual(['culture','culture','culture','culture']);
     const manifest=await (await testEnv.MAPS!.get(MANIFEST_KEY))!.json<CatalogueManifest>();
     expect(manifest.sources.find(s=>s.id==='culture')?.status).toBe('live');
-    // The test-only legacy mode needs no registry: garbage goes.
+    // With no release deployed no registry is needed: garbage goes.
     state.current={mode:'legacy'};
     await testEnv.MAPS!.delete(RETAINED_RELEASES_KEY);
     await retire([garbage],old);await due('culture');await alarm();

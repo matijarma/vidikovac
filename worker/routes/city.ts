@@ -66,8 +66,9 @@ export async function handleCity(request: Request, env: Env, ctx: ExecutionConte
     const body = response ? await response.text() : null;
     // Under a deployed release a ZET shard is read only if it is byte for byte
     // the one the release names, inside its departure window
-    // (worker/city/transit-release.ts); a missing, malformed or expired release
-    // has no ZET chunks at all, so the board is down, never legacy.
+    // (worker/city/transit-release.ts); a malformed or expired release has no
+    // ZET chunks at all, so the board is down, never another timetable. With
+    // no release deployed the stored entry (release 0) is read as before.
     const releaseOwned = operator === 'zet' && release.mode !== 'legacy';
     let part: SchedulePart | null = null;
     if (body !== null && hash) {

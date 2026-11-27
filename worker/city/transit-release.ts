@@ -20,27 +20,25 @@ export const TRANSIT_RELEASE_UNAVAILABLE = 'transit-release-unavailable';
 /** The notes of a readable release whose departure window is over, or not yet open. */
 export const TRANSIT_RELEASE_EXPIRED = 'transit-release-expired';
 export const TRANSIT_RELEASE_NOT_YET_VALID = 'transit-release-not-yet-valid';
-/** `legacy`: no release deployed (404) under APP_ENV=test only; CatalogueDO imports ZET as before.
+/** `legacy`: no release deployed (404). The stored catalogue's ZET entry is
+ *  served exactly as CatalogueDO last wrote it: release 0, the timetable that
+ *  was live before the first coherent release, and the state a revert of that
+ *  release returns to. CatalogueDO no longer refreshes it (refreshableSources).
  *  `release`: a decoded release, its motion artefacts verified, owns the ZET entry.
- *  `invalid`: a release is missing (production), unreadable, or not the one the
- *  deployed motion artefacts were built with; ZET is unavailable, never
- *  silently served from an independently imported timetable. */
+ *  `invalid`: a release is deployed but unreadable, or not the one the deployed
+ *  motion artefacts were built with; ZET is unavailable, never silently served
+ *  from another timetable. */
 export type TransitReleaseState =
   | { mode: 'legacy' }
   | { mode: 'release'; release: TransitRelease }
   | { mode: 'invalid'; error: string };
 const LEGACY: TransitReleaseState = { mode: 'legacy' };
-type TransitReleaseEnv = Pick<Env, 'ASSETS' | 'APP_ENV'>;
-/** No manifest deployed. Only the explicit test environment may fall back to the
- *  independently imported timetable; production without a manifest has no ZET. */
-function missing(env: TransitReleaseEnv): TransitReleaseState {
-  return env.APP_ENV === 'test' ? LEGACY : { mode: 'invalid', error: 'transit-release-missing' };
-}
+type TransitReleaseEnv = Pick<Env, 'ASSETS'>;
 /** Static assets are fixed for a deployment, and so for an isolate: a settled
  *  answer (a verified release, a malformed or mismatched one, or none at all) is
  *  kept per ASSETS binding. A failed fetch is not, so a transient error never
  *  outlives the request it hit. */
-const settled = new WeakMap<object, TransitReleaseState | 'missing'>();
+const settled = new WeakMap<object, TransitReleaseState>();
 async function sha256Hex(bytes: ArrayBuffer): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', bytes);
   return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
@@ -73,16 +71,16 @@ async function verifyMotion(assets: Fetcher, release: TransitRelease): Promise<{
 }
 export async function loadTransitRelease(env: TransitReleaseEnv): Promise<TransitReleaseState> {
   const assets = env.ASSETS as Fetcher | undefined;
-  if (!assets) return missing(env);
+  if (!assets) return LEGACY;
   const known = settled.get(assets);
-  if (known) return known === 'missing' ? missing(env) : known;
+  if (known) return known;
   let response: Response;
   try { response = await assets.fetch(new Request(TRANSIT_RELEASE_URL)); }
   catch { return { mode: 'invalid', error: 'transit-release-unreachable' }; }
   if (response.status === 404) {
     await response.body?.cancel();
-    settled.set(assets, 'missing');
-    return missing(env);
+    settled.set(assets, LEGACY);
+    return LEGACY;
   }
   if (!response.ok) {
     await response.body?.cancel();
@@ -109,9 +107,12 @@ export function releaseDepartureWindow(release: TransitRelease, nowMs: number): 
   if (nowMs < scheduleInstant(release.departures.from, 0)) return 'not-yet-valid';
   return 'current';
 }
-/** The sources CatalogueDO refreshes. A deployed release, readable or not, owns ZET. */
-export function refreshableSources(state: TransitReleaseState): readonly ReferenceSource[] {
-  return state.mode === 'legacy' ? REFERENCE_SOURCES : REFERENCE_SOURCES.filter(s => s.id !== TRANSIT_RELEASE_SOURCE_ID);
+/** The sources CatalogueDO refreshes: every one but ZET's timetable, in every
+ *  state. The ZET timetable is the deployed release's (cut with the network
+ *  and trips from one archive) or, with no release deployed, release 0 as
+ *  stored; nothing activates a newer ZET timetable on its own. */
+export function refreshableSources(): readonly ReferenceSource[] {
+  return REFERENCE_SOURCES.filter(s => s.id !== TRANSIT_RELEASE_SOURCE_ID);
 }
 /** Chunk hashes the deployed release references: never garbage, whatever the stored manifest says. */
 export function releaseChunkHashes(state: TransitReleaseState): Set<string> {
