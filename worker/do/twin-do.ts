@@ -74,7 +74,9 @@ import { AGE_INTERVAL_MS, beginPoll, nextCollectorWakeAt, pollDue, pollFailed, p
 import { collectorHealth, emptyCollectorState, loadCollectorState, saveCollectorState, type CollectorState, type ProcessingOutcome } from '../twin/collector-state';
 import type { CollectorHealth } from '../../shared/collector-health';
 import { FEED_VERSION } from '../../app/src/motion/network-meta';
-import { twinExpectSource, twinIndexSource, twinNetworkSource, twinOverridesSource, twinUpstream, twinRecordingBucket, twinRoutes } from '../twin/seams';
+import { twinExpectSource, twinIndexSource, twinNetworkSource, twinOverridesSource, twinUpstream, twinRecordingBucket, twinRoutes, twinTransitRelease } from '../twin/seams';
+import { twinTransitIdentity, vehicleReleaseId, type TwinTransitIdentity } from '../twin/transit-identity';
+import type { TransitReleaseState } from '../city/transit-release';
 import { emptyState, type TwinState } from '../twin/state';
 import { runTick } from '../twin/tick';
 import { TWIN_DO_NAME } from '../twin/twin-name';
@@ -271,6 +273,9 @@ export class TwinDO extends DurableObject<Env> {
   private epoch: BaselineIdentity | null = null;
   /** Bumped by an activation, so a restore that awaited across one re-reads its row. */
   private learningGeneration = 0;
+  /** The deployed transit release, read with the assets (Wave 2): its id rides
+   *  on every published vehicle while the loaded artefacts are its own. */
+  private transitRelease: TransitReleaseState | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -299,6 +304,14 @@ export class TwinDO extends DurableObject<Env> {
     else if (this.now() - (this.collector.lastPublishedAtMs ?? 0) >= AGE_INTERVAL_MS) await this.ageSafely();
     if (!this.payload) this.emptyPayload();
     return this.decoratePayload(this.payload!);
+  }
+
+  /** The transit release this deployment serves and what the twin loaded, for
+   *  the readiness contract. Read-only: reads ASSETS, never the upstream. */
+  async transitIdentity(): Promise<TwinTransitIdentity> {
+    this.recovery.assertRuntimeActive();
+    const state = await twinTransitRelease(this.env);
+    return twinTransitIdentity(this.env.CF_VERSION_METADATA?.id ?? null, state, this.index, this.net);
   }
 
   /** Read-only: no source request, alarm write, restore or model execution. */
@@ -708,7 +721,8 @@ export class TwinDO extends DurableObject<Env> {
       }
       prev = { ...prev, tracks, published: {}, pendingLearned: { ...emptyAggregates(), stops: prev.pendingLearned.stops } };
     }
-    const result = runTick({ state: prev, feed, nowMs, joins, routes, engine: this.engine, validUntilMs: nextCollectorWakeAt(this.collector.poll, nowMs), expect: this.expect });
+    const result = runTick({ state: prev, feed, nowMs, joins, routes, engine: this.engine, validUntilMs: nextCollectorWakeAt(this.collector.poll, nowMs), expect: this.expect,
+      releaseId: vehicleReleaseId(this.transitRelease, this.index, this.net) });
     // The row says which epoch its unflushed minute and dwell window belong
     // to; before an activation it carries no such field at all.
     if (this.epoch) result.state.learningEpoch = this.epoch.epoch;
@@ -923,6 +937,7 @@ export class TwinDO extends DurableObject<Env> {
   private async loadAssets(now: number, coldStart: boolean): Promise<void> {
     const sql = this.ctx.storage.sql;
     const cold: ColdLoad = { networkMs: 0, indexMs: 0 };
+    this.transitRelease = await twinTransitRelease(this.env);
     if (!this.expect) this.expect = await twinExpectSource(this.env)();
     if (!this.index) {
       const t0 = Date.now();

@@ -161,7 +161,7 @@ function stopServiceNote(i18n: LayerContext['i18n'], zet: Parameters<typeof serv
 function unplaced(p: MapPoint): VehicleInfo {
   const type = p.type ?? -1;
   const short = p.routeId === undefined ? '' : routeEntry(p.routeId).short;
-  return { id: p.id, routeId: p.routeId, tripId:p.tripId, delaySeconds:p.delaySeconds, nextStopId:p.nextStopId, nextStopEtaMs:p.nextStopEtaMs, short, kind: type === ROUTE_TYPE_TRAM ? 'tram' : type === ROUTE_TYPE_BUS ? 'bus' : 'other', type, lon: Number.NaN, lat: Number.NaN, bearing: null, confidence: 0, held: false, onShape: null };
+  return { id: p.id, routeId: p.routeId, tripId:p.tripId, delaySeconds:p.delaySeconds, nextStopId:p.nextStopId, nextStopEtaMs:p.nextStopEtaMs, releaseId:p.releaseId, serviceDate:p.serviceDate, nextStopSequence:p.nextStopSequence, short, kind: type === ROUTE_TYPE_TRAM ? 'tram' : type === ROUTE_TYPE_BUS ? 'bus' : 'other', type, lon: Number.NaN, lat: Number.NaN, bearing: null, confidence: 0, held: false, onShape: null };
 }
 
 function toMapSelection(pub: { kind: string; id: string } | null | undefined, groups: readonly StopGroup[] | null): MapSelection | null {

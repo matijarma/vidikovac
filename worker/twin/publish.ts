@@ -145,6 +145,30 @@ function place(track: Track, net: GraphNetwork | null): Placed {
   return { lon, lat, motion: { path: shape.id, plan: wirePathKnots(plan.knots) }, held: flat && atStop, pastLast: false };
 }
 
+const ZAGREB_DATE = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Zagreb', year: 'numeric', month: '2-digit', day: '2-digit' });
+
+/** The release, service date and (when ZET's update names the same stop) the
+ *  stop_sequence of the trip occurrence a joined vehicle runs. The service day
+ *  starts twelve hours before its Zagreb noon (shared/motion/bands.ts
+ *  serviceDayStartSec), so its date is the Zagreb date twelve hours after
+ *  that start; unknown without the realtime start date and the index's start. */
+export function tripOccurrence(
+  releaseId: string,
+  track: Pick<Track, 'tripStartSec'>,
+  join: Pick<TripJoin, 'startSec'>,
+  nextStopId: string | undefined,
+  update: { stopId: string | null; seq: number | null } | undefined,
+): { releaseId: string; serviceDate?: string; nextStopSequence?: number } {
+  const out: { releaseId: string; serviceDate?: string; nextStopSequence?: number } = { releaseId };
+  if (typeof track.tripStartSec === 'number' && Number.isFinite(track.tripStartSec) && join.startSec !== undefined) {
+    out.serviceDate = ZAGREB_DATE.format(new Date((track.tripStartSec - join.startSec + 12 * 3600) * 1000));
+  }
+  if (nextStopId !== undefined && update && update.stopId === nextStopId && Number.isSafeInteger(update.seq) && update.seq! >= 0) {
+    out.nextStopSequence = update.seq!;
+  }
+  return out;
+}
+
 export function buildPayload(
   state: TwinState,
   joins: ReadonlyMap<string, TripJoin>,
@@ -152,6 +176,8 @@ export function buildPayload(
   nowMs: number,
   validUntilMs: number,
   net: GraphNetwork | null,
+  /** The deployed transit release the loaded index and network belong to, or null (worker/twin/transit-identity.ts). */
+  releaseId: string | null = null,
 ): FeedPayload {
   const items: ItemInput[] = [];
   const headerTs = state.headerTs;
@@ -195,6 +221,12 @@ export function buildPayload(
       ? undefined
       : (track.plan?.on === 'path' ? track.next?.stopId : undefined) ?? next?.stopId ?? track.next?.stopId ?? undefined;
     const nextStopEtaSec = nextStopId !== undefined && track.next?.stopId === nextStopId ? track.next.etaSec ?? undefined : undefined;
+    // The trip occurrence under the deployed release (Wave 2): which release
+    // the trip was joined in, the service date it runs on, and the GTFS
+    // stop_sequence of the stop on the wire when ZET's own update names that
+    // stop. A release-tagged board accepts this vehicle only with all of it
+    // matching (shared/city/arrivals.ts); without a release none is sent.
+    const occurrence = releaseId !== null && join ? tripOccurrence(releaseId, track, join, nextStopId, next) : undefined;
     items.push({
       id: `vehicle:${track.id}`,
       kind: 'vehicle',
@@ -223,6 +255,9 @@ export function buildPayload(
         // ZET's own CANCELED marker, kept beside the headsign and the next
         // stop: 114 of 143 trips so marked were driven, so it changes nothing.
         tripStatus: next?.canceled ? 'canceled' : undefined,
+        releaseId: occurrence?.releaseId,
+        serviceDate: occurrence?.serviceDate,
+        nextStopSequence: occurrence?.nextStopSequence,
       }),
       ...(placed.motion ? { motion: {
         ...placed.motion,

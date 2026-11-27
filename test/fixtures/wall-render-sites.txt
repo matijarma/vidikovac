@@ -335,11 +335,11 @@ app/src/map/city-layers.ts:98 #cityLayers → 'text-field':['case',small,'',['ge
 app/src/map/city-layers.ts:112 #cityLayers → 'text-field':mode==='venues'?['get','title']:['step',['zoom'],['case',notVenueOrRail,'',['get','title']],PLACE_NAMES_ZOOM,['case',isRail,'',['get','title']],STOP_LABEL_ZOOM,['get','title']]
 app/src/map/city-map.ts:246 #vehicleLabel → vetExternal('headsign', v.short, 'row')
 app/src/map/city-map.ts:249 #vehicleLabel → vetExternal('headsign', text, 'row')
-app/src/map/city-map.ts:928 #labelRegion → container.setAttribute('aria-label', vetExternal('summary', options.ariaLabel, 'row') ?? '')
-app/src/map/city-map.ts:928 #labelRegion → vetExternal('summary', options.ariaLabel, 'row')
-app/src/map/city-map.ts:2112 #relabelControls → vetExternal('summary', label, 'row')
-app/src/map/city-map.ts:2113 #relabelControls → el.setAttribute('aria-label', controlLabel)
-app/src/map/city-map.ts:2114 #relabelControls → el.title = controlLabel
+app/src/map/city-map.ts:932 #labelRegion → container.setAttribute('aria-label', vetExternal('summary', options.ariaLabel, 'row') ?? '')
+app/src/map/city-map.ts:932 #labelRegion → vetExternal('summary', options.ariaLabel, 'row')
+app/src/map/city-map.ts:2116 #relabelControls → vetExternal('summary', label, 'row')
+app/src/map/city-map.ts:2117 #relabelControls → el.setAttribute('aria-label', controlLabel)
+app/src/map/city-map.ts:2118 #relabelControls → el.title = controlLabel
 app/src/map/external-features.ts:34 #screenStopGeoJson → vetExternal('name', stop.name, 'row')
 app/src/map/external-features.ts:43 #pointsToGeoJson → vetExternalMap('name', p.title, publicDisplay)
 app/src/map/external-features.ts:53 #pointsToGeoJson → vetExternalMap(key === 'address' ? 'address' : 'name', value, publicDisplay)

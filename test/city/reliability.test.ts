@@ -21,6 +21,9 @@ describe('catalogue delivery',()=>{
     const aged=ageManifest(manifest,NOW+4*86400000);
     expect(aged.sources[0].status).toBe('stale');expect(aged.sources[0].chunks).toEqual(source.chunks);
     expect(manifest.sources[0].status).toBe('live');
+    // ZET's timetable is frozen between releases (release 0, or the deployed one): its window, not its fetch age, judges it.
+    const zet={...source,id:'zet-schedule',kind:'schedules' as const};
+    expect(ageManifest({...manifest,sources:[zet]},NOW+30*86400000).sources[0]).toBe(zet);
   });
   it('a 304 preserves recorded partial coverage and its chunks',async()=>{
     const fetcher=vi.fn(async()=>new Response(null,{status:304}));

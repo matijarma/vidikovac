@@ -78,6 +78,10 @@ export function vehicleFixes(snapshot: ModuleSnapshot | undefined, now: number):
       // until the twin publishes it; the integrator falls back to plan order
       // for a pair it names neither side of.
       behind: dataText(item, 'behind') || undefined,
+      // The trip occurrence under the deployed transit release (worker/twin/publish.ts).
+      releaseId: dataText(item, 'releaseId') || undefined,
+      serviceDate: dataText(item, 'serviceDate') || undefined,
+      nextStopSequence: dataNumber(item, 'nextStopSequence') ?? undefined,
     };
     for (const key of Object.keys(fix) as (keyof Fix)[]) if (fix[key] === undefined) delete fix[key];
     const motion = item.motion;

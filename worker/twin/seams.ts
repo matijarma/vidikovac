@@ -14,6 +14,7 @@ import { upstreamFetchConditional } from '../feed/http';
 import { ZET_RT_URL } from '../feed/modules/zet-rt';
 import { loadZetRoutes, type ZetRoutes } from '../feed/modules/zet-routes';
 import { fetchDwellOverrides, fetchExpectIndex, fetchNetwork, fetchTripIndex, type DwellOverridesResult } from './index-load';
+import { loadTransitRelease, type TransitReleaseState } from '../city/transit-release';
 
 /** Fetches the feed, sending `If-None-Match` when an ETag is known; resolves
  *  to a 200 with bytes or a 304, throws on anything else. */
@@ -40,6 +41,10 @@ let overridesOverride: TwinOverridesSource | null = null;
 let expectOverride: TwinExpectSource | null = null;
 let recordingOverride: R2Bucket | null = null;
 let routesOverride: (() => Promise<ZetRoutes>) | null = null;
+let transitReleaseOverride: (() => Promise<TransitReleaseState>) | null = null;
+/** The deployed transit release as the twin's own ASSETS hold it (worker/city/transit-release.ts). */
+export function setTwinTransitReleaseForTest(source: (() => Promise<TransitReleaseState>) | null): void { transitReleaseOverride = source; }
+export function twinTransitRelease(env: Env): Promise<TransitReleaseState> { return transitReleaseOverride ? transitReleaseOverride() : loadTransitRelease(env); }
 export function setTwinRecordingBucketForTest(bucket: R2Bucket | null): void { recordingOverride = bucket; }
 export function twinRecordingBucket(env: Env): R2Bucket | undefined { return recordingOverride ?? env.RECORDINGS; }
 export function setTwinRoutesSourceForTest(source: (() => Promise<ZetRoutes>) | null): void { routesOverride = source; }

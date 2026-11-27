@@ -24,6 +24,12 @@ export interface LiveVehicleRef {
   nextStopId?: string;
   /** The twin's own planned arrival at `nextStopId`, epoch ms. */
   nextStopEtaMs?: number;
+  /** The transit release (shared/transit-release.ts) the twin matched the trip in. */
+  releaseId?: string;
+  /** The GTFS service date (YYYY-MM-DD) of the trip occurrence the vehicle runs. */
+  serviceDate?: string;
+  /** stop_times.txt stop_sequence of `nextStopId` on the vehicle's trip. */
+  nextStopSequence?: number;
 }
 
 /** One row of the arrivals list. `minutes` is null past the live horizon:
@@ -116,11 +122,24 @@ export function arrivalsAt(
 
   // First vehicle wins a trip id: the twin publishes one pin per vehicle, and
   // two vehicles claiming one trip is a feed fault, not a choice to make here.
+  // A vehicle that names its release and service date is also found by that
+  // trip occurrence, which is the only way a release-tagged board finds one.
   const byTrip = new Map<string, LiveVehicleRef>();
-  for (const v of vehicles) if (v.tripId !== undefined && v.tripId !== '' && !byTrip.has(v.tripId)) byTrip.set(v.tripId, v);
+  const byOccurrence = new Map<string, LiveVehicleRef>();
+  for (const v of vehicles) {
+    if (v.tripId === undefined || v.tripId === '') continue;
+    if (!byTrip.has(v.tripId)) byTrip.set(v.tripId, v);
+    if (v.releaseId && v.serviceDate) {
+      const key = occurrenceKey(v.releaseId, v.serviceDate, v.tripId);
+      if (!byOccurrence.has(key)) byOccurrence.set(key, v);
+    }
+  }
 
-  // One row per trip, at its earliest ETA: the same trip is on the board of
-  // every sibling platform it calls at, and the rider waits for it once.
+  // One row per trip call, at its earliest ETA: the same trip is on the board
+  // of every sibling platform it calls at, and the rider waits for it once.
+  // With a service date and stop sequence the call is named exactly, so the
+  // same trip id on two service dates (around midnight) or a loop that comes
+  // back to the platform stays two rows.
   const best = new Map<string, Candidate>();
   for (const board of boards) {
     const fromLive = board.status === 'live';
@@ -130,7 +149,20 @@ export function arrivalsAt(
       // Only ZET runs tracked vehicles. An HŽ board keeps clock times whatever
       // its trip ids look like: the two operators number trips in their own
       // namespaces, and a collision must not put a tram on a train's row.
-      const vehicle = departure.operator !== 'zet' || departure.tripId === '' ? undefined : byTrip.get(departure.tripId);
+      // A release-tagged ZET board is enriched only by a vehicle of the same
+      // release on the same service date; without that identity on both
+      // sides the row keeps its timetable time (fail closed).
+      const tagged = departure.operator === 'zet' && board.releaseId !== undefined;
+      let vehicle: LiveVehicleRef | undefined;
+      if (departure.operator === 'zet' && departure.tripId !== '') {
+        if (!tagged) {
+          const candidate = byTrip.get(departure.tripId);
+          // A cached legacy board cannot certify a newly released trip.
+          // Trip-id-only compatibility applies only when both sides are legacy.
+          if (candidate?.releaseId === undefined) vehicle = candidate;
+        }
+        else if (board.releaseId && departure.serviceDate) vehicle = byOccurrence.get(occurrenceKey(board.releaseId, departure.serviceDate, departure.tripId));
+      }
       // ZET said it will not run this trip and no vehicle has taken it: the
       // departure is not a departure. A vehicle on the trip keeps the row (the
       // alert trip that ran, 1 in 83, and the vehicle is the better witness).
@@ -147,9 +179,11 @@ export function arrivalsAt(
         // The twin planned this vehicle's arrival at the platform in front of
         // it. When that platform is the one being asked about, that ETA is
         // closer to the truth than the timetable plus a delay measured
-        // somewhere else, and it wins.
+        // somewhere else, and it wins. On a release-tagged board it must also
+        // be this very call of the trip: a loop passes the platform twice.
         if (vehicle.nextStopId !== undefined && platforms.has(vehicle.nextStopId)
-          && vehicle.nextStopEtaMs !== undefined && Number.isFinite(vehicle.nextStopEtaMs)) atMs = vehicle.nextStopEtaMs;
+          && vehicle.nextStopEtaMs !== undefined && Number.isFinite(vehicle.nextStopEtaMs)
+          && (!tagged || (departure.stopSequence !== undefined && vehicle.nextStopSequence === departure.stopSequence))) atMs = vehicle.nextStopEtaMs;
       }
       if (atMs < cutoff) continue;
       const row: ArrivalRow = {
@@ -165,7 +199,12 @@ export function arrivalsAt(
       };
       // A board without trip ids (none is expected, but the field is a plain
       // string) must not fold its own departures into one row.
-      const key = departure.tripId === '' ? `${board.stopId}|${departure.routeId}|${departure.at}` : departure.tripId;
+      // A board without service date or stop sequence (an old board) keeps the
+      // trip id alone as before.
+      const key = departure.tripId === '' ? `${board.stopId}|${departure.routeId}|${departure.at}`
+        : departure.serviceDate !== undefined && departure.stopSequence !== undefined
+          ? `${departure.operator}|${board.releaseId ?? 'legacy'}|${departure.serviceDate}|${departure.tripId}|${departure.stopSequence}`
+          : departure.tripId;
       const held = best.get(key);
       if (!held || row.atMs < held.row.atMs) best.set(key, { row, fromLive: fromLive || (held?.fromLive ?? false) });
       else if (fromLive) held.fromLive = true;
@@ -175,6 +214,11 @@ export function arrivalsAt(
   const sorted = [...best.values()].sort((a, b) => a.row.atMs - b.row.atMs || a.row.routeName.localeCompare(b.row.routeName));
   const shown = sorted.slice(0, wanted);
   return { rows: shown.map((c) => c.row), status: statusOf(boards, shown), cancelledRoutes: cancelledRoutesOf(skipped, cutoff, shown, wanted) };
+}
+
+/** One trip occurrence of one release. JSON-encoded so no id can forge another's key. */
+function occurrenceKey(releaseId: string, serviceDate: string, tripId: string): string {
+  return JSON.stringify([releaseId, serviceDate, tripId]);
 }
 
 /** The lines whose cancelled departures fall inside what the list shows: at or
