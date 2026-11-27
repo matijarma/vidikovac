@@ -44,6 +44,8 @@ export { METRICS_DO_NAME } from './metrics-do-name';
 // that only reads rows (the exports, the public report, the e2e fixtures)
 // never has to resolve 'cloudflare:workers' to type-check.
 import {
+  ACQUISITION_FAILURES,
+  OBSERVATION_EVENTS,
   rowKey,
   type MetricsCellTotal,
   type MetricsDailyRow,
@@ -53,6 +55,8 @@ import {
   type MetricsRowPage,
   type MetricsSummary,
   type MetricsTotalRow,
+  type ObservationHour,
+  type ObservationRecord,
 } from './metrics-rows';
 export type {
   MetricsCoverage,
@@ -64,6 +68,8 @@ export type {
   MetricsRowPage,
   MetricsSummary,
   MetricsTotalRow,
+  ObservationHour,
+  ObservationRecord,
 } from './metrics-rows';
 
 /** One entry of a batched write via {@link MetricsDO.recordMany}; same shape
@@ -399,6 +405,45 @@ export class MetricsDO extends DurableObject<Env> {
         rowCount: perDay.reduce((total, d) => total + d.n, 0),
       },
     };
+  }
+
+  /**
+   * The tram engine's own counters per Zagreb hour of sinceDay..untilDay
+   * (inclusive), summed here where the rows live (metrics-rows.ts
+   * ObservationHour; observationHoursOf is the reference definition). At most
+   * one row per stored hour, so a year is under 9,000 small rows and nothing
+   * is capped, plus the first stored engine hour of the whole store. Read-only;
+   * /stats tells an hour without any record from a recorded hour in which
+   * nothing new arrived, and both from the time before the engine first wrote.
+   */
+  async observationHours(sinceDay: string, untilDay: string): Promise<ObservationRecord> {
+    checkWindow(sinceDay, untilDay);
+    const failures = ACQUISITION_FAILURES.map((f) => `'${f}'`).join(', ');
+    const events = OBSERVATION_EVENTS.map((e) => `'${e}'`).join(', ');
+    const sql = this.ctx.storage.sql;
+    const first = sql
+      .exec<{ day: string; hour: number }>(`SELECT day, hour FROM metrics_hourly WHERE event IN (${events}) ORDER BY day, hour LIMIT 1`)
+      .toArray()[0];
+    const hours = sql
+      .exec<ObservationHour>(
+        `SELECT day, hour,
+            SUM(CASE WHEN event = 'twin_tick' AND dim1 <> 'overrides_unreadable' THEN count ELSE 0 END) AS ticks,
+            SUM(CASE WHEN event = 'twin_tick' AND dim1 IN ('ok', 'stale_index') THEN count ELSE 0 END) AS ticksFresh,
+            SUM(CASE WHEN event = 'twin_tick' AND dim1 = 'error' THEN count ELSE 0 END) AS ticksError,
+            SUM(CASE WHEN event = 'twin_acquisition' THEN count ELSE 0 END) AS attempts,
+            SUM(CASE WHEN event = 'twin_acquisition' AND dim1 IN (${failures}) THEN count ELSE 0 END) AS failures,
+            SUM(CASE WHEN event = 'twin_acquisition' AND dim1 = 'rate_limited' THEN count ELSE 0 END) AS rateLimited,
+            SUM(CASE WHEN event = 'twin_processing' THEN count ELSE 0 END) AS processed,
+            SUM(CASE WHEN event = 'twin_processing' AND dim1 = 'accepted' THEN count ELSE 0 END) AS accepted
+          FROM metrics_hourly
+          WHERE day >= ? AND day <= ? AND event IN (${events})
+          GROUP BY day, hour
+          ORDER BY day, hour`,
+        sinceDay,
+        untilDay,
+      )
+      .toArray();
+    return { first: first ? { day: first.day, hour: first.hour } : null, hours };
   }
 
   /**

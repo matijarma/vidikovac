@@ -84,6 +84,94 @@ export type MetricsSummary = {
   coverage: MetricsCoverage;
 };
 
+// ---- the engine's observation hours (MetricsDO.observationHours) ---------------
+
+/** The acquisition outcomes that are failures to obtain a frame (worker/twin/poll.ts FailureOutcome). */
+export const ACQUISITION_FAILURES = ['rate_limited', 'http_error', 'timeout', 'network_error'] as const;
+
+/**
+ * One Zagreb hour of the tram engine's own counters, summed where the rows
+ * live. Only hours holding at least one twin_tick, twin_acquisition or
+ * twin_processing row appear: an hour that is absent has NO record, which is
+ * not the same as a recorded hour in which nothing new arrived.
+ *
+ * Two methods. Before the collector repair only twin_tick was written (its
+ * `ok`/`stale_index` outcomes are a new frame through the model, `error` a
+ * failed fetch or processing); since then every real request writes
+ * twin_acquisition and every processed response twin_processing. An hour with
+ * neither of the new events is a legacy hour and is read by its ticks alone.
+ */
+export type ObservationHour = {
+  day: string;
+  hour: number;
+  /** twin_tick, every outcome except `overrides_unreadable` (a fault of the object, not a tick). */
+  ticks: number;
+  /** twin_tick `ok` + `stale_index`: a new frame went through the model. */
+  ticksFresh: number;
+  /** twin_tick `error`: the legacy method's failed fetch or processing. */
+  ticksError: number;
+  /** twin_acquisition, every outcome: real requests to ZET. */
+  attempts: number;
+  /** twin_acquisition in ACQUISITION_FAILURES. */
+  failures: number;
+  /** twin_acquisition `rate_limited` (HTTP 429). */
+  rateLimited: number;
+  /** twin_processing, every outcome. */
+  processed: number;
+  /** twin_processing `accepted`: a new frame accepted into the model. */
+  accepted: number;
+};
+
+/** The events MetricsDO.observationHours reads. */
+export const OBSERVATION_EVENTS = ['twin_tick', 'twin_acquisition', 'twin_processing'] as const;
+
+/** MetricsDO.observationHours: the window's hours, and the very first stored
+ *  engine hour of the whole store (not only of the window), so an hour before
+ *  the engine ever wrote is told apart from a gap after it did. */
+export type ObservationRecord = {
+  first: { day: string; hour: number } | null;
+  hours: ObservationHour[];
+};
+
+/**
+ * The reference definition of MetricsDO.observationHours over rows already in
+ * hand, for tests and fixtures; the store computes the same sums in SQL.
+ */
+export function observationHoursOf(rows: readonly MetricsDailyRow[], since: string, until: string): ObservationHour[] {
+  const failures: ReadonlySet<string> = new Set(ACQUISITION_FAILURES);
+  const out = new Map<string, ObservationHour>();
+  for (const r of rows) {
+    if (r.day < since || r.day > until) continue;
+    if (!(OBSERVATION_EVENTS as readonly string[]).includes(r.event)) continue;
+    const key = `${r.day}|${r.hour}`;
+    let h = out.get(key);
+    if (h === undefined) {
+      h = { day: r.day, hour: r.hour, ticks: 0, ticksFresh: 0, ticksError: 0, attempts: 0, failures: 0, rateLimited: 0, processed: 0, accepted: 0 };
+      out.set(key, h);
+    }
+    if (r.event === 'twin_tick') {
+      if (r.dim1 !== 'overrides_unreadable') h.ticks += r.count;
+      if (r.dim1 === 'ok' || r.dim1 === 'stale_index') h.ticksFresh += r.count;
+      if (r.dim1 === 'error') h.ticksError += r.count;
+    } else if (r.event === 'twin_acquisition') {
+      h.attempts += r.count;
+      if (failures.has(r.dim1)) h.failures += r.count;
+      if (r.dim1 === 'rate_limited') h.rateLimited += r.count;
+    } else {
+      h.processed += r.count;
+      if (r.dim1 === 'accepted') h.accepted += r.count;
+    }
+  }
+  return [...out.values()].sort((a, b) => compareMetricText(a.day, b.day) || a.hour - b.hour);
+}
+
+/** The reference definition of the whole MetricsDO.observationHours answer. */
+export function observationOf(rows: readonly MetricsDailyRow[], since: string, until: string): ObservationRecord {
+  const all = observationHoursOf(rows, '0000-01-01', '9999-12-31');
+  const first = all[0];
+  return { first: first ? { day: first.day, hour: first.hour } : null, hours: observationHoursOf(rows, since, until) };
+}
+
 // ---- the raw export (MetricsDO.page) ------------------------------------------
 
 /** A row's place in the table's primary key (day, hour, event, dim1, dim2). */
