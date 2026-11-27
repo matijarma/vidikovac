@@ -7,7 +7,7 @@ import type { BoardingProxyKind, BoardingScope, EpisodeCounts, OperationOutcome,
 export const STATISTIKA_V2 = 2 as const;
 export const TRANSIT_REPORT_DAYS = [7, 14, 30, 90] as const;
 export type TransitReportDays = (typeof TRANSIT_REPORT_DAYS)[number];
-export const TRANSIT_DEFAULT_DAYS: TransitReportDays = 14;
+export const TRANSIT_DEFAULT_DAYS: TransitReportDays = 90;
 export const TRANSIT_DAY_CLASSES = ['all', 'weekday', 'weekend'] as const;
 export type TransitDayClass = (typeof TRANSIT_DAY_CLASSES)[number];
 export const TRANSIT_TIME_BANDS = ['day', 'all', 'morning', 'midday', 'afternoon', 'evening', 'night'] as const;

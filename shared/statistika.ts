@@ -14,7 +14,7 @@ import type { CollectorHealth } from './collector-health';
 /** The windows the page offers; any other `dani` reads as the default. */
 export const STATISTIKA_WINDOWS = [7, 30, 90, 365] as const;
 export type StatistikaWindow = (typeof STATISTIKA_WINDOWS)[number];
-export const STATISTIKA_DEFAULT_WINDOW: StatistikaWindow = 30;
+export const STATISTIKA_DEFAULT_WINDOW: StatistikaWindow = 90;
 
 /** Method marker on new hitno_view cells. An empty dim2 is legacy data and
  * must never be reclassified using the current request filter. */

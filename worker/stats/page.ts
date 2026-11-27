@@ -50,7 +50,7 @@ import {
 import { classifyHours, observationDays, summarizeGaps, zagrebHoursOf, type HourCell, type HourClass } from './observation';
 
 export const MAX_DAYS = 365;
-export const DEFAULT_DAYS = 30;
+export const DEFAULT_DAYS = 90;
 const RANGE_OPTIONS: readonly number[] = [7, 30, 90, 365];
 
 /** Rows of the two live twin tables /stats shows: enough to read the shape
