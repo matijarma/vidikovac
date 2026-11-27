@@ -9,25 +9,31 @@
 //   npm run build:crossings -- --review [file]    # also print the review report (or write it to file)
 //   npm run build:crossings -- --out <file>       # write elsewhere (a determinism check touches nothing)
 //   npm run build:crossings -- --check            # build in memory, fail if the committed file differs
-//   npm run build:crossings -- --network <file> --previous <file> --out <file>
-//                                                 # another network, lineage against another artefact
+//   npm run build:crossings -- --network <file[.gz]> --previous <file|none> --out <file>
+//                                                 # another network; ids and lineage against another
+//                                                 # artefact, or none
 //
 // Inputs are repo artefacts only: app/public/data/zet-network.json (the rail
 // graph, scripts/gtfs-shapes.mjs), app/public/data/streets-geo.json (street
 // names, scripts/streets-geo.mjs; optional -- without it the names fall back to
 // platforms) and scripts/crossings-overrides.json. The artefact being replaced
-// is read first, so the new one records which crossing ids changed when the
-// rail graph did (`lineage`); a rebuild over the same graph writes identical
-// bytes. Deterministic: no clock, no environment.
+// is read first: ids carry over where the place is the same, and the new one
+// records what changed when the rail graph did (`lineage`); a rebuild over
+// the same graph writes identical bytes. Deterministic: no clock, no
+// environment.
 //
 // Run it after every `npm run build:network`: the artefact names the rail
-// graph it was cut from, and the decoder refuses it against any other.
+// graph it was cut from, and the decoder refuses it against any other. The
+// committed artefact is cut from feed 000398, the network the W2 release
+// deploys; until that release lands here, `--check` needs
+// `--network test/fixtures/networks/zet-network-000398.json.gz`.
 //
 // Bundling: as scripts/replay-twin.mjs does, esbuild bundles the TypeScript
 // core with everything it imports into one throwaway .mjs and imports it.
 
 import { build } from 'esbuild';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { gunzipSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -61,9 +67,11 @@ export async function loadCore() {
   }
 }
 
+/** A JSON file, gunzipped first when its name ends in .gz (the test fixtures). */
 async function readJson(path, { optional = false } = {}) {
   try {
-    return JSON.parse(await readFile(path, 'utf8'));
+    const bytes = await readFile(path);
+    return JSON.parse((path.endsWith('.gz') ? gunzipSync(bytes) : bytes).toString('utf8'));
   } catch (error) {
     if (optional && error?.code === 'ENOENT') return undefined;
     throw error;
@@ -121,7 +129,14 @@ if (invokedDirectly) {
         const value = flag(name);
         return typeof value === 'string' ? resolve(process.cwd(), value) : undefined;
       };
-      const result = await main({ out: path('--out'), network: path('--network'), previousPath: path('--previous'), write: !check, review: reviewFlag !== undefined });
+      const noPrevious = flag('--previous') === 'none';
+      const result = await main({
+        out: path('--out'),
+        network: path('--network'),
+        ...(noPrevious ? { previous: null } : { previousPath: path('--previous') }),
+        write: !check,
+        review: reviewFlag !== undefined,
+      });
       if (check) {
         const committed = await readFile(resolve(ROOT, OUTPUT_PATH), 'utf8').catch(() => '');
         if (committed !== result.text) throw new Error(`build-crossings: ${OUTPUT_PATH} is not what the inputs build; run npm run build:crossings`);

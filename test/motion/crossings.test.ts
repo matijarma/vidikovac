@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import {
   APPROACH_ZONE_M,
@@ -12,15 +14,20 @@ import {
   touchIndex,
   traversalGapM,
   type CrossingsWire,
+  type CrossingTraversal,
   type CrossingWire,
 } from '../../shared/motion/crossings';
-import type { GraphNetwork } from '../../shared/motion/network';
+import { nodeDegrees } from '../../shared/motion/junction';
+import { decodeNetwork, type GraphNetwork } from '../../shared/motion/network';
 import { straight, syntheticNetwork, type SynthSpec } from './synthetic-network';
 
 // Lane D1: one record per physical crossing, and a lookup from a place on a
 // path to the one traversal of a crossing it belongs to (what lets a learner
-// count at most one wait per crossing traversal), held to hand-built
-// geometry.
+// count at most one wait per crossing traversal). These tests hold the
+// lookup to hand-built geometry first, then to the catalogue that ships,
+// decoded against the feed-000398 network it was cut from (a frozen copy in
+// test/fixtures/networks: the branch still serves 000396 until the W2
+// release brings 000398).
 
 /** A street running east (edges 0 -> 1 -> 2) with a junction at x = 500
  *  (node 1, a branch north: edge 3) and a second one 30 m on at x = 530
@@ -208,5 +215,131 @@ describe('crossing traversals on hand-built geometry', () => {
     expect((await loadCrossings(net, ok as typeof fetch))?.crossings.length).toBe(2);
     expect(await loadCrossings(net, (async () => new Response('', { status: 404 })) as typeof fetch)).toBeNull();
     expect(await loadCrossings(net, (async () => new Response(JSON.stringify({ ...wire, graphHash: 'other' }))) as typeof fetch)).toBeNull();
+  });
+});
+
+describe('the catalogue that ships, on the feed-000398 network', () => {
+  const fixture = (name: string) => JSON.parse(gunzipSync(readFileSync(new URL(`../fixtures/networks/${name}`, import.meta.url))).toString('utf8'));
+  const net = decodeNetwork(fixture('zet-network-000398.json.gz'));
+  const wire = JSON.parse(readFileSync(new URL('../../app/public/data/zet-crossings.json', import.meta.url), 'utf8')) as CrossingsWire;
+  const index = decodeCrossings(wire, net);
+
+  it('is cut from the network W2 deploys', () => {
+    expect(index.graphHash).toBe('58bec3e1a395efce');
+    expect(index.feedVersion).toBe('000398');
+  });
+
+  it('names the graph it is served beside (until W2 lands, this branch still serves 000396)', () => {
+    const served = JSON.parse(readFileSync(new URL('../../app/public/data/zet-network.json', import.meta.url), 'utf8')) as { graphHash: string };
+    if (served.graphHash !== 'b0ac946be55f8f79') expect(wire.graphHash).toBe(served.graphHash);
+  });
+
+  it('puts every junction node of the rails as drawn in exactly one crossing, and no node that is one only by a duplicated edge', () => {
+    const duplicates = new Set(wire.duplicateEdges.map(([dup]) => dup));
+    const effective = new Map<number, number>();
+    net.edges.forEach((e, i) => {
+      if (duplicates.has(i)) return;
+      effective.set(e.from, (effective.get(e.from) ?? 0) + 1);
+      effective.set(e.to, (effective.get(e.to) ?? 0) + 1);
+    });
+    let phantoms = 0;
+    for (const [node, degree] of nodeDegrees(net)) {
+      const holders = index.crossings.filter((c) => c.nodes.includes(node));
+      const real = (effective.get(node) ?? 0) > 2;
+      if (degree > 2 && !real) phantoms++;
+      expect(holders.length, `node ${node}`).toBe(real ? 1 : 0);
+    }
+    expect(phantoms).toBeGreaterThan(20);
+    expect(index.duplicateEdges.size).toBe(wire.duplicateEdges.length);
+  });
+
+  it('keeps every path\'s windows ordered, disjoint and non-empty, each holding its stop line', () => {
+    net.paths.forEach((path, p) => {
+      const list = index.traversalsOnPath(p);
+      list.forEach((t, k) => {
+        expect(t.entryS).toBeGreaterThanOrEqual(0);
+        expect(t.exitS).toBeLessThanOrEqual(path.len);
+        expect(t.exitS).toBeGreaterThan(t.entryS);
+        expect(t.entryS).toBeLessThanOrEqual(t.stopLineS);
+        expect(t.stopLineS).toBeLessThanOrEqual(t.clearS);
+        expect(t.clearS).toBeLessThanOrEqual(t.exitS);
+        if (k > 0) expect(t.entryS).toBeGreaterThanOrEqual(list[k - 1].exitS);
+      });
+    });
+  });
+
+  it('leaves every approach zone at least 45 m, so a tram 45 m short of a stop line is in that crossing\'s window', () => {
+    let checked = 0;
+    net.paths.forEach((path, p) => {
+      for (const t of index.traversalsOnPath(p)) {
+        if (t.approachId === null) continue;
+        if (t.entryS > 0) expect(t.stopLineS - t.entryS, `${path.id} ${t.crossingId}`).toBeGreaterThanOrEqual(45);
+        if (t.stopLineS - 45 >= 0) {
+          checked++;
+          expect(index.traversalAt(p, t.stopLineS - 45), `${path.id} ${t.crossingId}`).toBe(t);
+        }
+      }
+    });
+    expect(checked).toBeGreaterThan(1000);
+  });
+
+  it('names the approach and the exit of every traversal that does not start or end on the crossing', () => {
+    // Within a decimetre of a path's end is on it: wire positions are whole decimetres.
+    net.paths.forEach((path, p) => {
+      for (const t of index.traversalsOnPath(p)) {
+        if (t.stopLineS > 0.1) expect(t.approachId, `${path.id} ${t.crossingId}`).not.toBeNull();
+        if (t.clearS < path.len - 0.1) expect(t.exitId, `${path.id} ${t.crossingId}`).not.toBeNull();
+      }
+    });
+  });
+
+  it('answers a lookup exactly as a scan of the windows does', () => {
+    const scan = (list: readonly CrossingTraversal[], s: number, len: number) =>
+      list.find((t) => (s >= t.entryS && s < t.exitS) || (s === t.exitS && t.exitS >= len && s >= t.entryS)) ?? null;
+    let seed = 7;
+    const rand = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+    let hits = 0;
+    for (let k = 0; k < 5000; k++) {
+      const p = Math.floor(rand() * net.paths.length);
+      const s = rand() * net.paths[p].len;
+      const found = index.traversalAt(p, s);
+      expect(found).toBe(scan(index.traversalsOnPath(p), s, net.paths[p].len));
+      if (found) hits++;
+    }
+    expect(hits).toBeGreaterThan(200);
+  });
+
+  it('finds every junction node a path runs through inside a window of that node\'s crossing', () => {
+    net.paths.forEach((path, p) => {
+      path.edges.forEach((e, k) => {
+        const node = net.edges[e].to;
+        const owner = index.crossingOfNode(node);
+        if (!owner) return;
+        const s = k + 1 < path.edges.length ? path.offsets[k + 1] : path.len;
+        expect(index.traversalAt(p, s)?.crossingId, `${path.id} node ${node}`).toBe(owner.id);
+      });
+    });
+  });
+
+  it('flags layover: loop paths between their platforms, and every terminus-loop crossing is reached that way', () => {
+    const loops = net.paths.map((path, p) => ({ path, p })).filter(({ path }) => path.direction === -1);
+    expect(loops.length).toBeGreaterThan(30);
+    let between = 0;
+    const loopCrossingsReached = new Set<string>();
+    for (const { p } of loops) for (const t of index.traversalsOnPath(p)) {
+      expect(t.onLoopPath).toBe(true);
+      if (!t.betweenTrips) continue;
+      between++;
+      if (index.crossings[t.crossing].role === 'terminus-loop') loopCrossingsReached.add(t.crossingId);
+    }
+    expect(between).toBeGreaterThan(20);
+    const loopCrossings = index.crossings.filter((c) => c.role === 'terminus-loop');
+    expect(loopCrossings.length).toBeGreaterThan(0);
+    for (const c of loopCrossings) expect(loopCrossingsReached.has(c.id), c.name).toBe(true);
+    // No line runs through a terminus loop on its way between two platforms.
+    net.paths.forEach((path, p) => {
+      if (path.direction === -1) return;
+      for (const t of index.traversalsOnPath(p)) if (index.crossings[t.crossing].role === 'terminus-loop') expect(t.betweenTrips, `${path.id} ${t.crossingId}`).toBe(true);
+    });
   });
 });
