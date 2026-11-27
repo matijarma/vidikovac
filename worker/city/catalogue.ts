@@ -6,6 +6,7 @@ import { heritageCatalogue } from './heritage';
 import { REFERENCE_SOURCES, type ReferenceSource } from './sources';
 import { buildSchedule } from './schedules';
 import { loadTransitRelease, overlayTransitRelease, type TransitReleaseState } from './transit-release';
+import { TRANSIT_RELEASE_SOURCE_ID } from '../../shared/transit-release';
 export const CITY_PREFIX = 'city/v1/';
 export const MANIFEST_KEY = CITY_PREFIX + 'manifest.json';
 export const catalogueFetch: typeof fetch = (input, init) => fetch(input, { ...init,
@@ -15,8 +16,15 @@ export function emptyManifest(now = Date.now()): CatalogueManifest {
   return { schema: 1, version: 'empty', generatedAt: new Date(now).toISOString(),
     sources: REFERENCE_SOURCES.map(s => ({ id: s.id, name: s.name, url: s.catalogue, licence: s.licence, kind: s.kind, status: 'down', count: 0, chunks: [] })) };
 }
+/** A refreshed source reads stale three days after its last fetch. Not ZET's
+ *  timetable: CatalogueDO no longer refreshes it (transit-release.ts
+ *  refreshableSources), so its fetch age says nothing and its departure window
+ *  says everything (departuresFrom is down past validUntil). Aging it would
+ *  also be written back by CatalogueDO's next refresh of any other source and
+ *  change release 0, the entry a revert of the first release must find again. */
 export function ageManifest(data:CatalogueManifest,now=Date.now()):CatalogueManifest {
   return {...data,sources:data.sources.map(source=>{
+    if(source.id===TRANSIT_RELEASE_SOURCE_ID)return source;
     const age=now-Date.parse(source.fetchedAt??data.generatedAt);
     return source.status==='live'&&(!Number.isFinite(age)||age>3*86_400_000)?{...source,status:'stale' as const}:source;
   })};
@@ -37,8 +45,8 @@ export async function readStoredManifest(env: Env): Promise<CatalogueManifest> {
 }
 /** The catalogue the public routes serve: the stored one with the deployed
  *  transit release laid over its ZET entry (worker/city/transit-release.ts),
- *  under a composite version. Only in the legacy (APP_ENV=test, no release)
- *  mode is this readStoredManifest exactly as before. */
+ *  under a composite version. With no release deployed (legacy mode, release 0)
+ *  this is readStoredManifest exactly as before. */
 export async function readManifest(env: Env, release?: TransitReleaseState, nowMs = Date.now()): Promise<CatalogueManifest> {
   const [stored, state] = await Promise.all([readStoredManifest(env), release ?? loadTransitRelease(env)]);
   return overlayTransitRelease(stored, state, nowMs);
