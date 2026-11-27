@@ -27,7 +27,8 @@ import type { MetricsCellTotal, MetricsSummary, ObservationRecord } from '../met
 import { DWELL_PLAN_QUANTILE_LABEL } from '../../shared/motion/dwell';
 import { HITNO_FILTER_METHOD } from '../../shared/statistika';
 import { ENGAGEMENT_COHORTS, ENGAGEMENT_SURFACES } from '../../shared/engagement';
-import type { TwinTables } from '../do/twin-do';
+import type { DwellRow } from '../../shared/motion/dwell';
+import type { JunctionRow } from '../../shared/motion/junction';
 import { escapeHtml } from '../open/html';
 import { civilDays, zagrebHour } from '../open/time';
 import type { CollectorHealth } from '../../shared/collector-health';
@@ -60,6 +61,19 @@ export const TWIN_TABLE_ROWS = 120;
 
 /** Days of the hour-by-hour grid; the per-day table covers the whole window. */
 export const HOUR_GRID_DAYS = 14;
+
+/** worker/do/twin-do.ts TwinTables, structurally: the twin's live tables as
+ *  the page reads them. Declared here so the page (and the browser spec that
+ *  renders it) does not pull the Durable Object's module into its types. */
+export interface TwinTables {
+  at: number;
+  dwell: DwellRow[];
+  junctions: JunctionRow[];
+  overrides: number;
+  overridesError: string | null;
+  unmatched: { stop: string; route: string | null }[];
+  collector?: CollectorHealth;
+}
 
 /** The evidence the status section judges, read by the route (worker/routes/stats.ts). */
 export interface OpsView {
