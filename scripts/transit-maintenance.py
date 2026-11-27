@@ -370,6 +370,42 @@ EVIDENCE_ATTEMPTS = 3            # insufficient/unavailable evidence is retried 
 EVIDENCE_RETRY_WAIT = 120        # ... after 120 s, then 240 s (bounded by the run budget); later runs retry again
 
 
+# `npm test` on a loaded host: a test or a file load that runs past vitest's timeout fails a run that is
+# otherwise green, and passes alone. A red test gate that names at most TEST_RERUN_MAX_FILES files in its JSON
+# report gets ONE rerun of exactly those files, on TEST_RERUN_WORKERS workers; a defect fails again and stays the
+# candidate's. No report, an unreadable one, a red run without a red file (an unhandled error) or more files than
+# that: no rerun.
+TEST_GATE = ['npm', 'test']
+TEST_RERUN_MAX_FILES = 8
+TEST_RERUN_WORKERS = 2
+TEST_FILE = re.compile(r'^test/[A-Za-z0-9._/-]+\.test\.ts$')
+
+
+def failed_test_files(report: Path, repo: Path) -> list | None:
+    """The files a vitest JSON report names as failed, relative to the clone and sorted, or None when the report
+    cannot say: missing, malformed, a failed entry outside the clone or not a test file, or no failed file."""
+    try:
+        doc = json.loads(report.read_bytes())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(doc, dict) or not isinstance(doc.get('testResults'), list):
+        return None
+    root, files = repo.resolve(), set()
+    for entry in doc['testResults']:
+        if not isinstance(entry, dict) or not isinstance(entry.get('name'), str):
+            return None
+        if entry.get('status') != 'failed':
+            continue
+        try:
+            rel = Path(entry['name']).resolve().relative_to(root).as_posix()
+        except (OSError, ValueError):
+            return None
+        if not TEST_FILE.match(rel) or '..' in rel.split('/'):
+            return None
+        files.add(rel)
+    return sorted(files) or None
+
+
 def gate_failure(rc: int, evidence: bool) -> str:
     """'candidate', or why a red gate says nothing about the candidate: 'usage', 'insufficient', 'unavailable',
     'infrastructure'."""
@@ -1399,11 +1435,19 @@ class Maintenance:
         self.gate('acceptance', argv, timeout=1500, evidence=True)
 
     def gate(self, name, argv, timeout, evidence):
+        report = None
+        if argv == TEST_GATE:
+            # The default reporter for the log, and a JSON report naming the red files for one rerun of them.
+            report = self.run_dir / 'vitest.json'
+            report.unlink(missing_ok=True)
+            argv = [*TEST_GATE, '--', '--reporter=default', '--reporter=json', f'--outputFile.json={report}']
         for attempt in range(EVIDENCE_ATTEMPTS if evidence else 1):
             rc, _, _ = self.sh(name, argv, cwd=self.repo, timeout=timeout, ok=False)
             if rc == 0:
                 return
             kind = gate_failure(rc, evidence)
+            if kind == 'candidate' and report is not None and self.rerun_red_tests(report, timeout):
+                return
             if kind == 'candidate':
                 raise Abort(f'gate-{name}', f'exit {rc}', candidate=True, gate=True)
             wait = EVIDENCE_RETRY_WAIT * 2 ** attempt
@@ -1412,6 +1456,21 @@ class Maintenance:
                 self.clock.sleep(wait)
                 continue
             raise Abort(f'gate-{name}-{kind}', f'exit {rc}: not the candidate\'s failure, retried by a later run')
+
+    def rerun_red_tests(self, report: Path, timeout) -> bool:
+        """One rerun of the few files a red `npm test` names (TEST_RERUN_MAX_FILES): True when all of them pass it.
+        A broken rerun (timeout, kill) is the infrastructure's failure, not the candidate's."""
+        files = failed_test_files(report, self.repo)
+        if files is None or len(files) > TEST_RERUN_MAX_FILES:
+            self.log.line(f'gate test: no rerun ({"no usable report" if files is None else f"{len(files)} red files"})')
+            return False
+        self.log.line(f'gate test: {len(files)} red file(s), one rerun of those alone: {", ".join(files)}')
+        rc, _, _ = self.sh('test-rerun', [*TEST_GATE, '--', f'--maxWorkers={TEST_RERUN_WORKERS}', *files], cwd=self.repo,
+                           timeout=timeout, ok=False)
+        self.result['testRerun'] = {'files': files, 'exit': rc}
+        if rc != 0 and gate_failure(rc, False) == 'infrastructure':
+            raise Abort('gate-test-infrastructure', f'rerun exit {rc}: not the candidate\'s failure, retried by a later run')
+        return rc == 0
 
     def admin(self, path, body, idempotency=None) -> tuple:
         """One POST to the recovery API (worker/routes/recovery.ts): (status, document). 503 and 429 are a step that

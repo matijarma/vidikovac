@@ -144,6 +144,7 @@ class World:
         self.clone_fail_once = False
         self.duplicate_parts = False
         self.join_exits, self.join_calls, self.gate_exits = [], 0, {}  # scripted gate exit codes
+        self.red_test_files = None  # files a red `npm test` names in its JSON report (None: it writes no report)
         self.delay = None          # argv -> seconds the command takes
         self.kill_on = None        # argv -> True: SIGTERM arrives while this command runs
         self.app, self.source_url, self.origin = tm.APP, tm.SOURCE_URL, tm.ORIGIN
@@ -171,10 +172,14 @@ class World:
             rc = self.join_exits.pop(0) if self.join_exits else 0
             return rc, json.dumps({'outcome': {0: 'pass', 1: 'join-regression', 3: 'insufficient-evidence', 4: 'unavailable'}.get(rc, 'x')}).encode(), b''
         if tool == 'npm':
-            name = argv[-1]
-            if self.gate_exits.get(name):
-                return self.gate_exits[name].pop(0), b'', b'scripted'
-            return (1, b'', b'red') if name == self.failing_gate else (0, b'', b'')
+            name = argv[2] if argv[1] == 'run' else argv[1]
+            rc = self.gate_exits[name].pop(0) if self.gate_exits.get(name) else 1 if name == self.failing_gate else 0
+            report = next((a.split('=', 1)[1] for a in argv if a.startswith('--outputFile.json=')), None)
+            if report and rc == 1 and self.red_test_files is not None:
+                Path(report).write_text(json.dumps({'numFailedTests': len(self.red_test_files), 'testResults': [
+                    {'name': str(self.repo / f) if not f.startswith('/') else f, 'status': 'failed'} for f in self.red_test_files]
+                    + [{'name': str(self.repo / 'test' / 'green.test.ts'), 'status': 'passed'}]}))
+            return rc, b'', b'scripted' if name in self.gate_exits else b'red' if rc else b''
         if tool == 'cf':
             return self.cf(argv)
         if tool == 'gh':
@@ -684,7 +689,11 @@ class CheckMode(Run):
         ran = [c[1:] for c in self.world.calls if c[0] in ('npm', 'node')]
         # The install comes first: the builder itself imports esbuild from node_modules.
         self.assertEqual([c[:2] for c in ran], [['ci', '--no-audit'], [tm.BUILDER, '--zip'], ['run', 'typecheck'],
-                                                 ['run', 'typecheck:tests'], ['test'], ['run', 'build'], [tm.JOIN_VALIDATOR], ['run', 'accept']])
+                                                 ['run', 'typecheck:tests'], ['test', '--'], ['run', 'build'], [tm.JOIN_VALIDATOR], ['run', 'accept']])
+        # `npm test` writes a JSON report beside the log, for one rerun of a few red files.
+        test_run = next(c for c in ran if c[0] == 'test')
+        self.assertEqual(test_run[1:4], ['--', '--reporter=default', '--reporter=json'])
+        self.assertTrue(test_run[4].startswith('--outputFile.json=') and test_run[4].endswith('/vitest.json'))
         self.assert_no_secrets_leaked()
 
     def test_up_to_date_release_builds_nothing(self):
@@ -1249,6 +1258,57 @@ class GateOutcomes(Run):
         code, result = self.later(6 * 3600)
         self.assertEqual((code, result['status']['errors']), (1, ['gate-test']))
         self.assertEqual(self.failed(), [FINGERPRINT])
+
+    def test_a_few_red_test_files_get_one_rerun_of_exactly_those(self):
+        # A load timeout: two files red in the full run, green alone.
+        self.world.red_test_files = ['test/app/wall-fit-0929.test.ts', 'test/scripts/artefacts-consistent.test.ts']
+        self.world.gate_exits = {'test': [1, 0]}
+        code, result = self.main()
+        self.assertEqual((code, result['outcome']), (0, 'candidate-ready'), result['status']['errors'])
+        reruns = [c for c in self.world.calls if c[:2] == ['npm', 'test'] and f'--maxWorkers={tm.TEST_RERUN_WORKERS}' in c]
+        self.assertEqual(reruns, [['npm', 'test', '--', f'--maxWorkers={tm.TEST_RERUN_WORKERS}', *self.world.red_test_files]])
+        self.assertEqual(result['testRerun'], {'files': self.world.red_test_files, 'exit': 0})
+        self.assertEqual(self.failed(), [])
+
+    def test_a_red_rerun_is_the_candidates_and_a_broken_one_is_not(self):
+        self.world.red_test_files = ['test/scripts/gtfs-shapes.test.ts']
+        self.world.gate_exits = {'test': [1, 1]}
+        code, result = self.main()
+        self.assertEqual((code, result['status']['errors']), (1, ['gate-test']))
+        self.assertEqual(result['testRerun'], {'files': ['test/scripts/gtfs-shapes.test.ts'], 'exit': 1})
+        self.assertEqual(self.failed(), [FINGERPRINT])
+        self.world.gate_exits = {'test': [1, 137]}
+        code, result = self.main('--retry-failed')
+        self.assertEqual((code, result['status']['errors']), (1, ['gate-test-infrastructure']))
+
+    def test_no_rerun_without_a_usable_report_or_for_many_red_files(self):
+        cases = [None,                                                      # no report written
+                 [f'test/t{i}.test.ts' for i in range(tm.TEST_RERUN_MAX_FILES + 1)],  # too many to be load
+                 ['/etc/passwd'],                                          # outside the clone
+                 ['scripts/evil.mjs'],                                     # not a test file
+                 []]                                                       # red without a red file
+        for files in cases:
+            with self.subTest(files=files):
+                self.world.calls.clear()
+                self.world.red_test_files = files
+                self.world.gate_exits = {'test': [1, 0]}
+                code, result = self.main('--retry-failed')
+                self.assertEqual((code, result['status']['errors']), (1, ['gate-test']))
+                self.assertFalse(any(f'--maxWorkers={tm.TEST_RERUN_WORKERS}' in c for c in self.world.calls))
+                self.assertNotIn('testRerun', result)
+
+    def test_failed_test_files_reads_only_failed_entries_inside_the_clone(self):
+        repo = self.state / 'repo'
+        report = self.state / 'r.json'
+        report.write_text(json.dumps({'testResults': [
+            {'name': str(repo / 'test/b.test.ts'), 'status': 'failed'}, {'name': str(repo / 'test/a.test.ts'), 'status': 'failed'},
+            {'name': str(repo / 'test/c.test.ts'), 'status': 'passed'}, {'name': str(repo / 'test/d.test.ts'), 'status': 'skipped'}]}))
+        self.assertEqual(tm.failed_test_files(report, repo), ['test/a.test.ts', 'test/b.test.ts'])
+        for bad in ['not json', '[]', '{"testResults": [{"status": "failed"}]}',
+                    json.dumps({'testResults': [{'name': str(repo / 'test/../../x.test.ts'), 'status': 'failed'}]})]:
+            report.write_text(bad)
+            self.assertIsNone(tm.failed_test_files(report, repo), bad)
+        self.assertIsNone(tm.failed_test_files(self.state / 'missing.json', repo))
 
     def test_a_reverted_tree_stays_blocked_whatever_the_gates(self):
         self.world.build_ok = False
