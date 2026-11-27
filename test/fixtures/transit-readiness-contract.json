@@ -283,11 +283,12 @@
     "transit-release",
     "catalogue",
     "departures",
-    "twin"
+    "twin",
+    "metrics"
    ],
    "components": {
     "front": {
-     "version": "v2",
+     "version": null,
      "releaseId": null,
      "mode": "invalid",
      "error": "transit-release-motion-http-503"
@@ -299,7 +300,7 @@
      "error": "transit-release-motion-http-503"
     },
     "metrics": {
-     "version": "v2",
+     "version": null,
      "releaseId": null
     },
     "catalogue": {
@@ -335,8 +336,10 @@
      "unknown": true
     },
     "metrics": {
-     "ok": true,
-     "releaseId": null
+     "ok": false,
+     "releaseId": null,
+     "reason": "transit-release-motion-http-503",
+     "unknown": true
     }
    }
   }
@@ -351,11 +354,12 @@
     "transit-release",
     "catalogue",
     "departures",
-    "twin"
+    "twin",
+    "metrics"
    ],
    "components": {
     "front": {
-     "version": "v2",
+     "version": null,
      "releaseId": null,
      "mode": "invalid",
      "error": "transit-release-body-unreadable"
@@ -366,7 +370,7 @@
      "mode": "release"
     },
     "metrics": {
-     "version": "v2",
+     "version": null,
      "releaseId": null
     },
     "catalogue": {
@@ -401,8 +405,10 @@
      "unknown": true
     },
     "metrics": {
-     "ok": true,
-     "releaseId": null
+     "ok": false,
+     "releaseId": null,
+     "reason": "transit-release-body-unreadable",
+     "unknown": true
     }
    }
   }
