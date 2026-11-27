@@ -17,6 +17,7 @@ import { readCappedBody } from './pairing';
 import { parseFrame } from '../pairing/place';
 import { provisionScreen } from '../pairing/provision';
 import { handleAuthorizedRecovery } from './recovery';
+import { handleAuthorizedBaseline } from './learning-baseline';
 import { twinStub } from '../do/twin-do';
 import { MetricsDO } from '../metrics-do';
 import { metricsStub } from '../metrics';
@@ -101,6 +102,8 @@ export const handleAdmin: RouteHandler = async (request, env, _ctx, url) => {
     if (!(await verifyAccess(env, request))) return notFound();
     const recovery = await handleAuthorizedRecovery(request, env, url);
     if (recovery !== null) return recovery;
+    const baseline = await handleAuthorizedBaseline(request, env, url);
+    if (baseline !== null) return baseline;
     if (url.pathname === '/api/admin/transit/health') {
       if (request.method !== 'GET') return json({ error: 'method-not-allowed' }, 405, { allow: 'GET', 'cache-control': 'no-store' });
       const [twin, metrics, catalogue] = await Promise.allSettled([

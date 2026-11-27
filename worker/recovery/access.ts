@@ -2,7 +2,8 @@ import type { Env } from '../env';
 import { isTestEnvironment } from '../config';
 import { METRICS_DO_NAME } from '../metrics-do-name';
 import { TWIN_DO_NAME } from '../twin/twin-name';
-import { SnapshotStore } from './store';
+import { FIRST_LEARNING_PROFILE, SnapshotStore } from './store';
+import { BASELINE_KEY } from '../twin/learning-baseline';
 import { logError } from '../log';
 import { recoveryDiagnostic } from './diagnostics';
 
@@ -115,6 +116,23 @@ export class RecoveryMaintenance {
       if (!this.ctx.id.equals(expected)) throw new RecoveryAccessError('recovery-target-forbidden', 403);
       if (this.ctx.storage.kv.get<boolean>(INERT_KEY) !== true) return { status: 'not-started' };
       return this.service().importStatus(id);
+    });
+  }
+
+  /** What a verified, inert Twin restore says about the world it captured:
+   *  its rail graph and its learning baseline. Read from restored rows only
+   *  once the import is verified under the caller's expected root. */
+  learningContext(id: string, expectedRoot: string) {
+    return this.task('learning-context', async () => {
+      if (this.kind !== 'twin' || !ROOT_HASH.test(expectedRoot)) throw new RecoveryAccessError('recovery-context-forbidden');
+      const expected = recoveryNamespace(this.env, this.kind).idFromName(recoveryName(this.kind, id));
+      if (!this.ctx.id.equals(expected) || this.ctx.storage.kv.get<boolean>(INERT_KEY) !== true) throw new RecoveryAccessError('recovery-context-forbidden');
+      const status = await this.service().importStatus(id);
+      if (status.phase !== 'verified' || !status.verified || status.manifestHash !== expectedRoot || status.profileVersion < FIRST_LEARNING_PROFILE) {
+        throw new RecoveryAccessError('recovery-context-unverified');
+      }
+      const read = (key: string): string | null => this.ctx.storage.sql.exec<{ value: string }>('SELECT value FROM meta WHERE key = ?', key).toArray()[0]?.value ?? null;
+      return { graphHash: read('graph_hash'), learningBaseline: read(BASELINE_KEY) };
     });
   }
 }

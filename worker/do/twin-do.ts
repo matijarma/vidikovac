@@ -21,7 +21,9 @@
 // publishes free-plane plans rather than nothing.
 
 import { DurableObject } from 'cloudflare:workers';
-import { RecoveryMaintenance } from '../recovery/access';
+import { RECOVERY_UUID, RecoveryMaintenance, sourceId } from '../recovery/access';
+import { parseSnapshotReceipt, receiptKey, verifyBaselineReceipt } from '../recovery/receipt';
+import { activateLearningBaseline, cleanLearningState, kvMarker, reconcileLearningEpoch, replayActivation, type ActivationResult, type BaselineIdentity } from '../twin/learning-baseline';
 import type { OrderReport } from '../../shared/motion/order';
 import { emptyPlanCountsByKind, FUTURE_TOLERANCE_S, PLAN_EVENTS, type PlanCountsByKind } from '../../shared/motion/plan';
 import type { ExpectIndex } from '../../shared/motion/expect';
@@ -55,6 +57,7 @@ import {
   indexFeedVersion,
   indexNeedsBackfill,
   learnFlushedAt,
+  learnedGraphHash,
   loadDwellRecent,
   loadLatestState,
   loadLearned,
@@ -215,6 +218,17 @@ function orderEntries(report: OrderReport | null): MetricsEntry[] {
   return counts.filter(([, count]) => count > 0).map(([dim1, count]) => ({ event: 'twin_order' as const, dim1, dim2: 'tram', count }));
 }
 
+/** The learning epoch as the private admin route reports it. */
+export type LearningBaselineStatus =
+  | { status: 'legacy' }
+  | { status: 'active'; epoch: number; method: string; activatedAt: number; snapshotId: string | null; quarantines: number };
+
+/** What an activation request answers: the epoch, and whether this request created it. */
+export type LearningBaselineActivation = Extract<LearningBaselineStatus, { status: 'active' }> & { created: boolean };
+
+/** Refusals cross RPC as data (as recovery maintenance does), never as thrown errors. */
+export type LearningBaselineOutcome = { ok: true; value: LearningBaselineActivation } | { ok: false; error: string };
+
 export class TwinDO extends DurableObject<Env> {
   private readonly recovery: RecoveryMaintenance;
   private state: TwinState | null = null;
@@ -253,6 +267,10 @@ export class TwinDO extends DurableObject<Env> {
   /** This life loaded a rail graph other than the one the stored rows were
    *  learned under, so nothing keyed by an edge index survives from before. */
   private graphChanged = false;
+  /** The active learning epoch (learning-baseline.ts), null before any activation. */
+  private epoch: BaselineIdentity | null = null;
+  /** Bumped by an activation, so a restore that awaited across one re-reads its row. */
+  private learningGeneration = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -260,6 +278,9 @@ export class TwinDO extends DurableObject<Env> {
     ctx.blockConcurrencyWhile(async () => {
       if (this.recovery.preserveImportedStorage) return;
       ensureSchema(ctx.storage.sql);
+      // Before anything reads the learned tables: tables restored from an
+      // older world than this object has activated are quarantined again.
+      this.epoch = reconcileLearningEpoch(ctx.storage, kvMarker(ctx.storage), this.now());
       this.loadCollector();
     });
   }
@@ -285,6 +306,77 @@ export class TwinDO extends DurableObject<Env> {
     this.recovery.assertRuntimeActive();
     this.loadCollector();
     return collectorHealth(this.collector, this.now(), this.requestActive, this.env.CF_VERSION_METADATA?.id ?? null);
+  }
+
+  /** The learning epoch, for the private admin route. Read-only. */
+  learningBaseline(): LearningBaselineStatus {
+    this.recovery.assertRuntimeActive();
+    if (!this.epoch) return { status: 'legacy' };
+    const quarantines = this.ctx.storage.sql.exec<{ n: number }>('SELECT count(*) AS n FROM learning_quarantines').one().n;
+    return this.baselineView(this.epoch, quarantines);
+  }
+
+  /**
+   * The explicit learning-baseline activation (W2.1), reached only through
+   * the Access-gated admin route after its deployment-readiness check. The
+   * receipt is rechecked against the snapshot ledgers themselves; the network
+   * awaits all precede one synchronous transaction, and the decision is taken
+   * on the storage as it stands after them. The same key and receipt replay
+   * the same answer; anything else after an activation is refused.
+   */
+  async activateLearningBaseline(value: unknown, requestKey: string): Promise<LearningBaselineOutcome> {
+    try {
+      return { ok: true, value: await this.activateOnce(value, requestKey) };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      // Refusals are code-shaped; anything else (a storage failure that
+      // rolled the transaction back) is logged and reported generically.
+      if (/^[a-z][a-z-]{1,80}$/.test(message)) return { ok: false, error: message };
+      logError('learning_baseline_failed', error);
+      return { ok: false, error: 'baseline-activation-failed' };
+    }
+  }
+
+  private async activateOnce(value: unknown, requestKey: string): Promise<LearningBaselineActivation> {
+    this.recovery.assertRuntimeActive();
+    if (!this.ctx.id.equals(sourceId(this.env, 'twin'))) throw new Error('baseline-source-forbidden');
+    if (typeof requestKey !== 'string' || !RECOVERY_UUID.test(requestKey)) throw new Error('baseline-request-key-invalid');
+    const receipt = parseSnapshotReceipt(value);
+    if (!receipt) throw new Error('baseline-receipt-invalid');
+    const request = { receipt: receiptKey(receipt), requestKey };
+    if (this.epoch) return this.activationView(replayActivation(this.epoch, request));
+    const captured = await verifyBaselineReceipt(this.env, receipt, this.now(), await this.recovery.status(receipt.snapshotId));
+    // A concurrent request may have activated during those awaits.
+    if (this.epoch) return this.activationView(replayActivation(this.epoch, request));
+    // The snapshot must be a rollback point of THIS world: captured before
+    // any activation and under the rail graph the tables are keyed by now.
+    if (captured.learningBaseline !== null || captured.graphHash !== learnedGraphHash(this.ctx.storage.sql)) throw new Error('baseline-snapshot-context-changed');
+    const result = activateLearningBaseline(this.ctx.storage, kvMarker(this.ctx.storage), this.now(), request);
+    this.adoptBaseline(result.identity);
+    return this.activationView(result);
+  }
+
+  /** Memory follows the committed quarantine, in place: the engine's dwell
+   *  and junction tables read these very objects. Edge times stay. */
+  private adoptBaseline(identity: BaselineIdentity): void {
+    this.epoch = identity;
+    this.learningGeneration++;
+    this.learned.stops = {};
+    this.learned.nodes = {};
+    this.learned.nodePasses = {};
+    for (const stop of Object.keys(this.dwellRecent)) delete this.dwellRecent[stop];
+    if (this.state) this.state = cleanLearningState(this.state, identity.epoch);
+  }
+
+  private baselineView(identity: BaselineIdentity, quarantines: number): Extract<LearningBaselineStatus, { status: 'active' }> {
+    let snapshotId: string | null = null;
+    try { snapshotId = parseSnapshotReceipt(JSON.parse(identity.receipt))?.snapshotId ?? null; } catch { snapshotId = null; }
+    return { status: 'active', epoch: identity.epoch, method: identity.method, activatedAt: identity.activatedAt, snapshotId, quarantines };
+  }
+
+  private activationView(result: ActivationResult): LearningBaselineActivation {
+    const quarantines = this.ctx.storage.sql.exec<{ n: number }>('SELECT count(*) AS n FROM learning_quarantines').one().n;
+    return { ...this.baselineView(result.identity, quarantines), created: result.created };
   }
 
   private loadCollector(): void {
@@ -582,6 +674,9 @@ export class TwinDO extends DurableObject<Env> {
       prev = { ...prev, tracks, published: {}, pendingLearned: { ...emptyAggregates(), stops: prev.pendingLearned.stops } };
     }
     const result = runTick({ state: prev, feed, nowMs, joins, routes, engine: this.engine, validUntilMs: nextCollectorWakeAt(this.collector.poll, nowMs), expect: this.expect });
+    // The row says which epoch its unflushed minute and dwell window belong
+    // to; before an activation it carries no such field at all.
+    if (this.epoch) result.state.learningEpoch = this.epoch.epoch;
     // Reports stamped a day ahead (ZET's midnight defect) are a feed fault,
     // not a planner decision, so they stay out of `twin_plan` and its public
     // shares: one line per tick that refused any.
@@ -726,13 +821,20 @@ export class TwinDO extends DurableObject<Env> {
   }
 
   private async restoreOnce(): Promise<void> {
-    const saved = loadLatestState(this.ctx.storage.sql);
+    const generation = this.learningGeneration;
+    let saved = loadLatestState(this.ctx.storage.sql);
     if (!saved) return;
     const loadAt = this.now();
     // A restore IS the cold start, whatever the tick that reached it thought.
     await this.ensureAssets(loadAt, true);
     const routes = await twinRoutes();
     if (this.state) return;
+    // A learning activation during those awaits quarantined and rewrote the
+    // row; the copy read before them must not carry its old minute back.
+    if (this.learningGeneration !== generation) {
+      saved = loadLatestState(this.ctx.storage.sql);
+      if (!saved) return;
+    }
     const now = this.now();
     const stateNetwork = (saved as TwinState & { motionNetwork?: string | null }).motionNetwork;
     // Legacy rows have no identity. Re-derive them once rather than assume
@@ -887,6 +989,7 @@ export class TwinDO extends DurableObject<Env> {
   recoverySnapshotStep(id: string) { return this.recovery.step(id); }
   recoveryImportStep(id: string, manifestHash: string) { return this.recovery.importStep(id, manifestHash); }
   recoveryImportStatus(id: string) { return this.recovery.importStatus(id); }
+  recoveryLearningContext(id: string, root: string) { return this.recovery.learningContext(id, root); }
 
   // ---- test seams ------------------------------------------------------------
 
@@ -909,6 +1012,9 @@ export class TwinDO extends DurableObject<Env> {
 
   /** Simulates an eviction: memory gone, storage kept. */
   forgetForTest(): void {
+    // A real eviction ends in a fresh constructor, which reconciles the epoch.
+    this.epoch = reconcileLearningEpoch(this.ctx.storage, kvMarker(this.ctx.storage), this.now());
+    this.learningGeneration++;
     this.state = null;
     this.payload = null;
     this.warm = false;

@@ -38,6 +38,10 @@ export interface TripNext {
 }
 
 export interface TwinState {
+  /** The learning epoch (learning-baseline.ts) whose evidence this row's
+   *  unflushed minute and dwell window hold; absent before any activation,
+   *  so a pre-activation row is byte-for-byte what it always was. */
+  learningEpoch?: number;
   /** The last frame's header time in seconds, null before the first frame. */
   headerTs: number | null;
   /** The last frame's ETag, for the conditional GET. */
