@@ -376,6 +376,7 @@ EVIDENCE_RETRY_WAIT = 120        # ... after 120 s, then 240 s (bounded by the r
 # candidate's. No report, an unreadable one, a red run without a red file (an unhandled error) or more files than
 # that: no rerun.
 TEST_GATE = ['npm', 'test']
+BUILD_OUTPUTS = ('app/dist', '.wrangler')  # removed before the gates and again before the test gate
 TEST_RERUN_MAX_FILES = 8
 TEST_RERUN_WORKERS = 2
 TEST_FILE = re.compile(r'^test/[A-Za-z0-9._/-]+\.test\.ts$')
@@ -408,11 +409,12 @@ def failed_test_files(report: Path, repo: Path) -> list | None:
 
 def gate_failure(rc: int, evidence: bool) -> str:
     """'candidate', or why a red gate says nothing about the candidate: 'usage', 'insufficient', 'unavailable',
-    'infrastructure'."""
+    'infrastructure'. An evidence gate demonstrates a defect only by exit 1; any exit its convention does not
+    define (5 to 123, e.g. 70 EX_SOFTWARE from a crashing tool) is unavailable evidence, retried, never a block."""
     if rc < 0 or rc >= 124:
         return 'infrastructure'
-    if evidence and rc in (2, 3, 4):
-        return {2: 'usage', 3: 'insufficient', 4: 'unavailable'}[rc]
+    if evidence:
+        return {1: 'candidate', 2: 'usage', 3: 'insufficient', 4: 'unavailable'}.get(rc, 'unavailable')
     return 'candidate'
 
 
@@ -1449,9 +1451,20 @@ class Maintenance:
         """What the gates are: a failure they demonstrated blocks the candidate only while they stay the same."""
         return sha256(json.dumps([self.target.gates, self.target.join, self.acceptance_argv()]).encode())
 
+    def clear_build_output(self):
+        """No gate sees build output it did not make: app/dist (the Worker test pool serves it as ASSETS, so a
+        previous candidate's build would put a release into tests written for release 0) and local wrangler state.
+        prepare_clone already cleans every ignored file at the start of a run; this holds whatever ran since."""
+        for rel in BUILD_OUTPUTS:
+            path = self.repo / rel
+            if os.path.lexists(path):
+                self.log.line(f'removing build output {rel} before the gates')
+                shutil.rmtree(path) if path.is_dir() and not path.is_symlink() else path.unlink()
+
     def run_gates(self):
         # A demonstrated red gate is the candidate's failure; a missing validator or acceptance command, unavailable
         # or insufficient evidence and a broken tool are not, and are retried.
+        self.clear_build_output()
         for name, argv in self.target.gates:
             self.gate(name, argv, timeout=1500, evidence=False)
         if not (self.repo / JOIN_VALIDATOR).is_file():
@@ -1465,6 +1478,7 @@ class Maintenance:
     def gate(self, name, argv, timeout, evidence):
         report = None
         if argv == TEST_GATE:
+            self.clear_build_output()
             # The default reporter for the log, and a JSON report naming the red files for one rerun of them.
             report = self.run_dir / 'vitest.json'
             report.unlink(missing_ok=True)

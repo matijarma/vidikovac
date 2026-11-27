@@ -1,12 +1,16 @@
 import {env,runInDurableObject} from 'cloudflare:test';
-import {afterEach,describe,expect,it,vi} from 'vitest';
+import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import type {Env} from '../../worker/env';
 import {catalogueStub} from '../../worker/do/catalogue-do';
 import {CITY_PREFIX,MANIFEST_KEY,emptyManifest,importReference} from '../../worker/city/catalogue';
 import {REFERENCE_SOURCES,type ReferenceSource} from '../../worker/city/sources';
 import type {CatalogueManifest,CatalogueEntry} from '../../shared/city/types';
+import {setDeployedTransitReleaseForTest} from '../../worker/city/transit-release';
 const testEnv=env as unknown as Env;
-afterEach(()=>vi.restoreAllMocks());
+// These cases are about the catalogue with no transit release deployed (release 0), whatever a previous build
+// left in app/dist, which the test pool serves as ASSETS.
+beforeEach(()=>setDeployedTransitReleaseForTest({mode:'legacy'}));
+afterEach(()=>{vi.restoreAllMocks();setDeployedTransitReleaseForTest(null);});
 describe('catalogue promotion and retention',()=>{
   it('publishes chunks before the manifest, keeps old sessions, and preserves a good snapshot on failure',async()=>{
     const source=REFERENCE_SOURCES[0],url=new URL(source.url),now=Date.now(),oldHash='b'.repeat(64);
