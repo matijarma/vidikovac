@@ -133,6 +133,8 @@ class World:
         # The recovery API (worker/routes/recovery.ts): steps until exported, verify calls until verified.
         self.snapshot_steps, self.verify_steps, self.profile = 2, 2, 1
         self.snapshot_start_error = None   # e.g. 'schema_unknown_table': the 409 a refused capture answers
+        self.captures, self.snapshot_calls, self.steps_taken = {}, [], 0
+        self.kill_after_create, self.kill_after_steps = False, None  # SIGTERM right after the server took that request
         self.receipt, self.import_roots = None, None
         self.snapshot_id = None
         self.candidate_bytes = None
@@ -371,43 +373,89 @@ class World:
             return 200, readiness_doc(self.served_id(), version=f'v{self.version}', versions={'twin': f'v{self.version - 1}'})
         return 200, readiness_doc(self.served_id(), version=f'v{self.version}')
 
-    def recovery(self, tail, headers, body):
-        """worker/routes/recovery.ts as the runner sees it: `pair` documents, 202 / 200 / 409 / 503."""
-        def pair(exports, imports=None, receipt=None):
-            doc = {'snapshotId': self.snapshot_id, 'exported': receipt is not None, 'verified': False, 'exports': exports}
+    def recovery(self, method, tail, headers, body):
+        """worker/routes/recovery.ts over SnapshotStore, as the runner sees it: `pair` documents, 202 / 200 / 409 /
+        503, and the store's lock: one unfinished export at a time, refused to any other id (export_conflict with
+        the activeId) until it is stepped to its end. An export of an older profile (Twin only, as lane A finishes
+        one) answers 409 snapshot-profile-mismatch while each step finishes it, and never yields a receipt."""
+        def outcome(job, kind):
+            if job is None or kind not in job['kinds']:
+                return {'ok': False, 'error': 'not_found'}
+            value = {'phase': job['phase'], 'profileVersion': job['profile']}
+            if job['phase'] == 'complete':
+                value['manifestHash'] = ROOTS[kind]
+            return {'ok': True, 'value': value}
+        def pair(sid, job, imports=None, status=200, conflict=None):
+            exports = ({'twin': {'ok': False, 'error': 'export_conflict', 'activeId': conflict}, 'metrics': {'ok': False, 'error': 'not-started'}}
+                       if conflict else {k: outcome(job, k) for k in ('twin', 'metrics')})
+            whole = job is not None and job['phase'] == 'complete' and job['kinds'] == {'twin', 'metrics'} and job['profile'] == self.profile
+            doc = {'snapshotId': sid, 'exported': whole, 'verified': False, 'exports': exports}
+            if whole:
+                doc['receipt'] = self.receipt or {'version': 1, 'profileVersion': job['profile'], 'snapshotId': sid, 'roots': dict(ROOTS)}
+            if job is not None and job['profile'] != self.profile:
+                doc['error'] = 'snapshot-profile-mismatch'
+                status = 409
             if imports is not None:
                 doc['imports'] = imports
                 doc['verified'] = all(o['ok'] and o['value'].get('verified') for o in imports.values())
-            if receipt is not None:
-                doc['receipt'] = receipt
-            return doc
-        started = {k: {'ok': True, 'value': {'phase': 'exporting'}} for k in ('twin', 'metrics')}
+            return status, {}, json.dumps(doc).encode()
+        def active():
+            return next((sid for sid, job in self.captures.items() if job['phase'] == 'exporting'), None)
+        def start(sid):
+            if sid in self.captures:
+                return None
+            holder = active()
+            if holder is not None:
+                return holder
+            self.captures[sid] = {'phase': 'exporting', 'steps': self.snapshot_steps, 'profile': self.profile, 'kinds': {'twin', 'metrics'}}
+            self.snapshot_id = sid
+            return None
+        if method == 'GET':
+            sid = tail[1:]
+            self.snapshot_calls.append(('status', sid))
+            return pair(sid, self.captures.get(sid))
         if tail == '':
-            assert tm.UUID4.match(headers['Idempotency-Key']) and body == {}
-            self.snapshot_id = headers['Idempotency-Key']
+            sid = headers['Idempotency-Key']
+            assert tm.UUID4.match(sid) and body == {}
+            self.snapshot_calls.append(('create', sid))
             if self.snapshot_start_error:
-                return 409, {}, json.dumps(pair({'twin': {'ok': False, 'error': self.snapshot_start_error, 'diagnostic': 'sql-schema'},
-                                                 'metrics': {'ok': False, 'error': 'not-started'}})).encode()
-            return 202, {}, json.dumps(pair(started)).encode()
+                return 409, {}, json.dumps({'snapshotId': sid, 'exported': False, 'verified': False,
+                                            'exports': {'twin': {'ok': False, 'error': self.snapshot_start_error, 'diagnostic': 'sql-schema'},
+                                                        'metrics': {'ok': False, 'error': 'not-started'}}}).encode()
+            holder = start(sid)
+            if holder is not None:
+                return pair(sid, None, status=409, conflict=holder)
+            if self.kill_after_create:
+                self.kill_after_create = False
+                os.kill(os.getpid(), signal.SIGTERM)
+            return pair(sid, self.captures[sid], status=202)
         sid, _, action = tail[1:].partition('/')
-        assert sid == self.snapshot_id
         if action == 'step':
             assert body == {}
-            self.snapshot_steps -= 1
-            if self.snapshot_steps > 0:
-                return 200, {}, json.dumps(pair(started)).encode()
-            receipt = self.receipt or {'version': 1, 'profileVersion': self.profile, 'snapshotId': sid, 'roots': dict(ROOTS)}
-            exports = {k: {'ok': True, 'value': {'manifestHash': ROOTS[k], 'profileVersion': self.profile}} for k in ROOTS}
-            return 200, {}, json.dumps(pair(exports, receipt=receipt)).encode()
+            self.snapshot_calls.append(('step', sid))
+            holder = start(sid)  # a step opens a missing capture too, under the same lock
+            if holder is not None:
+                return pair(sid, None, status=409, conflict=holder)
+            job = self.captures[sid]
+            if job['phase'] == 'exporting':
+                job['steps'] -= 1
+                if job['steps'] <= 0:
+                    job['phase'] = 'complete'
+            self.steps_taken += 1
+            if self.kill_after_steps is not None and self.steps_taken == self.kill_after_steps:
+                self.kill_after_steps = None
+                os.kill(os.getpid(), signal.SIGTERM)
+            return pair(sid, job)
         assert action == 'verify' and set(body) == {'receipt'} and body['receipt']['snapshotId'] == sid
+        self.snapshot_calls.append(('verify', sid))
         receipt = body['receipt']
+        job = self.captures.get(sid)
         self.verify_steps -= 1
         roots = self.import_roots if self.import_roots is not None else receipt['roots']
         done = self.verify_steps <= 0
         imports = {k: {'ok': True, 'value': {'role': 'import', 'kind': k, 'phase': 'verified' if done else 'importing', 'verified': done,
                                              'manifestHash': roots.get(k), 'profileVersion': receipt['profileVersion']}} for k in ('twin', 'metrics')}
-        exports = {k: {'ok': True, 'value': {'manifestHash': receipt['roots'].get(k), 'profileVersion': receipt['profileVersion']}} for k in ('twin', 'metrics')}
-        return 200, {}, json.dumps(pair(exports, imports)).encode()
+        return pair(sid, job, imports)
 
     def assert_access(self, headers):
         if self.bypass is None:
@@ -441,9 +489,9 @@ class World:
             self.assert_access(headers)
             status, doc = self.readiness_answer()
             return status, {}, b'' if doc is None else json.dumps(doc).encode()
-        if method == 'POST' and url.startswith(app + tm.SNAPSHOTS_PATH):
+        if url.startswith(app + tm.SNAPSHOTS_PATH):
             self.assert_access(headers)
-            return self.recovery(url[len(app + tm.SNAPSHOTS_PATH):], headers, json.loads(body))
+            return self.recovery(method, url[len(app + tm.SNAPSHOTS_PATH):], headers, json.loads(body) if body else None)
         raise AssertionError(f'unexpected {method} {url}')
 
 
@@ -1258,6 +1306,96 @@ class GateOutcomes(Run):
         self.world.build_ok = True
         code, result = self.later(6 * 3600, '--publish')
         self.assertEqual((code, result['outcome']), (0, 'blocked-failed-candidate'))
+
+
+FOREIGN = '0b0b0b0b-1c1c-4d4d-8e8e-9f9f9f9f9f9f'
+
+
+class SnapshotRecovery(Run):
+    """Review B3: the server keeps one unfinished export and refuses every other id until it is stepped to its end.
+    An interrupted capture of this runner is finished by the next run (only to release that lock), never used, and
+    a fresh pair is taken; a capture this runner did not open is never touched."""
+
+    def created(self):
+        return [sid for call, sid in self.world.snapshot_calls if call == 'create']
+
+    def assert_resumed(self, first, second):
+        self.assertEqual((first[0], first[1]['outcome'], first[1]['status']['errors']), (1, 'failed', ['interrupted']))
+        self.assertEqual((second[0], second[1]['outcome']), (0, 'published'), second[1]['status']['errors'])
+        self.assertEqual(self.world.pushed, [OURS])  # one publication, by the second run
+        old, new = self.created()
+        self.assertNotEqual(old, new)
+        # The old capture was stepped to its end before the new one was opened, and only the new one was verified.
+        calls = self.world.snapshot_calls
+        self.assertLess(max(i for i, c in enumerate(calls) if c == ('step', old)), calls.index(('create', new)))
+        self.assertEqual(self.world.captures[old]['phase'], 'complete')
+        self.assertNotIn(('verify', old), calls)
+        saved = json.loads((self.state / 'snapshots' / f'{new}.json').read_text())
+        self.assertEqual(saved['receipt']['snapshotId'], new)
+        self.assertIn(json.loads((self.state / 'snapshots' / f'{old}.json').read_text())['released'], ('finished', 'exported'))
+        self.assertFalse((self.state / 'snapshots' / tm.OUTSTANDING_SNAPSHOT).exists())
+
+    def test_an_interruption_right_after_create_is_finished_by_the_next_run(self):
+        self.world.kill_after_create = True
+        first = self.main('--publish')
+        # Between the runs the outstanding record names the capture the server holds the lock for.
+        self.assertEqual(json.loads((self.state / 'snapshots' / tm.OUTSTANDING_SNAPSHOT).read_text())['snapshotId'], self.created()[0])
+        self.assertEqual(self.world.captures[self.created()[0]]['phase'], 'exporting')
+        self.clock.sleep(6 * 3600)
+        second = self.main('--publish')
+        self.assert_resumed(first, second)
+
+    def test_an_interruption_after_each_export_step_is_finished_by_the_next_run(self):
+        for k in (1, 2, 3):  # three steps export the pair: after the first, the second, and once exported
+            with self.subTest(after_step=k):
+                self.fresh()
+                self.world.snapshot_steps, self.world.kill_after_steps = 3, k
+                first = self.main('--publish')
+                self.clock.sleep(6 * 3600)
+                second = self.main('--publish')
+                self.assert_resumed(first, second)
+                released = json.loads((self.state / 'snapshots' / f'{self.created()[0]}.json').read_text())['released']
+                self.assertEqual(released, 'exported')  # stepped to its end, a compatible pair exports; still unused
+
+    def test_the_profile_transition_partial_pair_is_finished_and_never_used(self):
+        # An unfinished Twin-only capture of profile 1, left by this runner before the upgrade to profile 2: the
+        # server answers 409 snapshot-profile-mismatch while each step finishes it, and can never pair it.
+        old = '1a1a1a1a-2b2b-4c3c-8d4d-5e5e5e5e5e5e'
+        self.world.profile = 2
+        self.world.captures[old] = {'phase': 'exporting', 'steps': 2, 'profile': 1, 'kinds': {'twin'}}
+        folder = self.state / 'snapshots'
+        folder.mkdir(mode=0o700)
+        (folder / f'{old}.json').write_text(json.dumps({'snapshotId': old}))
+        (folder / tm.OUTSTANDING_SNAPSHOT).write_text(json.dumps({'schema': 1, 'snapshotId': old, 'createdAt': tm.iso(NOW)}))
+        code, result = self.main('--publish')
+        self.assertEqual((code, result['outcome']), (0, 'published'), result['status']['errors'])
+        self.assertEqual(self.world.captures[old]['phase'], 'complete')
+        self.assertNotIn(('verify', old), self.world.snapshot_calls)
+        new = self.created()[0]
+        self.assertEqual(json.loads((folder / f'{new}.json').read_text())['receipt']['profileVersion'], 2)
+        self.assertEqual(json.loads((folder / f'{old}.json').read_text())['released'], 'finished')
+
+    def test_a_capture_this_runner_did_not_open_is_never_touched(self):
+        self.world.captures[FOREIGN] = {'phase': 'exporting', 'steps': 2, 'profile': 1, 'kinds': {'twin', 'metrics'}}
+        for _ in range(2):
+            code, result = self.main('--publish')
+            self.assertEqual((code, result['outcome'], result['status']['errors']), (1, 'failed', ['snapshot-foreign-capture']))
+            self.clock.sleep(6 * 3600)
+        self.assertFalse(any(sid == FOREIGN for call, sid in self.world.snapshot_calls if call != 'create'))
+        self.assertEqual(self.world.captures[FOREIGN]['phase'], 'exporting')
+        self.assertEqual(self.world.pushed, [])
+        self.assertEqual(self.failed(), [])
+
+    def test_an_own_capture_that_lost_its_outstanding_record_is_finished_once(self):
+        mine = '3c3c3c3c-4d4d-4e5e-8f6f-7a7a7a7a7a7a'
+        self.world.captures[mine] = {'phase': 'exporting', 'steps': 2, 'profile': 1, 'kinds': {'twin', 'metrics'}}
+        folder = self.state / 'snapshots'
+        folder.mkdir(mode=0o700)
+        (folder / f'{mine}.json').write_text(json.dumps({'snapshotId': mine}))
+        code, result = self.main('--publish')
+        self.assertEqual((code, result['outcome']), (0, 'published'), result['status']['errors'])
+        self.assertEqual(self.world.captures[mine]['phase'], 'complete')
+        self.assertNotIn(('verify', mine), self.world.snapshot_calls)
 
 
 class PendingExpiry(Run):
