@@ -1,10 +1,129 @@
 // Versioned public reporting vocabulary plus the minimal private RPC input.
 // UTC windows are resolved by the Worker. No private observation identifiers
 // may be copied from ArrivalEvidenceEnvelope into public report/arrival JSON.
-import type { PassengerWaitSummary, PublicationDecision } from './passenger-wait';
+// Changes stay additive: new fields and appended codes, never a renamed,
+// removed or reused one. v2 stays v2.
+import { ENGAGEMENT_COHORTS, type EngagementCohort } from './engagement';
+import type { PassengerWaitSummary, PublicationDecision, PublicationReason } from './passenger-wait';
 import type { BoardingProxyKind, BoardingScope, EpisodeCounts, OperationOutcome, TimeWindow, TransitDirection, TransitMode } from './transit-observations';
 
 export const STATISTIKA_V2 = 2 as const;
+
+// ---- closed reason vocabularies --------------------------------------------
+// Every reason code a producer may put on the public wire, by where it may
+// appear. The page has a plain sentence for each one; a new code is appended
+// here first (a contract change), never invented by a producer.
+
+/** PublicTransitReport.reasons (also the store's TransitReportEnvelope). */
+export const TRANSIT_REPORT_REASONS = [
+  /** The selection has no measured cell yet. */
+  'no-collected-evidence',
+  /** Some selected hours have no finalized cell: unknown, never zero. */
+  'missing-hourly-evidence',
+  /** The history store did not answer (HTTP 503 with an unavailable envelope). */
+  'history-unavailable',
+  /** Store-side refusal of an oversized read; HTTP answers 422 instead of an envelope. */
+  'query-too-large',
+  /** Rows keep their identities as names because the catalogue did not answer. */
+  'catalogue-names-unavailable',
+] as const;
+export type TransitReportReason = (typeof TRANSIT_REPORT_REASONS)[number];
+
+/** TransitCatalogueEnvelope.reasons. */
+export const TRANSIT_CATALOGUE_REASONS = [
+  /** The deployed artefacts could not be read (HTTP 503). */
+  'catalogue-unavailable',
+  /** No verified transit release is pinned yet: release identity is null. */
+  'unpinned-timetable',
+] as const;
+export type TransitCatalogueReason = (typeof TRANSIT_CATALOGUE_REASONS)[number];
+
+/** The passenger-wait publication gate's codes (shared/passenger-wait.ts PublicationReason), every one. */
+export const PASSENGER_WAIT_PUBLICATION_REASONS = [
+  'empty-exposure',
+  'missing-accounting',
+  'too-few-qualified-headways',
+  'too-few-service-dates',
+  'fresh-joined-coverage-below-95',
+  'no-relevant-expected-opportunities',
+  'accounted-opportunities-below-90',
+  'unbounded-upper',
+] as const satisfies readonly PublicationReason[];
+type UnlistedPublicationReason = Exclude<PublicationReason, (typeof PASSENGER_WAIT_PUBLICATION_REASONS)[number]>;
+/** Compile-time proof that the list above names every gate code. */
+export const PASSENGER_WAIT_PUBLICATION_REASONS_COMPLETE: [UnlistedPublicationReason] extends [never] ? true : UnlistedPublicationReason = true;
+
+/** Codes any measured row may carry, whatever its kind. */
+export const TRANSIT_ROW_COMMON_REASONS = [
+  /** Some selected hours have no finalized cell for this row's cohort. */
+  'missing-hourly-evidence',
+  /** Some of the row's hours are not finished yet; the row can still change. */
+  'provisional-hourly-evidence',
+] as const;
+
+/** PassengerWaitReportRow.reasons, the row-level codes: the common ones plus the gate's. */
+export const TRANSIT_WAIT_ROW_REASONS = [...TRANSIT_ROW_COMMON_REASONS, ...PASSENGER_WAIT_PUBLICATION_REASONS] as const;
+export type TransitWaitRowReason = (typeof TRANSIT_WAIT_ROW_REASONS)[number];
+
+/** DurationReportRow.reasons and DurationPublication.reasons (dwell and crossing rows). */
+export const TRANSIT_DURATION_REASONS = [
+  ...TRANSIT_ROW_COMMON_REASONS,
+  /** Fewer than 30 qualified episodes or fewer than 3 service dates. */
+  'insufficient-qualified-episodes',
+  /** Stand at a terminal (layover): never ranked with intermediate-stop dwell. */
+  'terminal-layover',
+  /** A stand or wait of at least 300 s: a long blockage, kept apart from ordinary waits. */
+  'blockage',
+  /** The upper bound is unknown or at least 300 s: possibly a blockage, kept apart. */
+  'uncertain-long',
+] as const;
+export type TransitDurationReason = (typeof TRANSIT_DURATION_REASONS)[number];
+export type TransitRowReason = TransitWaitRowReason | TransitDurationReason;
+
+/** PublicArrivals.reasons (GET /api/city/arrivals). */
+export const ARRIVALS_REASONS = [
+  /** The departure board or its evidence cannot be read now. */
+  'arrivals-unavailable',
+  /** The timetable board is past its validity; nothing current can be listed. */
+  'board-expired',
+  /** A catalogue or release is being activated; no older forecast is borrowed meanwhile. */
+  'catalogue-pending',
+  /** No source and horizon here has passed qualification; times are the timetable's. */
+  'no-qualified-forecast',
+  /** Live evidence is missing; times are the timetable's. */
+  'forecast-source-unavailable',
+] as const;
+export type ArrivalsReason = (typeof ARRIVALS_REASONS)[number];
+
+/** PublicArrivalRow.reasons. */
+export const ARRIVAL_ROW_REASONS = [
+  /** The forecast's horizon has not passed qualification: no countdown. */
+  'horizon-not-qualified',
+  /** Shadow, revoked or expired qualification: no countdown. */
+  'forecast-unqualified',
+  /** Source or forecast older than the freshness limit: no countdown. */
+  'forecast-stale',
+  /** Only the scheduled departure is known for an arrival passage. */
+  'scheduled-arrival-unknown',
+  /** A generic cancellation marker without proof of non-operation: the run stays listed. */
+  'cancellation-unconfirmed',
+] as const;
+export type ArrivalRowReason = (typeof ARRIVAL_ROW_REASONS)[number];
+
+/** PublicUsageReport.reasons. */
+export const PUBLIC_USAGE_REASONS = [
+  /** The counters could not be read (HTTP 503). */
+  'usage-unavailable',
+] as const;
+export type PublicUsageReason = (typeof PUBLIC_USAGE_REASONS)[number];
+
+/** Every code of every list above, for a reader that words them all. */
+export type TransitPublicReason = TransitReportReason | TransitCatalogueReason | TransitRowReason
+  | ArrivalsReason | ArrivalRowReason | PublicUsageReason;
+
+export function isListed<const T extends string>(list: readonly T[], value: unknown): value is T {
+  return typeof value === 'string' && (list as readonly string[]).includes(value);
+}
 export const TRANSIT_REPORT_DAYS = [7, 14, 30, 90] as const;
 export type TransitReportDays = (typeof TRANSIT_REPORT_DAYS)[number];
 export const TRANSIT_DEFAULT_DAYS: TransitReportDays = 14;
@@ -67,6 +186,7 @@ export interface CollectedBounds {
   persistedThroughMs: number | null;
 }
 
+/** Buckets are UTC hours, whatever the window's resolution ('day' groups for presentation only). */
 export interface ReportCompleteness {
   expectedBuckets: number;
   availableBuckets: number;
@@ -104,11 +224,43 @@ export interface DurationHistogram {
 }
 
 export interface ValueBounds { lowerSec: number | null; upperSec: number | null }
+
+/** The statistic a duration publication's lowerSec/upperSec describe. */
+export const DURATION_PUBLICATION_STATISTICS = ['median'] as const;
+export type DurationPublicationStatistic = (typeof DURATION_PUBLICATION_STATISTICS)[number];
+/** How those two numbers bound it. 'histogram-outer': outer bounds of the
+ * statistic read at histogram boundaries. The lower comes from the episodes'
+ * lower duration bounds (each floored into a boundary), the upper from their
+ * finite upper bounds (each ceiled into one); an upper is null when too few
+ * episodes have a finite upper bound. Never a midpoint, never a confidence
+ * interval: the true median of the row's episodes lies within them. */
+export const DURATION_PUBLICATION_BOUNDS = ['histogram-outer'] as const;
+export type DurationPublicationBounds = (typeof DURATION_PUBLICATION_BOUNDS)[number];
+
 export interface DurationPublication extends ValueBounds {
   status: 'point' | 'range' | 'insufficient';
-  reasons: readonly string[];
+  reasons: readonly TransitDurationReason[];
   qualifiedSamples: number;
   serviceDates: readonly string[];
+  /** Which statistic of the row's episodes lowerSec/upperSec bound. */
+  statistic: DurationPublicationStatistic;
+  /** How they bound it. */
+  bounds: DurationPublicationBounds;
+}
+
+/** The measurement method that produced a row. The provenance's
+ * compatibilityKey names one cohort (it contains the platform, line or
+ * crossing), so it never says whether two rows of DIFFERENT cohorts are
+ * comparable; this does. */
+export interface TransitRowMethod {
+  /** Opaque and stable: equal exactly for rows of the same kind produced by the
+   * same measurement, learning and catalogue versions. Rows with different ids
+   * are never pooled, averaged or ranked together. */
+  id: string;
+  /** The method currently collecting this kind of row: among the report's rows
+   * of this kind, the method whose evidence reaches the latest hour (ties all
+   * count as current). Every other method of the kind is an earlier one. */
+  current: boolean;
 }
 
 export interface TransitRowBase {
@@ -116,8 +268,10 @@ export interface TransitRowBase {
   routeId: string;
   direction: TransitDirection;
   provenance: TransitProvenance;
+  /** Per row: dwell, crossing and passenger-wait methods are independent. */
+  method: TransitRowMethod;
   status: ReportDataStatus;
-  reasons: readonly string[];
+  reasons: readonly TransitRowReason[];
   collected: CollectedBounds;
   completeness: ReportCompleteness;
   coverage: TransitCoverage | null;
@@ -143,6 +297,12 @@ export interface DurationReportRow extends TransitRowBase {
   p50: ValueBounds;
   p90: ValueBounds;
   publication: DurationPublication;
+  reasons: readonly TransitDurationReason[];
+  /** Crossing waits only: 1-based place among the ranked crossing rows of the
+   * SAME method (method.id), longest first by publication.lowerSec. Null for a
+   * stop-dwell row, an insufficient row and a separately classified one
+   * (blockage, uncertain-long). See TransitReportEnvelope.rows for the order. */
+  rank: number | null;
 }
 
 export interface PassengerWaitReportRow extends TransitRowBase {
@@ -152,18 +312,28 @@ export interface PassengerWaitReportRow extends TransitRowBase {
   proxy: BoardingProxyKind;
   summary: PassengerWaitSummary | null;
   publication: PublicationDecision | null;
+  reasons: readonly TransitWaitRowReason[];
 }
 
 export type TransitReportRow = DurationReportRow | PassengerWaitReportRow;
+export const TRANSIT_ROW_KINDS = ['passenger-wait', 'stop-dwell', 'crossing-wait'] as const;
+export type TransitRowKind = (typeof TRANSIT_ROW_KINDS)[number];
 export interface TransitReportEnvelope {
   version: typeof STATISTIKA_V2;
   status: ReportDataStatus;
-  reasons: readonly string[];
+  reasons: readonly TransitReportReason[];
   generatedAtMs: number;
   requested: TransitReportQuery;
   activeProvenance: TransitProvenance | null;
   collected: CollectedBounds;
   completeness: ReportCompleteness;
+  /** The producer's order, which readers keep: passenger-wait rows, then
+   * stop-dwell rows, then crossing waits. Within each kind the current
+   * method's rows come first, then earlier methods by their latest evidence.
+   * Crossing waits: first every ranked row (publishable, not separately
+   * classified), method by method, longest lower bound first (ties: the
+   * higher or unbounded upper first, then the cohort key); then the
+   * separately classified publishable rows; insufficient rows last. */
   rows: readonly TransitReportRow[];
 }
 
@@ -208,7 +378,7 @@ export interface TransitCrossing {
 export interface TransitCatalogueEnvelope {
   version: typeof STATISTIKA_V2;
   status: ReportDataStatus;
-  reasons: readonly string[];
+  reasons: readonly TransitCatalogueReason[];
   generatedAtMs: number;
   catalogueVersion: string | null;
   releaseId: string | null;
@@ -309,15 +479,194 @@ export interface PublicArrivalRow {
   validUntilMs: number | null;
   /** Only a fresh, registry-qualified source/horizon may have a countdown. */
   minutes: number | null;
-  reasons: readonly string[];
+  reasons: readonly ArrivalRowReason[];
+  /** The service occurrence without its trip: the GTFS service date (times past
+   *  24:00 keep their day) and the call's stop_sequence (null where the
+   *  timetable shard does not carry it). Added by lane X3b. */
+  serviceDate: string | null;
+  stopSequence: number | null;
 }
 export interface PublicArrivals {
   version: typeof STATISTIKA_V2;
   generatedAtMs: number;
   platformId: string;
   status: 'ready' | 'timetable' | 'unavailable';
-  reasons: readonly string[];
+  reasons: readonly ArrivalsReason[];
   catalogueVersion: string | null;
   releaseId: string | null;
   rows: readonly PublicArrivalRow[];
+}
+
+// ---- public usage: anonymous page-engagement aggregates ---------------------
+// GET /api/statistika/v2/usage?days=7|30|90. Openings, not people: a qualified
+// opening is ten foreground seconds and an interacted opening a trusted
+// activation, each at most once per document. Three cohorts, each folded on its
+// own under the City's publication rule (every published cell at least minCell,
+// rounded to roundTo; what cannot be protected is dropped), never summed with
+// one another or with request traffic. A day or a window with no published cell
+// has no publishable count: null, never 0.
+
+export const PUBLIC_USAGE_DAYS = [7, 30, 90] as const;
+export type PublicUsageDays = (typeof PUBLIC_USAGE_DAYS)[number];
+export const PUBLIC_USAGE_DEFAULT_DAYS: PublicUsageDays = 30;
+/** The cohorts in wire order: public pages, sessions on venue screens, sessions on temporary screens. */
+export const PUBLIC_USAGE_COHORTS: readonly EngagementCohort[] = ENGAGEMENT_COHORTS;
+
+export interface PublicUsageMeasure {
+  /** The window's published cells summed; null when none passed the rule. */
+  total: number | null;
+  /** Aligned with PublicUsageReport.days; null where the day published nothing. */
+  daily: readonly (number | null)[];
+}
+export interface PublicUsageCohort {
+  cohort: EngagementCohort;
+  /** page_visible: openings with ten foreground seconds. */
+  qualified: PublicUsageMeasure;
+  /** page_engaged: openings with a trusted activation. */
+  interacted: PublicUsageMeasure;
+}
+export interface PublicUsageWindow {
+  days: PublicUsageDays;
+  fromDay: string;
+  throughDay: string;
+  timeZone: 'Europe/Zagreb';
+  /** The current day is never published: its count would grow under watch. */
+  completedDaysOnly: true;
+}
+export interface PublicUsageReport {
+  version: typeof STATISTIKA_V2;
+  status: 'ready' | 'unavailable';
+  reasons: readonly PublicUsageReason[];
+  generatedAtMs: number;
+  window: PublicUsageWindow;
+  /** Every civil day of the window, oldest first. */
+  days: readonly string[];
+  rules: { minCell: number; roundTo: number };
+  /** Exactly PUBLIC_USAGE_COHORTS, in that order; empty only when unavailable. */
+  cohorts: readonly PublicUsageCohort[];
+}
+
+// ---- runtime checks of the closed vocabularies and the X3a fields -----------
+// Structural, for tests and producers: the codes are listed, the new fields are
+// present and well formed, and the producer's order holds. They do not redo
+// the measurement.
+
+type Bag = Record<string, unknown>;
+const isBag = (v: unknown): v is Bag => typeof v === 'object' && v !== null && !Array.isArray(v);
+const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+
+function reasonProblems(where: string, value: unknown, list: readonly string[]): string[] {
+  if (!Array.isArray(value)) return [`${where}: reasons must be an array`];
+  return value.flatMap((r, i) => (isListed(list, r) ? [] : [`${where}.reasons[${i}]: unlisted code ${JSON.stringify(r)}`]));
+}
+
+/** Problems with a public report's codes, row methods, duration statistics, ranks and order; [] when it conforms. */
+export function publicTransitReportProblems(value: unknown): string[] {
+  if (!isBag(value) || value.version !== STATISTIKA_V2) return ['report: not a v2 object'];
+  const out = reasonProblems('report', value.reasons, TRANSIT_REPORT_REASONS);
+  if (!Array.isArray(value.rows)) return [...out, 'report: rows must be an array'];
+  const kinds: string[] = [];
+  const current = new Set<string>();
+  const seenKinds = new Set<string>();
+  let crossingPhase = 0; // 0 ranked, 1 classified, 2 insufficient
+  const ranks = new Map<string, { rank: number; lower: number }>();
+  value.rows.forEach((row: unknown, i: number) => {
+    const at = `rows[${i}]`;
+    if (!isBag(row) || !isListed(TRANSIT_ROW_KINDS, row.kind)) { out.push(`${at}: unknown kind`); return; }
+    kinds.push(row.kind);
+    seenKinds.add(row.kind);
+    const m = row.method;
+    if (!isBag(m) || typeof m.id !== 'string' || m.id.length === 0 || typeof m.current !== 'boolean') out.push(`${at}: method must be { id, current }`);
+    else if (m.current) current.add(row.kind);
+    if (row.kind === 'passenger-wait') {
+      out.push(...reasonProblems(at, row.reasons, TRANSIT_WAIT_ROW_REASONS));
+      return;
+    }
+    out.push(...reasonProblems(at, row.reasons, TRANSIT_DURATION_REASONS));
+    const p = row.publication;
+    if (!isBag(p)) { out.push(`${at}: publication missing`); return; }
+    out.push(...reasonProblems(`${at}.publication`, p.reasons, TRANSIT_DURATION_REASONS));
+    if (!isListed(DURATION_PUBLICATION_STATISTICS, p.statistic)) out.push(`${at}.publication: unlisted statistic`);
+    if (!isListed(DURATION_PUBLICATION_BOUNDS, p.bounds)) out.push(`${at}.publication: unlisted bounds`);
+    const rank = row.rank;
+    if (rank !== null && !(isCount(rank) && rank > 0)) { out.push(`${at}: rank must be null or a positive integer`); return; }
+    if (row.kind === 'stop-dwell') {
+      if (rank !== null) out.push(`${at}: a stop-dwell row is never ranked`);
+      return;
+    }
+    const insufficient = p.status === 'insufficient' || p.lowerSec === null;
+    const classified = Array.isArray(row.reasons) && (row.reasons.includes('blockage') || row.reasons.includes('uncertain-long'));
+    const phase = rank !== null ? 0 : insufficient ? 2 : 1;
+    if (rank !== null && (insufficient || classified)) out.push(`${at}: an insufficient or separately classified crossing is never ranked`);
+    if (rank === null && !insufficient && !classified) out.push(`${at}: a publishable crossing wait must be ranked`);
+    if (phase < crossingPhase) out.push(`${at}: crossing order (ranked, classified, insufficient) broken`);
+    crossingPhase = Math.max(crossingPhase, phase);
+    if (rank !== null && isBag(m) && typeof m.id === 'string') {
+      const last = ranks.get(m.id);
+      const lower = p.lowerSec as number;
+      if ((last?.rank ?? 0) + 1 !== rank) out.push(`${at}: ranks within a method must run 1, 2, 3 in order`);
+      if (last && lower > last.lower) out.push(`${at}: a lower bound above the previous rank`);
+      ranks.set(m.id, { rank, lower });
+    }
+  });
+  const order = kinds.map((k) => TRANSIT_ROW_KINDS.indexOf(k as TransitRowKind));
+  if (order.some((k, i) => i > 0 && k < order[i - 1]!)) out.push('report: rows must run passenger-wait, stop-dwell, crossing-wait');
+  for (const kind of seenKinds) if (!current.has(kind)) out.push(`report: no current method among the ${kind} rows`);
+  return out;
+}
+
+export function transitCatalogueProblems(value: unknown): string[] {
+  if (!isBag(value) || value.version !== STATISTIKA_V2) return ['catalogue: not a v2 object'];
+  return reasonProblems('catalogue', value.reasons, TRANSIT_CATALOGUE_REASONS);
+}
+
+/** The fields a public arrival row has, and nothing else: a trip, vehicle or registry identity is never one of them. */
+export const PUBLIC_ARRIVAL_ROW_FIELDS = ['platformId', 'routeId', 'routeName', 'direction', 'headsign', 'proxy', 'atMs', 'scheduledAtMs',
+  'source', 'issuedAtMs', 'sourceObservedAtMs', 'validUntilMs', 'minutes', 'reasons', 'serviceDate', 'stopSequence'] as const satisfies readonly (keyof PublicArrivalRow)[];
+
+export function publicArrivalsProblems(value: unknown): string[] {
+  if (!isBag(value) || value.version !== STATISTIKA_V2) return ['arrivals: not a v2 object'];
+  const out = reasonProblems('arrivals', value.reasons, ARRIVALS_REASONS);
+  if (!Array.isArray(value.rows)) return [...out, 'arrivals: rows must be an array'];
+  value.rows.forEach((row: unknown, i: number) => {
+    out.push(...reasonProblems(`rows[${i}]`, isBag(row) ? row.reasons : null, ARRIVAL_ROW_REASONS));
+    if (!isBag(row)) return;
+    const extra = Object.keys(row).filter((k) => !(PUBLIC_ARRIVAL_ROW_FIELDS as readonly string[]).includes(k));
+    if (extra.length > 0) out.push(`rows[${i}]: fields outside the contract: ${extra.join(', ')}`);
+    // A countdown only with a forecast's provenance and expiry; a timetable row has neither.
+    if (row.minutes !== null && (row.source === 'timetable' || row.issuedAtMs === null || row.sourceObservedAtMs === null || row.validUntilMs === null)) {
+      out.push(`rows[${i}]: a countdown without forecast provenance`);
+    }
+  });
+  return out;
+}
+
+/** Problems with a usage report: codes, window, cohort order, and that every count is a publishable one. */
+export function publicUsageReportProblems(value: unknown): string[] {
+  if (!isBag(value) || value.version !== STATISTIKA_V2) return ['usage: not a v2 object'];
+  const out = reasonProblems('usage', value.reasons, PUBLIC_USAGE_REASONS);
+  if (value.status !== 'ready' && value.status !== 'unavailable') out.push('usage: unknown status');
+  const w = value.window;
+  if (!isBag(w) || !isListed(PUBLIC_USAGE_DAYS.map(String), String(w.days)) || w.timeZone !== 'Europe/Zagreb' || w.completedDaysOnly !== true) out.push('usage: window malformed');
+  const days = value.days;
+  if (!Array.isArray(days) || !isBag(w) || days.length !== w.days || days[0] !== w.fromDay || days.at(-1) !== w.throughDay) out.push('usage: days must list the window');
+  const rules = value.rules;
+  if (!isBag(rules) || !isCount(rules.minCell) || !isCount(rules.roundTo) || rules.roundTo === 0) return [...out, 'usage: rules malformed'];
+  const cohorts = value.cohorts;
+  if (!Array.isArray(cohorts)) return [...out, 'usage: cohorts must be an array'];
+  if (value.status === 'ready' && cohorts.map((c) => (isBag(c) ? c.cohort : null)).join() !== PUBLIC_USAGE_COHORTS.join()) out.push('usage: cohorts must be exactly the three, in order');
+  const published = (n: unknown): boolean => isCount(n) && n >= (rules.minCell as number) && n % (rules.roundTo as number) === 0;
+  cohorts.forEach((c: unknown, i: number) => {
+    for (const key of ['qualified', 'interacted'] as const) {
+      const m = isBag(c) ? c[key] : null;
+      const at = `cohorts[${i}].${key}`;
+      if (!isBag(m) || !Array.isArray(m.daily) || !Array.isArray(days) || m.daily.length !== days.length) { out.push(`${at}: daily must align with days`); continue; }
+      const daily = m.daily as unknown[];
+      if (daily.some((d) => d !== null && !published(d))) out.push(`${at}: a daily count is not publishable`);
+      const sum = daily.reduce<number>((a, d) => a + (typeof d === 'number' ? d : 0), 0);
+      const expected = daily.some((d) => d !== null) ? sum : null;
+      if (m.total !== expected) out.push(`${at}: total must be the published days summed, or null`);
+    }
+  });
+  return out;
 }

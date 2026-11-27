@@ -138,6 +138,7 @@ export interface SystemStats {
 
 export interface PublicStats {
   version: 1;
+  legacy: true;
   generatedAt: string;
   window: { days: StatistikaWindow; since: string; today: string; timeZone: 'Europe/Zagreb' };
   /** Every Zagreb day of the window, oldest first. */

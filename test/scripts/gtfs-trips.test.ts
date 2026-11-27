@@ -192,6 +192,7 @@ describe('buildTripIndex', () => {
       ['D', 'E'],
     ]);
     expect(artefact.patterns.trips).toEqual([3, 1, 3]);
+    expect(artefact.patterns.pickup).toEqual([[true, true, false], [true, true, false], [true, false]]);
 
     // Headsign dictionary: one entry per pattern's *winning* spelling, in
     // pattern order, minority spellings never appearing.

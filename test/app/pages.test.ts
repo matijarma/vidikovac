@@ -109,7 +109,7 @@ describe('static pages', () => {
       expect(after, path).toMatch(/^\s*<footer class="page-foot">\s*<nav class="page-nav" aria-label="Stranice">/);
     }
   });
-  it('/statistika is a prose-family page: skip link, wordmark, one h1, the six-link footer, prose that stands without JS', () => {
+  it('/statistika is a prose-family page: skip link, wordmark, one h1, the six-link footer, a GET form in search, method prose that stands without JS', () => {
     const html = read('app/statistika/index.html');
     expect(html).toContain('<html lang="hr">');
     expect(html).not.toContain('<style>');
@@ -121,17 +121,21 @@ describe('static pages', () => {
     expect(html).toContain('<link rel="stylesheet" href="/src/ui/tokens.css">');
     expect(html).toContain('src="/src/entries/statistika.ts"');
     for (const href of ['/hitno', '/s/', '/izvori/', '/open/', '/privatnost/', '/pristupacnost/']) expect(html, href).toContain(`href="${href}"`);
-    // The explanation is static: the threshold rule, the six fields and the City's terms read without the numbers.
+    // The filters are one native GET form inside <search>, submitted explicitly.
+    const search = html.split('<search')[1]!.split('</search>')[0]!;
+    expect(search).toMatch(/<form [^>]*method="get"[^>]*action="\/statistika\/"/);
+    expect(search).toContain('<button class="btn btn-primary sv-submit" type="submit">');
+    for (const name of ['platform', 'route', 'direction', 'band']) expect(search, name).toMatch(new RegExp(`<label for="sv-${name}">`));
+    // The method and the counting rule are static: they read without the numbers.
+    expect(html).toContain('Kako mjerimo');
     expect(html).toContain('Pravilo praga: nijedan broj manji od 10');
-    expect(html).toContain('<dt>dimenzija 2</dt>');
-    expect(html).toContain('pod trajnom, besplatnom i neisključivom licencom s pravom objave');
     expect(html).toContain('<noscript>');
-    for (const id of ['ukratko', 'kako-brojimo', 'koristenje', 'za-grad', 'izvori', 'tramvaji', 'otvoreno']) {
-      expect(html, id).toContain(`id="${id}"`);
-      expect(html, id).toContain(`href="#${id}"`);
-    }
-    // Counting what is shown here would be a counter the privacy page does not list: the page makes no beacon call.
-    expect(read('app/src/entries/statistika.ts')).not.toMatch(/sendBeacon|\/api\/(?!statistika)/);
+    // Links to the v1 page's sections still land somewhere on this one.
+    for (const id of ['ukratko', 'kako-brojimo', 'koristenje', 'za-grad', 'izvori', 'tramvaji', 'otvoreno']) expect(html, id).toContain(`id="${id}"`);
+    // Counting what is shown here would be a counter the privacy page does not list: the page makes no beacon call
+    // and reads only its own report, the catalogue, the next departures and the v1 usage totals.
+    const code = ['app/src/entries/statistika.ts', ...readdirSync(new URL('../../app/src/statistika/', import.meta.url)).filter((f) => f.startsWith('v2-')).map((f) => `app/src/statistika/${f}`)].map(read).join('\n');
+    expect(code).not.toMatch(/sendBeacon|\/api\/(?!statistika|city\/arrivals)/);
   });
   it('/snimka follows /statistika: skip link, wordmark, one h1, the six-link footer, the five chips and seven sections, prose and sources that stand without JS', () => {
     const html = read('app/snimka/index.html');

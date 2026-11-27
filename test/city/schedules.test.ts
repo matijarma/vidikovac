@@ -31,6 +31,18 @@ describe('rolling GTFS import',()=>{
     const board=departuresFrom(part,'hz','a',Date.parse('2026-09-18T23:00:00Z'));
     expect(board.status).toBe('live');expect(board.departures[0].at).toBe('2026-09-18T23:30:00.000Z');
   });
+  it('keeps the exact passenger clock, original sequence and pickup permission independently of the departure board', async()=>{
+    const zet = {...files,
+      'trips.txt':'route_id,service_id,trip_id,trip_headsign,direction_id\nr,s,t,Sesvete,0\n',
+      'stop_times.txt':'trip_id,arrival_time,departure_time,stop_id,stop_sequence,pickup_type\nt,25:29:00,25:30:00,a,3,\nt,25:40:00,25:42:00,b,7,0\nt,26:00:00,26:01:00,c,9,0\n',
+    };
+    const {parts} = await buildSchedule(zip(zet), 'zet', NOW);
+    const stops = Object.assign({}, ...parts.map((p) => p.stops));
+    expect(stops.a.runs[0].slice(6)).toEqual([3, 0, [25 * 3600 + 30 * 60, 'terminal-departure', true]]);
+    expect(stops.b.runs[0].slice(6)).toEqual([7, 0, [25 * 3600 + 40 * 60, 'arrival', true]]);
+    expect(stops.b.runs[0][1]).toBe(25 * 3600 + 42 * 60);
+    expect(stops.c.runs).toEqual([]);
+  });
   it('names a train without a trip headsign by its last stop, even one outside Zagreb, never by its route long name',async()=>{
     const hz={...files,
       'routes.txt':'route_id,route_short_name,route_long_name\nr,,"Zagreb Glavni kolodvor - Tovarnik"\n',

@@ -348,7 +348,8 @@ describe('release shards',()=>{
       if(chunk.part)expect(JSON.parse(chunk.body)).toMatchObject({releaseId:RELEASE_ID,operator:'zet',generatedAt:new Date(NOW).toISOString()});
     }
     const a=JSON.parse(first.chunks.find(c=>c.part===stopShard('a'))!.body) as SchedulePart;
-    expect(a.stops.a.runs[0]).toEqual([expect.any(Number),36000,'t1','6','6','Sopot',3]);
+    // A ZET call keeps its exact boarding tail (lane producers), so a direction the feed does not state is null before it.
+    expect(a.stops.a.runs[0]).toEqual([expect.any(Number),36000,'t1','6','6','Sopot',3,null,[36000,'terminal-departure',true]]);
     const departures={from:a.days[0],through:a.days[a.days.length-1],validUntil:a.validUntil};
     const release0=decodeTransitRelease({...release('a'),builtAt:'2026-11-20T08:00:00.000Z',calendar:{start:'2026-11-26',end:'2030-12-31'},departures,zet:first.entry});
     expect(release0.zet.chunks).toEqual(first.entry.chunks);
@@ -365,7 +366,7 @@ describe('release shards',()=>{
     const directed=zip({...files,'trips.txt':'route_id,service_id,trip_id,trip_headsign,direction_id\n6,s,t1,Sopot,1\n'});
     const imported=await importSchedule(zet,directed,NOW);
     const a=JSON.parse(imported.chunks.find(c=>c.part===stopShard('a'))!.body) as SchedulePart;
-    expect(a.stops.a.runs[0]).toEqual([expect.any(Number),36000,'t1','6','6','Sopot',3,1]);
+    expect(a.stops.a.runs[0]).toEqual([expect.any(Number),36000,'t1','6','6','Sopot',3,1,[36000,'terminal-departure',true]]);
     const departures=departuresFrom(a,'zet','a',Date.parse('2026-11-26T08:55:00Z')).departures;
     expect(departures).toHaveLength(1);
     expect(departures[0]).toMatchObject({tripId:'t1',serviceDate:'2026-11-26',stopSequence:3,directionId:1});
