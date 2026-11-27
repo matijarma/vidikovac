@@ -214,6 +214,7 @@ The broader proposal would reuse screens venues already own, bring local publish
 - [Product](PRODUCT.md) and [design](DESIGN.md): governing decisions.
 - [Statistics recovery](docs/statistics-recovery-2026-11.md): the implementation waves, measurement contracts and qualification gates; [recovery operations](docs/recovery-operations.md): private state snapshots and isolated restore verification.
 - [Transit episodes](docs/transit-episodes.md): bounded passage evidence, independent history, planner candidates and integration requirements.
+- [P4 integration](docs/x4-integration.md): production observation wiring, validation and release boundaries.
 - [W3 integration](docs/w3-integration.md): profile-3 recovery, epoch isolation, retention and snapshot capacity, and coordinator handoff.
 - [Public transit statistics API](docs/statistika-v2-api.md): catalogue, historical filters, evidence limits and the legacy API.
 - [Architecture](docs/arhitektura.md), [public screens](docs/kiosk.md), and [sources and licences](docs/izvori.md): technical and operational detail.

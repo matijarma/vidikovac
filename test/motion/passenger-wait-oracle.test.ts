@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { summarizePassengerWait, type WaitPartitionInput } from '../../shared/passenger-wait';
-import type { BoardingProxy, BoardingScope, ObservationEpoch } from '../../shared/transit-observations';
+import { qualifyHeadway, summarizePassengerWait, type WaitPartitionInput } from '../../shared/passenger-wait';
+import { projectBoardingProxy, type BoardingProxy, type BoardingScope, type ObservationEpoch } from '../../shared/transit-observations';
 
 // Independent exact-timeline oracle: no bound-envelope logic, source masking,
 // suffix indices or publication code is reused from the estimator.
@@ -60,6 +60,31 @@ function encloses(caseInput: WaitPartitionInput, windows: number[][], choices: (
 }
 
 describe('independent exact-timeline enclosure oracle', () => {
+  it.each(['none', 'outbound'] as const)('qualifies the %s endpoint after a long stand without inventing coverage', terminal => {
+    const guaranteed = [[0, 10], [50, 60]].map(([a, b], i) => {
+      const proxy = projectBoardingProxy({ version: 1, kind: 'stop', eventId: `endpoint-${i}`, mode: 'tram',
+        platformId: 'p', routeId: '6', direction: 0, serviceDate: '2026-11-27', stopOccurrence: 0,
+        serviceSpellId: 'private-spell', epoch, serviceMatched: true, observations: 4, maxObservationGapMs: 200000,
+        evidenceThroughMs: ms(terminal === 'outbound' ? b : b + 210), status: 'ambiguous', terminal,
+        revenue: true, pickupAllowed: true,
+        arrival: { lowerMs: ms(terminal === 'outbound' ? a - 210 : a), upperMs: ms(terminal === 'outbound' ? a - 200 : b) },
+        departure: { lowerMs: ms(terminal === 'outbound' ? a : b + 200), upperMs: ms(terminal === 'outbound' ? b : b + 210) },
+        dwell: { lowerSec: 120, upperSec: b - a + 210 },
+      });
+      expect(proxy.kind).toBe('guaranteed');
+      if (proxy.kind !== 'guaranteed') throw new Error('missing witnessed endpoint');
+      expect(proxy.value.qualified).toBe(true);
+      return proxy.value;
+    });
+    const windows = [[0, 50]], v = input([], windows, [[0, 20], [30, 70]]);
+    v.scope = guaranteed[0].scope;
+    v.guaranteed = guaranteed;
+    expect(encloses(v, windows, [[0, 5, 10], [50, 55, 60], [null, 20, 25, 30]])).toBe(36);
+    const summary = summarizePassengerWait(v);
+    expect(summary.whole.exposureMs).toBe(50000);
+    expect(summary.whole.freshJoinedMs).toBe(40000);
+    expect(qualifyHeadway(guaranteed[0], guaranteed[1], v).reasons).toContain('coverage-gap');
+  });
   it('encloses overlapping/uncertain arrivals and unserved tails on disjoint masks', () => {
     let checked = 0;
     for (let a = 0; a <= 6; a += 2) for (let b = a; b <= a + 4; b += 2) {

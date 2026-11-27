@@ -551,13 +551,20 @@ export function decodeCrossings(raw: unknown, net: GraphNetwork): CrossingIndex 
   const byPath: CrossingTraversal[][] = net.paths.map((path, pathIdx) => {
     const list = traversalsOf(pathPassages(net, touches, pathIdx), path.len, arms, path.direction === LOOP_DIRECTION);
     const served = net.stopsOnPath(pathIdx);
-    if (served.length > 0) {
-      const first = served[0].s;
-      const last = served[served.length - 1].s;
+    if (served.length > 0 || path.direction === LOOP_DIRECTION) {
+      // Loop paths are built from an arrival/departure pair, but one of
+      // those platforms can fall off the clipped path. Using the sole
+      // projected platform for BOTH ends mislabels the layover preceding
+      // it as a signal wait (notably Sarajevska, east). The missing side is
+      // the path boundary; this is classification, never an event witness.
+      const first = path.direction === LOOP_DIRECTION
+        ? served.find(s => s.stop.id === path.stops?.[0])?.s ?? 0 : served[0].s;
+      const last = path.direction === LOOP_DIRECTION
+        ? served.find(s => s.stop.id === path.stops?.at(-1))?.s ?? path.len : served[served.length - 1].s;
       for (const t of list) {
         t.betweenTrips = path.direction === LOOP_DIRECTION
-          ? t.stopLineS >= first - LOOP_PLATFORM_M && t.clearS <= last + LOOP_PLATFORM_M
-          : t.clearS <= first + LOOP_PLATFORM_M || t.stopLineS >= last - LOOP_PLATFORM_M;
+          ? t.exitS >= first - LOOP_PLATFORM_M && t.entryS <= last + LOOP_PLATFORM_M
+          : t.entryS <= first + LOOP_PLATFORM_M || t.exitS >= last - LOOP_PLATFORM_M;
       }
     }
     // An empty window is a catalogue fault (interleaved cores): refuse the

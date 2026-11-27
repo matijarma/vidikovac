@@ -84,7 +84,7 @@ describe('extractor', () => {
     const out = extract(reports);
     const crossing = out.find((v) => v.episode.kind === 'crossing')!.episode as any;
     const stop = out.find((v) => v.episode.kind === 'stop')!.episode as any;
-    expect(stop.dwell).toEqual({ lowerSec: 10, upperSec: 50 });
+    expect(stop.dwell).toEqual({ lowerSec: 30, upperSec: 50 });
     expect(crossing.wait).toEqual({ lowerSec: 0, upperSec: 20 }); // Includes only the signal stand brackets.
     const epoch: EpisodeLearningEpoch = {
       baselineEpoch: 2,
@@ -100,7 +100,7 @@ describe('extractor', () => {
     );
     expect(planned).toBeNull();
   });
-  it('R6b: a tram held at the platform by the signal (doors open, no second stand) has unknown crossing stop status', () => {
+  it('R6b/C1: a platform-owned stand is a witnessed pass without a second signal stand', () => {
     const ctx = context({
       platforms: [
         { platformId: 'platform', stopOccurrence: 1, entryS: 100, exitS: 160, terminal: 'none', pickupAllowed: true },
@@ -111,8 +111,8 @@ describe('extractor', () => {
     reports.push(report(110, 230, ctx));
     const out = extract(reports);
     expect(out.find((v) => v.episode.kind === 'crossing')!.episode).toMatchObject({
-      stopped: null,
-      wait: { lowerSec: 0, upperSec: null },
+      stopped: false,
+      wait: { lowerSec: 0, upperSec: 0 },
     });
   });
   it('R7: first sighting inside a window (cold start, new trip id at a terminus) can never be complete', () => {

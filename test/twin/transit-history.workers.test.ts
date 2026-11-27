@@ -22,6 +22,7 @@ import { newTrack } from '../../shared/motion/track';
 import { createEngine, type Engine } from '../../worker/twin/engine';
 import { corridorSpec, syntheticNetwork } from '../motion/synthetic-network';
 import { corridorIndex } from './engine-fixture';
+import { episodePlannerProviders } from '../../shared/motion/episode-learning';
 
 const e = env as unknown as Env;
 const twin = () => twinStub(e, `history-test-${crypto.randomUUID()}`);
@@ -59,6 +60,30 @@ const batch = (sequence = 1): HistoryBatch => ({
 
 // S1-S5 are the independent Fable store reproductions, inverted for D2R.
 describe('Twin extraction and isolated month archive', () => {
+  it('persists pooled platform history and separate recent scopes through a cold SQL reader', async () => {
+    await runInDurableObject(twin(), (_i, ctx) => {
+      const configured = { ...options, learningVersion: '2/transit-episodes-v1', learningEpoch: {
+        baselineEpoch: 2, method: 'transit-episodes-v1' as const, activatedAtMs: START, catalogueVersion: 'catalogue',
+      } };
+      const store = new TransitHistoryStore(ctx.storage, configured);
+      ctx.storage.sql.exec("INSERT INTO meta VALUES ('learning:baseline:v1',?)", JSON.stringify({ epoch: 2, activatedAt: START }));
+      for (let i = 0; i < 30; i++) {
+        const c = stopContext({ routeId: i < 20 ? '3' : '7', direction: i < 20 ? 0 : 1 });
+        const r = i < 20 ? [report(0, 80, c), report(10, 140, c), report(20, 220, c)]
+          : [report(0, 80, c), report(10, 140, c), report(50, 140, c), report(60, 220, c)];
+        store.consumeFrame([{ streamKey: transitStreamKey(`pool-${i}`), reports: r }], lookupOf([]), START + 60000);
+      }
+      const learning = new TransitHistoryStore(ctx.storage, configured).readLearning()!;
+      expect(learning.cells).toEqual({});
+      const provider = (routeId: string, direction: number, nowMs: number, experiment: 'q50-recent' | 'q75-history') =>
+        episodePlannerProviders({ learning, nowMs, experiment, crossings: lookupOf([]),
+          scope: { mode: 'tram', routeId, direction, compatibilityKey: () => 'physical-v1' },
+          restoredDwell: { plannedSec: () => 999 }, restoredJunctions: { aheadOf: () => [] }, defaultDwell: { plannedSec: () => 20 } });
+      expect(provider('3', 0, START + 60000, 'q50-recent').dwell.plannedSec('platform')).toBe(10);
+      expect(provider('7', 1, START + 60000, 'q50-recent').dwell.plannedSec('platform')).toBe(50);
+      expect(provider('9', 1, START + DAY_MS, 'q75-history').dwell.plannedSec('platform')).toBe(50);
+    });
+  });
   it('archives once across lost acknowledgements, retry and cold constructors', async () => {
     const outer = history(),
       id = outer.id.toString();

@@ -19,8 +19,9 @@ export interface PlannerCell {
   entityId: string;
   approachId: string | null;
   mode: string;
-  routeId: string;
-  direction: number;
+  /** null for route-pooled platform history; recent and crossing cells keep scope. */
+  routeId: string | null;
+  direction: number | null;
   compatibilityKey: string;
   latestAtMs: number;
   hourBand: number;
@@ -61,19 +62,23 @@ export function emptyEpisodeLearning(epoch: EpisodeLearningEpoch): EpisodeLearni
     throw new TypeError('episode learning: invalid epoch');
   return { epoch: { ...epoch }, cells: {} };
 }
-export function episodeLearningKey(e: TransitEpisode): string {
+export function episodeLearningKey(e: TransitEpisode, recent = false): string {
   const bands = zagrebBands(e.evidenceThroughMs / 1000);
   return JSON.stringify([
     e.kind,
     e.kind === 'stop' ? e.platformId : e.canonicalCrossingId,
     e.kind === 'crossing' ? e.approachId : null,
     e.mode,
-    e.routeId,
-    e.direction,
+    e.kind === 'stop' && !recent ? null : e.routeId,
+    e.kind === 'stop' && !recent ? null : e.direction,
     e.epoch.compatibilityKey,
     bands.hourBand,
     bands.dayType,
   ]);
+}
+/** The historical platform pool and the independently scoped recent window. */
+export function episodeLearningKeys(e: TransitEpisode): string[] {
+  return e.kind === 'stop' ? [episodeLearningKey(e), episodeLearningKey(e, true)] : [episodeLearningKey(e)];
 }
 /** The owner calls this once for each FINAL episode inside its checkpoint
  * transaction. Repeat protection is in the source cursor, not a public ID. */
@@ -88,8 +93,7 @@ export function learnEpisode(state: EpisodeLearning, raw: TransitEpisode): void 
     e.direction === null ||
     e.serviceDate === null ||
     e.epoch.compatibilityKey === null ||
-    e.observations < 2 ||
-    e.maxObservationGapMs > 60_000
+    e.observations < 2
   )
     return;
   const duration = e.kind === 'stop' ? e.dwell : e.wait;
@@ -98,8 +102,6 @@ export function learnEpisode(state: EpisodeLearning, raw: TransitEpisode): void 
   if (
     entry === null ||
     exit === null ||
-    entry.upperMs - entry.lowerMs > 60_000 ||
-    exit.upperMs - exit.lowerMs > 60_000 ||
     duration.upperSec === null
   )
     return;
@@ -107,6 +109,8 @@ export function learnEpisode(state: EpisodeLearning, raw: TransitEpisode): void 
   if (e.kind === 'stop' && (classification !== 'ordinary-dwell' || e.revenue !== true || e.pickupAllowed !== true))
     return;
   if (e.kind === 'crossing' && e.stopped === null) return;
+  if (e.kind === 'crossing' && (e.maxObservationGapMs > 60_000 ||
+    entry.upperMs - entry.lowerMs > 60_000 || exit.upperMs - exit.lowerMs > 60_000)) return;
   const key = episodeLearningKey(e);
   const bands = zagrebBands(e.evidenceThroughMs / 1000);
   const cell = (state.cells[key] ??= {
@@ -114,8 +118,8 @@ export function learnEpisode(state: EpisodeLearning, raw: TransitEpisode): void 
     entityId: e.kind === 'stop' ? e.platformId : e.canonicalCrossingId,
     approachId: e.kind === 'crossing' ? e.approachId : null,
     mode: e.mode,
-    routeId: e.routeId,
-    direction: e.direction,
+    routeId: e.kind === 'stop' ? null : e.routeId,
+    direction: e.kind === 'stop' ? null : e.direction,
     compatibilityKey: e.epoch.compatibilityKey,
     latestAtMs: e.evidenceThroughMs,
     ...bands,
@@ -135,9 +139,13 @@ export function learnEpisode(state: EpisodeLearning, raw: TransitEpisode): void 
     const bin = Math.min(300, Math.round(midpoint));
     day.histogram[bin] = (day.histogram[bin] ?? 0) + 1;
     if (e.kind === 'stop') {
-      cell.recent.push([e.evidenceThroughMs, midpoint]);
-      cell.recent.sort((a, b) => a[0] - b[0]);
-      cell.recent = cell.recent.slice(-30);
+      const recent = (state.cells[episodeLearningKey(e, true)] ??= {
+        ...cell, routeId: e.routeId, direction: e.direction, days: {}, recent: [],
+      });
+      recent.latestAtMs = Math.max(recent.latestAtMs, e.evidenceThroughMs);
+      recent.recent.push([e.evidenceThroughMs, midpoint]);
+      recent.recent.sort((a, b) => a[0] - b[0]);
+      recent.recent = recent.recent.slice(-30);
     }
   }
 }
@@ -237,9 +245,12 @@ export function episodePlannerProviders(input: {
     const compatibility = input.scope.compatibilityKey(kind, id, approach);
     if (!compatibility) return null;
     const prefix = [kind, id, approach, input.scope.mode, input.scope.routeId, input.scope.direction, compatibility];
-    const key = JSON.stringify([...prefix, bands.hourBand, bands.dayType]);
+    const historyPrefix = kind === 'stop' ? [kind, id, approach, input.scope.mode, null, null, compatibility] : prefix;
+    const historyKey = JSON.stringify([...historyPrefix, bands.hourBand, bands.dayType]);
+    // Recent estimates stay route/direction-specific even though their fallback pools routes.
+    const key = JSON.stringify([candidate, ...prefix, bands.hourBand, bands.dayType]);
     if (cache.seconds.has(key)) return cache.seconds.get(key)!;
-    const historicalCell = input.learning.loadCell ? input.learning.loadCell(key) : input.learning.cells[key];
+    const historicalCell = input.learning.loadCell ? input.learning.loadCell(historyKey) : input.learning.cells[historyKey];
     if (kind === 'crossing' || !candidate.endsWith('recent')) {
       const seconds = kind === 'crossing' ? learnedCrossingWait(historicalCell, input.nowMs)
         : learnedEpisodeDwell(historicalCell, input.nowMs, candidate);
@@ -284,7 +295,7 @@ export function episodePlannerProviders(input: {
         const out: { s: number; waitSec: number }[] = [];
         const seen = new Set<string>();
         for (const crossing of input.crossings.traversalsOnPath(pathIdx)) {
-          if (crossing.approachId === null || crossing.stopLineS <= s + 0.5) continue;
+          if (crossing.terminal || crossing.approachId === null || crossing.stopLineS <= s + 0.5) continue;
           const key = JSON.stringify([crossing.crossingId, crossing.approachId, crossing.entryS]);
           if (seen.has(key)) continue;
           seen.add(key);

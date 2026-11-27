@@ -41,14 +41,32 @@ windows are reconciled by physical identity, with ambiguous evidence retained.
 A completed physical occurrence cannot reopen on exit jitter.
 
 A stand stays anchored to its first fix within the existing 15 m dead zone;
-it is not a chain of pairwise displacements. Its lower duration excludes both
-edge intervals. Two nearby fixes alone therefore prove no positive lower
-duration. Crossing upper durations cover stand brackets only. Platform-owned
-intervals are excluded, and a crossing without a witnessed stand has unknown
-stop status rather than a manufactured zero. These remain GPS proxy bounds,
+it is not a chain of pairwise displacements. Platform dwell's lower bound is
+the first-to-last source-fix span of each anchored stand, less its displacement
+at the reviewed 2 m/s creep proxy, including same-place gaps up to the
+five-minute resume bound. This retains the conservative bound for a short stop
+whose edge fixes are still moving. Crossing stands retain the discounted
+edge intervals: two or three fixes remain unknown stop status, and four are
+needed for a positive lower bound. Crossing upper durations are the union of
+stand brackets only, so adjacent stands do not count a shared interval twice.
+Platform-owned intervals are excluded. A crossing passage with both endpoints
+witnessed, no moving gap over 30 seconds, and no consecutive non-platform
+fixes within the dead zone is recorded as `stopped: false`, with a zero wait
+proxy. Other unwitnessed stop status remains unknown. These remain GPS proxy bounds,
 not exact physical stopping times. A stand retains one crossing owner across
 adjacent windows. The catalogue adapter uses D1's `standOwner`, windows and
 `betweenTrips` role; terminal loop layover is excluded from signal learning.
+That role includes windows touching a line's first/last platform and loop
+windows on a side whose terminal platform falls off the clipped path. Neither
+an entry nor an exit is carried across a trip change for crossing learning.
+
+A stationary visit on the same platform can survive a trip change within the
+resume bound when its route, direction, service date/spell, eligibility and
+measurement compatibility remain unchanged. The next actual departure belongs
+to the new trip's expected occurrence; an already witnessed intermediate
+arrival keeps its original occurrence. Platform arcs preserve real endpoint
+witnesses when the matcher changes between a loop and the outbound path.
+Presence at a platform window clipped to the path end is never a departure.
 
 After 60 seconds without receipt of a **new source report**, a visit is
 suspended/censored in private processing state. It can resume within five
@@ -106,6 +124,11 @@ History retains final stop visits, their guaranteed/possible boarding bounds,
 and salted associations to the original timetable occurrence. Closed waiting
 hours call the approved `arrivalPartition` / passenger-wait kernel with those
 records, exposure and coverage, including available predecessor/future guards.
+A boarding endpoint qualifies by its own source-witness bracket (at most
+60 seconds). A long gap elsewhere in that visit does not disqualify it. The
+whole episode still has to pass report-count, source-clock, gap-feasibility and
+duration validation. This endpoint rule neither certifies coverage between
+events nor turns possible service into guaranteed service.
 A schedule time is never an observed bound. Generic cancellation is unresolved.
 A missing guard, missing month-edge evidence, incomplete schedule or missing
 coverage remains unbounded/unknown. Working evidence is kept for 90 days.
@@ -132,13 +155,35 @@ report/history RPC.
 History keys include method and physical measurement compatibility, not the
 planner baseline or catalogue-build provenance. Learning remains separately
 versioned. Dwell candidates are q50/q75 crossed with recent precedence on/off:
-30 episodes from up to 28 prior complete Zagreb days; recent precedence needs
-ten of the latest thirty in ninety minutes. Crossing historical cells also
+30 episodes from up to 28 prior complete Zagreb days, pooled by physical
+platform, mode, hour band, day type and compatibility. Route and GTFS direction
+are absent from this historical key: the platform fixes physical direction.
+Recent precedence still needs ten of the latest thirty in ninety minutes,
+separately by platform, route and direction, across hour boundaries. SQL stores
+the historical pool and scoped recent samples in separate cells. Stop learning
+keeps finite ordinary bounds below 300 seconds even when entry/exit brackets
+or internal gaps exceed 60 seconds; crossing learning retains those gates.
+Crossing historical cells also
 exclude today. Qualification requires thirty **known-status** passages and a
 Wilson 95% lower stop-share bound of at least 0.40; unknowns are outside n.
 Midpoints are planner inputs only. A baseline mismatch stops teaching and
 retains collection. Lazy indexed learning lookups use an LRU of 128 cells and
 at most three recent hour/day bands.
+
+Before calibration, `node scripts/seed-episode-history.mjs manifest.json output.json`
+can warm candidate history from preserved recordings of **26–27 November 2026
+only**. The input is an array of `{date, recordings, release, catalogue,
+timetable}` objects: a Zagreb date, protobuf directory, pinned release directory,
+crossing JSON path and original timetable JSON path. The runner checks the
+calendar through the production resolver, never forces service matching,
+rejects other dates and duplicate days, and emits only aggregate learning cells
+marked `purpose: "warm-up-only"`, `scored: false`, as of 28 November 00:00 Zagreb.
+It drops recent samples; no forecast scoring occurs. Preserve the input manifest,
+output and source checksums privately. Partial preserved days may supply observed
+history but never count as complete qualification days. The evaluator must carry
+these cells causally, with their original dates and measurement compatibility,
+and use the approved warm-up activation boundary rather than rejecting their
+pre-calibration timestamps. No production learning state is imported.
 
 Profile 3 is profile 2 plus the three small Twin tables and `forecast_daily`.
 `forecast_issues`, `forecast_truth`, `forecast_grades` are transient, with pinned

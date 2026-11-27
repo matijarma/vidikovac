@@ -232,9 +232,9 @@ describe('projectBoardingProxy: qualification', () => {
     expect(p.value.time).toEqual(wide);
   });
 
-  it('withholds qualification for a wide observation gap or a single witness', () => {
+  it('qualifies a narrow endpoint despite a gap elsewhere, but never a single witness', () => {
     const gap = projectBoardingProxy(stop({ maxObservationGapMs: 60_001 }));
-    expect(gap).toMatchObject({ kind: 'guaranteed', value: { qualified: false, qualificationReasons: ['observation-gap-wide'] } });
+    expect(gap).toMatchObject({ kind: 'guaranteed', value: { qualified: true, qualificationReasons: [] } });
     const lone = projectBoardingProxy(stop({ observations: 1, maxObservationGapMs: 0, status: 'censored', departure: null,
       arrival: { lowerMs: 1_000_000, upperMs: 1_000_000 } }));
     expect(lone).toMatchObject({ kind: 'possible', value: { reasons: ['endpoint-insufficient-witnesses'] } });
@@ -419,7 +419,7 @@ describe('validateTransitEpisode', () => {
       evidenceThroughMs: 1_000_000, observations: 3, maxObservationGapMs: 60_000, status: 'censored' });
     expect(() => projectBoardingProxy(censored)).toThrow('observation gap consistency');
     expect(projectBoardingProxy({ ...censored, maxObservationGapMs: 70_000 }))
-      .toMatchObject({ kind: 'guaranteed', value: { qualified: false } });
+      .toMatchObject({ kind: 'guaranteed', value: { qualified: true } });
     expect(projectBoardingProxy({ ...censored, observations: 4 }))
       .toMatchObject({ kind: 'guaranteed', value: { qualified: true } });
     expect(() => projectBoardingProxy({ ...censored, maxObservationGapMs: 0 })).toThrow('observation gap consistency');

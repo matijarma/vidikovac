@@ -13,7 +13,7 @@ import {
 } from '../../shared/motion/episodes';
 import {
   emptyEpisodeLearning,
-  episodeLearningKey,
+  episodeLearningKeys,
   learnEpisode,
   trimEpisodeLearning,
   type EpisodeLearning,
@@ -300,14 +300,16 @@ export class TransitHistoryStore {
         episodes++;
         if (teach && final.classification !== 'terminal-layover') {
           const state = emptyEpisodeLearning(this.options.learningEpoch!),
-            key = episodeLearningKey(final.episode);
-          const row = this.storage.sql
-            .exec<{ body: string }>('SELECT body FROM transit_episode_learning WHERE cell=?', key)
-            .toArray()[0];
-          if (row) state.cells[key] = JSON.parse(row.body) as PlannerCell;
+            keys = episodeLearningKeys(final.episode);
+          for (const key of keys) {
+            const row = this.storage.sql
+              .exec<{ body: string }>('SELECT body FROM transit_episode_learning WHERE cell=?', key)
+              .toArray()[0];
+            if (row) state.cells[key] = JSON.parse(row.body) as PlannerCell;
+          }
           learnEpisode(state, final.episode);
           trimEpisodeLearning(state, nowMs);
-          if (state.cells[key])
+          for (const key of keys) if (state.cells[key])
             this.storage.sql.exec(
               'INSERT INTO transit_episode_learning VALUES (?,?) ON CONFLICT(cell) DO UPDATE SET body=excluded.body',
               key,

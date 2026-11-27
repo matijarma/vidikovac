@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DWELL_CANDIDATES, emptyEpisodeLearning, episodePlannerProviders, learnEpisode, learnedCrossingWait,
+import { DWELL_CANDIDATES, episodeLearningKey, emptyEpisodeLearning, episodePlannerProviders, learnEpisode, learnedCrossingWait,
   learnedEpisodeDwell, stopShareLower, trimEpisodeLearning, zagrebDate, type EpisodeLearningEpoch } from '../../shared/motion/episode-learning';
 import type { CrossingVisit, StopVisit } from '../../shared/transit-observations';
 import { context, extract, lookupOf, report, START, stopContext } from './episode-fixture';
@@ -40,7 +40,7 @@ describe('episode planner experiment', () => {
   it('recent needs ten and uses the latest thirty inside ninety minutes', () => {
     const state = emptyEpisodeLearning(epoch);
     for (let i = 0; i < 9; i++) learnEpisode(state, stop(START + i * 1000, 10));
-    const cell = Object.values(state.cells)[0];
+    const cell = state.cells[episodeLearningKey(stop(), true)];
     expect(learnedEpisodeDwell(cell, START + 9000, 'q50-recent')).toBeNull();
     learnEpisode(state, stop(START + 9000, 10));
     expect(learnedEpisodeDwell(cell, START + 9000, 'q50-recent')).toBe(10);
@@ -58,7 +58,7 @@ describe('episode planner experiment', () => {
     expect(Object.values(state.cells)[0].days['2026-11-23'].passages).toBe(1);
     for (const changed of [{ terminal: 'outbound' as const }, { revenue: null }, { pickupAllowed: null },
       { serviceMatched: false }, { serviceDate: null }, { dwell: { lowerSec: 0, upperSec: 300 } },
-      { dwell: { lowerSec: 0, upperSec: null } }, { maxObservationGapMs: 61_000 }]) learnEpisode(state, { ...e, ...changed });
+      { dwell: { lowerSec: 0, upperSec: null } }]) learnEpisode(state, { ...e, ...changed });
     expect(Object.values(state.cells)[0].days['2026-11-23'].passages).toBe(1);
   });
   it('requires thirty qualified passages and the lower stop-share bound', () => {
@@ -129,11 +129,46 @@ describe('episode planner experiment', () => {
   });
 });
 
-it('Wilson uses known stop status only and crossing history excludes the current Zagreb day',()=>{
- const state=emptyEpisodeLearning(epoch);
- for(let i=0;i<30;i++)learnEpisode(state,{...crossing(),stopped:i<18,wait:i<18?{lowerSec:40,upperSec:60}:{lowerSec:0,upperSec:60}});
- for(let i=0;i<100;i++)learnEpisode(state,{...crossing(),stopped:null,wait:{lowerSec:0,upperSec:60}});
- const cell=Object.values(state.cells)[0];expect(cell.days['2026-11-23'].passages).toBe(30);
- expect(learnedCrossingWait(cell,START+3600000)).toBeNull();
- expect(learnedCrossingWait(cell,START+86400000)).toBe(50);
+it('the extractor supplies the real Wilson denominator, including witnessed passes', () => {
+  const state = emptyEpisodeLearning(epoch);
+  const stood = extract([report(0, 80), ...[10, 20, 30, 40, 50].map(t => report(t, 140)), report(60, 220)])[0].episode;
+  const passed = extract([report(0, 80), report(10, 140), report(20, 220)])[0].episode;
+  const shortStand = extract([report(0, 80), report(10, 140), report(20, 140), report(30, 220)])[0].episode;
+  expect(passed).toMatchObject({ stopped: false, wait: { lowerSec: 0, upperSec: 0 } });
+  expect(shortStand).toMatchObject({ stopped: null });
+  for (let i = 0; i < 30; i++) learnEpisode(state, i < 18 ? stood : passed);
+  for (let i = 0; i < 100; i++) learnEpisode(state, shortStand);
+  const cell = state.cells[episodeLearningKey(stood)];
+  expect(cell.days['2026-11-23']).toMatchObject({ passages: 30, stopped: 18 });
+  expect(learnedCrossingWait(cell, START + 3600000)).toBeNull();
+  expect(learnedCrossingWait(cell, START + 86400000)).toBe(40);
+  for (let i = 0; i < 30; i++) learnEpisode(state, passed);
+  expect(cell.days['2026-11-23']).toMatchObject({ passages: 60, stopped: 18 });
+  expect(stopShareLower(18, 60)).toBeLessThan(0.4);
+  expect(learnedCrossingWait(cell, START + 86400000)).toBeNull();
+});
+
+it('teaches bounded stop visits across all three former 60-second gates', () => {
+  const state = emptyEpisodeLearning(epoch), ctx = stopContext();
+  const visit = extract([report(0, 80, ctx), report(70, 140, ctx), report(140, 140, ctx), report(210, 220, ctx)], lookupOf([]))[0];
+  expect(visit.episode).toMatchObject({ dwell: { lowerSec: 70, upperSec: 210 }, maxObservationGapMs: 70000 });
+  learnEpisode(state, visit.episode);
+  expect(state.cells[episodeLearningKey(visit.episode)].days['2026-11-23']).toMatchObject({ passages: 1, histogram: { 140: 1 } });
+});
+
+it('pools platform history across routes/directions while recent windows remain scoped', () => {
+  const state = emptyEpisodeLearning(epoch);
+  for (let i = 0; i < 30; i++) learnEpisode(state, { ...stop(START, i < 20 ? 10 : 30), routeId: i < 20 ? '3' : '7', direction: i < 20 ? 0 : 1 });
+  const pool = state.cells[episodeLearningKey(stop())];
+  expect(pool).toMatchObject({ routeId: null, direction: null, recent: [] });
+  expect(pool.days['2026-11-23'].passages).toBe(30);
+  const input = { learning: state, nowMs: START + 1000, crossings: lookupOf([]),
+    restoredDwell: { plannedSec: () => 999 }, restoredJunctions: { aheadOf: () => [] }, defaultDwell: { plannedSec: () => 20 } };
+  const provider = (routeId: string, direction: number, experiment: 'q50-recent' | 'q75-history', nowMs = input.nowMs) =>
+    episodePlannerProviders({ ...input, nowMs, experiment, scope: { mode: 'tram', routeId, direction, compatibilityKey: () => 'physical-v1' } });
+  expect(provider('3', 0, 'q50-recent').dwell.plannedSec('platform')).toBe(10);
+  expect(provider('7', 1, 'q50-recent').dwell.plannedSec('platform')).toBe(30);
+  expect(provider('7', 0, 'q50-recent').dwell.plannedSec('platform')).toBe(20);
+  expect(provider('9', 1, 'q75-history', START + 86400000).dwell.plannedSec('platform')).toBe(30);
+  expect(provider('9', 1, 'q75-history', START + 86400000).dwell.plannedSec('other-platform')).toBe(20);
 });

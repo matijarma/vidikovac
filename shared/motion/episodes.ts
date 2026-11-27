@@ -17,6 +17,8 @@ export const EPISODE_METHOD = 'transit-episodes-v1';
 export const BLOCKAGE_SEC = 300;
 export const SOURCE_GAP_MS = 60_000;
 export const RESUME_GAP_MS = 300_000;
+/** Discount observed within-place drift at the reviewed 2 m/s creep proxy. */
+export const DWELL_CREEP_MPS = 2;
 
 /** Structurally matches D1 CrossingIndex; unresolved approaches stay unknown. */
 export interface CrossingTraversal {
@@ -42,6 +44,10 @@ export interface PlatformWindow {
   exitS: number;
   terminal: StopVisit['terminal'];
   pickupAllowed: boolean | null;
+  /** Physical platform's arc, for rebasing the same window on another path. */
+  anchorS?: number;
+  /** A clipped path end is still presence, never a witnessed departure. */
+  includesPathEnd?: boolean;
 }
 export interface EpisodeContext {
   /** Opaque run identity, changed on trip/service-date/pattern changes. */
@@ -95,7 +101,12 @@ interface PendingVisit {
     lower: number;
   } | null;
   waitUpperMs: number;
+  waitThroughMs?: number;
   touchedPlatform: boolean;
+  /** Arrival ownership stays with the run that actually witnessed arrival. */
+  expectedKey?: string;
+  /** False after an unwitnessed moving gap or a short non-platform stand. */
+  witnessedPass?: boolean;
 }
 export interface EpisodeCheckpoint {
   version: 1;
@@ -135,9 +146,8 @@ export function gtfsServiceDate(value: string | null | undefined): string | null
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date ? date : null;
 }
 
-function sameRun(a: EpisodeContext, b: EpisodeContext): boolean {
+function sameServiceContext(a: EpisodeContext, b: EpisodeContext): boolean {
   return (
-    (a.runKey === b.runKey || (!!a.continuityKey && a.continuityKey === b.continuityKey)) &&
     a.routeId === b.routeId &&
     a.mode === b.mode &&
     a.direction === b.direction &&
@@ -149,6 +159,13 @@ function sameRun(a: EpisodeContext, b: EpisodeContext): boolean {
     a.epoch.continuityId === b.epoch.continuityId &&
     epochsCompatible(a.epoch, b.epoch)
   );
+}
+function sameRun(a: EpisodeContext, b: EpisodeContext): boolean {
+  return (a.runKey === b.runKey || (!!a.continuityKey && a.continuityKey === b.continuityKey)) && sameServiceContext(a, b);
+}
+
+function insideWindow(w: VisitWindow, s: number): boolean {
+  return s >= w.entryS && (s < w.exitS || (w.stop?.includesPathEnd === true && s === w.exitS));
 }
 
 function windows(context: EpisodeContext, lookup: CrossingTraversalLookup): VisitWindow[] {
@@ -204,14 +221,16 @@ function finish(
 ): FinalEpisode {
   const finite = visit.entry !== null && exit !== null;
   const lowerSec = visit.stationaryMs / 1000;
-  const standUpper = visit.stand && visit.stand.n >= 2 ? (exit?.upperMs ?? visit.stand.last) - visit.stand.before : 0;
+  const standUpper = visit.stand && visit.stand.n >= 2
+    ? Math.max(0, (exit?.upperMs ?? visit.stand.last) - Math.max(visit.stand.before, visit.waitThroughMs ?? 0)) : 0;
   const hasStand = visit.waitUpperMs > 0 || standUpper > 0;
+  const passed = finite && visit.witnessedPass === true && !hasStand;
   const upperSec =
     finite && (visit.window.stop || hasStand)
       ? (visit.window.stop
           ? exit.upperMs - visit.entry!.lowerMs
           : Math.max(visit.stationaryMs, visit.waitUpperMs + standUpper)) / 1000
-      : null;
+      : passed ? 0 : null;
   const common = {
     version: 1 as const,
     eventId: `${streamKey}:${visit.ordinal}`,
@@ -255,14 +274,14 @@ function finish(
           enter: visit.entry,
           exit,
           wait: { lowerSec, upperSec },
-          stopped: lowerSec > 0 ? true : null,
+          stopped: lowerSec > 0 ? true : passed ? false : null,
         },
   );
   return {
     episode,
     classification: crossing?.terminal ? 'terminal-layover' : classifyEpisode(episode),
-    ...(stop?.stopOccurrence != null && context.expectedKeys?.[stop.stopOccurrence]
-      ? { expectedKey: context.expectedKeys[stop.stopOccurrence] }
+    ...(stop?.stopOccurrence != null && (stop.terminal === 'outbound' ? context.expectedKeys?.[stop.stopOccurrence] : visit.expectedKey)
+      ? { expectedKey: stop.terminal === 'outbound' ? context.expectedKeys![stop.stopOccurrence] : visit.expectedKey }
       : {}),
   };
 }
@@ -299,27 +318,61 @@ export function extractEpisodeStep(
   };
   const finalized: FinalEpisode[] = [];
   let prev = next.previous;
+  const candidates = windows(report.context, lookup);
+  const priorByWindow = new Map<string, EpisodeReport>();
   if (prev && (!sameRun(prev.context, report.context) || report.receivedAtMs - prev.receivedAtMs > RESUME_GAP_MS)) {
-    for (const pending of next.pending) finalized.push(finish(streamKey, pending, prev.context, null));
+    const previous = prev;
+    const retained: PendingVisit[] = [];
+    for (const pending of next.pending) {
+      const replacement = candidates.find(w => w.key === pending.window.key);
+      // Only an unchanged boarding scope and a stand on the same physical
+      // platform can survive a trip change. No crossing inherits its entry
+      // from the preceding trip. The final departure belongs to the new run.
+      const keep = !sameRun(previous.context, report.context) &&
+        sameServiceContext(previous.context, report.context) &&
+        report.receivedAtMs - previous.receivedAtMs <= RESUME_GAP_MS &&
+        report.sourceAtMs - previous.sourceAtMs <= RESUME_GAP_MS &&
+        pending.window.stop != null && replacement?.stop != null &&
+        pending.window.stop.terminal === replacement.stop.terminal &&
+        pending.window.stop.pickupAllowed === replacement.stop.pickupAllowed &&
+        insideWindow(pending.window, previous.alongM) && insideWindow(replacement, report.alongM) &&
+        (previous.context.pathIdx === report.context.pathIdx ||
+          (pending.window.stop.anchorS !== undefined && replacement.stop.anchorS !== undefined)) &&
+        Math.abs(report.alongM - (pending.stand?.anchor ?? previous.alongM) -
+          ((replacement.stop.anchorS ?? 0) - (pending.window.stop.anchorS ?? 0))) < DEAD_ZONE_M;
+      if (keep) {
+        if (pending.stand) pending.stand.anchor += (replacement!.stop!.anchorS ?? 0) - (pending.window.stop!.anchorS ?? 0);
+        pending.window = replacement!;
+        retained.push(pending);
+      } else finalized.push(finish(streamKey, pending, previous.context, null));
+    }
     const closedThrough = Math.max(next.passedAlongM, ...next.pending.map((p) => p.window.exitS));
-    next.pending = [];
+    next.pending = retained;
     next.passedAlongM = sameRun(prev.context, report.context) ? closedThrough : -1;
     prev = null;
     next.owner = undefined;
     next.completed = [];
   }
-  const candidates = windows(report.context, lookup);
   if (prev && prev.context.pathIdx !== report.context.pathIdx) {
     // Rebase open windows by physical identity; path choice is not a run.
     for (const pending of next.pending) {
       const replacement = candidates.find((w) => w.key === pending.window.key);
       if (replacement) {
-        const shift = replacement.entryS - pending.window.entryS;
+        const shift = replacement.stop?.anchorS !== undefined && pending.window.stop?.anchorS !== undefined
+          ? replacement.stop.anchorS - pending.window.stop.anchorS : replacement.entryS - pending.window.entryS;
+        // A platform fixes the physical origin on both paths. Preserve the
+        // prior real witness there; replacing it with the new position loses
+        // departures as the matcher moves from a terminal loop onto a line.
+        if (replacement.stop?.anchorS !== undefined && pending.window.stop?.anchorS !== undefined)
+          priorByWindow.set(pending.window.key, { ...prev, alongM: prev.alongM + shift });
         pending.window = replacement;
         if (pending.stand) pending.stand.anchor += shift;
       }
+      else finalized.push(finish(streamKey, pending, prev.context, null));
       pending.uncertain = true;
+      pending.witnessedPass = false;
     }
+    next.pending = next.pending.filter(p => candidates.some(w => w.key === p.window.key));
     next.passedAlongM = -1;
     next.owner = undefined;
     prev = { ...prev, alongM: report.alongM };
@@ -334,7 +387,7 @@ export function extractEpisodeStep(
     next.pending = [];
     return { checkpoint: next, finalized, accepted: true };
   }
-  const atPlatform = (s: number) => report.context.platforms.some((p) => s >= p.entryS && s < p.exitS);
+  const atPlatform = (s: number) => candidates.some(w => w.stop && insideWindow(w, s));
   const continuingStand = next.owner && Math.abs(report.alongM - next.owner.anchor) < DEAD_ZONE_M;
   const fromM = continuingStand ? Math.min(next.owner!.fromM ?? next.owner!.anchor, report.alongM) : report.alongM;
   const toM = continuingStand ? Math.max(next.owner!.toM ?? next.owner!.anchor, report.alongM) : report.alongM;
@@ -355,13 +408,14 @@ export function extractEpisodeStep(
   }
   next.owner = { anchor: continuingStand ? next.owner!.anchor : report.alongM, fromM, toM, key: ownerKey };
   for (const w of candidates) {
+    const prior = priorByWindow.get(w.key) ?? prev;
     let pending = next.pending.find((p) => p.window.key === w.key);
     if (!pending) {
       if (next.completed?.includes(w.key) || next.passedAlongM >= w.exitS) continue;
-      const inside = report.alongM >= w.entryS && report.alongM < w.exitS;
-      const crossed = prev !== null && prev.alongM < w.entryS && report.alongM >= w.entryS;
+      const inside = insideWindow(w, report.alongM);
+      const crossed = prior !== null && prior.alongM < w.entryS && report.alongM >= w.entryS;
       if (!inside && !crossed) continue;
-      const entry = crossed ? { lowerMs: prev!.sourceAtMs, upperMs: at } : null;
+      const entry = crossed ? { lowerMs: prior!.sourceAtMs, upperMs: at } : null;
       pending = {
         window: w,
         ordinal: ++next.sequence,
@@ -369,12 +423,14 @@ export function extractEpisodeStep(
         firstAtMs: entry?.lowerMs ?? at,
         lastAtMs: at,
         observations: crossed ? 2 : 1,
-        maxGapMs: crossed ? at - prev!.sourceAtMs : 0,
+        maxGapMs: crossed ? at - prior!.sourceAtMs : 0,
         stationaryMs: 0,
         uncertain: !crossed,
         stand: null,
         waitUpperMs: 0,
         touchedPlatform: false,
+        expectedKey: w.stop?.stopOccurrence != null ? report.context.expectedKeys?.[w.stop.stopOccurrence] : undefined,
+        witnessedPass: crossed,
       };
       next.pending.push(pending);
     } else {
@@ -384,7 +440,11 @@ export function extractEpisodeStep(
       if (gap > SOURCE_GAP_MS) pending.uncertain = true;
       pending.lastAtMs = at;
     }
-    const inside = report.alongM >= w.entryS && report.alongM < w.exitS;
+    const inside = insideWindow(w, report.alongM);
+    if (w.crossing && prev && (prev.context.pathIdx !== report.context.pathIdx ||
+      (at - prev.sourceAtMs > 30_000 && Math.abs(report.alongM - prev.alongM) >= DEAD_ZONE_M) ||
+      (!atPlatform(prev.alongM) && !atPlatform(report.alongM) && Math.abs(report.alongM - prev.alongM) < DEAD_ZONE_M)))
+      pending.witnessedPass = false;
     const platform = atPlatform(report.alongM);
     if (platform && w.crossing) pending.touchedPlatform = true;
     const eligible = inside && (w.stop !== null || (!platform && next.owner.key === w.key));
@@ -395,12 +455,15 @@ export function extractEpisodeStep(
     }
     const stand = pending.stand;
     const extendsStand =
-      eligible && stand && at - stand.last <= SOURCE_GAP_MS && Math.abs(report.alongM - stand.anchor) < DEAD_ZONE_M;
+      eligible && stand && at - stand.last <= RESUME_GAP_MS && Math.abs(report.alongM - stand.anchor) < DEAD_ZONE_M;
     if (extendsStand) {
-      // Anchor prevents slow creep becoming a stop; remove both edge
-      // intervals before claiming a witnessed lower duration.
+      // Platform dwell uses the whole same-place span, including silent
+      // same-place gaps. Crossing stop status retains D6's four-fix rule.
       if (stand.n === 1) stand.second = at;
-      const lower = stand.n >= 3 ? Math.max(0, stand.last - stand.second) : 0;
+      const lower = w.stop
+        ? Math.max(stand.lower, at - stand.first - Math.abs(report.alongM - stand.anchor) / DWELL_CREEP_MPS * 1000)
+        : stand.n >= 3 ? Math.max(0, stand.last - stand.second) : 0;
+      if (w.crossing) pending.witnessedPass = false;
       pending.stationaryMs += lower - stand.lower;
       stand.lower = lower;
       stand.last = at;
@@ -408,12 +471,14 @@ export function extractEpisodeStep(
     } else {
       if (stand && stand.n >= 2) {
         // Platform-owned intervals cannot also be crossing waiting.
-        pending.waitUpperMs += (platform && w.crossing ? stand.last : at) - stand.before;
+        const through = platform && w.crossing ? stand.last : at;
+        pending.waitUpperMs += Math.max(0, through - Math.max(stand.before, pending.waitThroughMs ?? 0));
+        pending.waitThroughMs = Math.max(pending.waitThroughMs ?? 0, through);
       }
       pending.stand = eligible
         ? {
             anchor: report.alongM,
-            before: prev && (!w.crossing || !atPlatform(prev.alongM)) ? prev.sourceAtMs : at,
+            before: prior && (!w.crossing || !atPlatform(prior.alongM)) ? prior.sourceAtMs : at,
             first: at,
             second: at,
             last: at,
@@ -422,8 +487,9 @@ export function extractEpisodeStep(
           }
         : null;
     }
-    if (prev !== null && report.alongM >= w.exitS && prev.alongM < w.exitS) {
-      const exit = { lowerMs: prev.sourceAtMs, upperMs: at };
+    if (prior !== null && !inside && report.alongM >= w.exitS &&
+      (insideWindow(w, prior.alongM) || prior.alongM < w.entryS)) {
+      const exit = { lowerMs: prior.sourceAtMs, upperMs: at };
       finalized.push(finish(streamKey, pending, report.context, exit));
       next.pending = next.pending.filter((p) => p !== pending);
       (next.completed ??= []).push(w.key);

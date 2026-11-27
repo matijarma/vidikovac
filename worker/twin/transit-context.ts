@@ -78,6 +78,8 @@ export function createProductionContext(
             exitS: Math.min(path.len, s.s + 25, i + 1 < selected.length ? (s.s + selected[i + 1].s) / 2 : path.len),
             terminal: s.occurrence === 0 ? 'outbound' : s.occurrence === pattern.stops.length - 1 ? 'inbound' : 'none',
             pickupAllowed: originalValid ? original!.stops[s.occurrence][3] : null,
+            anchorS: s.s,
+            includesPathEnd: s.s + 25 >= path.len && i === selected.length - 1,
           }),
         )
         .filter((w) => w.exitS > w.entryS);

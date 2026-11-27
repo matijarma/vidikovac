@@ -473,7 +473,7 @@ function copyEpoch(e: ObservationEpoch): ObservationEpoch {
  *   direction/date/occurrence, an explicit compatibilityKey, >=2 real source
  *   witnesses and the endpoint (a lone report of presence cannot bracket arrival);
  *   otherwise the result is possible with reasons and any known time bounds.
- * - Qualified additionally needs bracket <= 60 s, maxObservationGapMs <= 60 s
+ * - Qualified additionally needs the chosen endpoint bracket <= 60 s
  *   and >= MIN_QUALIFIED_WITNESSES observations. Wide guaranteed bounds are
  *   still returned, unqualified.
  *
@@ -517,7 +517,10 @@ export function projectBoardingProxy(visit: unknown): BoardingProjection {
   ) {
     const qualificationReasons: string[] = [];
     if (endpoint.upperMs - endpoint.lowerMs > MAX_QUALIFIED_EVENT_BRACKET_MS) qualificationReasons.push('bracket-wide');
-    if (v.maxObservationGapMs > MAX_QUALIFIED_EVENT_BRACKET_MS) qualificationReasons.push('observation-gap-wide');
+    // Both bracket ends are actual witnesses. Any gap INSIDE this bracket
+    // is bounded by its width; gaps elsewhere in a layover/visit cannot
+    // invalidate this endpoint. Whole-visit witness consistency is still
+    // validated above, and coverage between events remains independent.
     if (v.observations < MIN_QUALIFIED_WITNESSES) qualificationReasons.push('insufficient-witnesses');
     return {
       kind: 'guaranteed',

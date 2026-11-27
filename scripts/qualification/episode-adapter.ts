@@ -3,7 +3,7 @@ import {
   type CrossingTraversalLookup, type EpisodeCheckpoint, type FinalEpisode,
 } from '../../shared/motion/episodes';
 import {
-  emptyEpisodeLearning, episodeLearningKey, learnEpisode, trimEpisodeLearning, type EpisodeLearning,
+  emptyEpisodeLearning, episodeLearningKeys, learnEpisode, trimEpisodeLearning, type EpisodeLearning,
 } from '../../shared/motion/episode-learning';
 import { matchedTransitFrames, type EpisodeContextResolver } from '../../worker/twin/transit-frames';
 import type { DecodedFeed } from '../../worker/twin/feed-decode';
@@ -72,7 +72,6 @@ export class ReplayLearning {
   teach(final: FinalEpisode) {
     if (final.classification === 'terminal-layover') return;
     learnEpisode(this.learning, final.episode);
-    const key = episodeLearningKey(final.episode);
-    if (this.learning.cells[key]) this.index(key);
+    for (const key of episodeLearningKeys(final.episode)) if (this.learning.cells[key]) this.index(key);
   }
 }
