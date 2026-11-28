@@ -1,8 +1,9 @@
-// The page's three reads, plus the two usage reports (v1 sessions, v2 page
-// openings). Every read is bounded
-// (a timeout on top of the caller's own abort), checks the wire version, and
-// is cached only after it succeeded and only for its own lifetime: the
-// catalogue and a historical report for five minutes, the next departures for
+// The page's four reads (catalogue, period report, today so far, next
+// departures), plus the two usage reports (v1 sessions, v2 page openings).
+// Every read is bounded (a timeout on top of the caller's own abort), checks
+// the wire version, and is cached only after it succeeded and only for its own
+// lifetime: the catalogue and a historical report for five minutes, today's
+// view for thirty seconds (it refreshes every minute), the next departures for
 // five seconds. A failed or aborted read leaves nothing behind.
 import {
   STATISTIKA_V2,
@@ -12,12 +13,16 @@ import {
   type PublicUsageReport,
   type TransitCatalogueEnvelope,
 } from '../../../shared/statistika-v2';
+import { STATISTIKA_V2_TODAY_PATH, publicTransitTodayProblems, type PublicTransitToday } from '../../../shared/statistika-v2-today';
 import type { PublicStats } from '../../../shared/statistika';
+import type { TransitMode } from '../../../shared/transit-observations';
 import type { Choice, PageState } from './v2-state';
 
 export const CATALOGUE_PATH = '/api/statistika/v2/catalogue';
 export const REPORT_PATH = '/api/statistika/v2';
 export const ARRIVALS_PATH = '/api/city/arrivals';
+/** Today so far for one selection: provisional, never a waiting estimate. */
+export const TODAY_PATH = STATISTIKA_V2_TODAY_PATH;
 export const USAGE_PATH = '/api/statistika';
 /** Page openings per cohort (anonymous engagement aggregates), completed days only. */
 export const USAGE_V2_PATH = '/api/statistika/v2/usage';
@@ -26,6 +31,7 @@ export const USAGE_DAYS = PUBLIC_USAGE_DEFAULT_DAYS;
 
 export const HISTORY_TTL_MS = 5 * 60_000;
 export const ARRIVALS_TTL_MS = 5_000;
+export const TODAY_TTL_MS = 30_000;
 export const REQUEST_TIMEOUT_MS = 12_000;
 const CACHE_LIMIT = 24;
 
@@ -158,6 +164,16 @@ export function arrivalsUrl(choice: Choice): string {
   return `${ARRIVALS_PATH}?${q.toString()}`;
 }
 
+export function todayUrl(choice: Choice, mode: TransitMode): string {
+  const q = new URLSearchParams();
+  q.set('platform', choice.platform);
+  q.set('route', choice.route);
+  q.set('direction', String(choice.direction));
+  q.set('proxy', choice.proxy);
+  q.set('mode', mode);
+  return `${TODAY_PATH}?${q.toString()}`;
+}
+
 export function usageUrl(): string {
   return `${USAGE_PATH}?dani=${USAGE_DAYS}`;
 }
@@ -200,6 +216,11 @@ export function isReport(v: unknown): v is PublicTransitReport {
   if (!isObject(w) || typeof w.fromDay !== 'string' || typeof w.throughDay !== 'string' || !isNum(w.days)) return false;
   if (!isObject(v.collected) || !isObject(v.completeness) || !Array.isArray(v.rows)) return false;
   return v.rows.every((r) => isObject(r) && typeof r.kind === 'string' && typeof r.routeId === 'string' && isObject(r.provenance) && isObject(r.collected) && isObject(r.completeness) && isStatus(r.status) && isStrings(r.reasons) && hasRowContract(r));
+}
+
+/** Today's view: the contract's own validator, field allowlist included (no id may reach the page). */
+export function isToday(v: unknown): v is PublicTransitToday {
+  return publicTransitTodayProblems(v).length === 0;
 }
 
 export function isArrivals(v: unknown): v is PublicArrivals {
