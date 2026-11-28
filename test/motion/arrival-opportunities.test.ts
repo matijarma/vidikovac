@@ -20,6 +20,18 @@ function source(): ArrivalPartitionSource {
     scheduleComplete: true };
 }
 describe('arrival opportunities adapter', () => {
+  it.each([0, 1])('keeps an uncovered scheduled hour unknown with only %i observed boarding endpoints', (count) => {
+    const s = source();
+    s.episodes = s.episodes.slice(0, count);
+    s.coverage = [];
+    const input = arrivalPartition(s);
+    expect(input.accounting).toMatchObject({ qualifiedHeadways: 0, observed: count, relevantExpected: 2 });
+    expect(input.possible).toHaveLength(3 - count);
+    const summary = summarizePassengerWait(input);
+    expect(summary.whole.unknownMs).toBe(s.query.toMs - s.query.fromMs);
+    expect(summary.whole.freshJoinedMs).toBe(0);
+    expect(summary.whole.meanUpperSec).toBeNull();
+  });
   it('joins each expected occurrence once, qualifies adjacent headways and strips processing identities in persistence output', () => {
     const input = arrivalPartition(source());
     expect(input.guaranteed).toHaveLength(3);

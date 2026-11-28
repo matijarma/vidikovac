@@ -95,15 +95,20 @@ export function arrivalPartition(source: ArrivalPartitionSource): WaitPartitionI
     }
   }
   guaranteed.sort((a, b) => a.time.upperMs - b.time.upperMs || a.eventId.localeCompare(b.eventId));
-  const index = prepareHeadwayEvidence({ scope: source.scope, methodVersion: source.methodVersion,
-    compatibilityKey: source.compatibilityKey, guaranteed, possible, coverage: source.coverage });
   let qualifiedHeadways = 0;
   const serviceDates = new Set<string>();
-  for (let i = 1; i < guaranteed.length; i++) {
-    const headway = index.qualify(guaranteed[i - 1], guaranteed[i]);
-    if (headway.eligible && ownsHeadway(source.query, headway)) {
-      qualifiedHeadways++;
-      serviceDates.add(guaranteed[i].serviceDate);
+  // An uncovered scheduled hour can have only unbounded possible passages.
+  // Its exposure/schedule still defines a valid unknown wait summary, but
+  // there is no headway to index until two actual boarding endpoints exist.
+  if (guaranteed.length >= 2) {
+    const index = prepareHeadwayEvidence({ scope: source.scope, methodVersion: source.methodVersion,
+      compatibilityKey: source.compatibilityKey, guaranteed, possible, coverage: source.coverage });
+    for (let i = 1; i < guaranteed.length; i++) {
+      const headway = index.qualify(guaranteed[i - 1], guaranteed[i]);
+      if (headway.eligible && ownsHeadway(source.query, headway)) {
+        qualifiedHeadways++;
+        serviceDates.add(guaranteed[i].serviceDate);
+      }
     }
   }
   return { scope: { ...source.scope }, methodVersion: source.methodVersion, compatibilityKey: source.compatibilityKey,

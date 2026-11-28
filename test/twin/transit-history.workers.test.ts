@@ -517,6 +517,31 @@ describe('HistoryDO', () => {
       }
     });
   });
+  it('drains scheduled-hour jobs without observations or source coverage, preserving unknown exposure', async () => {
+    const h = history();
+    const scope = { platformId: 'platform', routeId: '3', direction: 0 as const, mode: 'tram' as const, proxy: 'arrival' as const };
+    await h.ingest({ ...batch(), cells: [], expected: [0, 1].map((hour) => ({
+      key: `unobserved-${hour}`, scope, serviceSpellId: 'service', serviceDate: '2026-11-23',
+      epoch: context().epoch, originalScheduledMs: START + hour * HOUR_MS + 10_000,
+      eventId: null, eligibility: 'eligible' as const, observedService: false,
+      trustedActiveTripNoService: false, genericCanceled: false,
+    })) });
+    await runInDurableObject(h, (_i, ctx) => {
+      const archive = new HistoryArchive(ctx.storage);
+      expect(archive.finalizeHours(START + 4 * HOUR_MS)).toBe(2);
+      expect(archive.finalizeHours(START + 4 * HOUR_MS)).toBe(0);
+      const cells = archive.readCells({ ...query(START, START + 2 * HOUR_MS), platformId: 'platform' }).cells;
+      expect(cells).toHaveLength(1); // the reader merges the two hourly cells
+      for (const cell of cells) {
+        expect(cell.kind).toBe('passenger-wait');
+        if (cell.kind !== 'passenger-wait') throw new Error('wrong cell kind');
+        expect(cell.observedBuckets).toHaveLength(2);
+        expect(cell.summary.whole.unknownMs).toBe(2 * HOUR_MS);
+        expect(cell.summary.whole.meanUpperSec).toBeNull();
+        expect(cell.summary.whole.freshJoinedMs).toBe(0);
+      }
+    });
+  });
 });
 
 it('rotates deployment pseudonyms while keeping the private source cursor', async () => {
