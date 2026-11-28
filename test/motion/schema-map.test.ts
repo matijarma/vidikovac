@@ -159,8 +159,9 @@ it('shares the accessible scene contract while drawing only placeable plan motio
   h.frame();
   const first = h.frames.at(-1)!;
   expect(first.marks.map((m) => m.id)).toEqual(['tram']);
-  expect(first.marks[0]).toMatchObject({ shape: 'arrow', colour: '#cc706f', w: 10 * DENSITY, h: 4 * DENSITY });
-  expect(h.vehicleCalls().some(c => c.op === 'fillStyle' && c.args[0] === '#cc706f')).toBe(true);
+  expect(first.marks[0]).toMatchObject({ shape: 'arrow', colour: '#cc706f', w: 16 * DENSITY, h: 8 * DENSITY });
+  expect(h.vehicleCalls().some(c => c.op === 'fillStyle' && c.args[0] === '#cc706f')).toBe(false);
+  expect(h.vehicleCalls().some(c => c.op === 'fillStyle' && c.args[0] === '#0c1250')).toBe(true);
   expect(h.vehicleCalls().some(c => c.op === 'fillText')).toBe(false);
   expect(h.buttons().map((b) => b.dataset.vehicle)).toEqual(['tram']);
   expect(h.buttons()[0].textContent).toContain('C1200');
