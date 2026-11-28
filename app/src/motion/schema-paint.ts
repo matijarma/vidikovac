@@ -29,11 +29,11 @@ const LABEL_ROW_ADVANCE = 1.1;
 
 // Compact symbols stay in screen pixels: zoom reveals the parallel rails
 // instead of enlarging a badge over them. Public screens use symbolScale.
-export const SCHEMA_MARK_LENGTH_PX = 10;
-export const SCHEMA_MARK_WIDTH_PX = 4;
-export const SCHEMA_DIAMOND_PX = 6;
-const MARK_OUTLINE_PX = 0.75;
-const MARK_HALO_PX = 0.75;
+export const SCHEMA_MARK_LENGTH_PX = 16;
+export const SCHEMA_MARK_WIDTH_PX = 8;
+export const SCHEMA_DIAMOND_PX = 10;
+const MARK_OUTLINE_PX = 1;
+const MARK_HALO_PX = 1.25;
 const MARK_SELECT_GAP_PX = 2;
 const MARK_SELECT_RING_PX = 1.5;
 /** Includes the selected outline at any rotation, including a canvas edge. */
@@ -42,6 +42,7 @@ export const SCHEMA_MARK_MARGIN_PX = Math.hypot(SCHEMA_MARK_LENGTH_PX / 2 + MARK
 
 export interface SchemaVehicleMark extends VehicleMark {
   shape: 'arrow' | 'capsule' | 'diamond';
+  /** Route identity only; vehicle bodies use the contrasting theme ink. */
   colour: string;
 }
 
@@ -244,8 +245,9 @@ export function paintSchemaVehicles(
 ): void {
   ctx.clearRect(0, 0, layout.w, layout.h);
   const ordered = [...marks.filter(m => m.id !== selectedId), ...marks.filter(m => m.id === selectedId)];
-  // All halos first: a neighbour's paper must not erase a tram already drawn.
-  for (const halo of [true, false]) for (const m of ordered) {
+  // Keep a paper edge around each silhouette, including over a neighbour.
+  // Painting every halo first would join overlapping dark bodies into bands.
+  for (const m of ordered) for (const halo of [true, false]) {
     const size = markSize(m);
     ctx.save();
     ctx.translate(m.x, m.y);
@@ -255,7 +257,11 @@ export function paintSchemaVehicles(
     ctx.globalAlpha = halo ? 1 : m.alpha;
     ctx.strokeStyle = halo ? tones.halo : tones.ink;
     ctx.lineWidth = (halo ? MARK_OUTLINE_PX + 2 * MARK_HALO_PX : MARK_OUTLINE_PX) * size;
-    if (!halo) { ctx.fillStyle = m.colour; ctx.fill(); }
+    // Opaque paper under the body keeps a faded vehicle independent of the
+    // rail colour beneath it. The silhouette stays legible in either theme.
+    ctx.fillStyle = halo ? tones.halo : tones.ink;
+    ctx.fill();
+    ctx.globalAlpha = 1;
     ctx.stroke();
     if (!halo && m.id === selectedId) {
       ctx.globalAlpha = 1;
