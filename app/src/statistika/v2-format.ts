@@ -17,6 +17,7 @@ import {
   type TransitReportDays,
   type TransitTimeBand,
 } from '../../../shared/statistika-v2';
+import { TRANSIT_TODAY_STALE_MS, type TransitTodayReason } from '../../../shared/statistika-v2-today';
 import type { EngagementCohort } from '../../../shared/engagement';
 import { WAIT_PUBLICATION_POLICY } from '../../../shared/passenger-wait';
 
@@ -53,6 +54,10 @@ export const FORMS = {
   razmak: ['provjereni razmak', 'provjerena razmaka', 'provjerenih razmaka'],
   prolazak: ['prolazak', 'prolaska', 'prolazaka'],
   polazak: ['polazak', 'polaska', 'polazaka'],
+  zaustavljanje: ['zaustavljanje', 'zaustavljanja', 'zaustavljanja'],
+  put: ['put', 'puta', 'puta'],
+  /** The participle before a count of days: "izmjeren 1", "izmjerena 2", "izmjereno 5". */
+  izmjeren: ['izmjeren', 'izmjerena', 'izmjereno'],
 } as const satisfies Record<string, Forms>;
 
 // ---- civil days (text only) ---------------------------------------------
@@ -207,7 +212,7 @@ export const DAYS_LABEL: Record<TransitReportDays, string> = { 7: '7 dana', 14: 
 export const DAY_CLASS_LABEL: Record<TransitDayClass, string> = { all: 'Svi dani', weekday: 'Radni dani', weekend: 'Vikend' };
 const DAY_CLASS_PHRASE: Record<TransitDayClass, string> = { all: 'svi dani', weekday: 'samo radni dani', weekend: 'samo vikendi' };
 
-const BAND_NAME: Record<TransitTimeBand, string> = {
+export const BAND_NAME: Record<TransitTimeBand, string> = {
   day: 'Dnevno', all: 'Cijeli dan', morning: 'Jutro', midday: 'Sredina dana', afternoon: 'Poslijepodne', evening: 'Večer', night: 'Noć',
 };
 
@@ -249,8 +254,8 @@ export const STATUS_LABEL: Record<ReportDataStatus, string> = { ready: 'spremno'
 const P = WAIT_PUBLICATION_POLICY;
 /** shared/motion/episodes.ts BLOCKAGE_SEC in minutes (a test pins the two together; the page does not load that module). */
 export const BLOCKAGE_MIN = 5;
-/** One sentence per code of every closed list in shared/statistika-v2.ts; the type makes a missing one a build error. */
-export const REASON_TEXT: Readonly<Record<TransitPublicReason, string>> = {
+/** One sentence per code of every closed list in shared/statistika-v2.ts and shared/statistika-v2-today.ts; the type makes a missing one a build error. */
+export const REASON_TEXT: Readonly<Record<TransitPublicReason | TransitTodayReason, string>> = {
   // the report
   'no-collected-evidence': 'za ovaj izbor još nema nijednog izmjerenog sata',
   'missing-hourly-evidence': 'za dio odabranih sati još nema podataka; ti sati vode se kao nepoznati, a ne kao nula',
@@ -289,6 +294,13 @@ export const REASON_TEXT: Readonly<Record<TransitPublicReason, string>> = {
   'cancellation-unconfirmed': 'vožnja je označena kao otkazana, ali to nije potvrđeno, pa ostaje na popisu',
   // usage
   'usage-unavailable': 'brojila se trenutačno ne mogu pročitati',
+  // today so far ('history-unavailable' is shared with the report)
+  'no-observation-yet': 'mjerenje još nije zabilježilo nijedan prolazak vozila',
+  'no-passages-today': 'danas na ovom stajalištu još nismo zabilježili nijedan prolazak ove linije u ovom smjeru',
+  'single-passage': 'danas je zabilježen tek jedan prolazak, pa razmaka između vozila još nema',
+  'observation-stale': `najnoviji podaci o vozilima stariji su od ${TRANSIT_TODAY_STALE_MS / 60_000}${NB}minuta, pa se brojevi zasad ne mijenjaju`,
+  'read-truncated': 'današnjih podataka ima više nego što jedno čitanje obuhvaća, pa brojevi vrijede samo za pročitani dio dana',
+  'selection-unknown': 'popis stajališta ne poznaje ovo stajalište s ovom linijom i smjerom',
 };
 
 /**

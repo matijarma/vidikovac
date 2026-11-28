@@ -1,15 +1,17 @@
 // @vitest-environment happy-dom
-// The v2 /statistika/ page over the frozen statistika-v2 contract: words and
-// outward-rounded bounds, the address and the catalogue's choices, the report's
-// arrangement (epochs apart, terminal layover apart, crossings ranked, histogram
-// as cumulative share bounds), the "Sada" rules for countdown, timetable and
-// expired forecasts, and the controller's handling of rapid, out-of-order
-// answers. Fixtures come from e2e/statistika-v2-fixtures.ts, whose summaries the
-// real passenger-wait kernel and gate produced.
+// The v2 /statistika/ page over the frozen statistika-v2 contract and the
+// today-so-far contract: words and outward-rounded bounds, the address and the
+// catalogue's choices, the report's arrangement (epochs apart, terminal layover
+// apart, crossings ranked, histogram as cumulative share bounds, empty kinds
+// left out), the measured-days count and the status card, "Danas do sada" in
+// every state, the "Sada" rules for countdown, timetable and expired
+// forecasts, and the controller's handling of rapid, out-of-order answers and
+// of today's view. Fixtures come from e2e/statistika-v2-fixtures.ts, whose
+// summaries the real passenger-wait kernel and gate produced.
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ARRIVAL_ROW_REASONS,
   ARRIVALS_REASONS,
@@ -28,16 +30,23 @@ import {
   type DurationHistogram,
   type PublicTransitReport,
 } from '../../shared/statistika-v2';
+import { TRANSIT_TODAY_REASONS, publicTransitTodayProblems, type PublicTransitToday } from '../../shared/statistika-v2-today';
 import { BLOCKAGE_SEC } from '../../shared/motion/episodes';
 import { WAIT_PUBLICATION_POLICY, gatePassengerWaitSummary } from '../../shared/passenger-wait';
 import {
+  COLLECTING_SINCE_MS,
+  DAY_ONE_BACKFILL_MS,
+  DAY_ONE_SINCE_MS,
   DEFAULT_PLATFORM,
   DEFAULT_QUERY,
   type FixtureQuery,
   FIXTURE_NOW,
+  READY_SINCE_MS,
   arrivalsFixture,
   catalogueFixture,
   reportFixture,
+  todayFixture,
+  type TodayShape,
   usageFixture,
   usageV2Fixture,
 } from '../../e2e/statistika-v2-fixtures';
@@ -47,7 +56,9 @@ import { approachPhrase, crossingLabel, cumulativeShares, durationGroups, epochs
 import { drawMap } from '../../app/src/statistika/v2-map';
 import { toPlane } from '../../shared/motion/geo';
 import { arrivalView, arrivalViews } from '../../app/src/statistika/v2-now';
-import { renderNow, renderPeriodAnswer, renderPeriodDetails, renderUsage } from '../../app/src/statistika/v2-render';
+import { renderNow, renderPeriodAnswer, renderPeriodDetails, renderToday, renderUsage, summaryText, type TodayContext } from '../../app/src/statistika/v2-render';
+import { isToday, todayUrl } from '../../app/src/statistika/v2-api';
+import { TODAY_POLL_MS, firstMeasuredDays, measuredDays, measurementOutlook, todayStale, zagrebDay, zagrebMidnight } from '../../app/src/statistika/v2-today';
 import { choiceNames } from '../../app/src/statistika/v2-state';
 import { startStatistikaPage, type PageController } from '../../app/src/statistika/v2-page';
 
@@ -103,7 +114,7 @@ describe('words and bounds', () => {
   it('says every code of every closed list in words, and a code from a newer producer as itself', () => {
     expect(reasonText('too-few-service-dates')).toContain(`najmanje ${WAIT_PUBLICATION_POLICY.minServiceDates}`);
     expect(reasonText('unbounded-upper')).toContain('gornje granice');
-    const lists = [TRANSIT_REPORT_REASONS, TRANSIT_CATALOGUE_REASONS, TRANSIT_WAIT_ROW_REASONS, TRANSIT_DURATION_REASONS, ARRIVALS_REASONS, ARRIVAL_ROW_REASONS, PUBLIC_USAGE_REASONS];
+    const lists = [TRANSIT_REPORT_REASONS, TRANSIT_CATALOGUE_REASONS, TRANSIT_WAIT_ROW_REASONS, TRANSIT_DURATION_REASONS, ARRIVALS_REASONS, ARRIVAL_ROW_REASONS, PUBLIC_USAGE_REASONS, TRANSIT_TODAY_REASONS];
     for (const code of lists.flat()) {
       expect(reasonText(code), code).toBe(REASON_TEXT[code]);
       expect(reasonText(code), code).not.toMatch(/oznaka|[a-z]-[a-z]/);
@@ -330,7 +341,9 @@ describe('drawing', () => {
     expect(text(root.querySelector('.sv-figure-value'))).toBe('3–4');
     expect(text(root.querySelector('.sv-figure-unit'))).toBe('min');
     expect(text(root.querySelector('[data-sv="figure-phrase"]'))).toBe('Prosječno čekanje: od 3 do 4 min');
-    expect(text(root.querySelector('[data-sv="period"]'))).toBe('29. 8. – 26. 11. 2026. · 90 završenih dana · svi dani, dnevno 06–22 h');
+    // Without today's view the report's own collected start dates the measurement: fourteen measured days.
+    expect(text(root.querySelector('[data-sv="period"]'))).toBe('29. 8. – 26. 11. 2026. · 90 završenih dana (izmjereno 14) · svi dani, dnevno 06–22 h');
+    expect(text(root)).toContain('Izmjereni dani14 od 90');
     expect(text(root)).toContain('Pouzdano praćeno100 % promatranog vremena');
     expect(text(root)).toContain('Nije prosjek cijele godine');
     expect(root.querySelector('[data-sv="now-compact"]')).toBeNull();
@@ -347,19 +360,88 @@ describe('drawing', () => {
     renderPeriodAnswer(root, ctx(reportFixture('unbounded')));
     expect(text(root.querySelector('[data-sv="raw-bounds"]'))).toContain('najmanje 3,5 min, bez gornje granice');
   });
-  it('collecting: what is measured, since when, how much so far', () => {
-    const outcome = renderPeriodAnswer(root, ctx(reportFixture('collecting')));
+  it('collecting: one status card says since when, how many days are measured, when an estimate can come', () => {
+    const outcome = renderPeriodAnswer(root, { ...ctx(reportFixture('collecting')), observedSinceMs: COLLECTING_SINCE_MS });
     expect(outcome.publishable).toBe(false);
+    expect(root.querySelectorAll('.sv-figure')).toHaveLength(1);
     expect(text(root.querySelector('.sv-figure'))).toBe('Mjerenje u tijeku');
-    expect(text(root)).toContain('Prikupljenood 25. 11. 2026. u 06:00');
-    expect(text(root)).toContain('Sati s podacima32 od 1.440 sati (za 1.408 se ne zna)');
+    expect(text(root.querySelector('[data-sv="status-since"]'))).toBe('Mjerimo od 25. 11. 2026. u 06:00.');
+    expect(text(root.querySelector('[data-sv="status-days"]'))).toBe('Izmjerena 2 od 90 dana razdoblja.');
+    // 25, 26 and 27 November: the report can hold three measured days from the 28th.
+    expect(text(root.querySelector('[data-sv="status-estimate"]'))).toBe('Prve procjene čekanja najranije 28. 11. 2026. Procjena traži najmanje tri dana mjerenja i 30 provjerenih razmaka između vozila.');
+    expect(text(root.querySelector('.sv-figure-sub'))).toBe('Za sljedeći dolazak tramvaja linije 6 (smjer Sopot) procjene čekanja još nema.');
+    // The report already has vehicle rows: no promise about tables.
+    expect(root.querySelector('[data-sv="status-tables"]')).toBeNull();
+    expect(text(root.querySelector('[data-sv="period"]'))).toContain('90 završenih dana (izmjerena 2)');
+    expect(text(root)).toContain('Potpuno praćeni sati32 od 1.440 sati (za 1.408 se ne zna)');
+    expect(text(root)).not.toContain('Sati s podacima');
+    // "Mjerimo od" says it once; the old collected fact and the estimate's caveat are not repeated beside it.
+    expect(text(root)).not.toContain('Prikupljeno');
+    expect(text(root)).not.toContain('Nije prosjek cijele godine');
     expect(root.querySelector('[data-sv="now-compact"]')).not.toBeNull();
+  });
+  it('day one: the real observation start, not the timetable backfill; nothing measured yet; today first in the card', () => {
+    const report = reportFixture('day-one');
+    expect(publicTransitReportProblems(report)).toEqual([]);
+    // Without today's view only the backfill is known, and it would claim 12:00.
+    renderPeriodAnswer(root, ctx(report));
+    expect(text(root.querySelector('[data-sv="status-since"]'))).toBe('Mjerimo od 27. 11. 2026. u 12:00.');
+    expect(DAY_ONE_BACKFILL_MS).toBeLessThan(DAY_ONE_SINCE_MS);
+    renderPeriodAnswer(root, { ...ctx(report), observedSinceMs: DAY_ONE_SINCE_MS });
+    expect(text(root.querySelector('.sv-figure'))).toBe('Mjerenje je tek počelo');
+    expect(text(root.querySelector('[data-sv="status-since"]'))).toBe('Mjerimo od 27. 11. 2026. u 13:42.');
+    expect(text(root.querySelector('[data-sv="status-days"]'))).toBe('Izmjereno 0 od 90 dana razdoblja. Izvještaj obuhvaća samo završene dane.');
+    expect(text(root.querySelector('[data-sv="status-estimate"]'))).toBe('Prve procjene čekanja najranije 30. 11. 2026. Procjena traži najmanje tri dana mjerenja i 30 provjerenih razmaka između vozila.');
+    expect(text(root.querySelector('[data-sv="status-tables"]'))).toBe('Nakon prvog dana mjerenja (27. 11. 2026.) ispod se pojavljuju i zadržavanje vozila na stajalištima, stajanje na okretištima i čekanje na križanjima.');
+    expect(text(root.querySelector('[data-sv="period"]'))).toBe('29. 8. – 26. 11. 2026. · 90 završenih dana (izmjereno 0) · svi dani, dnevno 06–22 h');
+    // "Nothing measured for this selection" would repeat "Izmjereno 0"; it is left out here.
+    expect(text(root)).not.toContain('za ovaj izbor još nema nijednog izmjerenog sata');
+    // Today's block comes right after the period line, before the status card.
+    const order = [...root.children].map((el) => el.getAttribute('data-sv') ?? el.className);
+    expect(order.slice(0, 4)).toEqual(['sv-answer-title', 'period', 'today', 'status']);
+    // With no observation at all, the card says so and promises nothing.
+    renderPeriodAnswer(root, { ...ctx(report), observedSinceMs: null });
+    expect(text(root.querySelector('.sv-figure'))).toBe('Mjerenje još nije počelo');
+    expect(root.querySelector('[data-sv="status-since"]')).toBeNull();
+    expect(root.querySelector('[data-sv="status-estimate"]')).toBeNull();
+    // Without an earliest day, the rule stands under the title, and the reason is said.
+    expect(text(root.querySelector('.sv-figure-sub'))).toBe('Za sljedeći dolazak tramvaja linije 6 (smjer Sopot) procjene čekanja još nema. Procjena traži najmanje tri dana mjerenja i 30 provjerenih razmaka između vozila.');
+    expect(text(root)).toContain('za ovaj izbor još nema nijednog izmjerenog sata');
+  });
+  it('an estimate keeps today below it, the measured days in the facts, and dates "Prikupljeno" from the real observation', () => {
+    renderPeriodAnswer(root, { ...ctx(reportFixture('ready')), observedSinceMs: READY_SINCE_MS + 3 * 3_600_000 });
+    const kids = [...root.children];
+    const at = (sel: string): number => kids.findIndex((el) => el.matches(sel));
+    expect(at('[data-sv="today"]')).toBeGreaterThan(at('.sv-figure'));
+    expect(at('[data-sv="today"]')).toBeGreaterThan(at('.sv-facts'));
+    expect(root.querySelector('[data-sv="status"]')).toBeNull();
+    // Collected since 06:00, observed since 09:00: the later one stands.
+    expect(text(root)).toContain('Prikupljenood 13. 11. 2026. u 09:00');
+    expect(text(root)).toContain('Potpuno praćeni sati');
+  });
+  it('counts measured days by the day class: weekdays of the period, "radna dana"', () => {
+    const q: FixtureQuery = { ...DEFAULT_QUERY, day: 'weekday' };
+    renderPeriodAnswer(root, { ...ctx(reportFixture('collecting', q)), observedSinceMs: COLLECTING_SINCE_MS });
+    // 25 and 26 November 2026 are a Wednesday and a Thursday; ninety days hold 64 weekdays.
+    expect(text(root.querySelector('[data-sv="status-days"]'))).toBe('Izmjerena 2 od 64 radna dana razdoblja.');
+    expect(text(root.querySelector('[data-sv="period"]'))).toContain('(izmjerena 2 od 64 radna dana)');
   });
   it('unavailable: says so with the reason, never a zero', () => {
     renderPeriodAnswer(root, ctx(reportFixture('unavailable')));
     expect(text(root.querySelector('.sv-figure'))).toBe('Izvještaj nije dostupan');
     expect(text(root)).toContain('spremište mjerenja trenutačno se ne može pročitati');
     expect(text(root)).not.toMatch(/\b0 min\b/);
+  });
+  it('details: only the kinds with rows; nothing at all hides the section, a missing kind is named once', () => {
+    const details = document.querySelector<HTMLElement>('[data-sv="details"]')!;
+    renderPeriodDetails(details, ctx(reportFixture('day-one')), null, { routeName: '6', lines: [], points: [], unplaced: 0 } as never);
+    expect(details.childElementCount).toBe(0);
+    renderPeriodDetails(details, ctx(reportFixture('collecting')), null);
+    expect(text(details.querySelector('[data-sv="details-missing"]'))).toBe('Za ovaj izbor još nema podataka o stajanju na okretištima.');
+    expect(details.querySelector('.sv-table-terminal')).toBeNull();
+    expect(text(details)).not.toContain('još nema zadržavanja');
+    renderPeriodDetails(details, ctx(reportFixture('ready')), null);
+    expect(details.querySelector('[data-sv="details-missing"]')).toBeNull();
   });
   it('details: whole and supported side by side, every epoch apart, terminal rows in their own table, crossings ranked', () => {
     const details = document.querySelector<HTMLElement>('[data-sv="details"]')!;
@@ -459,7 +541,181 @@ describe('drawing', () => {
   });
 });
 
+describe('measured days', () => {
+  const HOUR = 3_600_000;
+  it('resolves Zagreb civil days and midnights explicitly, across the autumn change', () => {
+    expect(zagrebDay(Date.parse('2026-11-27T23:30:00Z'))).toBe('2026-11-28');
+    expect(zagrebMidnight('2026-11-28')).toBe(Date.parse('2026-11-27T23:00:00Z'));
+    expect(zagrebMidnight('2026-08-28')).toBe(Date.parse('2026-08-27T22:00:00Z'));
+    expect(zagrebMidnight('2026-10-26') - zagrebMidnight('2026-10-25')).toBe(25 * HOUR);
+  });
+  it('counts a day once its selected hours end after the first observation, from the report\'s own windows', () => {
+    const r = reportFixture('collecting');
+    expect(measuredDays(r.window, null)).toEqual({ selected: 90, measured: 0 });
+    expect(measuredDays(r.window, COLLECTING_SINCE_MS)).toEqual({ selected: 90, measured: 2 });
+    // Observation began at 23:00 on the 25th: that day's 06–22 h band ended before it.
+    expect(measuredDays(r.window, Date.parse('2026-11-25T22:00:00Z')).measured).toBe(1);
+    // A night band joins one day's 22–24 h to the next day's 00–06 h in one window; each civil day still counts once.
+    const night = reportFixture('collecting', { ...DEFAULT_QUERY, band: 'night' }).window;
+    const merged = night.windows.reduce<{ fromMs: number; toMs: number }[]>((out, w) => {
+      const last = out.at(-1);
+      if (last && last.toMs === w.fromMs) last.toMs = w.toMs;
+      else out.push({ ...w });
+      return out;
+    }, []);
+    expect(merged.length).toBeLessThan(100);
+    expect(measuredDays({ ...night, windows: merged }, Date.parse('2026-11-25T22:00:00Z'))).toEqual({ selected: 90, measured: 2 });
+    // The weekend class selects only weekend days.
+    expect(measuredDays(reportFixture('collecting', { ...DEFAULT_QUERY, day: 'weekend' }).window, null).selected).toBe(26);
+  });
+  it('dates the earliest estimate from the third measured day of the selected class and band', () => {
+    expect(firstMeasuredDays(DAY_ONE_SINCE_MS, 'all', 'day', 3)).toEqual(['2026-11-27', '2026-11-28', '2026-11-29']);
+    // The morning band of the starting day had ended at 13:42.
+    expect(firstMeasuredDays(DAY_ONE_SINCE_MS, 'all', 'morning', 1)).toEqual(['2026-11-28']);
+    // 27 November 2026 is a Friday: the first three weekdays are Friday, Monday, Tuesday.
+    expect(firstMeasuredDays(DAY_ONE_SINCE_MS, 'weekday', 'day', 3)).toEqual(['2026-11-27', '2026-11-30', '2026-12-01']);
+    expect(measurementOutlook({ throughDay: '2026-11-26', dayClass: 'all', timeBand: 'day' }, DAY_ONE_SINCE_MS)).toEqual({ reportToday: '2026-11-27', firstDay: '2026-11-27', estimateFrom: '2026-11-30', tablesFrom: '2026-11-28' });
+    expect(measurementOutlook({ throughDay: '2026-11-26', dayClass: 'all', timeBand: 'day' }, null).estimateFrom).toBeNull();
+  });
+});
+
+describe('Danas do sada', () => {
+  const catalogue = catalogueFixture('ready');
+  const NOW = Date.parse(`2026-11-27T16:30:00Z`);
+  let slot: HTMLElement;
+  beforeEach(() => {
+    document.body.innerHTML = '<section data-sv="today"></section>';
+    slot = document.querySelector('[data-sv="today"]')!;
+  });
+  const tctx = (today: PublicTransitToday | null, over: Partial<TodayContext> = {}): TodayContext => ({
+    today, error: null, loading: false, now: NOW, mode: 'tram', choice: CHOICE, names: choiceNames(catalogue, CHOICE), crossings: catalogue.crossings, ...over,
+  });
+  const draw = (shape: TodayShape, o: Parameters<typeof todayFixture>[1] = {}, over: Partial<TodayContext> = {}): PublicTransitToday => {
+    const t = todayFixture(shape, { now: NOW, ...o });
+    renderToday(slot, tctx(t, over));
+    return t;
+  };
+
+  it('every fixture shape is a valid contract answer, and the page reads it through the contract\'s own validator', () => {
+    for (const shape of ['ready', 'single', 'none', 'no-observation', 'late', 'truncated', 'unavailable'] as const) {
+      const t = todayFixture(shape, { now: NOW });
+      expect(publicTransitTodayProblems(t), shape).toEqual([]);
+      expect(isToday(t), shape).toBe(true);
+    }
+    expect(isToday({ ...todayFixture('ready', { now: NOW }), vehicleIds: ['1'] })).toBe(false);
+    expect(todayUrl(CHOICE, 'tram')).toBe(`/api/statistika/v2/today?platform=${DEFAULT_PLATFORM}&route=6&direction=1&proxy=arrival&mode=tram`);
+  });
+  it('ready: observed against the timetable, first and last, the gap as a range, dwell, crossings by name; provisional, no estimate', () => {
+    const t = draw('ready');
+    expect(slot.dataset.state).toBe('ready');
+    expect(text(slot.querySelector('h3'))).toBe('Danas do sada');
+    expect(text(slot.querySelector('.badge'))).toBe('Privremeno · samo današnji dan');
+    expect(sp(text(slot.querySelector('[data-sv="today-lead"]')))).toBe(`Do sada ${t.passages.observed} prolazaka tramvaja, po voznom redu ${t.passages.scheduled}.`);
+    expect(text(slot)).toMatch(/Prvi i zadnji0\d:\d\d i 17:\d\d/);
+    expect(sp(text(slot))).toMatch(/Razmak između tramvajaobično \d+(,5)?–\d+(,5)? minnajdulji \d+(,5)?–\d+(,5)? min/);
+    expect(sp(text(slot))).toContain(`Zadržavanje na stajalištuobično 15–25 s${t.dwell!.samples} zaustavljanja svih linija`);
+    const crossings = [...slot.querySelectorAll('[data-sv="today-crossings"] li')].map((li) => text(li));
+    expect(crossings[0]).toContain('Savska cesta – Vukovarska ulica · iz Savske, sa sjevera');
+    expect(crossings[0]).toMatch(/stao najmanje \d+ puta · ukupno najmanje/);
+    expect(crossings[2]).toContain('Frankopanska – Ilica');
+    expect(crossings[2]).toContain('stajanje nije zabilježeno');
+    expect(text(slot)).toContain('u izmjereno razdoblje tek kad dan završi');
+    expect(text(slot)).toContain('Procjene čekanja za danas nema: za nju trebaju najmanje tri dana mjerenja.');
+    expect(text(slot.querySelector('[data-sv="today-fresh"]'))).toMatch(/^Podaci do 17:29 · osvježava se svake minute$/);
+    expect(text(slot)).not.toMatch(/čekanje\s*\d/i);
+  });
+  it('the first day: counted from the observation start, no comparison with a timetable that counts from midnight', () => {
+    draw('ready', { observedSinceMs: DAY_ONE_SINCE_MS });
+    const lead = sp(text(slot.querySelector('[data-sv="today-lead"]')));
+    expect(lead).toMatch(/^Od početka mjerenja u 13:42: \d+ prolazaka tramvaja\. Usporedba s voznim redom dolazi od sutra, prvog cijelog dana mjerenja\.$/);
+    expect(lead).not.toContain('po voznom redu');
+  });
+  it('collecting: nothing yet today says so in words, with the timetable count, never as a zero of passages', () => {
+    const t = draw('none');
+    expect(slot.dataset.state).toBe('collecting');
+    expect(text(slot.querySelector('[data-sv="today-lead"]'))).toBe(`Danas još nismo zabilježili nijedan prolazak linije 6 (smjer Sopot) na ovom stajalištu. Po voznom redu do sada ih je trebalo biti ${t.passages.scheduled}.`);
+    expect(text(slot)).toContain('danas još nije izmjereno');
+    expect(text(slot)).not.toMatch(/\b0 prolazaka/);
+    expect(slot.querySelector('.sv-today-note')).toBeNull();
+    draw('no-observation');
+    expect(text(slot.querySelector('[data-sv="today-lead"]'))).toBe('Mjerenje još nije zabilježilo nijedan prolazak vozila.');
+    expect(slot.querySelector('.sv-reasons')).toBeNull();
+  });
+  it('a single passage: its time, and the gap promised for the second one', () => {
+    draw('single');
+    expect(sp(text(slot.querySelector('[data-sv="today-lead"]')))).toMatch(/^Do sada 1 prolazak tramvaja, po voznom redu \d+\.$/);
+    expect(text(slot)).toMatch(/Prolazaku \d\d:\d\d/);
+    expect(text(slot)).toContain('Razmak između tramvajapoznat nakon drugog prolaska');
+    expect(text(slot)).toContain('3 zaustavljanja svih linija, premalo za procjenu');
+  });
+  it('an unknown timetable count is said in words, never as 0', () => {
+    const t = todayFixture('ready', { now: NOW });
+    renderToday(slot, tctx({ ...t, passages: { ...t.passages, scheduled: null } }));
+    expect(text(slot.querySelector('[data-sv="today-lead"]'))).toContain('koliko ih je po voznom redu, zasad ne znamo');
+    expect(text(slot)).not.toContain('po voznom redu 0');
+  });
+  it('stale: an answer the page could not refresh for three minutes, or vehicle data that stopped, is marked and keeps its figures', () => {
+    const old = draw('ready', { generatedAtMs: NOW - 4 * 60_000 });
+    expect(todayStale(old, NOW)).toBe(true);
+    expect(slot.dataset.state).toBe('stale');
+    expect(text(slot.querySelector('[data-sv="today-stale"] p'))).toBe('Podaci od 17:26 više nisu svježi. Osvježavam.');
+    expect(slot.querySelector('[data-sv="today-stale"] [data-sv-action="retry-today"]')).not.toBeNull();
+    expect(slot.querySelector('[data-sv="today-fresh"]')).toBeNull();
+    expect(slot.querySelector('[data-sv="today-lead"]')).not.toBeNull();
+    // Within three minutes it is current.
+    draw('ready', { generatedAtMs: NOW - 2 * 60_000 });
+    expect(slot.dataset.state).toBe('ready');
+    const late = draw('late');
+    expect(todayStale(late, NOW)).toBe(true);
+    expect(text(slot.querySelector('[data-sv="today-stale"]'))).toBe('Podaci o vozilima kasne: zadnji su stigli u 17:05. Brojevi ispod vrijede do tog trenutka.');
+  });
+  it('unavailable and failed reads say so, offer a refresh, and draw no number', () => {
+    draw('unavailable');
+    expect(slot.dataset.state).toBe('unavailable');
+    expect(text(slot)).toContain('Današnji podaci trenutačno nisu dostupni.');
+    expect(text(slot)).toContain('spremište mjerenja trenutačno se ne može pročitati');
+    expect(slot.querySelector('[data-sv-action="retry-today"]')).not.toBeNull();
+    expect(text(slot)).not.toMatch(/\d+ prola/);
+    renderToday(slot, tctx(null, { error: Object.assign(new Error('x'), { kind: 'http', status: 404 }) as never }));
+    expect(slot.dataset.state).toBe('error');
+    expect(text(slot)).toContain('Današnji podaci trenutačno nisu dostupni. Poslužitelj još ne nudi ove podatke.');
+    renderToday(slot, tctx(null, { loading: true }));
+    expect(slot.dataset.state).toBe('loading');
+    expect(slot.getAttribute('aria-busy')).toBe('true');
+  });
+  it('truncated: the figures stand for the part read, and say so', () => {
+    draw('truncated');
+    expect(text(slot.querySelector('[data-sv="today-truncated"]'))).toBe('Nepotpuno Današnjih podataka ima više nego što jedno čitanje obuhvaća, pa brojevi vrijede samo za pročitani dio dana.');
+  });
+  it('a terminal departure counts departures, and a crossing the catalogue lacks keeps its id instead of a guess', () => {
+    const choice = { platform: 'p-crnomerec-polazak', route: '6', direction: 1 as const, proxy: 'terminal-departure' as const };
+    const t = todayFixture('ready', { now: NOW, q: { platform: choice.platform, route: '6', direction: 1, proxy: 'terminal-departure' } });
+    renderToday(slot, tctx({ ...t, crossings: [{ crossingId: 'x-nepoznato', approachId: null, passages: 4, stoppedAtLeast: 1, standingLowerSec: 40 }] }, { choice, names: choiceNames(catalogue, choice) }));
+    expect(sp(text(slot.querySelector('[data-sv="today-lead"]')))).toMatch(/^Do sada \d+ polazaka tramvaja/);
+    expect(text(slot.querySelector('[data-sv="today-crossings"] li'))).toBe('x-nepoznato4 prolaska · stao najmanje 1 put · ukupno najmanje 40 s');
+  });
+});
+
+describe('the filters summary', () => {
+  it('states the choice, and the period only in the period view', () => {
+    const names = choiceNames(catalogueFixture('ready'), CHOICE);
+    expect(summaryText(names, CHOICE, { view: 'razdoblje', days: 90, day: 'all', band: 'day' })).toBe('Trg bana J. Jelačića (peron 2) · 6 · Sopot · 90 dana');
+    expect(summaryText(names, CHOICE, { view: 'razdoblje', days: 7, day: 'weekday', band: 'morning' })).toBe('Trg bana J. Jelačića (peron 2) · 6 · Sopot · 7 dana · radni dani · jutro');
+    expect(summaryText(names, CHOICE, { view: 'sada', days: 90, day: 'all', band: 'day' })).toBe('Trg bana J. Jelačića (peron 2) · 6 · Sopot');
+  });
+});
+
 describe('the static page agrees with the contract', () => {
+  it('puts the filters before the answer, in a details whose summary works without JavaScript', () => {
+    document.body.innerHTML = BODY;
+    const filters = document.querySelector('details[data-sv="filters"]')!;
+    const answer = document.querySelector('[data-sv="answer"]')!;
+    expect(filters.compareDocumentPosition(answer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(filters.hasAttribute('open')).toBe(false);
+    expect(filters.querySelector(':scope > summary')).not.toBeNull();
+    expect(filters.querySelector('form#izbor button[type="submit"]')).not.toBeNull();
+    expect(text(document.querySelector('#kako-mjerimo'))).toContain('Blok „Danas do sada” pokazuje što smo zabilježili danas');
+  });
   it('offers exactly the contract periods, day classes and bands, the default checked', () => {
     document.body.innerHTML = BODY;
     expect([...document.querySelectorAll<HTMLInputElement>('input[name="days"]')].map((i) => Number(i.value))).toEqual([...TRANSIT_REPORT_DAYS]);
@@ -503,10 +759,14 @@ function harness(answer: (url: string) => unknown | 'hold') {
   return { fetch, calls, held };
 }
 
-function fixtureAnswer(shape: 'ready' | 'insufficient' = 'ready') {
+function fixtureAnswer(shape: 'ready' | 'insufficient' | 'collecting' = 'ready', today: TodayShape = 'ready', since: number | null = READY_SINCE_MS) {
   return (url: string): unknown => {
     const u = new URL(url, 'http://localhost');
     if (u.pathname === '/api/statistika/v2/catalogue') return catalogueFixture('ready');
+    if (u.pathname === '/api/statistika/v2/today') {
+      const p = u.searchParams;
+      return todayFixture(today, { now: Date.now(), observedSinceMs: since, q: { platform: p.get('platform')!, route: p.get('route')!, direction: Number(p.get('direction')) as 0 | 1, proxy: p.get('proxy') as 'arrival' } });
+    }
     if (u.pathname === '/api/statistika/v2') {
       const p = u.searchParams;
       return reportFixture(shape, { days: Number(p.get('days')) as FixtureQuery['days'], day: p.get('day') as 'all', band: p.get('band') as 'day', platform: p.get('platform')!, route: p.get('route')!, direction: Number(p.get('direction')) as 0 | 1, proxy: p.get('proxy') as 'arrival' });
@@ -607,6 +867,103 @@ describe('the controller', () => {
     await new Promise((r) => setTimeout(r, 30));
     expect(h.calls.length).toBe(before);
     Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+  });
+
+  it('reads today beside the report into its own slot, and dates the status card once the observation start arrives', async () => {
+    history.replaceState(null, '', '/statistika/');
+    const base = fixtureAnswer('collecting', 'ready', Date.parse('2026-11-25T08:00:00Z'));
+    let hold = true;
+    const h = harness((url) => (hold && url.startsWith('/api/statistika/v2/today') ? 'hold' : base(url)));
+    page = startStatistikaPage({ fetch: h.fetch });
+    await new Promise((r) => setTimeout(r, 20));
+    // Both reads went out together; the report is drawn first, dated by its own collected start meanwhile.
+    expect(h.calls.filter((c) => c.startsWith('/api/statistika/v2/today?'))).toHaveLength(1);
+    expect(text(document.querySelector('[data-sv="status-since"]'))).toBe('Mjerimo od 25. 11. 2026. u 06:00.');
+    expect(document.querySelector('[data-sv="today"]')!.getAttribute('data-state')).toBe('loading');
+    const heading = document.getElementById('sv-answer-h')!;
+    heading.focus();
+    hold = false;
+    h.held[0]!.resolve(base(h.held[0]!.url));
+    await page.idle();
+    expect(text(document.querySelector('[data-sv="status-since"]'))).toBe('Mjerimo od 25. 11. 2026. u 09:00.');
+    expect(document.querySelector('[data-sv="today"]')!.getAttribute('data-state')).toBe('ready');
+    expect(text(document.querySelector('[data-sv="today-lead"]'))).toMatch(/^Do sada \d+/);
+    // The redraw kept the reader where they were, and the timetable fallback is back in its slot.
+    expect(document.activeElement?.id).toBe('sv-answer-h');
+    expect(document.querySelector('[data-sv="now-compact"] .sv-arrival')).not.toBeNull();
+  });
+
+  it('a failed today read leaves the period answer whole and offers its own retry', async () => {
+    history.replaceState(null, '', '/statistika/');
+    const base = fixtureAnswer();
+    let fail = true;
+    const h = harness((url) => (url.startsWith('/api/statistika/v2/today') ? (fail ? { error: 'not-found' } : base(url)) : base(url)));
+    page = startStatistikaPage({ fetch: h.fetch });
+    await page.idle();
+    expect(text(document.querySelector('.sv-figure-value'))).toBe('3–4');
+    expect(document.querySelector('[data-sv="today"]')!.getAttribute('data-state')).toBe('error');
+    fail = false;
+    document.querySelector<HTMLButtonElement>('[data-sv-action="retry-today"]')!.click();
+    await page.idle();
+    expect(document.querySelector('[data-sv="today"]')!.getAttribute('data-state')).toBe('ready');
+    expect(text(document.querySelector('.sv-figure-value'))).toBe('3–4');
+  });
+
+  it('refreshes today every minute only while visible, and never in Sada', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'], now: Date.now() });
+    try {
+      history.replaceState(null, '', '/statistika/');
+      const h = harness(fixtureAnswer());
+      page = startStatistikaPage({ fetch: h.fetch });
+      await page.idle();
+      const todayCalls = (): number => h.calls.filter((c) => c.startsWith('/api/statistika/v2/today?')).length;
+      expect(todayCalls()).toBe(1);
+      await vi.advanceTimersByTimeAsync(TODAY_POLL_MS + 10);
+      await page.idle();
+      expect(todayCalls()).toBe(2);
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(3 * TODAY_POLL_MS);
+      expect(todayCalls()).toBe(2);
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+      document.dispatchEvent(new Event('visibilitychange'));
+      await page.idle();
+      expect(todayCalls()).toBe(3);
+      document.querySelector<HTMLAnchorElement>('[data-sv="views"] a[data-view="sada"]')!.click();
+      await page.idle();
+      await vi.advanceTimersByTimeAsync(3 * TODAY_POLL_MS);
+      expect(todayCalls()).toBe(3);
+      expect(document.querySelector('[data-sv="today"]')).toBeNull();
+    } finally {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+      vi.useRealTimers();
+    }
+  });
+
+  it('on a narrow screen a submit folds the filters back and the reader lands on the answer', async () => {
+    history.replaceState(null, '', '/statistika/');
+    const mm = window.matchMedia;
+    window.matchMedia = ((q: string) => ({ matches: false, media: q, addEventListener: () => undefined, removeEventListener: () => undefined })) as unknown as typeof window.matchMedia;
+    try {
+      const h = harness(fixtureAnswer());
+      page = startStatistikaPage({ fetch: h.fetch });
+      await page.idle();
+      const filters = document.querySelector<HTMLDetailsElement>('details[data-sv="filters"]')!;
+      expect(filters.open).toBe(false);
+      expect(text(document.querySelector('[data-sv="summary"]'))).toBe('Trg bana J. Jelačića (peron 2) · 6 · Sopot · 90 dana');
+      // "Promijeni stajalište ili razdoblje" opens the filters on their first control.
+      document.querySelector<HTMLAnchorElement>('a.sv-change')!.click();
+      expect(filters.open).toBe(true);
+      expect(document.activeElement).toBe(document.querySelector('select[name="platform"]'));
+      document.querySelector<HTMLInputElement>('input[name="days"][value="30"]')!.checked = true;
+      document.querySelector<HTMLFormElement>('form[data-sv="form"]')!.requestSubmit();
+      expect(filters.open).toBe(false);
+      await page.idle();
+      expect(document.activeElement?.id).toBe('sv-answer-h');
+      expect(text(document.querySelector('[data-sv="summary"]'))).toBe('Trg bana J. Jelačića (peron 2) · 6 · Sopot · 30 dana');
+    } finally {
+      window.matchMedia = mm;
+    }
   });
 
   it('the view switch and popstate follow the address', async () => {

@@ -23,7 +23,7 @@ import type { BoardingProxyKind, TransitDirection, TransitMode } from '../../../
 export type View = 'razdoblje' | 'sada';
 export const VIEWS: readonly View[] = ['razdoblje', 'sada'];
 
-/** The period controls' defaults: fourteen completed days, every day, the root-approved daytime band. */
+/** The period controls' defaults besides the length (TRANSIT_DEFAULT_DAYS, ninety completed days): every day, the root-approved daytime band, tram. */
 export const DEFAULT_DAY: TransitDayClass = 'all';
 export const DEFAULT_BAND: TransitTimeBand = 'day';
 export const DEFAULT_MODE: TransitMode = 'tram';

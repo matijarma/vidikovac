@@ -36,73 +36,79 @@
   </section>
 
   <div class="sv-layout sv-bound">
+    <search class="sv-search">
+      <details class="sv-filters" data-sv="filters">
+        <summary class="sv-summary">
+          <span class="sv-summary-text"><span class="sv-summary-label" data-sv="summary-label" hidden>Odabrano</span> <span class="sv-summary-choice" data-sv="summary">Stajalište i razdoblje</span></span>
+          <span class="sv-summary-action">Promijeni</span>
+        </summary>
+        <form id="izbor" class="sv-form" data-sv="form" method="get" action="/statistika/" aria-labelledby="izbor-h">
+          <h2 id="izbor-h" class="sv-form-title">Odaberi stajalište i razdoblje</h2>
+          <input type="hidden" name="prikaz" value="razdoblje">
+          <fieldset class="sv-fieldset">
+            <legend>Stajalište i linija</legend>
+            <div class="sv-mode" data-sv="mode" hidden><input type="hidden" name="mode" value="tram"></div>
+            <div class="sv-field">
+              <label for="sv-platform">Stajalište</label>
+              <select id="sv-platform" name="platform" aria-describedby="sv-platform-hint"></select>
+              <p class="sv-hint" id="sv-platform-hint">Svaki peron je zaseban izbor; uz ime piše u kojem smjeru vozila s njega idu.</p>
+            </div>
+            <div class="sv-field">
+              <label for="sv-route">Linija</label>
+              <select id="sv-route" name="route"></select>
+            </div>
+            <div class="sv-field">
+              <label for="sv-direction">Smjer</label>
+              <select id="sv-direction" name="direction"></select>
+            </div>
+            <div class="sv-field" data-sv="proxy-field" hidden>
+              <label for="sv-proxy">Što se mjeri</label>
+              <select id="sv-proxy" name="proxy" aria-describedby="sv-proxy-hint"></select>
+              <p class="sv-hint" id="sv-proxy-hint">Ovdje linija i kreće i prolazi, pa se polazak i dolazak mjere zasebno.</p>
+            </div>
+          </fieldset>
+          <fieldset class="sv-fieldset" data-sv="when">
+            <legend>Razdoblje</legend>
+            <fieldset class="sv-radios">
+              <legend>Zadnjih završenih dana</legend>
+              <label class="sv-radio"><input type="radio" name="days" value="7">7 dana</label>
+              <label class="sv-radio"><input type="radio" name="days" value="14">14 dana</label>
+              <label class="sv-radio"><input type="radio" name="days" value="30">30 dana</label>
+              <label class="sv-radio"><input type="radio" name="days" value="90" checked>90 dana</label>
+            </fieldset>
+            <fieldset class="sv-radios">
+              <legend>Dani u tjednu</legend>
+              <label class="sv-radio"><input type="radio" name="day" value="all" checked>Svi dani</label>
+              <label class="sv-radio"><input type="radio" name="day" value="weekday">Radni dani</label>
+              <label class="sv-radio"><input type="radio" name="day" value="weekend">Vikend</label>
+            </fieldset>
+            <div class="sv-field">
+              <label for="sv-band">Doba dana</label>
+              <select id="sv-band" name="band">
+                <option value="day" selected>Dnevno (06–22&nbsp;h)</option>
+                <option value="all">Cijeli dan (00–24&nbsp;h)</option>
+                <option value="morning">Jutro (06–10&nbsp;h)</option>
+                <option value="midday">Sredina dana (10–15&nbsp;h)</option>
+                <option value="afternoon">Poslijepodne (15–19&nbsp;h)</option>
+                <option value="evening">Večer (19–22&nbsp;h)</option>
+                <option value="night">Noć (22–06&nbsp;h)</option>
+              </select>
+            </div>
+            <div class="sv-field">
+              <label for="sv-crossing">Križanje za raspodjelu čekanja</label>
+              <select id="sv-crossing" name="crossing"><option value="" selected>Sva križanja</option></select>
+            </div>
+          </fieldset>
+          <button class="btn btn-primary sv-submit" type="submit">Prikaži</button>
+        </form>
+      </details>
+    </search>
+
     <section class="sv-answer" data-sv="answer" aria-labelledby="sv-answer-h" aria-busy="true">
       <h2 id="sv-answer-h" class="sv-answer-title" tabindex="-1">Prosječno čekanje u izmjerenom razdoblju</h2>
       <span class="skeleton sv-skeleton-figure"></span>
       <noscript><p class="state">Rezultati trebaju JavaScript. Isti podaci dostupni su kao JSON: <a href="/api/statistika/v2/catalogue">popis stajališta</a> i <a href="/api/statistika/v2">izvještaj</a>. Opis načina mjerenja nalazi se ispod.</p></noscript>
     </section>
-
-    <search class="sv-search">
-      <form id="izbor" class="sv-form" data-sv="form" method="get" action="/statistika/" aria-labelledby="izbor-h">
-        <h2 id="izbor-h" class="sv-form-title">Odaberi stajalište i razdoblje</h2>
-        <input type="hidden" name="prikaz" value="razdoblje">
-        <fieldset class="sv-fieldset">
-          <legend>Stajalište i linija</legend>
-          <div class="sv-mode" data-sv="mode" hidden><input type="hidden" name="mode" value="tram"></div>
-          <div class="sv-field">
-            <label for="sv-platform">Stajalište</label>
-            <select id="sv-platform" name="platform" aria-describedby="sv-platform-hint"></select>
-            <p class="sv-hint" id="sv-platform-hint">Svaki peron je zaseban izbor; uz ime piše u kojem smjeru vozila s njega idu.</p>
-          </div>
-          <div class="sv-field">
-            <label for="sv-route">Linija</label>
-            <select id="sv-route" name="route"></select>
-          </div>
-          <div class="sv-field">
-            <label for="sv-direction">Smjer</label>
-            <select id="sv-direction" name="direction"></select>
-          </div>
-          <div class="sv-field" data-sv="proxy-field" hidden>
-            <label for="sv-proxy">Što se mjeri</label>
-            <select id="sv-proxy" name="proxy" aria-describedby="sv-proxy-hint"></select>
-            <p class="sv-hint" id="sv-proxy-hint">Ovdje linija i kreće i prolazi, pa se polazak i dolazak mjere zasebno.</p>
-          </div>
-        </fieldset>
-        <fieldset class="sv-fieldset" data-sv="when">
-          <legend>Razdoblje</legend>
-          <fieldset class="sv-radios">
-            <legend>Zadnjih završenih dana</legend>
-            <label class="sv-radio"><input type="radio" name="days" value="7">7 dana</label>
-            <label class="sv-radio"><input type="radio" name="days" value="14">14 dana</label>
-            <label class="sv-radio"><input type="radio" name="days" value="30">30 dana</label>
-            <label class="sv-radio"><input type="radio" name="days" value="90" checked>90 dana</label>
-          </fieldset>
-          <fieldset class="sv-radios">
-            <legend>Dani u tjednu</legend>
-            <label class="sv-radio"><input type="radio" name="day" value="all" checked>Svi dani</label>
-            <label class="sv-radio"><input type="radio" name="day" value="weekday">Radni dani</label>
-            <label class="sv-radio"><input type="radio" name="day" value="weekend">Vikend</label>
-          </fieldset>
-          <div class="sv-field">
-            <label for="sv-band">Doba dana</label>
-            <select id="sv-band" name="band">
-              <option value="day" selected>Dnevno (06–22&nbsp;h)</option>
-              <option value="all">Cijeli dan (00–24&nbsp;h)</option>
-              <option value="morning">Jutro (06–10&nbsp;h)</option>
-              <option value="midday">Sredina dana (10–15&nbsp;h)</option>
-              <option value="afternoon">Poslijepodne (15–19&nbsp;h)</option>
-              <option value="evening">Večer (19–22&nbsp;h)</option>
-              <option value="night">Noć (22–06&nbsp;h)</option>
-            </select>
-          </div>
-          <div class="sv-field">
-            <label for="sv-crossing">Križanje za raspodjelu čekanja</label>
-            <select id="sv-crossing" name="crossing"><option value="" selected>Sva križanja</option></select>
-          </div>
-        </fieldset>
-        <button class="btn btn-primary sv-submit" type="submit">Prikaži</button>
-      </form>
-    </search>
   </div>
 
   <section id="detalji" class="sv-details sv-bound" aria-labelledby="detalji-h" hidden>
@@ -124,7 +130,7 @@
       <h3>Vozila i križanja</h3>
       <p>Zadržavanje vozila na stajalištu, stajanje na okretištu i čekanje na križanju mjere se odvojeno od čekanja putnika i međusobno se ne zbrajaju. Križanje se broji jednom po prolasku, po fizičkom križanju i prilazu. Mjerenja nastala različitim metodama prikazuju se odvojeno i nikad se ne spajaju u jedan prosjek.</p>
       <h3>Koje razdoblje</h3>
-      <p>Izvještaj obuhvaća samo završene dane po zagrebačkom vremenu. Vrijedi za odabrane dane i doba dana; ne govori kako je obično tijekom cijele godine.</p>
+      <p>Izvještaj obuhvaća samo završene dane po zagrebačkom vremenu. Vrijedi za odabrane dane i doba dana; ne govori kako je obično tijekom cijele godine. Blok „Danas do sada” pokazuje što smo zabilježili danas, do zadnje minute: to su privremeni brojevi bez procjene čekanja, a u izvještaj ulaze tek kad dan završi.</p>
       <h3>Sada</h3>
       <p>Odbrojavanje do dolaska prikazujemo samo za procjene koje su prošle provjeru točnosti i još vrijede. Sve ostalo je vozni red, s vremenom na satu i bez odbrojavanja. Procjena kojoj je istekla valjanost nikad se ne prikazuje kao trenutačna.</p>
     </div>
