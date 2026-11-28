@@ -242,7 +242,7 @@ test('line focus draws one line in ZET ink, and the switch puts the network back
   expect(errors).toEqual([]);
 });
 
-test('two trams of one number passing each other read as one pill with an arrow each way, on the map and on the diagram', async ({ page }) => {
+test('opposing trams keep the map’s two-way pill and the diagram’s individual symbols', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
   // One number: the pair merges into a single "6" at every zoom here, so the
@@ -262,10 +262,8 @@ test('two trams of one number passing each other read as one pill with an arrow 
   await expect.poll(() => probe(page, 'twoway'), { timeout: 20_000 }).toBe('1');
   await expect.poll(() => probe(page, 'noses'), { timeout: 20_000 }).toBe('0');
 
-  // The same pair on the diagram, through the switch the way schema.spec.ts
-  // throws it. The two directions of one line share one artwork line with
-  // opposite signs, so the merged mark's members head against each other
-  // there too (schema-paint.ts clusterSchemaMarks).
+  // The diagram keeps the same pair individually on their shared artwork
+  // line, each with its own direction; the normal map keeps its merged pill.
   // The switch sits in the sheet's head [O-72]; it says the renderer it shows in data-mode.
   const toggle = page.getByTestId('map-mode-toggle');
   await expect(toggle).toBeVisible();
@@ -274,6 +272,7 @@ test('two trams of one number passing each other read as one pill with an arrow 
   await expect(page.getByTestId('schema-vehicles')).toBeVisible();
   await expect(page.getByTestId('map-canvas')).toHaveAttribute('data-map-status', 'ready');
   await expect(page.locator('.schema-map [data-testid=vehicle-list] button')).toHaveCount(2);
-  await expect.poll(() => page.getByTestId('schema-map').getAttribute('data-twoway'), { timeout: 20_000 }).toBe('1');
+  await expect(page.getByTestId('schema-map')).toHaveAttribute('data-marker-style', 'compact');
+  await expect(page.getByTestId('schema-map')).toHaveAttribute('data-markers', '2');
   expect(errors).toEqual([]);
 });

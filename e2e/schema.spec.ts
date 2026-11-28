@@ -1,8 +1,9 @@
 import { expect, test } from '@playwright/test';
+import AxeBuilder from '@axe-core/playwright';
 import { FIXTURE_NOW } from '../test/feed/fixture-contexts';
 import { experienceSnapshots, FIXTURE_DASHBOARD, installExperienceFixture } from './experience-fixtures';
 import { APP_URL, provisionKiosk } from './helpers';
-import { schemaSnapshot, TWO_TRAM_PATH_ROUTE, twoTramSnapshot } from './schema-fixtures';
+import { coincidentTramSnapshot, denseTramSnapshot, schemaSnapshot, TWO_TRAM_PATH_ROUTE, twoTramSnapshot } from './schema-fixtures';
 
 test('the transport switch draws moving trams on the SVG diagram and restores the city map', async ({ page }) => {
   const snapshots = await experienceSnapshots();
@@ -113,14 +114,7 @@ test('a kiosk keeps the schema setting through provisioning URL cleanup', async 
   expect(requested.some(u => /maplibre-(entry|gl-worker)/.test(u))).toBe(false);
 });
 
-// Round F on the diagram (F3 pills, F4 names and terminals), read through the
-// three attributes the schema renderer writes beside its long-standing
-// `data-labels`/`data-scale`/`data-frames`: `data-pills` (the label of every
-// pill the vehicle canvas just painted), `data-names` (the names the
-// collision pass placed on the last static repaint) and `data-chips` (the
-// terminal chips under them). See the comments at their write sites in
-// app/src/motion/schema-map.ts.
-test('the diagram paints numbered pills, names that give way and come back, and a terminal that ends in chips', async ({ page }) => {
+test('the diagram paints compact trams, names that give way and come back, and terminal chips', async ({ page }) => {
   const snapshots = await experienceSnapshots();
   // Both trams on the diagram: the placer puts a tram on the schema line its
   // own route names (shared/motion/schema.ts), so the pair reports the path's
@@ -156,11 +150,9 @@ test('the diagram paints numbered pills, names that give way and come back, and 
   expect(near, 'names begin at LABEL_MIN_PX_PER_UNIT').toBeGreaterThan(0);
   expect(await count(page, 'chips'), 'a terminal in frame ends in numbered chips').toBeGreaterThan(0);
 
-  // The pills themselves: every mark on the vehicle canvas carries its line's
-  // number, whether it is one tram's pill or the pair merged into one.
-  const pills = ((await diagram.getAttribute('data-pills')) ?? '').split('|').filter(Boolean);
-  expect(pills.length, 'the pair is on the canvas').toBeGreaterThan(0);
-  for (const label of pills) expect(label).toContain(TWO_TRAM_PATH_ROUTE);
+  await expect(diagram).toHaveAttribute('data-marker-style', 'compact');
+  await expect(diagram).toHaveAttribute('data-markers', '2');
+  await expect(diagram).not.toHaveAttribute('data-pills');
 
   // Deeper in, the pass lets more names through: one skipped for want of room
   // comes back on zoom-in, which is the whole point of F4's collision pass
@@ -171,8 +163,7 @@ test('the diagram paints numbered pills, names that give way and come back, and 
   // Polled: the zoom steps repaint the static layer on their own schedule,
   // and the count is only settled once the last of them has been painted.
   await expect.poll(() => count(page, 'names'), { timeout: 15_000 }).toBeGreaterThan(near);
-  expect(((await diagram.getAttribute('data-pills')) ?? '').split('|').filter(Boolean).length,
-    'the pair is still on the canvas at the deeper zoom').toBeGreaterThan(0);
+  await expect(diagram).toHaveAttribute('data-markers', '2');
   expect(errors).toEqual([]);
 });
 
@@ -180,3 +171,80 @@ test('the diagram paints numbered pills, names that give way and come back, and 
 async function count(page: import('@playwright/test').Page, name: 'names' | 'chips'): Promise<number> {
   return Number((await page.getByTestId('schema-map').getAttribute(`data-${name}`)) ?? '-1');
 }
+
+test('dense schema keeps all 180 vehicles at full-network fit', async ({ page }) => {
+  const snapshots = await experienceSnapshots();
+  snapshots['zet-rt'] = denseTramSnapshot(FIXTURE_NOW.getTime());
+  expect(snapshots['zet-rt'].items).toHaveLength(180);
+  await installExperienceFixture(page, snapshots);
+  await page.addInitScript(() => localStorage.setItem('kajima:map-mode:v1', 'schema'));
+  await page.goto(FIXTURE_DASHBOARD.replace('#', '#layer=u-pokretu&'));
+  const diagram = page.getByTestId('schema-map');
+  await expect(diagram).toHaveAttribute('data-markers', '180');
+  await expect(diagram.locator('[data-testid=vehicle-list] button')).toHaveCount(180);
+  const pixels = await page.getByTestId('schema-vehicles').evaluate((canvas: HTMLCanvasElement) => {
+    const data = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data;
+    let ink = 0;
+    for (let i = 3; i < data.length; i += 4) if (data[i]) ink++;
+    return ink;
+  });
+  expect(pixels).toBeGreaterThan(180 * 10);
+  await page.getByTestId('schema-vehicles').focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByTestId('transport-detail')).toBeVisible();
+});
+
+for (const fallback of [false, true]) test(`overlapping trams open a dismissible chooser at maximum zoom (${fallback ? 'fallback' : 'native'})`, async ({ page }) => {
+  const snapshots = await experienceSnapshots();
+  snapshots['zet-rt'] = coincidentTramSnapshot(FIXTURE_NOW.getTime());
+  await installExperienceFixture(page, snapshots);
+  if (fallback) await page.addInitScript(() => { Reflect.deleteProperty(HTMLElement.prototype, 'popover'); });
+  await page.addInitScript(() => localStorage.setItem('kajima:map-mode:v1', 'schema'));
+  await page.goto(FIXTURE_DASHBOARD.replace('#', '#layer=u-pokretu&'));
+  const canvas = page.getByTestId('schema-vehicles'), diagram = page.getByTestId('schema-map');
+  await expect(diagram).toHaveAttribute('data-markers', '2');
+  if (test.info().project.name === 'mobile') {
+    for (let i = 0; i < 3 && await page.getByTestId('transport-workspace').getAttribute('data-sheet') !== 'peek'; i++)
+      await page.locator('[data-action=toggle-sheet]').click();
+  }
+  // The route sheet fits its chosen tram into the uncovered map area.
+  await page.getByTestId('transport-search').fill(TWO_TRAM_PATH_ROUTE);
+  await page.locator(`[data-action=select-route][data-id="${TWO_TRAM_PATH_ROUTE}"]`).first().click();
+  await page.locator('[data-testid=route-vehicles] button').first().click();
+  await expect(page.getByTestId('transport-detail')).toContainText('6');
+  await canvas.focus();
+  for (let i = 0; i < 10; i++) await page.keyboard.press('+');
+  await page.clock.runFor(200);
+  // Locate painted pixels on the vehicle layer itself, without a production
+  // test hook or using the larger static stop symbols beneath it.
+  const point = await canvas.evaluate((c: HTMLCanvasElement) => {
+    const ctx = c.getContext('2d')!, pixels = ctx.getImageData(0, 0, c.width, c.height).data;
+    let sx = 0, sy = 0, n = 0;
+    for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) if (pixels[(y * c.width + x) * 4 + 3]) { sx += x; sy += y; n++; }
+    const rect = c.getBoundingClientRect();
+    return { x: rect.x + sx / n * rect.width / c.width, y: rect.y + sy / n * rect.height / c.height };
+  });
+  await page.mouse.click(point.x, point.y);
+  const chooser = page.getByTestId('schema-chooser');
+  await expect(chooser).toBeVisible();
+  await expect(page.locator('body > [data-testid=schema-chooser]')).toHaveCount(1);
+  await expect(chooser.locator('button[data-vehicle]')).toHaveCount(2);
+  await expect(chooser.locator('button[data-vehicle]').first()).toBeFocused();
+  // A real dashboard poll reparents the map. It must neither dismiss this
+  // choice nor move focus out of it while the reader decides.
+  await page.clock.runFor(31_000);
+  await expect(chooser).toBeVisible();
+  await expect(chooser.locator('button[data-vehicle]').first()).toBeFocused();
+  const audit = await new AxeBuilder({ page }).include('[data-testid=schema-chooser]').withTags(['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa']).analyze();
+  expect(audit.violations).toEqual([]);
+  await page.screenshot({ path: test.info().outputPath('schema-chooser.png') });
+  await page.keyboard.press('Escape');
+  await expect(chooser).toBeHidden();
+  await expect(canvas).toBeFocused();
+  await expect(page.getByTestId('transport-detail')).toContainText('6');
+  await page.clock.runFor(400);
+  await page.mouse.click(point.x, point.y);
+  await chooser.locator('button[data-vehicle]').last().click();
+  await expect(chooser).toBeHidden();
+  await expect(page.getByTestId('transport-detail')).toContainText('6');
+});

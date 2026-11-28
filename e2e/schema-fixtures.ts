@@ -32,6 +32,31 @@ export function schemaSnapshot(time: number): ModuleSnapshot {
   };
 }
 
+/** Busy daytime service on the committed geometry: six trams per direction
+ * of each placeable daytime route, 180 in the current artwork. */
+export function denseTramSnapshot(time: number): ModuleSnapshot {
+  const stamp = new Date(time).toISOString(), seen = new Set<string>();
+  const items: ModuleSnapshot['items'] = [];
+  net.paths.forEach((path, pathIndex) => {
+    const key = `${path.route}:${path.direction}`;
+    if (seen.has(key) || !schema.lines.some(line => line.route === path.route && !line.night)) return;
+    const match = matchSchemaPath(schema, net, pathIndex);
+    if (!match.placeable) return;
+    seen.add(key);
+    for (let n = 0; n < 6; n++) items.push(tramItem(`vehicle:dense-${key}-${n}`, path.route, pathIndex,
+      path.len * ((n + .2 + (pathIndex % 7) / 10) / 6), 0, match.stops.at(-1)?.name ?? path.route, stamp));
+  });
+  return snapshotOf(stamp, items);
+}
+
+/** Exact coincidence persists at every zoom, so the chooser is exercised
+ * without waiting for live motion to happen to put two trams together. */
+export function coincidentTramSnapshot(time: number): ModuleSnapshot {
+  const stamp = new Date(time).toISOString();
+  return snapshotOf(stamp, ['a', 'b'].map(id => tramItem(`vehicle:coincident-${id}`, path.route,
+    index, twoTramStart, 0, twoTramHeadsign, stamp)));
+}
+
 /** Round F's own case, in metres along the same real line 6 path: close
  *  enough that the two pills overlap at the zooms a reader actually uses, so
  *  the map has to keep both numbers -- as one cluster, or as two pills side by

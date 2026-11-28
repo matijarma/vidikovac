@@ -361,6 +361,7 @@
     "mapModeSchema": "Shema linija",
     "mapModeMap": "Karta grada",
     "schemaTramsOnly": "Shema prikazuje tramvaje",
+    "schemaChooseVehicle": "Odaberi tramvaj",
     "schemaKeys": "Za pomicanje povuci kartu ili pritisni Shift i strelice. Tipke + i − približavaju i udaljavaju, a 0 vraća cijelu shemu.",
     "details": "Detalji",
     "collapse": "Skupi",

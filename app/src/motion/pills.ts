@@ -1,9 +1,8 @@
 // The pill's look and the cluster rule, shared by the city map (overlays.ts,
-// basemap.ts) and the schema (schema-paint.ts, round F): one pure module, no
+// basemap.ts): one pure module, no
 // DOM, no MapLibre import, so a plain node test exercises the geometry and
-// the union-find that never lets a vehicle disappear. Consumers hoist their
-// constants from here; they keep their own tests and behaviour (F1 only
-// moves the source of truth, F2/F3 wire the layers and the schema to it).
+// the union-find that never lets a vehicle disappear. The geographic map
+// keeps this badge system; the line diagram has its own compact symbols.
 
 import { PILL_MAX_CHARS_CLUSTER, pillLabel } from './pill-label';
 
@@ -11,7 +10,7 @@ import { PILL_MAX_CHARS_CLUSTER, pillLabel } from './pill-label';
  *  to 4 characters. On the city map the capsule follows its own text
  *  (overlays.ts: one stretchable SDF image, icon-text-fit), and these
  *  widths are what that fit lands on for a route number; the cluster rule
- *  below and the schema's painted pill measure with them directly. */
+ *  below measures with them directly. */
 export const PILL_HEIGHT_PX = 18;
 export const PILL_BASE_WIDTHS_PX: readonly number[] = [18, 24, 31, 38];
 /** A cluster label ("6·11·12·14") can run past four characters; each one
@@ -29,7 +28,7 @@ export { PILL_MAX_CHARS_CLUSTER, pillLabel };
 export const PILL_MAX_LINES = 3;
 /** What a cluster label breaks its rows with, in place of the "·" between
  *  the last line of one row and the first of the next: MapLibre's forced
- *  line break in a text-field, and the next row the canvas schema paints.
+ *  line break in a text-field.
  *  The census reads a wrapped pill's lines split on both. */
 export const PILL_ROW_BREAK = '\n';
 
@@ -44,9 +43,8 @@ export const PLATE_IMAGE = 'vehicle-plate';
 export const PLATE_RADIUS_PX = 3;
 /** The direction nose: an isosceles triangle, its length along the direction
  *  of travel and its width across it. The city map draws it as an SDF image
- *  ahead of a pill (overlays.ts); the schema paints it by hand on each side
- *  of a cluster whose members pass each other (schema-paint.ts), so both
- *  surfaces show one arrow. */
+ *  ahead of a pill (overlays.ts), or on each side of a cluster whose
+ *  members pass each other. */
 export const NOSE_LENGTH_PX = 8;
 export const NOSE_WIDTH_PX = 9;
 
@@ -209,7 +207,7 @@ export function pillWidthPx(chars: number): number {
 
 /** The tram/bus fill and text colours (and the shared halo), light and dark:
  *  the exact hexes basemap.ts's OVERLAY_LIGHT/OVERLAY_DARK have always drawn
- *  from, hoisted here so the schema paints the same ink as the city map. */
+ *  from, shared by geographic map layers and vehicle badges. */
 export interface PillInks {
   tram: string;
   tramText: string;
