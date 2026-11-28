@@ -1,29 +1,40 @@
 // /statistika/ v2, the public transit report, against fixture answers
 // (statistika-v2-fixtures.ts: kernel-made passenger-wait summaries, contract-
-// shaped catalogue, rows and departures). Scenarios: ready, collecting,
-// unavailable, insufficient, incompatible epochs, no private identifiers,
-// rapid filter changes answered in reverse order, keyboard submit, phone and
-// lagano, expired forecasts and timetable labels, the framed view inside
-// /prijava/, and the local Worker end to end (its real catalogue, report,
-// next-departures and usage routes, no fixtures). With SV_SCREENS_DIR set, a block writes fixture
-// review screenshots there (phone, desk, wall; light, dark); with
-// SV_LOCAL_SCREENS_DIR set, another writes them against the local Worker.
+// shaped catalogue, rows, today so far and departures). Scenarios: ready,
+// collecting, the first day of measurement (status card, today first, no empty
+// tables), unavailable, insufficient, incompatible epochs, no private
+// identifiers, rapid filter changes answered in reverse order, keyboard submit
+// on a desk and through the phone's filter summary, the sticky desk column,
+// today's refresh and stale state, phone and lagano, expired forecasts and
+// timetable labels, the framed view inside /prijava/, and the local Worker end
+// to end (its real catalogue, report, today, next-departures and usage routes,
+// no fixtures). With SV_SCREENS_DIR set, a block writes fixture review
+// screenshots there (phone, desk, wall; light, dark); SV_TODAY_SCREENS_DIR
+// does the same for the today states; with SV_LOCAL_SCREENS_DIR set, another
+// writes them against the local Worker.
 import AxeBuilder from '@axe-core/playwright';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { devices, expect, test, type Page, type Route } from '@playwright/test';
 import { publicArrivalsProblems } from '../shared/statistika-v2';
 import {
+  COLLECTING_SINCE_MS,
+  DAY_ONE_SINCE_MS,
   DEFAULT_PLATFORM,
+  FIXTURE_TODAY,
+  READY_SINCE_MS,
   arrivalsFixture,
   catalogueFixture,
   reportFixture,
+  todayFixture,
   usageFixture,
   usageV2Fixture,
   type ArrivalsShape,
   type CatalogueShape,
   type FixtureQuery,
   type ReportShape,
+  type TodayOptions,
+  type TodayShape,
 } from './statistika-v2-fixtures';
 
 interface Serve {
@@ -32,8 +43,17 @@ interface Serve {
   /** Milliseconds to hold a report answer, per query (reverse-order scenario). */
   reportDelay?: (q: FixtureQuery) => number;
   arrivals?: ArrivalsShape | 'fail' | (() => ArrivalsShape | 'fail');
+  /** Today so far; 'fail' answers 404, as a Worker without the route would. */
+  today?: TodayShape | 'fail' | (() => TodayShape | 'fail');
+  /** Default: the observation start that matches the report shape. */
+  todayOptions?: Omit<TodayOptions, 'now' | 'q'>;
   usage?: 'sparse' | 'empty' | 'busy';
 }
+
+/** The first observation each report fixture implies, so today's view and the report tell one story. */
+const SINCE_FOR: Partial<Record<ReportShape, number>> = { collecting: COLLECTING_SINCE_MS, insufficient: COLLECTING_SINCE_MS, 'day-one': DAY_ONE_SINCE_MS };
+/** 17:30 in Zagreb on the fixtures' today: a fixed clock for every test that reads today's figures. */
+const FIXTURE_EVENING = Date.parse(`${FIXTURE_TODAY}T16:30:00Z`);
 
 interface Served {
   calls: string[];
@@ -73,6 +93,16 @@ async function serve(page: Page, opts: Serve = {}): Promise<Served> {
     if (shape === 'fail') return json(route, { error: 'unavailable' }, 503).catch(() => undefined);
     return json(route, reportFixture(shape, q)).catch(() => undefined);
   });
+  await page.route((u) => u.pathname === '/api/statistika/v2/today', async (route) => {
+    const url = new URL(route.request().url());
+    calls.push(`today:${url.search}`);
+    const shape = typeof opts.today === 'function' ? opts.today() : (opts.today ?? 'ready');
+    if (shape === 'fail') return json(route, { error: 'not-found' }, 404).catch(() => undefined);
+    const now = await page.evaluate(() => Date.now());
+    const q = queryOf(url);
+    const since = typeof opts.report === 'string' && opts.report !== 'fail' ? SINCE_FOR[opts.report] : undefined;
+    return json(route, todayFixture(shape, { now, observedSinceMs: since ?? READY_SINCE_MS, ...opts.todayOptions, q })).catch(() => undefined);
+  });
   await page.route((u) => u.pathname === '/api/city/arrivals', async (route) => {
     calls.push('arrivals');
     const shape = typeof opts.arrivals === 'function' ? opts.arrivals() : (opts.arrivals ?? 'ready');
@@ -104,7 +134,13 @@ test.describe('/statistika/ v2', () => {
     await page.goto('/statistika/');
     await expect(figure(page)).toHaveText(/3–4\s*min/);
     await expect(page.locator('[data-sv="selection"]')).toHaveText('Trg bana J. Jelačića (peron 2) · linija 6, smjer Sopot · dolazak na stajalište');
-    await expect(page.locator('[data-sv="period"]')).toHaveText('29. 8. – 26. 11. 2026. · 90 završenih dana · svi dani, dnevno 06–22 h');
+    await expect(page.locator('[data-sv="period"]')).toHaveText('29. 8. – 26. 11. 2026. · 90 završenih dana (izmjereno 14) · svi dani, dnevno 06–22 h');
+    // Today's block sits below the headline once an estimate exists; there is no status card.
+    await expect(page.locator('[data-sv="today"] h3')).toHaveText('Danas do sada');
+    const figureBox = (await figure(page).boundingBox())!;
+    expect((await page.locator('[data-sv="today"]').boundingBox())!.y).toBeGreaterThan(figureBox.y);
+    await expect(page.locator('[data-sv="status"]')).toHaveCount(0);
+    expect(served.calls.filter((c) => c.startsWith('today:'))).toEqual([`today:?platform=${DEFAULT_PLATFORM}&route=6&direction=1&proxy=arrival&mode=tram`]);
     await expect(page).toHaveURL(new RegExp(`platform=${DEFAULT_PLATFORM}.*route=6.*direction=1.*proxy=arrival.*days=90.*day=all.*band=day.*mode=tram`));
     await expect(page.locator('input[name="days"][value="90"]')).toBeChecked();
     await expect(page.locator('#detalji')).toBeVisible();
@@ -128,20 +164,152 @@ test.describe('/statistika/ v2', () => {
     await expect(page.locator('.sv-table-crossings thead')).toContainText('Medijan');
   });
 
-  test('collecting: the first viewport says what is measured, since when, how much so far, and the timetable meanwhile', async ({ page }) => {
+  test('collecting: one status card says since when, how many days are measured, when an estimate can come, and the timetable meanwhile', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
+    await page.clock.setFixedTime(FIXTURE_EVENING);
     await serve(page, { report: 'collecting', arrivals: 'timetable' });
     await page.goto('/statistika/');
     await expect(figure(page)).toHaveText('Mjerenje u tijeku');
     await expect(page.locator('input[name="days"][value="90"]')).toBeChecked();
-    await expect(figure(page)).toBeInViewport();
-    await expect(page.locator('[data-sv="answer"]')).toContainText('Prikupljenood 25. 11. 2026. u 06:00');
+    await expect(page.locator('[data-sv="status-since"]')).toHaveText('Mjerimo od 25. 11. 2026. u 06:00.');
+    await expect(page.locator('[data-sv="status-days"]')).toHaveText('Izmjerena 2 od 90 dana razdoblja.');
+    await expect(page.locator('[data-sv="status-estimate"]')).toHaveText('Prve procjene čekanja najranije 28. 11. 2026. Procjena traži najmanje tri dana mjerenja i 30 provjerenih razmaka između vozila.');
     await expect(page.locator('[data-sv="answer"]')).toContainText('32 od 1.440 sati');
+    // The report has dwell and crossing rows but no terminal ones: one line says so, no empty table.
+    await expect(page.locator('[data-sv="details-missing"]')).toHaveText('Za ovaj izbor još nema podataka o stajanju na okretištima.');
     const compact = page.locator('[data-sv="now-compact"]');
     await expect(compact.locator('.sv-arrival')).toHaveCount(3);
     await expect(compact.locator('.sv-arrival[data-kind="timetable"]')).toHaveCount(3);
     await expect(compact).not.toContainText(/za \d+ min/);
     expect(await horizontalOverflow(page)).toBe(0);
+  });
+
+  test('day one on a phone: the filter summary and today\'s block in the first viewport, then one status card, and no empty tables', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.clock.setFixedTime(FIXTURE_EVENING);
+    await serve(page, { report: 'day-one', arrivals: 'timetable' });
+    await page.goto('/statistika/');
+    const summary = page.locator('.sv-summary');
+    await expect(page.locator('[data-sv="summary"]')).toHaveText('Trg bana J. Jelačića (peron 2) · 6 · Sopot · 90 dana');
+    await expect(summary).toBeInViewport({ ratio: 1 });
+    expect((await summary.boundingBox())!.height).toBeGreaterThanOrEqual(47.5);
+    await expect(page.locator('details[data-sv="filters"]')).not.toHaveAttribute('open', '');
+    await expect(page.locator('select[name="platform"]')).toBeHidden();
+    // Today first in the card: its heading and its lead line are on the first screen.
+    const today = page.locator('[data-sv="today"]');
+    await expect(today).toHaveAttribute('data-state', 'ready');
+    await expect(today.locator('h3')).toBeInViewport({ ratio: 1 });
+    await expect(today.locator('[data-sv="today-lead"]')).toBeInViewport({ ratio: 1 });
+    await expect(today.locator('[data-sv="today-lead"]')).toHaveText(/^Od početka mjerenja u 13:42: \d+ prolazaka tramvaja\./);
+    expect((await today.boundingBox())!.y).toBeLessThan((await figure(page).boundingBox())!.y);
+    // One status card in place of the old stub and the empty tables.
+    await expect(figure(page)).toHaveText('Mjerenje je tek počelo');
+    await expect(page.locator('[data-sv="status-since"]')).toHaveText('Mjerimo od 27. 11. 2026. u 13:42.');
+    await expect(page.locator('[data-sv="status-days"]')).toHaveText('Izmjereno 0 od 90 dana razdoblja. Izvještaj obuhvaća samo završene dane.');
+    await expect(page.locator('[data-sv="status-estimate"]')).toHaveText('Prve procjene čekanja najranije 30. 11. 2026. Procjena traži najmanje tri dana mjerenja i 30 provjerenih razmaka između vozila.');
+    await expect(page.locator('[data-sv="status-tables"]')).toContainText('Nakon prvog dana mjerenja (27. 11. 2026.)');
+    await expect(page.locator('[data-sv="answer"]')).not.toContainText('Prikupljeno');
+    await expect(page.locator('#detalji')).toBeHidden();
+    await expect(page.locator('[data-sv="map"]')).toHaveCount(0);
+    // The timetable still answers "when is the next one".
+    await expect(page.locator('[data-sv="now-compact"] .sv-arrival')).toHaveCount(3);
+    expect(await horizontalOverflow(page)).toBe(0);
+    const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
+    expect(results.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical').map((v) => v.id)).toEqual([]);
+  });
+
+  test('keyboard on a phone: through the filter summary into the form, and back to the answer after submitting', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await serve(page);
+    await page.goto('/statistika/');
+    await expect(figure(page)).toHaveText(/3–4\s*min/);
+    await page.locator('[data-sv="views"] a[data-view="sada"]').focus();
+    await page.keyboard.press('Tab');
+    const summary = page.locator('.sv-summary');
+    await expect(summary).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('details[data-sv="filters"]')).toHaveAttribute('open', '');
+    await page.keyboard.press('Tab');
+    await expect(page.locator('select[name="platform"]')).toBeFocused();
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Tab');
+    await expect(page.locator('input[name="days"][value="90"]')).toBeFocused();
+    await page.keyboard.press('ArrowLeft');
+    await expect(page.locator('input[name="days"][value="30"]')).toBeChecked();
+    // Day class, band, crossing, then the button.
+    for (let i = 0; i < 4; i++) await page.keyboard.press('Tab');
+    await expect(page.locator('.sv-submit')).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page).toHaveURL(/days=30/);
+    await expect(page.locator('details[data-sv="filters"]')).not.toHaveAttribute('open', '');
+    await expect(page.locator('#sv-answer-h')).toBeFocused();
+    await expect(page.locator('[data-sv="summary"]')).toHaveText('Trg bana J. Jelačića (peron 2) · 6 · Sopot · 30 dana');
+    // Space opens it again: the summary is a native control.
+    await summary.focus();
+    await page.keyboard.press(' ');
+    await expect(page.locator('details[data-sv="filters"]')).toHaveAttribute('open', '');
+  });
+
+  test('desk: the filters are the sticky column beside the answer, always open; "Promijeni" focuses their first control', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await serve(page);
+    await page.goto('/statistika/');
+    await expect(figure(page)).toHaveText(/3–4\s*min/);
+    await expect(page.locator('details[data-sv="filters"]')).toHaveAttribute('open', '');
+    await expect(page.locator('.sv-summary')).toBeHidden();
+    const form = (await page.locator('.sv-search').boundingBox())!;
+    const answer = (await page.locator('[data-sv="answer"]').boundingBox())!;
+    expect(form.x).toBeGreaterThan(answer.x + answer.width);
+    expect(Math.abs(form.y - answer.y)).toBeLessThan(2);
+    // Sticky within the answer's row: it follows the reader while the answer is the longer of the two.
+    await expect(page.locator('.sv-search')).toHaveCSS('position', 'sticky');
+    await expect(page.locator('.sv-search')).toHaveCSS('top', '16px');
+    await page.locator('a.sv-change').click();
+    await expect(page.locator('select[name="platform"]')).toBeFocused();
+    expect(await horizontalOverflow(page)).toBe(0);
+  });
+
+  test('today refreshes every minute while the page is visible, and an answer it cannot refresh turns stale, never current', async ({ page }) => {
+    await page.clock.install({ time: FIXTURE_EVENING });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    let calls = 0;
+    const served = await serve(page, { report: 'day-one', today: () => (calls++ === 0 ? 'ready' : 'fail') });
+    await page.goto('/statistika/');
+    const today = page.locator('[data-sv="today"]');
+    await expect(today).toHaveAttribute('data-state', 'ready');
+    await expect(today.locator('[data-sv="today-fresh"]')).toContainText('osvježava se svake minute');
+    await page.clock.runFor(61_000);
+    await expect.poll(() => served.calls.filter((c) => c.startsWith('today:')).length).toBe(2);
+    // The failed refresh keeps the figures; past three minutes they are marked as not fresh.
+    await expect(today).toHaveAttribute('data-state', 'ready');
+    await page.clock.runFor(3 * 61_000);
+    await expect(today.locator('[data-sv="today-stale"]')).toContainText('više nisu svježi');
+    await expect(today.locator('[data-sv="today-stale"]')).toContainText('Poslužitelj još ne nudi ove podatke.');
+    await expect(today.locator('[data-sv="today-lead"]')).toBeVisible();
+    await expect(today.locator('[data-sv="today-fresh"]')).toHaveCount(0);
+  });
+
+  test('a Worker without the today route: the period answer stands, today says it is not available and offers a retry', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await serve(page, { today: 'fail' });
+    await page.goto('/statistika/');
+    await expect(figure(page)).toHaveText(/3–4\s*min/);
+    const today = page.locator('[data-sv="today"]');
+    await expect(today).toHaveAttribute('data-state', 'error');
+    await expect(today).toContainText('Današnji podaci trenutačno nisu dostupni. Poslužitelj još ne nudi ove podatke.');
+    await expect(today.locator('[data-sv-action="retry-today"]')).toBeVisible();
+  });
+
+  test('vehicle data that stopped: today keeps its figures under a notice and never claims to be current', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.clock.setFixedTime(FIXTURE_EVENING);
+    await serve(page, { report: 'day-one', today: 'late' });
+    await page.goto('/statistika/');
+    const today = page.locator('[data-sv="today"]');
+    await expect(today).toHaveAttribute('data-state', 'stale');
+    await expect(today.locator('[data-sv="today-stale"]')).toHaveText('Podaci o vozilima kasne: zadnji su stigli u 17:05. Brojevi ispod vrijede do tog trenutka.');
+    await expect(today.locator('[data-sv="today-fresh"]')).toHaveCount(0);
   });
 
   test('insufficient: no headline number, the reasons in words, the raw bounds beneath', async ({ page }) => {
@@ -337,6 +505,11 @@ test.describe('/statistika/ v2 on a phone, lightweight', () => {
     await expect(page.locator('input[name="days"][value="90"]')).toBeChecked();
     await expect(page.locator('[data-sv="now-compact"] .sv-arrival')).toHaveCount(3);
     await expect(page).toHaveURL(/lagano=1/);
+    // Today's block is plain text in lagano too.
+    await expect(page.locator('[data-sv="today"] h3')).toHaveText('Danas do sada');
+    // On a phone the form opens from its summary.
+    expect((await page.locator('.sv-summary').boundingBox())!.height).toBeGreaterThanOrEqual(47.5);
+    await page.locator('.sv-summary').tap();
     for (const sel of ['select[name="platform"]', 'select[name="route"]', 'select[name="direction"]', 'select[name="band"]', '.sv-submit', '[data-sv="views"] a[data-view="sada"]', 'label.sv-radio >> nth=0']) {
       const box = await page.locator(sel).boundingBox();
       expect(box?.height, sel).toBeGreaterThanOrEqual(47.5);
@@ -416,7 +589,7 @@ test('end to end: the Worker serves the page frameable by its own origin, and ev
   const report = seen.filter((r) => r.url.startsWith('/api/statistika/v2?'));
   expect(report.length).toBeGreaterThanOrEqual(2);
   for (const r of seen) if (!r.url.startsWith('/api/engagement/')) expect([200, 304], r.url).toContain(r.status);
-  expect(seen.map((r) => r.url.split('?')[0])).toEqual(expect.arrayContaining(['/api/statistika/v2/catalogue', '/api/statistika/v2', '/api/statistika', '/api/statistika/v2/usage']));
+  expect(seen.map((r) => r.url.split('?')[0])).toEqual(expect.arrayContaining(['/api/statistika/v2/catalogue', '/api/statistika/v2', '/api/statistika/v2/today', '/api/statistika', '/api/statistika/v2/usage']));
 });
 
 test('Sada against the local Worker: the launch selection by default, the real route\'s rows or state, no countdown before promotion', async ({ page }) => {
@@ -507,6 +680,54 @@ test.describe('review screenshots', () => {
           await page.evaluate(() => window.scrollTo(0, 0));
           await page.screenshot({ path: join(SCREENS!, `${state.name}-${size}-${scheme}.png`) });
           await page.screenshot({ path: join(SCREENS!, `${state.name}-${size}-${scheme}-full.png`), fullPage: true });
+        });
+      }
+    }
+  }
+});
+
+// ---- today review screenshots (only with SV_TODAY_SCREENS_DIR) ------------------------------------------
+// The first day of measurement (day one), a ready period with today below it, vehicle data that stopped,
+// and Sada; phone and desk, light and dark, on a fixed clock (17:30 in Zagreb on the fixtures' today).
+const TODAY_SCREENS = process.env.SV_TODAY_SCREENS_DIR;
+test.describe('today review screenshots', () => {
+  test.skip(!TODAY_SCREENS, 'set SV_TODAY_SCREENS_DIR to write the today review screenshots');
+  const sizes = { phone: { width: 390, height: 844 }, desktop: { width: 1440, height: 900 } } as const;
+  const states: { name: string; path: string; serve: Serve; ready: (p: Page) => Promise<void> }[] = [
+    { name: 'collecting-with-today', path: '/statistika/', serve: { report: 'day-one', arrivals: 'timetable' }, ready: async (p) => { await expect(p.locator('[data-sv="today"]')).toHaveAttribute('data-state', 'ready'); await expect(p.locator('[data-sv="now-compact"] .sv-arrival').first()).toBeVisible(); } },
+    { name: 'ready-with-today', path: '/statistika/', serve: { report: 'ready' }, ready: async (p) => { await expect(p.locator('[data-sv="today"]')).toHaveAttribute('data-state', 'ready'); } },
+    { name: 'today-stale', path: '/statistika/', serve: { report: 'day-one', today: 'late', arrivals: 'timetable' }, ready: async (p) => { await expect(p.locator('[data-sv="today"]')).toHaveAttribute('data-state', 'stale'); } },
+    { name: 'sada', path: '/statistika/?prikaz=sada', serve: {}, ready: async (p) => { await expect(p.locator('.sv-arrival').first()).toBeVisible(); } },
+  ];
+  for (const state of states) {
+    for (const [size, viewport] of Object.entries(sizes)) {
+      for (const scheme of ['light', 'dark'] as const) {
+        test(`${state.name} ${size} ${scheme}`, async ({ page }) => {
+          mkdirSync(TODAY_SCREENS!, { recursive: true });
+          const errors: string[] = [];
+          page.on('pageerror', (e) => errors.push(String(e)));
+          await page.clock.setFixedTime(FIXTURE_EVENING);
+          await page.setViewportSize(viewport);
+          await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
+          await serve(page, state.serve);
+          await page.goto(state.path);
+          await state.ready(page);
+          if (await page.locator('#detalji').isVisible()) {
+            await page.locator('#detalji').scrollIntoViewIfNeeded();
+            if (await page.locator('[data-sv="map"]').count()) await expect(page.locator('[data-sv="map"] .sv-map-platform')).toBeVisible();
+          }
+          await page.locator('#koristenje').scrollIntoViewIfNeeded();
+          await expect(page.locator('tr[data-usage="engagement-public"]')).toBeVisible();
+          await page.evaluate(() => window.scrollTo(0, 0));
+          await page.waitForTimeout(200);
+          await page.screenshot({ path: join(TODAY_SCREENS!, `${state.name}-${size}-${scheme}.png`) });
+          await page.screenshot({ path: join(TODAY_SCREENS!, `${state.name}-${size}-${scheme}-full.png`), fullPage: true });
+          if (size === 'phone' && state.path === '/statistika/') {
+            await page.locator('.sv-summary').click();
+            await page.screenshot({ path: join(TODAY_SCREENS!, `${state.name}-${size}-${scheme}-filters-open.png`) });
+          }
+          expect(await horizontalOverflow(page)).toBe(0);
+          expect(errors).toEqual([]);
         });
       }
     }

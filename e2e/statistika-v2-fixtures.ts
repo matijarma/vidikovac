@@ -27,6 +27,7 @@ import {
   type TransitTimeBand,
   type ValueBounds,
 } from '../shared/statistika-v2';
+import { todayGapBounds, type PublicTransitToday, type TodayCrossing, type TransitTodayReason } from '../shared/statistika-v2-today';
 import { finishTransitRows, type DraftDurationRow, type DraftWaitRow } from '../worker/twin/transit-order';
 import {
   gatePassengerWaitSummary,
@@ -381,7 +382,16 @@ function firstDaysRows(q: FixtureQuery, firstMs: number, lastMs: number, hours: 
 
 // ---- reports ----------------------------------------------------------------------------------
 
-export type ReportShape = 'ready' | 'collecting' | 'insufficient' | 'unbounded' | 'epochs' | 'unavailable';
+export type ReportShape = 'ready' | 'collecting' | 'insufficient' | 'unbounded' | 'epochs' | 'unavailable' | 'day-one';
+
+/** The day-one report's collected start: hour buckets filled from the timetable from 12:00 on (not an observation). */
+export const DAY_ONE_BACKFILL_MS = Date.parse(`${FIXTURE_TODAY}T11:00:00Z`);
+/** The day-one observation start: 13:42 in Zagreb on the fixtures' today. */
+export const DAY_ONE_SINCE_MS = Date.parse(`${FIXTURE_TODAY}T12:42:00Z`);
+/** The ready report's fourteen measured days begin on 13 November (06:00 in Zagreb). */
+export const READY_SINCE_MS = Date.parse('2026-11-13T05:00:00Z');
+/** The collecting report's measurement began at 06:00 on the 25th. */
+export const COLLECTING_SINCE_MS = Date.parse('2026-11-25T05:00:00Z');
 
 export function reportFixture(shape: ReportShape, q: FixtureQuery = DEFAULT_QUERY): PublicTransitReport {
   const { fromDay, throughDay, dates, byDate } = civilWindows(q);
@@ -397,6 +407,10 @@ export function reportFixture(shape: ReportShape, q: FixtureQuery = DEFAULT_QUER
     window: { days: q.days, fromDay, throughDay, timeZone: 'Europe/Zagreb' as const, dayClass: q.day, timeBand: q.band, fromMs: requested.fromMs, toMs: requested.toMs, windows, resolution: 'day' as const, completedDaysOnly: true as const },
     selection: { mode: 'tram' as const, platformId: q.platform, routeId: q.route, direction: q.direction, proxy: q.proxy, ...(q.crossing ? { crossingId: q.crossing } : {}) },
   };
+  if (shape === 'day-one') {
+    // The first day of the repaired measurement: nothing completed yet, and the store's only hours are timetable backfill.
+    return { ...base, activeProvenance: null, status: 'collecting', reasons: ['no-collected-evidence'], collected: { fromMs: DAY_ONE_BACKFILL_MS, toMs: null, persistedThroughMs: null }, completeness: { expectedBuckets: expected, availableBuckets: 0, provisionalBuckets: 0, unknownBuckets: expected, truncated: false }, rows: [] };
+  }
   if (shape === 'unavailable') {
     return { ...base, status: 'unavailable', reasons: ['history-unavailable'], activeProvenance: null, collected: { fromMs: null, toMs: null, persistedThroughMs: null }, completeness: { expectedBuckets: expected, availableBuckets: 0, provisionalBuckets: 0, unknownBuckets: expected, truncated: false }, rows: [] };
   }
@@ -412,6 +426,88 @@ export function reportFixture(shape: ReportShape, q: FixtureQuery = DEFAULT_QUER
   const rows = finishTransitRows([headline, ...(shape === 'epochs' ? [waitRow(q, OLD_EPOCH_WAIT)] : []), ...durationRows(q, shape === 'epochs')]);
   const status = shape === 'ready' || shape === 'epochs' ? 'ready' : 'collecting';
   return { ...base, activeProvenance: null, status, reasons: headline.completeness.unknownBuckets > 0 ? ['missing-hourly-evidence'] : [], collected: headline.collected, completeness: headline.completeness, rows };
+}
+
+// ---- today so far --------------------------------------------------------------------------------
+
+/**
+ * 'ready' four or more passages; 'single' one; 'none' nothing yet today; 'no-observation' the measurement
+ * has seen nothing anywhere; 'late' the vehicle data stopped 25 minutes ago (observation-stale);
+ * 'truncated' a bounded read hit its limit; 'unavailable' the history store could not be read.
+ */
+export type TodayShape = 'ready' | 'single' | 'none' | 'no-observation' | 'late' | 'truncated' | 'unavailable';
+
+export interface TodayOptions {
+  /** The page's clock (epoch ms); the view describes the Zagreb day around it. */
+  now?: number;
+  /** First observation of the repaired measurement (null: none). Default: READY_SINCE_MS. */
+  observedSinceMs?: number | null;
+  /** When the Worker generated the answer. Default: 20 s before now. */
+  generatedAtMs?: number;
+  q?: Pick<FixtureQuery, 'platform' | 'route' | 'direction' | 'proxy'>;
+}
+
+/** Zagreb's civil date and its midnight for an instant (2026 offsets). */
+function zagrebDayOf(now: number): { day: string; midnight: number } {
+  const winter = new Date(now + 3_600_000).toISOString().slice(0, 10);
+  const day = offsetHours(winter) === 2 ? new Date(now + 2 * 3_600_000).toISOString().slice(0, 10) : winter;
+  return { day, midnight: Date.parse(`${day}T00:00:00Z`) - offsetHours(day) * 3_600_000 };
+}
+
+/**
+ * A /today answer as the contract describes it (passage bounds of 20 s, gaps through the contract's own
+ * todayGapBounds), for the selected platform, line and direction. Times run up to the page's clock, so a
+ * test that reads it with the real clock sees a fresh answer. Every shape passes publicTransitTodayProblems.
+ */
+export function todayFixture(shape: TodayShape = 'ready', o: TodayOptions = {}): PublicTransitToday {
+  const MIN = 60_000;
+  const now = o.now ?? FIXTURE_NOW;
+  const q = o.q ?? DEFAULT_QUERY;
+  const { day, midnight } = zagrebDayOf(now);
+  const since = shape === 'no-observation' ? null : o.observedSinceMs === undefined ? READY_SINCE_MS : o.observedSinceMs;
+  const through = shape === 'late' ? now - 25 * MIN : now - 40_000;
+  const toMs = Math.max(midnight, Math.min(now, through));
+  const firstScheduled = midnight + 270 * MIN;
+  const next = rng(61);
+  const all: { lowerMs: number; upperMs: number }[] = [];
+  const start = Math.max(firstScheduled, since ?? toMs);
+  for (let t = start + 3 * MIN; t + 20_000 <= toMs; t += 8 * MIN + Math.round((next() - 0.5) * 240) * 1000) all.push({ lowerMs: t, upperMs: t + 20_000 });
+  const passages = shape === 'single' ? all.slice(0, 1) : shape === 'none' || shape === 'no-observation' || shape === 'unavailable' ? [] : all;
+  const scheduled = shape === 'unavailable' ? null : toMs <= firstScheduled ? 0 : Math.floor((toMs - firstScheduled) / (8 * MIN)) + 1;
+  const reasons: TransitTodayReason[] = shape === 'unavailable' ? ['history-unavailable']
+    : shape === 'no-observation' ? ['no-observation-yet', 'no-passages-today']
+    : passages.length === 0 ? ['no-passages-today']
+    : passages.length === 1 ? ['single-passage'] : [];
+  if (shape === 'late') reasons.push('observation-stale');
+  if (shape === 'truncated') reasons.push('read-truncated');
+  const crossings: TodayCrossing[] = passages.length < 2 ? [] : [
+    { crossingId: 'x-savska-vukovarska', approachId: 'sjever', passages: passages.length, stoppedAtLeast: Math.ceil(passages.length * 0.6), standingLowerSec: passages.length * 31 },
+    { crossingId: 'x-draskoviceva-jurisiceva', approachId: 'zapad', passages: passages.length, stoppedAtLeast: Math.ceil(passages.length * 0.3), standingLowerSec: passages.length * 9 },
+    { crossingId: 'x-frankopanska-ilica', approachId: null, passages: passages.length - 1, stoppedAtLeast: 0, standingLowerSec: 0 },
+  ];
+  return {
+    version: 2,
+    status: shape === 'unavailable' ? 'unavailable' : passages.length >= 2 ? 'ready' : 'collecting',
+    reasons,
+    generatedAtMs: o.generatedAtMs ?? now - 20_000,
+    serviceDate: day,
+    timeZone: 'Europe/Zagreb',
+    provisional: true,
+    selection: { mode: 'tram', platformId: q.platform, routeId: q.route, direction: q.direction, proxy: q.proxy },
+    observedSinceMs: since,
+    observedThroughMs: since === null ? null : through,
+    window: { fromMs: midnight, toMs },
+    passages: {
+      observed: passages.length,
+      scheduled,
+      firstAtMs: passages[0]?.lowerMs ?? null,
+      lastAtMs: passages.at(-1)?.upperMs ?? null,
+      gaps: todayGapBounds(passages),
+    },
+    dwell: shape === 'unavailable' || shape === 'no-observation' ? null : passages.length === 0 ? { samples: 0, medianSec: null } : passages.length === 1 ? { samples: 3, medianSec: null } : { samples: passages.length * 3 + 4, medianSec: { lowerSec: 15, upperSec: 25 } },
+    crossings,
+    truncated: shape === 'truncated',
+  };
 }
 
 // ---- next departures --------------------------------------------------------------------------
