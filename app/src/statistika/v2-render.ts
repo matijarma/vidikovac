@@ -12,13 +12,20 @@ import type {
   PublicUsageMeasure,
   PublicUsageReport,
   ReportCompleteness,
+  TransitCrossing,
+  TransitDayClass,
 } from '../../../shared/statistika-v2';
+import type { PublicTransitToday, TodayCrossing, TodaySecondsBounds } from '../../../shared/statistika-v2-today';
 import type { PublicStats, PeopleEvent } from '../../../shared/statistika';
 import type { TransitMode } from '../../../shared/transit-observations';
 import { fillWith, h, table, uid, type Child } from './v2-dom';
 import {
+  BAND_NAME,
   COHORT_LABEL,
+  DAY_CLASS_LABEL,
+  DAYS_LABEL,
   FORMS,
+  NB,
   MODE_NOUN,
   NONE,
   NO_PUBLISHED,
@@ -43,9 +50,11 @@ import {
   STATISTIC_PHRASE,
   waitText,
   windowPhrase,
+  type Forms,
 } from './v2-format';
 import { ARRIVALS_STALE_MS, SOURCE_LABEL, arrivalViews, whenText, type ArrivalView } from './v2-now';
 import {
+  approachPhrase,
   crossingLabel,
   cumulativeShares,
   durationGroups,
@@ -57,7 +66,8 @@ import {
   waitStatus,
   type Epoch,
 } from './v2-report';
-import type { ChoiceNames, Choice, View } from './v2-state';
+import type { ChoiceNames, Choice, PageState, View } from './v2-state';
+import { measuredDays, measurementOutlook, observedStart, todayStale, type MeasuredDays, type MeasurementOutlook } from './v2-today';
 import type { MapInput } from './v2-map';
 import type { LoadError } from './v2-api';
 
@@ -157,6 +167,14 @@ export interface PeriodContext {
   choice: Choice;
   names: ChoiceNames;
   mode: TransitMode;
+  /**
+   * The repaired measurement's first observation, from today's view: null when
+   * nothing has been observed yet; undefined while that view is not known, and
+   * then the report's own collected start stands in.
+   */
+  observedSinceMs?: number | null;
+  /** Today's block, drawn into its slot; absent, the slot waits with a placeholder. */
+  today?: TodayContext | null;
 }
 
 export interface PeriodOutcome {
@@ -165,8 +183,28 @@ export interface PeriodOutcome {
   announcement: string;
 }
 
-function periodLine(w: PublicTransitWindow): string {
-  return `${daySpan(w.fromDay, w.throughDay)} · ${count(w.days, ['završeni dan', 'završena dana', 'završenih dana'])} · ${windowPhrase(w.dayClass, w.timeBand)}`;
+/** After "od N": "od 90 dana", "od 64 radna dana", "od 26 dana vikenda". */
+const DAYS_OF: Record<TransitDayClass, Forms> = {
+  all: ['dana', 'dana', 'dana'],
+  weekday: ['radnog dana', 'radna dana', 'radnih dana'],
+  weekend: ['dana vikenda', 'dana vikenda', 'dana vikenda'],
+};
+
+/** "(izmjereno 0)", "(izmjerena 2 od 64 radna dana)"; nothing once every day is measured or nothing is known. */
+function measuredClause(dayClass: TransitDayClass, d: MeasuredDays | null): string {
+  if (!d || d.selected === 0 || d.measured >= d.selected) return '';
+  const head = `${plural(d.measured, FORMS.izmjeren)}${NB}${num(d.measured)}`;
+  return dayClass === 'all' ? ` (${head})` : ` (${head} od ${num(d.selected)}${NB}${plural(d.selected, DAYS_OF[dayClass])})`;
+}
+
+/** "Izmjereno 0 od 90 dana razdoblja". */
+function measuredSentence(dayClass: TransitDayClass, d: MeasuredDays): string {
+  const head = plural(d.measured, FORMS.izmjeren);
+  return `${head.charAt(0).toUpperCase()}${head.slice(1)} ${num(d.measured)} od ${num(d.selected)} ${plural(d.selected, DAYS_OF[dayClass])} razdoblja`;
+}
+
+function periodLine(w: PublicTransitWindow, d: MeasuredDays | null): string {
+  return `${daySpan(w.fromDay, w.throughDay)} · ${count(w.days, ['završeni dan', 'završena dana', 'završenih dana'])}${measuredClause(w.dayClass, d)} · ${windowPhrase(w.dayClass, w.timeBand)}`;
 }
 
 /** Completeness counts UTC-hour buckets whatever the window's resolution ('day' only groups for presentation). */
@@ -176,19 +214,25 @@ function bucketsFact(c: ReportCompleteness): HTMLElement {
   if (c.provisionalBuckets > 0) extra.push(`${num(c.provisionalBuckets)} još nije zaključeno`);
   if (c.unknownBuckets > 0) extra.push(`za ${num(c.unknownBuckets)} se ne zna`);
   return fact(
-    'Sati s podacima',
+    'Potpuno praćeni sati',
     `${num(c.availableBuckets)} od ${count(c.expectedBuckets, forms)}`,
     extra.length > 0 ? ` (${extra.join(', ')})` : null,
   );
 }
 
-function collectedFact(collected: PublicTransitReport['collected']): HTMLElement {
+/** From the first real observation: hour buckets filled from the timetable alone never move it earlier. */
+function collectedFact(collected: PublicTransitReport['collected'], since: number | null): HTMLElement {
   if (collected.fromMs === null) return fact('Prikupljeno', 'još nema zabilježenih podataka');
+  const from = since === null ? collected.fromMs : Math.max(since, collected.fromMs);
   return fact(
     'Prikupljeno',
-    `od ${instant(collected.fromMs)}`,
+    `od ${instant(from)}`,
     collected.persistedThroughMs !== null ? `, zaključeno do ${instant(collected.persistedThroughMs)}` : collected.toMs !== null ? `, zadnje do ${instant(collected.toMs)}` : null,
   );
+}
+
+function measuredFact(dayClass: TransitDayClass, d: MeasuredDays): HTMLElement {
+  return fact('Izmjereni dani', `${num(d.measured)} od ${num(d.selected)}`, dayClass === 'all' ? null : ` ${plural(d.selected, DAYS_OF[dayClass])}`);
 }
 
 function coverageFact(row: PassengerWaitReportRow | null): HTMLElement | null {
@@ -200,14 +244,86 @@ function coverageFact(row: PassengerWaitReportRow | null): HTMLElement | null {
   return pct === null ? null : fact('Pouzdano praćeno', `${percent(pct)} promatranog vremena`);
 }
 
+/** True when the report holds any dwell, layover or crossing row (the details' vehicle tables). */
+function hasVehicleRows(report: PublicTransitReport): boolean {
+  return report.rows.some((r) => r.kind !== 'passenger-wait');
+}
+
+/** A date or instant that never breaks across lines. */
+const whole = (text: string): string => text.replace(/ /g, NB);
+
+interface StatusInput {
+  title: string;
+  sub: string;
+  /** The publication rule in one sentence: beside the earliest estimate day when there is one, else under the title. */
+  rule: string | null;
+  since: number | null;
+  days: MeasuredDays;
+  outlook: MeasurementOutlook;
+  dayClass: TransitDayClass;
+  vehicleRows: boolean;
+  reasons: HTMLElement | null;
+  raw: HTMLElement | null;
+}
+
+/**
+ * The one card that stands in for an estimate the period cannot give yet:
+ * since when the repaired measurement runs, how many of the period's days it
+ * covers, the earliest day an estimate can appear, and what appears after the
+ * first measured day. Dates only ever come from the observation start and the
+ * report's own window, never from the reader's clock.
+ */
+function statusCard(x: StatusInput): HTMLElement {
+  const items: Child[] = [];
+  let ruleSaid = false;
+  if (x.since !== null) {
+    items.push(h('li', { 'data-sv': 'status-since' }, 'Mjerimo od ', h('strong', null, whole(instant(x.since))), '.'));
+    if (x.days.selected > 0) {
+      items.push(h('li', { 'data-sv': 'status-days' }, `${measuredSentence(x.dayClass, x.days)}.`, x.days.measured === 0 ? ' Izvještaj obuhvaća samo završene dane.' : null));
+    }
+    const { estimateFrom, tablesFrom, firstDay, reportToday } = x.outlook;
+    if (estimateFrom !== null && estimateFrom > reportToday) {
+      // dayLong ends with the ordinal dot, which also ends the sentence.
+      items.push(h('li', { 'data-sv': 'status-estimate' }, 'Prve procjene čekanja najranije ', h('strong', null, whole(dayLong(estimateFrom))), x.rule ? ` ${x.rule}` : null));
+      ruleSaid = true;
+    }
+    if (!x.vehicleRows && firstDay !== null && tablesFrom !== null && tablesFrom > reportToday) {
+      items.push(h('li', { 'data-sv': 'status-tables' }, `Nakon prvog dana mjerenja (${dayLong(firstDay)}) ispod se pojavljuju i zadržavanje vozila na stajalištima, stajanje na okretištima i čekanje na križanjima.`));
+    }
+  }
+  return h(
+    'div',
+    { class: 'sv-status', 'data-sv': 'status' },
+    h('p', { class: 'sv-figure', 'data-status': x.since === null ? 'empty' : 'collecting' }, h('span', { class: 'sv-figure-text' }, x.title)),
+    h('p', { class: 'sv-figure-sub' }, x.sub, x.rule && !ruleSaid ? ` ${x.rule}` : null),
+    items.length > 0 ? h('ul', { class: 'sv-status-list' }, ...items) : null,
+    x.reasons,
+    x.raw,
+  );
+}
+
+/** The today slot inside the answer; the page refills it on every refresh without touching the rest. */
+export function renderTodaySlot(today: TodayContext | null | undefined): HTMLElement {
+  const slot = h('section', { class: 'sv-today', 'data-sv': 'today', 'aria-labelledby': TODAY_HEADING_ID });
+  renderToday(slot, today ?? null);
+  return slot;
+}
+
 export function renderPeriodAnswer(root: HTMLElement, ctx: PeriodContext): PeriodOutcome {
   const { report, choice, names, mode } = ctx;
   const { headline } = waitRows(report, choice);
   const w = report.window;
+  const since = observedStart(ctx.observedSinceMs, report.collected.fromMs);
+  const days = Array.isArray(w.windows) ? measuredDays(w, since) : null;
   const target = `${choice.proxy === 'arrival' ? 'sljedeći dolazak' : 'sljedeći polazak'} ${MODE_NOUN[mode][1]} linije ${names.route}${names.headsign ? ` (smjer ${names.headsign})` : ''}`;
-  const nodes: Child[] = [answerTitle('Prosječno čekanje u izmjerenom razdoblju'), h('p', { class: 'sv-period', 'data-sv': 'period' }, periodLine(w))];
+  const status = headline ? waitStatus(headline) : null;
+  const estimate = headline !== null && status !== 'insufficient';
+  const nodes: Child[] = [answerTitle('Prosječno čekanje u izmjerenom razdoblju'), h('p', { class: 'sv-period', 'data-sv': 'period' }, periodLine(w, since === null ? null : days))];
   let publishable = false;
   let announcement: string;
+  // While the period has no estimate, today's observed facts come first; once it has one, they sit below it.
+  if (!estimate) nodes.push(renderTodaySlot(ctx.today));
+  const facts: Child[] = [fact('Razdoblje', `${daySpan(w.fromDay, w.throughDay)}, samo završeni dani (Zagreb)`)];
 
   if (report.status === 'unavailable' && headline === null) {
     nodes.push(
@@ -216,60 +332,62 @@ export function renderPeriodAnswer(root: HTMLElement, ctx: PeriodContext): Perio
       reasonsList(report.reasons, 'Zašto:'),
     );
     announcement = 'Izvještaj za ovaj izbor trenutačno nije dostupan.';
-  } else if (headline === null) {
-    const collecting = report.status === 'collecting';
+  } else if (!estimate) {
+    const insufficient = headline !== null;
+    const measured = days ?? { selected: 0, measured: 0 };
+    const pub = headline?.publication ?? null;
+    const raw = insufficient && pub ? waitText(pub.meanLowerSec, pub.meanUpperSec) : null;
     nodes.push(
-      h('p', { class: 'sv-figure', 'data-status': collecting ? 'collecting' : 'empty' }, h('span', { class: 'sv-figure-text' }, collecting ? 'Mjerenje u tijeku' : 'Još nema mjerenja')),
-      h('p', { class: 'sv-figure-sub' }, `Mjerimo čekanje na ${target}. Prva procjena traži najmanje tri dana mjerenja i 30 provjerenih razmaka između vozila.`),
-      reasonsList(report.reasons, 'Stanje:'),
+      statusCard({
+        title: since === null ? 'Mjerenje još nije počelo' : insufficient ? 'Još nema procjene' : measured.measured === 0 ? 'Mjerenje je tek počelo' : 'Mjerenje u tijeku',
+        sub: insufficient
+          ? `Za putnika koji na stajalište dođe u slučajnom trenutku i čeka ${target}, podaci zasad nisu dovoljni za objavu.`
+          : `Za ${target} procjene čekanja još nema.`,
+        // When the estimate is short of data, the reasons list says what is missing; the rule is said only otherwise.
+        rule: insufficient ? null : 'Procjena traži najmanje tri dana mjerenja i 30 provjerenih razmaka između vozila.',
+        since,
+        days: measured,
+        outlook: measurementOutlook(w, since),
+        dayClass: w.dayClass,
+        vehicleRows: hasVehicleRows(report),
+        // "Nothing measured for this selection" says again what "Izmjereno 0" already says; with measured days it is news.
+        reasons: insufficient
+          ? reasonsList(waitReasons(headline), 'Što nedostaje:')
+          : reasonsList(report.reasons.filter((r) => !(r === 'no-collected-evidence' && since !== null && measured.measured === 0)), 'Stanje:'),
+        raw: raw && raw.kind !== 'none' ? h('p', { class: 'sv-raw', 'data-sv': 'raw-bounds' }, 'Dosadašnje granice, nedovoljne za objavu: ', h('strong', null, raw.phrase), '.') : null,
+      }),
     );
-    announcement = collecting ? 'Mjerenje je u tijeku; procjene još nema.' : 'Za ovaj izbor još nema mjerenja.';
+    if (headline?.provisional) nodes.push(h('p', { class: 'sv-flag' }, h('span', { class: 'badge', 'data-tone': 'stale' }, 'Privremeno'), ' Dio sati još nije zaključen; broj se može promijeniti.'));
+    announcement = insufficient ? 'Za ovaj izbor još nema objavljive procjene čekanja.' : since === null ? 'Mjerenje još nije počelo; procjene još nema.' : 'Mjerenje je u tijeku; procjene još nema.';
   } else {
-    const status = waitStatus(headline);
-    const pub = headline.publication;
-    if (status === 'insufficient') {
-      nodes.push(
-        h('p', { class: 'sv-figure', 'data-status': 'insufficient' }, h('span', { class: 'sv-figure-text' }, 'Još nema procjene')),
-        h('p', { class: 'sv-figure-sub' }, `Za putnika koji na stajalište dođe u slučajnom trenutku i čeka ${target}, podaci zasad nisu dovoljni za objavu.`),
-        reasonsList(waitReasons(headline), 'Što nedostaje:'),
-      );
-      const raw = pub ? waitText(pub.meanLowerSec, pub.meanUpperSec) : null;
-      if (raw && raw.kind !== 'none') {
-        nodes.push(h('p', { class: 'sv-raw', 'data-sv': 'raw-bounds' }, 'Dosadašnje granice, nedovoljne za objavu: ', h('strong', null, raw.phrase), '.'));
-      }
-      announcement = 'Za ovaj izbor još nema objavljive procjene čekanja.';
-    } else {
-      const t = waitText(pub!.meanLowerSec, pub!.meanUpperSec);
-      publishable = t.kind === 'point' || t.kind === 'range';
-      nodes.push(
-        h(
-          'p',
-          { class: 'sv-figure', 'data-status': status },
-          h('span', { class: 'visually-hidden', 'data-sv': 'figure-phrase' }, `Prosječno čekanje: ${t.phrase}`),
-          h('span', { class: 'sv-figure-value', 'aria-hidden': 'true' }, t.value),
-          t.unit ? h('span', { class: 'sv-figure-unit', 'aria-hidden': 'true' }, t.unit) : null,
-        ),
-        h('p', { class: 'sv-figure-sub' }, `za putnika koji na stajalište dođe u slučajnom trenutku i čeka ${target}`),
-        h(
-          'p',
-          { class: 'sv-verdict' },
-          h('span', { class: 'badge badge-plain', 'data-tone': status === 'point' ? 'live' : 'action' }, status === 'point' ? 'Približna vrijednost' : 'Raspon'),
-          ' ',
-          status === 'point' ? 'Donja i gornja granica su se poklopile; broj je zaokružen.' : 'Pravi prosjek je unutar ovog raspona. Točnije ga iz ovih podataka ne možemo odrediti.',
-        ),
-      );
-      announcement = `Prosječno čekanje ${t.phrase}, ${daySpan(w.fromDay, w.throughDay)}.`;
-    }
+    const pub = headline.publication!;
+    const t = waitText(pub.meanLowerSec, pub.meanUpperSec);
+    publishable = t.kind === 'point' || t.kind === 'range';
+    nodes.push(
+      h(
+        'p',
+        { class: 'sv-figure', 'data-status': status },
+        h('span', { class: 'visually-hidden', 'data-sv': 'figure-phrase' }, `Prosječno čekanje: ${t.phrase}`),
+        h('span', { class: 'sv-figure-value', 'aria-hidden': 'true' }, t.value),
+        t.unit ? h('span', { class: 'sv-figure-unit', 'aria-hidden': 'true' }, t.unit) : null,
+      ),
+      h('p', { class: 'sv-figure-sub' }, `za putnika koji na stajalište dođe u slučajnom trenutku i čeka ${target}`),
+      h(
+        'p',
+        { class: 'sv-verdict' },
+        h('span', { class: 'badge badge-plain', 'data-tone': status === 'point' ? 'live' : 'action' }, status === 'point' ? 'Približna vrijednost' : 'Raspon'),
+        ' ',
+        status === 'point' ? 'Donja i gornja granica su se poklopile; broj je zaokružen.' : 'Pravi prosjek je unutar ovog raspona. Točnije ga iz ovih podataka ne možemo odrediti.',
+      ),
+    );
+    announcement = `Prosječno čekanje ${t.phrase}, ${daySpan(w.fromDay, w.throughDay)}.`;
     if (headline.status === 'collecting') nodes.push(h('p', { class: 'sv-flag' }, h('span', { class: 'badge', 'data-tone': 'info' }, 'Mjerenje u tijeku'), ' Razdoblje još nije u cijelosti izmjereno.'));
     if (headline.provisional) nodes.push(h('p', { class: 'sv-flag' }, h('span', { class: 'badge', 'data-tone': 'stale' }, 'Privremeno'), ' Dio sati još nije zaključen; broj se može promijeniti.'));
+    if (days && since !== null && days.selected > 0) facts.push(measuredFact(w.dayClass, days));
+    facts.push(collectedFact(headline.collected, since));
   }
 
-  const facts: Child[] = [
-    fact('Razdoblje', `${daySpan(w.fromDay, w.throughDay)}, samo završeni dani (Zagreb)`),
-    collectedFact(headline?.collected ?? report.collected),
-    bucketsFact(headline?.completeness ?? report.completeness),
-    coverageFact(headline),
-  ];
+  facts.push(bucketsFact(headline?.completeness ?? report.completeness), coverageFact(headline));
   const pub = headline?.publication ?? null;
   if (pub) {
     facts.push(
@@ -278,12 +396,188 @@ export function renderPeriodAnswer(root: HTMLElement, ctx: PeriodContext): Perio
     );
   }
   nodes.push(h('dl', { class: 'sv-facts' }, ...facts));
-  nodes.push(h('p', { class: 'sv-caveat' }, 'Vrijedi samo za navedene dane i doba dana. Nije prosjek cijele godine ni obećanje za sutra.'));
+  if (estimate) nodes.push(h('p', { class: 'sv-caveat' }, 'Vrijedi samo za navedene dane i doba dana. Nije prosjek cijele godine ni obećanje za sutra.'));
   nodes.push(methodLine(mode, choice.proxy));
+  if (estimate) nodes.push(renderTodaySlot(ctx.today));
   if (!publishable) nodes.push(h('div', { class: 'sv-now-compact', 'data-sv': 'now-compact' }));
   root.removeAttribute('aria-busy');
   fillWith(root, ...nodes);
   return { publishable, announcement };
+}
+
+// ---- Danas do sada ------------------------------------------------------------------
+
+export const TODAY_HEADING_ID = 'sv-today-h';
+
+export interface TodayContext {
+  /** Today's view for this selection, or null before the first answer. */
+  today: PublicTransitToday | null;
+  error: LoadError | null;
+  loading: boolean;
+  now: number;
+  mode: TransitMode;
+  choice: Choice;
+  names: ChoiceNames;
+  /** The catalogue's crossings: today's view names a crossing by id only. */
+  crossings: readonly TransitCrossing[];
+}
+
+const TODAY_NOTE = 'Ovi brojevi ulaze u izmjereno razdoblje tek kad dan završi. Procjene čekanja za danas nema: za nju trebaju najmanje tri dana mjerenja.';
+/** Codes today's block says in its own words; any other code goes to the reasons list. */
+const TODAY_SAID = new Set<string>(['observation-stale', 'read-truncated', 'single-passage', 'no-passages-today', 'no-observation-yet']);
+
+const sentence = (text: string): string => `${text.charAt(0).toUpperCase()}${text.slice(1)}.`;
+
+/** One line of a fact's value; a range in it never breaks at its dash. */
+function line2(text: string): HTMLElement {
+  return h('span', { class: 'sv-today-line' }, text);
+}
+
+/** A gap between vehicles from its bounds: "8–9 min", "oko 8 min", "najmanje 8 min". */
+function gapText(b: TodaySecondsBounds): string {
+  const t = waitText(b.lowerSec, b.upperSec);
+  return t.kind === 'point' ? `oko ${t.value.replace('≈ ', '')}${NB}min` : `${t.value}${NB}${t.unit}`;
+}
+
+function crossingName(crossings: readonly TransitCrossing[], c: TodayCrossing): string {
+  const known = crossings.find((x) => x.id === c.crossingId);
+  if (!known) return c.crossingId;
+  const approach = c.approachId === null ? null : known.approaches.find((a) => a.id === c.approachId)?.name ?? null;
+  return approach ? `${known.name} · ${approachPhrase(approach)}` : known.name;
+}
+
+function crossingMeta(c: TodayCrossing): string {
+  const parts = [count(c.passages, FORMS.prolazak)];
+  if (c.stoppedAtLeast === 0) parts.push('stajanje nije zabilježeno');
+  else {
+    parts.push(`stao najmanje ${count(c.stoppedAtLeast, FORMS.put)}`);
+    if (c.standingLowerSec >= 5) parts.push(`ukupno ${durationText(c.standingLowerSec, null)}`);
+  }
+  return parts.join(' · ');
+}
+
+function todayHead(): HTMLElement {
+  return h(
+    'div',
+    { class: 'sv-today-head' },
+    h('h3', { id: TODAY_HEADING_ID }, 'Danas do sada'),
+    h('span', { class: 'badge', 'data-tone': 'stale' }, 'Privremeno · samo današnji dan'),
+  );
+}
+
+function todayStaleNote(t: PublicTransitToday, ctx: TodayContext): HTMLElement {
+  const late = t.reasons.includes('observation-stale');
+  const text = late
+    ? t.observedThroughMs !== null
+      ? `Podaci o vozilima kasne: zadnji su stigli u ${clock(t.observedThroughMs)}. Brojevi ispod vrijede do tog trenutka.`
+      : sentence(reasonText('observation-stale'))
+    : `Podaci od ${clock(t.generatedAtMs)} više nisu svježi. ${ctx.error ? errorText(ctx.error) : 'Osvježavam.'}`;
+  return h('div', { class: 'state', 'data-kind': 'stale', 'data-sv': 'today-stale' }, h('p', null, text), late ? null : h('div', { class: 'state-actions' }, retryButton('retry-today', 'Osvježi')));
+}
+
+/**
+ * "Danas do sada": what was observed today for the selection, never a waiting
+ * estimate. Unknown stays unknown (an unknown timetable count is said in
+ * words, never as 0); a stale answer keeps its figures under a stale notice.
+ */
+export function renderToday(slot: HTMLElement, ctx: TodayContext | null): void {
+  slot.setAttribute('aria-labelledby', TODAY_HEADING_ID);
+  const t = ctx?.today ?? null;
+  if (!ctx || !t) {
+    if (ctx?.error) {
+      slot.dataset.state = 'error';
+      slot.removeAttribute('aria-busy');
+      fillWith(slot, todayHead(), h('div', { class: 'state', 'data-kind': 'down' }, h('p', null, `Današnji podaci trenutačno nisu dostupni. ${errorText(ctx.error)}`), h('div', { class: 'state-actions' }, retryButton('retry-today', 'Osvježi'))));
+      return;
+    }
+    slot.dataset.state = 'loading';
+    slot.setAttribute('aria-busy', 'true');
+    fillWith(slot, todayHead(), h('span', { class: 'skeleton' }));
+    return;
+  }
+  slot.removeAttribute('aria-busy');
+  const stale = todayStale(t, ctx.now);
+  slot.dataset.state = t.status === 'unavailable' ? 'unavailable' : stale ? 'stale' : t.status;
+  const parts: Child[] = [todayHead()];
+  if (t.status === 'unavailable') {
+    parts.push(h('div', { class: 'state', 'data-kind': 'down' }, h('p', null, 'Današnji podaci trenutačno nisu dostupni.'), t.reasons.length > 0 ? h('ul', null, ...t.reasons.map((r) => h('li', null, reasonText(r)))) : null, h('div', { class: 'state-actions' }, retryButton('retry-today', 'Osvježi'))));
+    fillWith(slot, ...parts);
+    return;
+  }
+  if (stale) parts.push(todayStaleNote(t, ctx));
+
+  const p = t.passages;
+  const arrival = ctx.choice.proxy === 'arrival';
+  const what = arrival ? 'prolazak' : 'polazak';
+  const line = `linije ${ctx.names.route}${ctx.names.headsign ? ` (smjer ${ctx.names.headsign})` : ''}`;
+  // On the day measurement began, the timetable count runs from midnight while observation began later: no comparison then.
+  const partial = t.observedSinceMs !== null && t.observedSinceMs > t.window.fromMs;
+  const from = partial ? `Od početka mjerenja u ${clock(t.observedSinceMs!)}` : null;
+  if (t.reasons.includes('no-observation-yet')) {
+    parts.push(h('p', { class: 'state', 'data-sv': 'today-lead' }, sentence(reasonText('no-observation-yet'))));
+  } else if (p.observed === 0) {
+    const plan = partial || p.scheduled === null ? '' : p.scheduled === 0 ? ' Po voznom redu do sada ih nije ni trebalo biti.' : ` Po voznom redu do sada ih je trebalo biti ${num(p.scheduled)}.`;
+    parts.push(h('p', { class: 'sv-today-lead', 'data-sv': 'today-lead' }, `${from ?? 'Danas'} još nismo zabilježili nijedan ${what} ${line} na ovom stajalištu.${plan}`));
+  } else {
+    const observed = h('strong', null, `${count(p.observed, arrival ? FORMS.prolazak : FORMS.polazak)} ${MODE_NOUN[ctx.mode][1]}`);
+    parts.push(
+      partial
+        ? h('p', { class: 'sv-today-lead', 'data-sv': 'today-lead' }, `${from}: `, observed, '. ', h('span', { class: 'sv-today-aside' }, 'Usporedba s voznim redom dolazi od sutra, prvog cijelog dana mjerenja.'))
+        : h(
+            'p',
+            { class: 'sv-today-lead', 'data-sv': 'today-lead' },
+            'Do sada ',
+            observed,
+            p.scheduled === null ? '; koliko ih je po voznom redu, zasad ne znamo.' : `, po voznom redu ${num(p.scheduled)}.`,
+          ),
+    );
+  }
+
+  const facts: Child[] = [];
+  if (p.observed >= 1 && p.firstAtMs !== null) {
+    if (p.observed === 1) facts.push(fact(arrival ? 'Prolazak' : 'Polazak', `u ${clock(p.firstAtMs)}`));
+    else facts.push(fact('Prvi i zadnji', p.lastAtMs !== null ? `${clock(p.firstAtMs)} i ${clock(p.lastAtMs)}` : clock(p.firstAtMs)));
+  }
+  const between = `Razmak između ${MODE_NOUN[ctx.mode][2]}`;
+  if (p.gaps) facts.push(fact(between, line2(`obično ${gapText(p.gaps.medianSec)}`), line2(`najdulji ${gapText(p.gaps.longestSec)}`)));
+  else if (p.observed === 1) facts.push(fact(between, `poznat nakon drugog ${arrival ? 'prolaska' : 'polaska'}`));
+  const d = t.dwell;
+  if (d) {
+    const n = `${count(d.samples, FORMS.zaustavljanje)} svih linija`;
+    if (d.samples === 0) facts.push(fact('Zadržavanje na stajalištu', 'danas još nije izmjereno'));
+    else if (d.medianSec === null) facts.push(fact('Zadržavanje na stajalištu', `${n}, premalo za procjenu`));
+    else facts.push(fact('Zadržavanje na stajalištu', line2(`obično ${durationText(d.medianSec.lowerSec, d.medianSec.upperSec)}`), h('span', { class: 'sv-today-of' }, n)));
+  }
+  if (facts.length > 0) parts.push(h('dl', { class: 'sv-today-facts' }, ...facts));
+
+  if (t.crossings.length > 0) {
+    parts.push(
+      h(
+        'div',
+        { class: 'sv-today-crossings' },
+        h('h4', null, 'Križanja s najduljim stajanjem'),
+        h('ol', { 'data-sv': 'today-crossings' }, ...t.crossings.map((c) => h('li', null, h('span', { class: 'sv-today-crossing' }, crossingName(ctx.crossings, c)), h('span', { class: 'sv-today-crossing-meta' }, crossingMeta(c))))),
+      ),
+    );
+  }
+  if (t.truncated) parts.push(h('p', { class: 'sv-flag', 'data-sv': 'today-truncated' }, h('span', { class: 'badge', 'data-tone': 'stale' }, 'Nepotpuno'), ' ', sentence(reasonText('read-truncated'))));
+  parts.push(reasonsList(t.reasons.filter((r) => !TODAY_SAID.has(r)), 'Stanje:'));
+  if (p.observed >= 1) parts.push(h('p', { class: 'sv-today-note' }, TODAY_NOTE));
+  if (!stale) parts.push(h('p', { class: 'sv-today-fresh', 'data-sv': 'today-fresh' }, `Podaci do ${clock(t.window.toMs)} · osvježava se svake minute`));
+  fillWith(slot, ...parts);
+}
+
+/** The filters' summary on a phone: the current choice in one line, the period only where it applies. */
+export function summaryText(names: ChoiceNames, choice: Choice, state: Pick<PageState, 'view' | 'days' | 'day' | 'band'>): string {
+  const parts = [names.platform, names.route];
+  if (names.headsign) parts.push(names.headsign);
+  if (choice.proxy === 'terminal-departure') parts.push('polazak');
+  if (state.view === 'razdoblje') {
+    parts.push(DAYS_LABEL[state.days]);
+    if (state.day !== 'all') parts.push(DAY_CLASS_LABEL[state.day].toLowerCase());
+    if (state.band !== 'day') parts.push(BAND_NAME[state.band].toLowerCase());
+  }
+  return parts.join(' · ');
 }
 
 // ---- details ---------------------------------------------------------------------
@@ -291,10 +585,6 @@ export function renderPeriodAnswer(root: HTMLElement, ctx: PeriodContext): Perio
 function block(title: string, ...children: Child[]): HTMLElement {
   const id = uid('sv-blk');
   return h('section', { class: 'sv-block', 'aria-labelledby': id }, h('h3', { id }, title), ...children);
-}
-
-function empty(text: string): HTMLElement {
-  return h('p', { class: 'state' }, text);
 }
 
 function wholeAndSupported(row: PassengerWaitReportRow): HTMLElement | null {
@@ -476,6 +766,25 @@ function mapBlock(map: MapInput): HTMLElement {
   );
 }
 
+/** The vehicle tables a report may lack, in the order the details show them, as "Još nema podataka o …" names them. */
+const VEHICLE_KINDS = [
+  ['dwell', 'zadržavanju na usputnim stajalištima'],
+  ['terminal', 'stajanju na okretištima'],
+  ['crossings', 'čekanju na križanjima'],
+] as const;
+
+/** "o X", "o X ni o Y", "o X, o Y ni o Z". */
+function missingLine(names: readonly string[]): HTMLElement {
+  const said = names.map((n) => `o ${n}`);
+  const list = said.length === 1 ? said[0] : `${said.slice(0, -1).join(', ')} ni ${said[said.length - 1]}`;
+  return h('p', { class: 'sv-details-missing', 'data-sv': 'details-missing' }, `Za ovaj izbor još nema podataka ${list}.`);
+}
+
+/**
+ * The report's tables, only those with rows. With no rows at all nothing is
+ * drawn (the page then hides the section, map included); when only some kinds
+ * have rows, one line names the missing ones instead of an empty table each.
+ */
 export function renderPeriodDetails(root: HTMLElement, ctx: PeriodContext, crossingId: string | null, map: MapInput | null = null): void {
   const { report, choice, names } = ctx;
   const every = epochs(report);
@@ -490,62 +799,70 @@ export function renderPeriodDetails(root: HTMLElement, ctx: PeriodContext, cross
   if (headline) sections.push(wholeAndSupported(headline));
   if (all.length > 1) sections.push(block('Sva mjerenja čekanja u izvještaju', epochLegend(waitEpochs), waitEpochTable(all, waitEpochs)));
 
-  sections.push(
-    block(
-      `Zadržavanje vozila na stajalištima linije ${names.route}`,
-      h('p', { class: 'sv-block-lead' }, 'Koliko vozilo stoji na usputnom stajalištu. To nije čekanje putnika; mjeri se zasebno.'),
-      epochLegend(list),
-      groups.ordinary.length === 0
-        ? empty('Izvještaj za ovaj izbor još nema zadržavanja na usputnim stajalištima.')
-        : table({
-            caption: 'Zadržavanje na usputnim stajalištima, redom kako ih izvještaj navodi',
-            note: durationNote(groups.ordinary),
-            columns: durationColumns('Stajalište', groups.ordinary, list),
-            rows: groups.ordinary.map((r) => [r.name, ...durationCells(r, groups.ordinary, list)]),
-            rowAttrs: groups.ordinary.map((r) => durationAttrs(r, 'stop-dwell')),
-          }),
-    ),
-  );
-  sections.push(
-    block(
-      'Stajanje na okretištima',
-      h('p', { class: 'sv-block-lead' }, 'Na početnom i završnom stajalištu vozilo čeka polazak po voznom redu. Ta stajanja nisu usporediva sa zadržavanjem na usputnim stajalištima i ne rangiraju se s njima.'),
-      groups.terminal.length === 0
-        ? empty('Izvještaj za ovaj izbor nema redaka za okretišta.')
-        : table({
-            caption: 'Stajanje na okretištima',
-            note: durationNote(groups.terminal),
-            columns: durationColumns('Okretište', groups.terminal, list, ['Uloga']),
-            rows: groups.terminal.map((r) => [r.name, r.terminalRole === null ? 'uloga nepoznata' : TERMINAL_LABEL[r.terminalRole], ...durationCells(r, groups.terminal, list)]),
-            rowAttrs: groups.terminal.map((r) => durationAttrs(r, 'terminal')),
-            className: 'sv-table-terminal',
-          }),
-    ),
-  );
+  if (groups.ordinary.length > 0) {
+    sections.push(
+      block(
+        `Zadržavanje vozila na stajalištima linije ${names.route}`,
+        h('p', { class: 'sv-block-lead' }, 'Koliko vozilo stoji na usputnom stajalištu. To nije čekanje putnika; mjeri se zasebno.'),
+        epochLegend(list),
+        table({
+          caption: 'Zadržavanje na usputnim stajalištima, redom kako ih izvještaj navodi',
+          note: durationNote(groups.ordinary),
+          columns: durationColumns('Stajalište', groups.ordinary, list),
+          rows: groups.ordinary.map((r) => [r.name, ...durationCells(r, groups.ordinary, list)]),
+          rowAttrs: groups.ordinary.map((r) => durationAttrs(r, 'stop-dwell')),
+        }),
+      ),
+    );
+  }
+  if (groups.terminal.length > 0) {
+    sections.push(
+      block(
+        'Stajanje na okretištima',
+        h('p', { class: 'sv-block-lead' }, 'Na početnom i završnom stajalištu vozilo čeka polazak po voznom redu. Ta stajanja nisu usporediva sa zadržavanjem na usputnim stajalištima i ne rangiraju se s njima.'),
+        table({
+          caption: 'Stajanje na okretištima',
+          note: durationNote(groups.terminal),
+          columns: durationColumns('Okretište', groups.terminal, list, ['Uloga']),
+          rows: groups.terminal.map((r) => [r.name, r.terminalRole === null ? 'uloga nepoznata' : TERMINAL_LABEL[r.terminalRole], ...durationCells(r, groups.terminal, list)]),
+          rowAttrs: groups.terminal.map((r) => durationAttrs(r, 'terminal')),
+          className: 'sv-table-terminal',
+        }),
+      ),
+    );
+  }
 
-  // The Worker's order and places: never re-ranked here.
+  // The Worker's order and places: never re-ranked here. The map shows where the listed crossings are, so it comes with them.
   const crossings = groups.crossings;
-  if (map) sections.push(mapBlock(map));
-  sections.push(
-    block(
-      'Čekanje vozila na križanjima',
-      h('p', { class: 'sv-block-lead' }, `Koliko vozilo čeka na križanju, po fizičkom križanju i prilazu. Križanja su poredana po donjoj granici objavljene vrijednosti, od najduljeg čekanja${crossingEpochs.length > 1 ? ', zasebno unutar svake metode mjerenja' : ''}. Dugi zastoji i križanja bez dovoljno podataka navedeni su na kraju, bez mjesta u poretku.`),
-      epochLegend(crossingEpochs),
-      crossings.length === 0
-        ? empty('Izvještaj za ovaj izbor još nema čekanja na križanjima.')
-        : table({
-            caption: 'Križanja, od najduljeg čekanja',
-            note: durationNote(crossings),
-            columns: [{ label: 'Križanje i prilaz' }, { label: 'Mjesto', numeric: true }, ...durationColumns('', crossings, crossingEpochs).slice(1)],
-            rows: crossings.map((row) => [crossingLabel(row), row.rank === null ? NONE : `${row.rank}.`, ...durationCells(row, crossings, crossingEpochs)]),
-            rowAttrs: crossings.map((row) => ({ ...durationAttrs(row, 'crossing-wait'), 'data-rank': row.rank === null ? 'none' : row.rank })),
-            className: 'sv-table-crossings',
-          }),
-    ),
-  );
-  const focus = (crossingId !== null ? crossings.find((r) => r.entityId === crossingId) : crossings.find((r) => r.histogram !== null && r.rank !== null)) ?? null;
-  if (focus) sections.push(distribution(focus));
-  fillWith(root, ...sections);
+  if (crossings.length > 0) {
+    if (map) sections.push(mapBlock(map));
+    sections.push(
+      block(
+        'Čekanje vozila na križanjima',
+        h('p', { class: 'sv-block-lead' }, `Koliko vozilo čeka na križanju, po fizičkom križanju i prilazu. Križanja su poredana po donjoj granici objavljene vrijednosti, od najduljeg čekanja${crossingEpochs.length > 1 ? ', zasebno unutar svake metode mjerenja' : ''}. Dugi zastoji i križanja bez dovoljno podataka navedeni su na kraju, bez mjesta u poretku.`),
+        epochLegend(crossingEpochs),
+        table({
+          caption: 'Križanja, od najduljeg čekanja',
+          note: durationNote(crossings),
+          columns: [{ label: 'Križanje i prilaz' }, { label: 'Mjesto', numeric: true }, ...durationColumns('', crossings, crossingEpochs).slice(1)],
+          rows: crossings.map((row) => [crossingLabel(row), row.rank === null ? NONE : `${row.rank}.`, ...durationCells(row, crossings, crossingEpochs)]),
+          rowAttrs: crossings.map((row) => ({ ...durationAttrs(row, 'crossing-wait'), 'data-rank': row.rank === null ? 'none' : row.rank })),
+          className: 'sv-table-crossings',
+        }),
+      ),
+    );
+    const focus = (crossingId !== null ? crossings.find((r) => r.entityId === crossingId) : crossings.find((r) => r.histogram !== null && r.rank !== null)) ?? null;
+    if (focus) sections.push(distribution(focus));
+  }
+
+  const drawn = sections.filter((s) => s !== null && s !== undefined && s !== false);
+  if (drawn.length === 0) {
+    root.replaceChildren();
+    return;
+  }
+  const have = { dwell: groups.ordinary.length > 0, terminal: groups.terminal.length > 0, crossings: crossings.length > 0 };
+  const missing = VEHICLE_KINDS.filter(([kind]) => !have[kind]).map(([, name]) => name);
+  fillWith(root, missing.length > 0 ? missingLine(missing) : null, ...drawn);
 }
 
 // ---- Sada --------------------------------------------------------------------------

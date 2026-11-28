@@ -1,4 +1,4 @@
-// The v2 /statistika/ page: one controller over the address, three reads and
+// The v2 /statistika/ page: one controller over the address, four reads and
 // the drawing. Rules it keeps:
 //   - The address owns the view and the filters (pushState on submit and on a
 //     view switch, replaceState when the catalogue corrects it, popstate
@@ -9,24 +9,37 @@
 //   - "Sada" polls only while it is on screen and the tab is visible, redraws
 //     countdowns between polls, and stops on pagehide. A forecast past its
 //     validUntilMs is never drawn as current (v2-now.ts).
+//   - "Danas do sada" (the period view's provisional block) is read beside the
+//     report, refreshed every minute only while the period view is on screen
+//     and the tab is visible, and redrawn in its own slot, so a refresh never
+//     moves focus or the rest of the answer. Its first observation instant
+//     also dates the period's status ("Mjerimo od", measured days); until it
+//     is known the report's own collected start stands in.
+//   - The filters come before the answer. On a phone they are a closed
+//     <details> whose summary states the choice; on a wide screen the page
+//     keeps them open as the sticky column beside the answer.
 //   - One polite announcement per finished load or failure, never per tick.
 import type { PublicArrivals, PublicUsageReport, TransitCatalogueEnvelope } from '../../../shared/statistika-v2';
 import { STATISTIKA_V2 } from '../../../shared/statistika-v2';
+import { TRANSIT_TODAY_VERSION, type PublicTransitToday } from '../../../shared/statistika-v2-today';
 import type { PublicStats } from '../../../shared/statistika';
 import {
   ARRIVALS_TTL_MS,
   CATALOGUE_PATH,
   HISTORY_TTL_MS,
   LoadError,
+  TODAY_TTL_MS,
   arrivalsUrl,
   createLoader,
   isArrivals,
   isCatalogue,
   isReport,
   isSuperseded,
+  isToday,
   isUsage,
   isUsageV2,
   reportUrl,
+  todayUrl,
   usageUrl,
   usageV2Url,
   type Loader,
@@ -42,11 +55,18 @@ import {
   renderNowCompact,
   renderPeriodAnswer,
   renderPeriodDetails,
+  renderToday,
+  renderTodaySlot,
   renderUsage,
   selectionText,
+  summaryText,
   viewHref,
   type NowContext,
+  type PeriodContext,
+  type PeriodOutcome,
+  type TodayContext,
 } from './v2-render';
+import { TODAY_POLL_MS } from './v2-today';
 import { mapInput } from './v2-report';
 import type { MapInput } from './v2-map';
 import { choiceNames, parseState, resolveSelection, stateSearch, type Choice, type PageState, type View } from './v2-state';
@@ -90,7 +110,13 @@ export function startStatistikaPage(deps: PageDeps = {}): PageController {
   const adjustedNote = slot('adjusted');
   const announcer = slot('announce');
   const usage = slot('usage');
+  const summary = slot('summary');
+  const summaryLabel = slot('summary-label');
+  const filters = doc.querySelector<HTMLDetailsElement>('details[data-sv="filters"]');
   const refs: FormRefs | null = formRefs(doc);
+  /** The wide layout: the filters are the sticky column beside the answer, always open. */
+  const wide = typeof win.matchMedia === 'function' ? win.matchMedia('(min-width: 64rem)') : null;
+  const isWide = (): boolean => wide?.matches ?? true;
 
   let state = parseState(win.location.search);
   let catalogue: TransitCatalogueEnvelope | null = null;
@@ -98,7 +124,13 @@ export function startStatistikaPage(deps: PageDeps = {}): PageController {
   let choice: Choice | null = null;
 
   // One channel per read: its abort controller and its sequence number.
-  const channels = { catalogue: { seq: 0, ctl: null as AbortController | null }, report: { seq: 0, ctl: null as AbortController | null }, arrivals: { seq: 0, ctl: null as AbortController | null }, usage: { seq: 0, ctl: null as AbortController | null } };
+  const channels = {
+    catalogue: { seq: 0, ctl: null as AbortController | null },
+    report: { seq: 0, ctl: null as AbortController | null },
+    today: { seq: 0, ctl: null as AbortController | null },
+    arrivals: { seq: 0, ctl: null as AbortController | null },
+    usage: { seq: 0, ctl: null as AbortController | null },
+  };
   function open(name: keyof typeof channels): { seq: number; signal: AbortSignal } {
     const ch = channels[name];
     ch.ctl?.abort();
@@ -117,6 +149,18 @@ export function startStatistikaPage(deps: PageDeps = {}): PageController {
 
   let reportUrlShown: string | null = null;
   let reportAt = 0;
+  /** The period answer on screen (its report and choice), for a redraw when the observation start becomes known. */
+  let period: Omit<PeriodContext, 'observedSinceMs' | 'today'> | null = null;
+  /** The observation start the drawn period used (undefined: the report's own collected start). */
+  let periodSince: number | null | undefined;
+  /** The repaired measurement's first observation, from the newest today answer of any selection (it is fleet-wide). */
+  let knownSince: number | null | undefined;
+
+  let todayOn = false;
+  let today: { data: PublicTransitToday; url: string; fetchedAt: number } | null = null;
+  let todayError: LoadError | null = null;
+  let todayLoading = false;
+  let todayTimer: ReturnType<typeof setTimeout> | null = null;
 
   let arrivalsMode: ArrivalsMode = 'off';
   let arrivals: { data: PublicArrivals; url: string; fetchedAt: number } | null = null;
@@ -194,12 +238,25 @@ export function startStatistikaPage(deps: PageDeps = {}): PageController {
   }
 
   function drawSelection(): void {
+    if (summary) {
+      const known = catalogue !== null && choice !== null;
+      summary.textContent = catalogue && choice ? summaryText(choiceNames(catalogue, choice), choice, state) : !catalogue ? (catalogueError ? 'Popis stajališta nije dostupan' : 'Učitavam popis stajališta…') : 'Nema stajališta za prikaz';
+      if (summaryLabel) summaryLabel.hidden = !known;
+    }
     if (!selection) return;
     if (!catalogue) {
       selection.textContent = catalogueError ? 'Popis stajališta nije dostupan.' : 'Učitavam popis stajališta…';
       return;
     }
     selection.textContent = choice ? selectionText(choiceNames(catalogue, choice), choice.proxy) : 'Popis zasad nema stajališta za ovu vrstu prijevoza.';
+  }
+
+  // ---- the filters ------------------------------------------------------------------
+  /** Wide: always open. Narrow: closed unless the reader is inside them. */
+  function fitFilters(): void {
+    if (!filters) return;
+    if (isWide()) filters.open = true;
+    else if (!filters.contains(doc.activeElement)) filters.open = false;
   }
 
   // ---- catalogue ----------------------------------------------------------------------
@@ -234,6 +291,7 @@ export function startStatistikaPage(deps: PageDeps = {}): PageController {
     const names = choiceNames(catalogue, choice);
     const mine = choice;
     if (loader.cachedAt(url, HISTORY_TTL_MS) === null) {
+      period = null;
       renderLoading(answer, 'Prosječno čekanje u izmjerenom razdoblju');
       drawDetails(null);
     }
@@ -243,7 +301,8 @@ export function startStatistikaPage(deps: PageDeps = {}): PageController {
       reportUrlShown = url;
       reportAt = loader.cachedAt(url, HISTORY_TTL_MS) ?? now();
       const ctx = { report: data, choice: mine, names, mode: state.mode };
-      const outcome = renderPeriodAnswer(answer, ctx);
+      period = ctx;
+      const outcome = drawPeriod();
       // The map is a picture of positions; in lightweight mode it is not drawn at all.
       const map = doc.documentElement.dataset.lagano === '1' ? null : mapInput(data, catalogue, mine);
       drawDetails((root) => renderPeriodDetails(root, ctx, state.crossing, map));
@@ -254,11 +313,108 @@ export function startStatistikaPage(deps: PageDeps = {}): PageController {
     } catch (e) {
       if (!current('report', seq) || isSuperseded(e)) return;
       reportUrlShown = null;
-      renderFailure(answer, 'Prosječno čekanje u izmjerenom razdoblju', asLoadError(e), 'retry-report', h2Fallback());
+      period = null;
+      // Today's block does not depend on the report: it stays, above the timetable fallback.
+      const extra = doc.createDocumentFragment();
+      extra.append(renderTodaySlot(todayContext()), h2Fallback());
+      renderFailure(answer, 'Prosječno čekanje u izmjerenom razdoblju', asLoadError(e), 'retry-report', extra);
       drawDetails(null);
       announce('Izvještaj trenutačno nije dostupan.');
       setArrivals('compact');
       settleFocus();
+    }
+  }
+
+  /** Draws the period answer from the report on screen, today's block and the observation start included. */
+  function drawPeriod(): PeriodOutcome {
+    periodSince = knownSince;
+    return renderPeriodAnswer(answer, { ...period!, observedSinceMs: knownSince, today: todayContext() });
+  }
+
+  /** The observation start changed under a drawn period: redraw it, keeping focus where the reader had it. */
+  function redrawPeriod(): void {
+    if (!period) return;
+    const focused = doc.activeElement instanceof HTMLElement && answer.contains(doc.activeElement) ? doc.activeElement : null;
+    const outcome = drawPeriod();
+    if (!outcome.publishable) drawArrivals();
+    if (focused && !answer.contains(focused)) {
+      const again = focused.id ? doc.getElementById(focused.id) : null;
+      (again ?? doc.getElementById('sv-answer-h'))?.focus();
+    }
+  }
+
+  // ---- Danas do sada ----------------------------------------------------------------------
+  function todayContext(): TodayContext | null {
+    if (!catalogue || !choice) return null;
+    const url = todayUrl(choice, state.mode);
+    const mine = today && today.url === url ? today : null;
+    return {
+      today: mine?.data ?? null,
+      error: todayError,
+      loading: todayLoading,
+      now: now(),
+      mode: state.mode,
+      choice,
+      names: choiceNames(catalogue, choice),
+      crossings: catalogue.crossings,
+    };
+  }
+
+  function drawToday(): void {
+    const target = answer.querySelector<HTMLElement>('[data-sv="today"]');
+    if (target) renderToday(target, todayContext());
+  }
+
+  function clearTodayTimer(): void {
+    if (todayTimer !== null) clearTimeout(todayTimer);
+    todayTimer = null;
+  }
+
+  function stopToday(): void {
+    clearTodayTimer();
+    channels.today.ctl?.abort();
+    channels.today.seq += 1;
+    todayLoading = false;
+  }
+
+  function setToday(on: boolean): void {
+    todayOn = on;
+    clearTodayTimer();
+    if (!on || stopped) {
+      stopToday();
+      return;
+    }
+    if (!visible()) return;
+    void track(pollToday());
+  }
+
+  async function pollToday(): Promise<void> {
+    clearTodayTimer();
+    if (!todayOn || !choice || stopped || !visible()) return;
+    const url = todayUrl(choice, state.mode);
+    if (today && today.url !== url) {
+      today = null;
+      todayError = null;
+    }
+    const { seq, signal } = open('today');
+    todayLoading = true;
+    try {
+      const data = await loader.read(url, { ttlMs: TODAY_TTL_MS, version: TRANSIT_TODAY_VERSION, signal, validate: isToday });
+      if (!current('today', seq)) return;
+      today = { data, url, fetchedAt: loader.cachedAt(url, TODAY_TTL_MS) ?? now() };
+      todayError = null;
+      knownSince = data.observedSinceMs;
+      if (period && state.view === 'razdoblje' && periodSince !== knownSince) redrawPeriod();
+      else drawToday();
+    } catch (e) {
+      if (!current('today', seq) || isSuperseded(e)) return;
+      todayError = asLoadError(e);
+      drawToday();
+    } finally {
+      if (current('today', seq)) {
+        todayLoading = false;
+        if (todayOn && !stopped && visible()) todayTimer = setTimeout(() => void track(pollToday()), TODAY_POLL_MS);
+      }
     }
   }
 
@@ -387,6 +543,7 @@ export function startStatistikaPage(deps: PageDeps = {}): PageController {
     if (!catalogue) return;
     if (!choice) {
       setArrivals('off');
+      setToday(false);
       const reasons = catalogue.reasons.map(reasonText);
       renderEmptyCatalogue(answer, catalogue.status, reasons);
       announce('Popis stajališta zasad nema stajališta za prikaz.');
@@ -396,10 +553,14 @@ export function startStatistikaPage(deps: PageDeps = {}): PageController {
     if (state.view === 'sada') {
       channels.report.ctl?.abort();
       channels.report.seq += 1;
+      period = null;
+      setToday(false);
       drawDetails(null);
       setArrivals('full');
     } else {
       setArrivals('off');
+      // Today's view is read beside the report, not after it.
+      setToday(true);
       await track(loadReport());
     }
   }
@@ -468,7 +629,12 @@ export function startStatistikaPage(deps: PageDeps = {}): PageController {
     on(refs.form, 'submit', (e) => {
       e.preventDefault();
       const next = readForm(refs);
-      // The answer sits above the form on a phone: take the reader to it once it is drawn.
+      // The filters sit above the answer. On a phone they fold back into their summary (focus waits there, never on
+      // a hidden control); on every screen the reader is taken to the answer once it is drawn.
+      if (filters && !isWide()) {
+        filters.querySelector<HTMLElement>('summary')?.focus();
+        filters.open = false;
+      }
       focusAnswer = true;
       go({ ...next, view: state.view }, 'push');
     });
@@ -483,6 +649,14 @@ export function startStatistikaPage(deps: PageDeps = {}): PageController {
       if (next !== state.view) go({ ...state, view: next }, 'push');
       return;
     }
+    const change = target?.closest<HTMLAnchorElement>('a.sv-change');
+    if (change && refs && !(e as MouseEvent).metaKey && !(e as MouseEvent).ctrlKey && !(e as MouseEvent).shiftKey) {
+      // Open the filters where they are and put the reader on their first control.
+      e.preventDefault();
+      if (filters) filters.open = true;
+      refs.platform.focus();
+      return;
+    }
     const action = target?.closest<HTMLElement>('[data-sv-action]')?.dataset.svAction;
     if (!action) return;
     if (action === 'retry-catalogue') {
@@ -491,6 +665,10 @@ export function startStatistikaPage(deps: PageDeps = {}): PageController {
     } else if (action === 'retry-report' && choice) {
       loader.forget(reportUrl(state, choice));
       void track(show());
+    } else if (action === 'retry-today' && choice) {
+      loader.forget(todayUrl(choice, state.mode));
+      todayError = null;
+      if (todayOn) void track(pollToday());
     } else if (action === 'retry-arrivals' && choice) {
       loader.forget(arrivalsUrl(choice));
       arrivalsError = null;
@@ -510,10 +688,15 @@ export function startStatistikaPage(deps: PageDeps = {}): PageController {
       channels.arrivals.ctl?.abort();
       channels.arrivals.seq += 1;
       arrivalsLoading = false;
+      stopToday();
       return;
     }
-    // Back in view: redraw at once (expired forecasts drop their countdowns), then refresh what aged.
+    // Back in view: redraw at once (expired forecasts drop their countdowns, an aged today block says so), then refresh what aged.
     if (arrivalsMode !== 'off') setArrivals(arrivalsMode);
+    if (todayOn) {
+      drawToday();
+      setToday(true);
+    }
     if (state.view === 'razdoblje' && catalogue && choice && reportUrlShown === reportUrl(state, choice) && now() - reportAt >= HISTORY_TTL_MS) {
       void track(loadReport());
     }
@@ -521,6 +704,8 @@ export function startStatistikaPage(deps: PageDeps = {}): PageController {
 
   on(win, 'pagehide', () => {
     clearTimers();
+    clearTodayTimer();
+    todayLoading = false;
     for (const ch of Object.values(channels)) {
       ch.ctl?.abort();
       ch.seq += 1;
@@ -533,7 +718,10 @@ export function startStatistikaPage(deps: PageDeps = {}): PageController {
     else void track(show());
   });
 
+  if (wide) on(wide, 'change', fitFilters);
+
   // ---- start -------------------------------------------------------------------------------
+  fitFilters();
   if (refs) syncForm(refs, null, state, null);
   syncViewLinks();
   void track(loadCatalogue());
@@ -546,6 +734,7 @@ export function startStatistikaPage(deps: PageDeps = {}): PageController {
     stop(): void {
       stopped = true;
       clearTimers();
+      clearTodayTimer();
       for (const ch of Object.values(channels)) ch.ctl?.abort();
       for (const [t, type, fn] of listeners) t.removeEventListener(type, fn);
     },
