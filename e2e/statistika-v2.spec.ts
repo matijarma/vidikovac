@@ -104,8 +104,9 @@ test.describe('/statistika/ v2', () => {
     await page.goto('/statistika/');
     await expect(figure(page)).toHaveText(/3–4\s*min/);
     await expect(page.locator('[data-sv="selection"]')).toHaveText('Trg bana J. Jelačića (peron 2) · linija 6, smjer Sopot · dolazak na stajalište');
-    await expect(page.locator('[data-sv="period"]')).toHaveText('13.–26. 11. 2026. · 14 završenih dana · svi dani, dnevno 06–22 h');
-    await expect(page).toHaveURL(new RegExp(`platform=${DEFAULT_PLATFORM}.*route=6.*direction=1.*proxy=arrival.*days=14.*day=all.*band=day.*mode=tram`));
+    await expect(page.locator('[data-sv="period"]')).toHaveText('29. 8. – 26. 11. 2026. · 90 završenih dana · svi dani, dnevno 06–22 h');
+    await expect(page).toHaveURL(new RegExp(`platform=${DEFAULT_PLATFORM}.*route=6.*direction=1.*proxy=arrival.*days=90.*day=all.*band=day.*mode=tram`));
+    await expect(page.locator('input[name="days"][value="90"]')).toBeChecked();
     await expect(page.locator('#detalji')).toBeVisible();
     await expect(page.locator('tr[data-kind="crossing-wait"]')).toHaveCount(4);
     await expect(page.locator('tr[data-kind="terminal"]')).toHaveCount(2);
@@ -114,7 +115,7 @@ test.describe('/statistika/ v2', () => {
     await expect(page.locator('[data-sv="map"] .sv-map-line').first()).toBeAttached();
     await expect(page.locator('[data-sv="map"] .sv-map-platform')).toHaveCount(1);
     await expect(page.locator('[data-sv="map"] .sv-map-crossing')).toHaveCount(3);
-    await expect(page.locator('a[data-sv-json="report"]')).toHaveAttribute('href', /^\/api\/statistika\/v2\?days=14&day=all&band=day&platform=p-jelacic-istok&route=6&direction=1&proxy=arrival&mode=tram$/);
+    await expect(page.locator('a[data-sv-json="report"]')).toHaveAttribute('href', /^\/api\/statistika\/v2\?days=90&day=all&band=day&platform=p-jelacic-istok&route=6&direction=1&proxy=arrival&mode=tram$/);
     // The timetable fallback is not needed while a measured answer stands.
     await expect(page.locator('[data-sv="now-compact"]')).toHaveCount(0);
     expect(served.calls.filter((c) => c === 'arrivals')).toHaveLength(0);
@@ -132,9 +133,10 @@ test.describe('/statistika/ v2', () => {
     await serve(page, { report: 'collecting', arrivals: 'timetable' });
     await page.goto('/statistika/');
     await expect(figure(page)).toHaveText('Mjerenje u tijeku');
+    await expect(page.locator('input[name="days"][value="90"]')).toBeChecked();
     await expect(figure(page)).toBeInViewport();
     await expect(page.locator('[data-sv="answer"]')).toContainText('Prikupljenood 25. 11. 2026. u 06:00');
-    await expect(page.locator('[data-sv="answer"]')).toContainText('32 od 224 sata');
+    await expect(page.locator('[data-sv="answer"]')).toContainText('32 od 1.440 sati');
     const compact = page.locator('[data-sv="now-compact"]');
     await expect(compact.locator('.sv-arrival')).toHaveCount(3);
     await expect(compact.locator('.sv-arrival[data-kind="timetable"]')).toHaveCount(3);
@@ -186,7 +188,7 @@ test.describe('/statistika/ v2', () => {
     await page.waitForTimeout(1800);
     await expect(page.locator('[data-sv="period"]')).toContainText('30 završenih dana');
     await expect(page).toHaveURL(/days=30/);
-    expect(served.calls.filter((c) => c.startsWith('report:')).map((c) => new URLSearchParams(c.slice(7)).get('days'))).toEqual(['14', '7', '30']);
+    expect(served.calls.filter((c) => c.startsWith('report:')).map((c) => new URLSearchParams(c.slice(7)).get('days'))).toEqual(['90', '7', '30']);
   });
 
   test('keyboard only: change the period and submit, focus lands on the answer', async ({ page }) => {
@@ -332,6 +334,7 @@ test.describe('/statistika/ v2 on a phone, lightweight', () => {
     await page.goto('/statistika/?lagano=1');
     await expect(page.locator('html')).toHaveAttribute('data-lagano', '1');
     await expect(figure(page)).toHaveText('Mjerenje u tijeku');
+    await expect(page.locator('input[name="days"][value="90"]')).toBeChecked();
     await expect(page.locator('[data-sv="now-compact"] .sv-arrival')).toHaveCount(3);
     await expect(page).toHaveURL(/lagano=1/);
     for (const sel of ['select[name="platform"]', 'select[name="route"]', 'select[name="direction"]', 'select[name="band"]', '.sv-submit', '[data-sv="views"] a[data-view="sada"]', 'label.sv-radio >> nth=0']) {
@@ -359,6 +362,7 @@ test.describe('/prijava/ opens the statistics in a dialog', () => {
     await expect(page.getByTestId('prijava-stats-close')).toBeFocused();
     const frame = page.frameLocator('[data-testid="prijava-stats-frame"]');
     await expect(frame.locator('[data-sv="answer"] .sv-figure')).toHaveText(/3–4\s*min/);
+    await expect(frame.locator('[data-sv="period"]')).toContainText('90 završenih dana');
     await expect(frame.locator('.sv-top')).toBeHidden();
     await page.keyboard.press('Escape');
     await expect(dialog).toBeHidden();

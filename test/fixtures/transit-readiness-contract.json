@@ -283,11 +283,12 @@
     "transit-release",
     "catalogue",
     "departures",
-    "twin"
+    "twin",
+    "metrics"
    ],
    "components": {
     "front": {
-     "version": "v2",
+     "version": null,
      "releaseId": null,
      "mode": "invalid",
      "error": "transit-release-motion-http-503"
@@ -299,7 +300,7 @@
      "error": "transit-release-motion-http-503"
     },
     "metrics": {
-     "version": "v2",
+     "version": null,
      "releaseId": null
     },
     "catalogue": {
@@ -335,8 +336,79 @@
      "unknown": true
     },
     "metrics": {
-     "ok": true,
+     "ok": false,
+     "releaseId": null,
+     "reason": "transit-release-motion-http-503",
+     "unknown": true
+    }
+   }
+  }
+ },
+ "release-front-body-unreadable": {
+  "release": "000399-0123456789abcdef",
+  "verdict": "unknown",
+  "contract": {
+   "schema": 1,
+   "ready": false,
+   "unknown": [
+    "transit-release",
+    "catalogue",
+    "departures",
+    "twin",
+    "metrics"
+   ],
+   "components": {
+    "front": {
+     "version": null,
+     "releaseId": null,
+     "mode": "invalid",
+     "error": "transit-release-body-unreadable"
+    },
+    "twin": {
+     "version": "v2",
+     "releaseId": "000399-0123456789abcdef",
+     "mode": "release"
+    },
+    "metrics": {
+     "version": null,
      "releaseId": null
+    },
+    "catalogue": {
+     "version": "v2",
+     "releaseId": "000399-0123456789abcdef",
+     "mode": "release"
+    }
+   },
+   "capabilities": {
+    "transit-release": {
+     "ok": false,
+     "releaseId": null,
+     "reason": "transit-release-body-unreadable",
+     "unknown": true
+    },
+    "catalogue": {
+     "ok": false,
+     "releaseId": null,
+     "reason": "transit-release-body-unreadable",
+     "unknown": true
+    },
+    "departures": {
+     "ok": false,
+     "releaseId": null,
+     "reason": "transit-release-body-unreadable",
+     "unknown": true
+    },
+    "twin": {
+     "ok": false,
+     "releaseId": "000399-0123456789abcdef",
+     "reason": "transit-release-body-unreadable",
+     "unknown": true
+    },
+    "metrics": {
+     "ok": false,
+     "releaseId": null,
+     "reason": "transit-release-body-unreadable",
+     "unknown": true
     }
    }
   }

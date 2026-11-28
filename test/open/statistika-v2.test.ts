@@ -23,12 +23,12 @@ const names = { platform: (id: string) => id, crossing: (id: string) => id, appr
 const uncollected = { fromMs: null, toMs: null, persistedThroughMs: null };
 
 describe('public report selection', () => {
-  it('defaults to the prior 14 Zagreb dates and excludes the current day at local midnight', () => {
+  it('defaults to the prior 90 Zagreb dates and excludes the current day at local midnight', () => {
     const parsed = parseTransitQuery(url(), new Date('2026-11-26T23:01:00Z'));
     const body: PublicTransitReport = emptyTransitReport(parsed, +now, 'collecting', 'no-collected-evidence');
-    expect(body.window).toMatchObject({ days: 14, fromDay: '2026-11-13', throughDay: '2026-11-26',
+    expect(body.window).toMatchObject({ days: 90, fromDay: '2026-08-29', throughDay: '2026-11-26',
       timeZone: 'Europe/Zagreb', completedDaysOnly: true, toMs: Date.parse('2026-11-26T23:00:00Z') });
-    expect(body.completeness).toEqual({ availableBuckets: 0, expectedBuckets: 224, unknownBuckets: 224,
+    expect(body.completeness).toEqual({ availableBuckets: 0, expectedBuckets: 1440, unknownBuckets: 1440,
       provisionalBuckets: 0, truncated: false });
     expect(body.collected).toEqual(uncollected);
   });

@@ -122,12 +122,15 @@ describe('/stats with a verified caller', () => {
     expect(html).toContain('2 dana do 2026-03-30 · od 2026-03-29');
   });
 
-  it('clamps ?days= to 1..365 and defaults to 30', async () => {
+  it('clamps ?days= to 1..365 and defaults to 90', async () => {
     const deps = { verify: allow, ...STORE, loadTwin: async () => null, now: NOW };
     const big = await (await call('/stats?days=9999', deps))!.text();
     expect(big).toContain('365 dana');
     const bad = await (await call('/stats?days=abc', deps))!.text();
-    expect(bad).toContain('30 dana');
+    expect(bad).toContain('90 dana do 2026-09-11 · od 2026-06-14');
+    const defaultPage = await (await call('/stats', deps))!.text();
+    expect(defaultPage).toContain('90 dana do 2026-09-11 · od 2026-06-14');
+    expect(defaultPage).toContain('href="/stats/data.json?days=90"');
     const zero = await (await call('/stats?days=0', deps))!.text();
     expect(zero).toContain('1 dana');
   });

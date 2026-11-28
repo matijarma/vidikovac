@@ -22,7 +22,8 @@ const fresh = () => twinStub(testEnv, `transit-release-test-${++seq}`);
 const releaseState = (feedVersion: string): TransitReleaseState => ({ mode: 'release', release: { releaseId: RELEASE_ID, feedVersion, graphHash: NET.graphHash } as TransitRelease });
 
 async function published(state: TransitReleaseState | null) {
-  setTwinTransitReleaseForTest(state === null ? null : async () => state);
+  // null: no release deployed (release 0), stated explicitly rather than read from whatever app/dist holds.
+  setTwinTransitReleaseForTest(async () => state ?? { mode: 'legacy' });
   const { lon, lat } = lonLatOf({ x: 400, y: 0 });
   setTwinUpstreamForTest(async () => new Response(frame(T0, [{ vehicleId: 'a', tripId: 't1a', routeId: '1', lon, lat, at: T0 - 5 }]), { status: 200, headers: { etag: 'x' } }));
   const stub = fresh();

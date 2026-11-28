@@ -137,13 +137,17 @@ export function readinessContract(input: ReadinessInputs): ReadinessContract {
     departures: capability(frontOk && input.departures.ok, releaseId, !frontOk ? frontProblem : input.departures),
     twin: capability(frontOk && agrees(twin) && twin!.consistent, twin?.releaseId ?? null, twinProblem),
     // MetricsDO on another version, or not answering, is unknown; on this version with the wrong capabilities, wrong.
-    metrics: capability(deployment.metrics.state === 'ready', releaseId, { reason: deployment.metrics.reason ?? deployment.metrics.state,
-      unknown: deployment.metrics.reason !== 'runtime-capability-mismatch' && deployment.metrics.reason !== 'runtime-identity-invalid' }),
+    // Its release is the front's, so while the front's could not be read, so is MetricsDO's.
+    metrics: frontUnknown ? capability(false, releaseId, frontProblem)
+      : capability(deployment.metrics.state === 'ready', releaseId, { reason: deployment.metrics.reason ?? deployment.metrics.state,
+        unknown: deployment.metrics.reason !== 'runtime-capability-mismatch' && deployment.metrics.reason !== 'runtime-identity-invalid' }),
   };
+  // A front whose release could not be read just now has no observed identity: like a Durable Object that did
+  // not answer, its version is null, and so is MetricsDO's, whose release is the front's.
   const components: ReadinessContract['components'] = {
-    front: { version: deployment.expectedDeploymentId, releaseId, mode: front.mode, ...(front.error ? { error: front.error } : {}) },
+    front: { version: frontUnknown ? null : deployment.expectedDeploymentId, releaseId, mode: front.mode, ...(front.error ? { error: front.error } : {}) },
     twin: component(input.twin),
-    metrics: { version: deployment.metrics.deploymentId, releaseId },
+    metrics: { version: frontUnknown ? null : deployment.metrics.deploymentId, releaseId },
     catalogue: component(input.catalogue),
   };
   const unknown = READINESS_CAPABILITIES.filter((name) => capabilities[name].unknown === true);

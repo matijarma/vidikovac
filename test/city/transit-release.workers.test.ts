@@ -130,7 +130,7 @@ describe('transit release loader',()=>{
       failed = true;
       return new Response(new ReadableStream({ start(controller) { controller.error(new Error('interrupted')); } }));
     });
-    expect(await loadTransitRelease({ ASSETS: flaky.binding })).toEqual({ mode: 'invalid', error: 'transit-release-unreachable', transient: true });
+    expect(await loadTransitRelease({ ASSETS: flaky.binding })).toEqual({ mode: 'invalid', error: 'transit-release-body-unreadable', transient: true });
     expect((await loadTransitRelease({ ASSETS: flaky.binding })).mode).toBe('release');
   });
   it('verifies crossing graph and original timetable source as well as their bytes', async () => {
@@ -159,6 +159,24 @@ describe('transit release loader',()=>{
     const flaky=assets(()=>{if(fail)throw new Error('down');return new Response(JSON.stringify(release('3')));});
     expect((await loadTransitRelease({ASSETS:flaky.binding})).mode).toBe('invalid');
     fail=false;expect((await loadTransitRelease({ASSETS:flaky.binding})).mode).toBe('release');
+  });
+  it('reads a manifest body that fails mid-stream as transient, not remembered, and recovers on the same binding',async()=>{
+    // Review B2 residual: the fetch resolves, the body stream errors once; the deployed bytes are fine.
+    let broken=true;
+    const once=assets(()=>{
+      if(!broken)return new Response(JSON.stringify(release('9')));
+      broken=false;
+      return new Response(new ReadableStream({start(c){c.error(new Error('transient ASSETS body disconnect'));}}),{status:200});
+    });
+    expect(await loadTransitRelease({ASSETS:once.binding})).toEqual({mode:'invalid',error:'transit-release-body-unreadable',transient:true});
+    const again=await loadTransitRelease({ASSETS:once.binding});
+    expect(again.mode).toBe('release');
+    expect(once.calls.filter(p=>p==='/data/transit-release.json')).toHaveLength(2);
+    // Read bytes that do not decode are the deployment's: remembered, definitive.
+    const malformed=assets('{"schema":1,');
+    expect(await loadTransitRelease({ASSETS:malformed.binding})).toEqual({mode:'invalid',error:'transit-release-json'});
+    await loadTransitRelease({ASSETS:malformed.binding});
+    expect(malformed.calls).toEqual(['/data/transit-release.json']);
   });
 });
 describe('catalogue overlay',()=>{

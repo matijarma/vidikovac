@@ -9,7 +9,7 @@ does not prove pickup permission, so non-final pickup stays null until the
 artefacts are rebuilt. The catalogue uses the network's published route
 labels. Unknown revenue status and absent platform names stay null.
 
-`GET /api/statistika/v2` defaults to 14 completed Europe/Zagreb civil days,
+`GET /api/statistika/v2` defaults to 90 completed Europe/Zagreb civil days,
 all day classes, and 06:00–22:00. It accepts `days=7|14|30|90`,
 `day=all|weekday|weekend`, `band=day|all|morning|midday|afternoon|evening|night`
 and optional `platform`, `route`, `direction=0|1`,
@@ -185,7 +185,7 @@ incompatible geometry drops it back to the timetable without an edit.
 
 ## Public usage
 
-`GET /api/statistika/v2/usage?days=7|30|90` (default 30) publishes the
+`GET /api/statistika/v2/usage?days=7|30|90` (default 90) publishes the
 anonymous page-engagement aggregates as `PublicUsageReport`. Each cohort gets
 qualified openings (`page_visible`, ten foreground seconds) and interacted
 openings (`page_engaged`, a trusted activation), per completed Zagreb day and

@@ -145,6 +145,8 @@ class World:
         self.r2_get_fault = {}     # key -> (rc, stderr)
         self.clone_fail_once = False
         self.duplicate_parts = False
+        self.stale_dist = False            # the builder leaves a previous candidate's app/dist behind
+        self.dist_seen_by_test = []        # whether app/dist existed each time `npm test` ran
         self.join_exits, self.join_calls, self.gate_exits = [], 0, {}  # scripted gate exit codes
         self.red_test_files = None  # files a red `npm test` names in its JSON report (None: it writes no report)
         self.delay = None          # argv -> seconds the command takes
@@ -175,6 +177,8 @@ class World:
             return rc, json.dumps({'outcome': {0: 'pass', 1: 'join-regression', 3: 'insufficient-evidence', 4: 'unavailable'}.get(rc, 'x')}).encode(), b''
         if tool == 'npm':
             name = argv[2] if argv[1] == 'run' else argv[1]
+            if name == 'test':
+                self.dist_seen_by_test.append((self.repo / 'app' / 'dist').exists())
             rc = self.gate_exits[name].pop(0) if self.gate_exits.get(name) else 1 if name == self.failing_gate else 0
             report = next((a.split('=', 1)[1] for a in argv if a.startswith('--outputFile.json=')), None)
             if report and rc == 1 and self.red_test_files is not None:
@@ -303,6 +307,10 @@ class World:
         for name, path in tm.MOTION.items():
             files[path] = json.dumps({'feedVersion': '000399', 'what': name}).encode()
         manifest, bodies = release(CANDIDATE_ID, ZIP_SHA, '2026-12-11T23:00:00.000Z', 'new')
+        if self.stale_dist:
+            for rel in ('app/dist/data/transit-release.json', '.wrangler/state/v3/x'):
+                (self.repo / rel).parent.mkdir(parents=True, exist_ok=True)
+                (self.repo / rel).write_text('{"releaseId": "000397-ffffffffffffffff"}')
         if self.duplicate_parts:  # two empty partitions: identical bytes, one content address, two part references
             bodies[1] = bodies[0]
             manifest['zet']['chunks'][1] = {**manifest['zet']['chunks'][0], 'part': '01'}
@@ -1004,9 +1012,9 @@ class Publish(Run):
         self.assertEqual(saved['receipt']['profileVersion'], 3)
 
     def test_unknown_evidence_exit_does_not_block_the_recovered_candidate(self):
-        self.world.join_exits = [70]
+        self.world.join_exits = [70, 70, 70]
         code, result = self.main()
-        self.assertEqual((code, result['status']['errors']), (1, ['gate-joins-infrastructure']))
+        self.assertEqual((code, result['status']['errors']), (1, ['gate-joins-unavailable']))
         self.assertNotIn(FINGERPRINT, self.failed())
         code, result = self.main()
         self.assertEqual((code, result['outcome']), (0, 'candidate-ready'))
@@ -1265,6 +1273,33 @@ class Activation(Run):
 class GateOutcomes(Run):
     """Review B4: only a demonstrated candidate defect blocks the (archive, tree) fingerprint."""
 
+    def test_an_evidence_exit_outside_the_convention_is_unavailable_never_a_block(self):
+        # Review S3: exit 70 (EX_SOFTWARE) from the join tool, then the tool recovers.
+        self.world.join_exits = [70, 70, 70]
+        code, result = self.main()
+        self.assertEqual((code, result['outcome'], result['status']['errors']), (1, 'failed', ['gate-joins-unavailable']))
+        self.assertEqual(self.world.join_calls, tm.EVIDENCE_ATTEMPTS)
+        self.assertEqual(self.failed(), [])
+        code, result = self.later(6 * 3600)
+        self.assertEqual((code, result['outcome']), (0, 'candidate-ready'), result['status']['errors'])
+        self.assertEqual(self.world.join_calls, tm.EVIDENCE_ATTEMPTS + 1)
+        # The same for the acceptance command; and a single odd exit is retried within the run.
+        self.world.gate_exits = {'accept': [70]}
+        code, result = self.later(6 * 3600)
+        self.assertEqual((code, result['outcome']), (0, 'candidate-ready'), result['status']['errors'])
+        for rc in (5, 70, 123):
+            self.assertEqual(tm.gate_failure(rc, evidence=True), 'unavailable')
+            self.assertEqual(tm.gate_failure(rc, evidence=False), 'candidate')
+        self.assertEqual(tm.gate_failure(1, evidence=True), 'candidate')
+
+    def test_no_gate_sees_a_previous_build_output(self):
+        # A previous candidate's app/dist (the Worker test pool serves it as ASSETS) and wrangler state left behind.
+        self.world.stale_dist = True
+        code, result = self.main()
+        self.assertEqual((code, result['outcome']), (0, 'candidate-ready'), result['status']['errors'])
+        self.assertEqual(self.world.dist_seen_by_test, [False])
+        self.assertFalse((self.state / 'repo' / '.wrangler').exists())
+
     def later(self, seconds, *flags):
         self.clock.sleep(seconds)
         return self.main(*flags)
@@ -1505,6 +1540,18 @@ class ReadinessContractJoin(Run):
         for name, f in CONTRACTS.items():
             with self.subTest(scenario=name):
                 self.assertEqual(tm.readiness_verdict(f['contract'], f['release'])[0], f['verdict'])
+
+    def test_a_manifest_body_that_cannot_be_read_keeps_a_healthy_activation_pending(self):
+        # Review B2 residual: the front's ASSETS body stream fails; the Durable Objects read the release fine.
+        self.assertEqual(CONTRACTS['release-front-body-unreadable']['contract']['components']['front']['error'], 'transit-release-body-unreadable')
+        self.serve_after_push('release-front-body-unreadable')
+        code, result = self.main('--publish')
+        self.assertEqual((code, result['outcome'], result['status']['errors']), (3, 'activation-pending', ['activation-readiness-unknown']))
+        self.assertEqual(self.reverts(), [])
+        self.serve_after_push('release-ready')
+        code, result = self.main('--publish')
+        self.assertEqual((code, result['outcome']), (0, 'published'), result['status']['errors'])
+        self.assertEqual(self.world.pushed, [OURS])
 
     def test_a_transient_store_failure_keeps_a_healthy_activation_pending_and_never_reverts(self):
         # The reviewer's reproduction: R2 throws inside the readiness endpoint; manifest, catalogue and chunks are fine.

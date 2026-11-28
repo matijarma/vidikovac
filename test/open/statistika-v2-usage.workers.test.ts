@@ -31,7 +31,7 @@ describe('/api/statistika/v2/usage', () => {
     expect(response.headers.get('access-control-allow-origin')).toBe('*');
     const body = await response.json<PublicUsageReport>();
     expect(publicUsageReportProblems(body)).toEqual([]);
-    expect(body).toMatchObject({ version: 2, status: 'ready', window: { days: 30, completedDaysOnly: true }, rules: { minCell: 10, roundTo: 5 } });
+    expect(body).toMatchObject({ version: 2, status: 'ready', window: { days: 90, completedDaysOnly: true }, rules: { minCell: 10, roundTo: 5 } });
     expect(body.cohorts.map((c) => c.cohort)).toEqual(['public', 'session-venue', 'session-evaluation']);
     expect(body.cohorts.every((c) => c.qualified.total === null && c.interacted.total === null)).toBe(true);
   });

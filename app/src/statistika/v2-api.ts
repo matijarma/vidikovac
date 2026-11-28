@@ -6,6 +6,7 @@
 // five seconds. A failed or aborted read leaves nothing behind.
 import {
   STATISTIKA_V2,
+  PUBLIC_USAGE_DEFAULT_DAYS,
   type PublicArrivals,
   type PublicTransitReport,
   type PublicUsageReport,
@@ -21,7 +22,7 @@ export const USAGE_PATH = '/api/statistika';
 /** Page openings per cohort (anonymous engagement aggregates), completed days only. */
 export const USAGE_V2_PATH = '/api/statistika/v2/usage';
 /** The usage disclosure reads the v1 report's default window, and the same number of completed days of openings. */
-export const USAGE_DAYS = 30;
+export const USAGE_DAYS = PUBLIC_USAGE_DEFAULT_DAYS;
 
 export const HISTORY_TTL_MS = 5 * 60_000;
 export const ARRIVALS_TTL_MS = 5_000;

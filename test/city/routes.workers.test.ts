@@ -1,10 +1,14 @@
 import {createExecutionContext,env} from 'cloudflare:test';
-import {describe,expect,it} from 'vitest';
+import {afterEach,beforeEach,describe,expect,it} from 'vitest';
 import type {Env} from '../../worker/env';
 import {handleCity} from '../../worker/routes/city';
 import {CITY_PREFIX,MANIFEST_KEY} from '../../worker/city/catalogue';
 import {stopShard} from '../../worker/city/schedules';
+import {setDeployedTransitReleaseForTest} from '../../worker/city/transit-release';
 const testEnv=env as unknown as Env;
+// Release 0 (no transit release deployed), whatever a previous build left in app/dist, which the pool serves as ASSETS.
+beforeEach(()=>setDeployedTransitReleaseForTest({mode:'legacy'}));
+afterEach(()=>setDeployedTransitReleaseForTest(null));
 let limiterCalls=0;
 async function call(path:string,method='GET',allow=true){
   const url=new URL('https://city.test'+path),request=new Request(url,{method});

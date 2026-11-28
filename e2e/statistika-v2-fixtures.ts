@@ -122,7 +122,7 @@ export interface FixtureQuery {
   crossing?: string | null;
 }
 
-export const DEFAULT_QUERY: FixtureQuery = { days: 14, day: 'all', band: 'day', platform: DEFAULT_PLATFORM, route: '6', direction: 1, proxy: 'arrival' };
+export const DEFAULT_QUERY: FixtureQuery = { days: 90, day: 'all', band: 'day', platform: DEFAULT_PLATFORM, route: '6', direction: 1, proxy: 'arrival' };
 
 /** The completed civil days of the query and each day's UTC band windows. */
 function civilWindows(q: FixtureQuery): { fromDay: string; throughDay: string; dates: string[]; byDate: Map<string, TimeWindow[]> } {
@@ -452,21 +452,21 @@ export function arrivalsFixture(shape: ArrivalsShape, now = FIXTURE_NOW, q: Pick
 // ---- usage (v1 report, through its real builder) -------------------------------------------------
 
 export function usageFixture(shape: 'sparse' | 'empty' | 'busy' = 'sparse'): PublicStats {
-  return statistikaFixture(shape, 30);
+  return statistikaFixture(shape, 90);
 }
 
 // ---- page openings (v2 usage report) ---------------------------------------------------------------
 
 /**
- * Thirty completed days of openings per cohort, every count a publishable one
+ * Ninety completed days of openings per cohort, every count a publishable one
  * (at least 10, a multiple of 5) or null. `sparse`: public pages publish on some
  * days, the session cohorts never; `busy`: every cohort publishes; `empty`:
  * nothing passed the rule anywhere.
  */
 export function usageV2Fixture(shape: 'sparse' | 'empty' | 'busy' = 'sparse'): PublicUsageReport {
   const throughDay = addDays(FIXTURE_TODAY, -1);
-  const fromDay = addDays(FIXTURE_TODAY, -30);
-  const days = Array.from({ length: 30 }, (_, i) => addDays(fromDay, i));
+  const fromDay = addDays(FIXTURE_TODAY, -90);
+  const days = Array.from({ length: 90 }, (_, i) => addDays(fromDay, i));
   const next = rng(shape === 'busy' ? 51 : 52);
   const measure = (publishes: (i: number) => boolean, scale: number): PublicUsageMeasure => {
     const daily = days.map((_, i) => (publishes(i) ? 10 + 5 * Math.floor(next() * scale) : null));
@@ -477,7 +477,7 @@ export function usageV2Fixture(shape: 'sparse' | 'empty' | 'busy' = 'sparse'): P
     shape === 'empty' ? () => false : shape === 'busy' ? () => true : cohort === 'public' ? (i) => i % 3 === 0 : () => false;
   return {
     version: 2, status: 'ready', reasons: [], generatedAtMs: FIXTURE_NOW - 60_000,
-    window: { days: 30, fromDay, throughDay, timeZone: 'Europe/Zagreb', completedDaysOnly: true },
+    window: { days: 90, fromDay, throughDay, timeZone: 'Europe/Zagreb', completedDaysOnly: true },
     days, rules: { minCell: 10, roundTo: 5 },
     cohorts: PUBLIC_USAGE_COHORTS.map((cohort) => ({
       cohort,

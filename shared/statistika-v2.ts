@@ -126,7 +126,7 @@ export function isListed<const T extends string>(list: readonly T[], value: unkn
 }
 export const TRANSIT_REPORT_DAYS = [7, 14, 30, 90] as const;
 export type TransitReportDays = (typeof TRANSIT_REPORT_DAYS)[number];
-export const TRANSIT_DEFAULT_DAYS: TransitReportDays = 14;
+export const TRANSIT_DEFAULT_DAYS: TransitReportDays = 90;
 export const TRANSIT_DAY_CLASSES = ['all', 'weekday', 'weekend'] as const;
 export type TransitDayClass = (typeof TRANSIT_DAY_CLASSES)[number];
 export const TRANSIT_TIME_BANDS = ['day', 'all', 'morning', 'midday', 'afternoon', 'evening', 'night'] as const;
@@ -508,7 +508,7 @@ export interface PublicArrivals {
 
 export const PUBLIC_USAGE_DAYS = [7, 30, 90] as const;
 export type PublicUsageDays = (typeof PUBLIC_USAGE_DAYS)[number];
-export const PUBLIC_USAGE_DEFAULT_DAYS: PublicUsageDays = 30;
+export const PUBLIC_USAGE_DEFAULT_DAYS: PublicUsageDays = 90;
 /** The cohorts in wire order: public pages, sessions on venue screens, sessions on temporary screens. */
 export const PUBLIC_USAGE_COHORTS: readonly EngagementCohort[] = ENGAGEMENT_COHORTS;
 

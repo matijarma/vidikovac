@@ -52,7 +52,7 @@ describe('/api/statistika/v2', () => {
     let calls = 0;
     const history = async (_env: Env, query: TransitReportQuery) => { calls++; return read(query); };
     const host = 'stats-v2-cache';
-    const cache = await api(host, '?band=day&day=all&days=14', { history });
+    const cache = await api(host, '?band=day&day=all&days=90', { history });
     expect(cache.headers.get('cache-control')).toBe('public, max-age=0, s-maxage=300');
     expect(cache.headers.get('access-control-allow-origin')).toBe('*');
     expect(cache.headers.get('access-control-expose-headers')).toBe('etag');

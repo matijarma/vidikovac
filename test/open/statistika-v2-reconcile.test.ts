@@ -235,7 +235,7 @@ describe('public usage: page openings', () => {
 
   it('accepts only days=7|30|90 and nothing else, and words an outage with a listed code', () => {
     const at = (q: string) => publicUsageWindow(new URL('https://stats.test/api/statistika/v2/usage' + q), new Date('2026-11-27T12:00:00Z'));
-    expect(at('')?.days).toBe(30);
+    expect(at('')?.days).toBe(90);
     expect(at('?days=90')?.fromDay).toBe('2026-08-29');
     for (const q of ['?days=14', '?days=365', '?dani=30', '?days=7&days=30', '?days=7&cohort=public']) expect(at(q), q).toBeNull();
     const down = unavailablePublicUsage(at('')!, 0);

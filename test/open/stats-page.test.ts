@@ -189,7 +189,7 @@ describe('renderStatsPage', () => {
   });
 
   it('exports the window constants the route clamps against', () => {
-    expect(DEFAULT_DAYS).toBe(30);
+    expect(DEFAULT_DAYS).toBe(90);
     expect(MAX_DAYS).toBe(365);
   });
 });

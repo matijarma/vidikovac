@@ -33,6 +33,7 @@ import { WAIT_PUBLICATION_POLICY, gatePassengerWaitSummary } from '../../shared/
 import {
   DEFAULT_PLATFORM,
   DEFAULT_QUERY,
+  type FixtureQuery,
   FIXTURE_NOW,
   arrivalsFixture,
   catalogueFixture,
@@ -152,9 +153,9 @@ describe('the address and the catalogue', () => {
     expect(resolveSelection(parseState(`?platform=${DEFAULT_PLATFORM}`), withLaunch).choice?.platform).toBe(DEFAULT_PLATFORM);
     expect(resolveSelection(parseState(''), catalogue).choice).toEqual(CHOICE);
   });
-  it('parses only the closed vocabularies and defaults to fourteen completed days, daytime band, tram', () => {
+  it('parses only the closed vocabularies and defaults to ninety completed days, daytime band, tram', () => {
     const s = parseState('?days=31&day=sunday&band=dusk&mode=ferry&direction=2&proxy=doors');
-    expect(s).toMatchObject({ view: 'razdoblje', days: 14, day: 'all', band: 'day', mode: 'tram', direction: null, proxy: null, platform: null });
+    expect(s).toMatchObject({ view: 'razdoblje', days: 90, day: 'all', band: 'day', mode: 'tram', direction: null, proxy: null, platform: null });
     expect(parseState('?prikaz=sada&days=90&day=weekend&band=night').view).toBe('sada');
   });
   it('writes the state back with lagano and ugradeno carried along', () => {
@@ -329,7 +330,7 @@ describe('drawing', () => {
     expect(text(root.querySelector('.sv-figure-value'))).toBe('3–4');
     expect(text(root.querySelector('.sv-figure-unit'))).toBe('min');
     expect(text(root.querySelector('[data-sv="figure-phrase"]'))).toBe('Prosječno čekanje: od 3 do 4 min');
-    expect(text(root.querySelector('[data-sv="period"]'))).toBe('13.–26. 11. 2026. · 14 završenih dana · svi dani, dnevno 06–22 h');
+    expect(text(root.querySelector('[data-sv="period"]'))).toBe('29. 8. – 26. 11. 2026. · 90 završenih dana · svi dani, dnevno 06–22 h');
     expect(text(root)).toContain('Pouzdano praćeno100 % promatranog vremena');
     expect(text(root)).toContain('Nije prosjek cijele godine');
     expect(root.querySelector('[data-sv="now-compact"]')).toBeNull();
@@ -351,7 +352,7 @@ describe('drawing', () => {
     expect(outcome.publishable).toBe(false);
     expect(text(root.querySelector('.sv-figure'))).toBe('Mjerenje u tijeku');
     expect(text(root)).toContain('Prikupljenood 25. 11. 2026. u 06:00');
-    expect(text(root)).toContain('Sati s podacima32 od 224 sata (za 192 se ne zna)');
+    expect(text(root)).toContain('Sati s podacima32 od 1.440 sati (za 1.408 se ne zna)');
     expect(root.querySelector('[data-sv="now-compact"]')).not.toBeNull();
   });
   it('unavailable: says so with the reason, never a zero', () => {
@@ -448,7 +449,7 @@ describe('drawing', () => {
     expect(text(usage.querySelector('tr[data-usage="engagement-public"] td'))).toBe(String(sparse.cohorts[0]!.qualified.total));
     expect(text(usage.querySelector('tr[data-usage="engagement-session-venue"] td'))).toBe('nema objavljivog broja');
     expect(text(usage.querySelector('tr[data-usage="engagement-session-evaluation"] td'))).toBe('nema objavljivog broja');
-    expect(text(usage)).toContain('Otvaranja stranica, 30 završenih dana (28. 10. – 26. 11. 2026.)');
+    expect(text(usage)).toContain('Otvaranja stranica, 90 završenih dana (29. 8. – 26. 11. 2026.)');
     expect(text(usage)).toContain('nikad se ne zbrajaju');
     // One part failing never hides the other.
     renderUsage(usage, { stats: usageFixture('busy'), statsError: null, engagement: null, engagementError: null, loading: false });
@@ -462,7 +463,7 @@ describe('the static page agrees with the contract', () => {
   it('offers exactly the contract periods, day classes and bands, the default checked', () => {
     document.body.innerHTML = BODY;
     expect([...document.querySelectorAll<HTMLInputElement>('input[name="days"]')].map((i) => Number(i.value))).toEqual([...TRANSIT_REPORT_DAYS]);
-    expect(document.querySelector<HTMLInputElement>('input[name="days"]:checked')!.value).toBe('14');
+    expect(document.querySelector<HTMLInputElement>('input[name="days"]:checked')!.value).toBe('90');
     expect([...document.querySelectorAll<HTMLInputElement>('input[name="day"]')].map((i) => i.value)).toEqual([...TRANSIT_DAY_CLASSES]);
     const bands = [...document.querySelectorAll<HTMLOptionElement>('select[name="band"] option')];
     expect(bands.map((o) => o.value)).toEqual([...TRANSIT_TIME_BANDS]);
@@ -508,7 +509,7 @@ function fixtureAnswer(shape: 'ready' | 'insufficient' = 'ready') {
     if (u.pathname === '/api/statistika/v2/catalogue') return catalogueFixture('ready');
     if (u.pathname === '/api/statistika/v2') {
       const p = u.searchParams;
-      return reportFixture(shape, { days: Number(p.get('days')) as 14, day: p.get('day') as 'all', band: p.get('band') as 'day', platform: p.get('platform')!, route: p.get('route')!, direction: Number(p.get('direction')) as 0 | 1, proxy: p.get('proxy') as 'arrival' });
+      return reportFixture(shape, { days: Number(p.get('days')) as FixtureQuery['days'], day: p.get('day') as 'all', band: p.get('band') as 'day', platform: p.get('platform')!, route: p.get('route')!, direction: Number(p.get('direction')) as 0 | 1, proxy: p.get('proxy') as 'arrival' });
     }
     if (u.pathname === '/api/city/arrivals') return arrivalsFixture('ready', Date.now());
     if (u.pathname === '/api/statistika') return usageFixture('sparse');
@@ -534,7 +535,7 @@ describe('the controller', () => {
     page = startStatistikaPage({ fetch: h.fetch });
     await page.idle();
     const q = new URLSearchParams(location.search);
-    expect([q.get('platform'), q.get('route'), q.get('direction'), q.get('proxy'), q.get('days'), q.get('band'), q.get('lagano')]).toEqual([DEFAULT_PLATFORM, '6', '1', 'arrival', '14', 'day', '1']);
+    expect([q.get('platform'), q.get('route'), q.get('direction'), q.get('proxy'), q.get('days'), q.get('band'), q.get('lagano')]).toEqual([DEFAULT_PLATFORM, '6', '1', 'arrival', '90', 'day', '1']);
     expect(text(document.querySelector('[data-sv="selection"]'))).toBe('Trg bana J. Jelačića (peron 2) · linija 6, smjer Sopot · dolazak na stajalište');
     expect(text(document.querySelector('.sv-figure-value'))).toBe('3–4');
     expect(document.querySelector<HTMLSelectElement>('select[name="platform"]')!.value).toBe(DEFAULT_PLATFORM);
