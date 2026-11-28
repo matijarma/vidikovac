@@ -4,13 +4,19 @@ import { recordMetric } from '../metrics';
 import type { Env } from '../env';
 import { HistoryArchive } from '../twin/history-archive';
 import { type HistoryBatch, zagrebMidnight } from '../twin/history-batch';
+import {
+  ensureHistoryTodayCells, ensureHistoryTodayCoverage, HISTORY_TODAY_FLOOR_MONTH, HISTORY_TODAY_SINCE_KEY, preserveFirstPrunedVisit,
+  readFirstHistoryVisit, readHistoryToday, readTodayThrough, type HistoryTodayQuery,
+} from '../twin/history-today';
 import type { TransitReportQuery } from '../../shared/statistika-v2';
 import { zagrebDate } from '../../shared/motion/episode-learning';
 import { scheduleInstant } from '../city/schedules';
-import { HOUR_MS } from '../../shared/motion/transit-history';
+import { DAY_MS, HOUR_MS } from '../../shared/motion/transit-history';
 
 export class HistoryDO extends DurableObject<Env> {
   private readonly archive: HistoryArchive;
+  private todayCellsReady = false;
+  private todayCoverageReady = false;
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.archive = new HistoryArchive(ctx.storage);
@@ -29,6 +35,48 @@ export class HistoryDO extends DurableObject<Env> {
   }
   read(query: TransitReportQuery) {
     return { ...this.archive.readCells(query), collected: this.archive.bounds() };
+  }
+  today(query: HistoryTodayQuery) {
+    if (!this.todayCellsReady) {
+      ensureHistoryTodayCells(this.ctx.storage.sql);
+      this.todayCellsReady = true;
+    }
+    this.ensureTodayCoverage();
+    return readHistoryToday(this.ctx.storage.sql, query);
+  }
+  todayThrough() {
+    this.ensureTodayCoverage();
+    return readTodayThrough(this.ctx.storage.sql).throughMs;
+  }
+  private ensureTodayCoverage() {
+    if (this.todayCoverageReady) return;
+    ensureHistoryTodayCoverage(this.ctx.storage.sql);
+    this.todayCoverageReady = true;
+  }
+  todayFirstVisit() {
+    return readFirstHistoryVisit(this.ctx.storage.sql);
+  }
+  /** The floor shard owns this cache so it survives civil-month rollover and visit retention. */
+  async todayObservedSince(month: string): Promise<number | null> {
+    const storage = this.ctx.storage;
+    const cached = await storage.get<number>(HISTORY_TODAY_SINCE_KEY);
+    if (cached !== undefined) return cached;
+    let first = this.todayFirstVisit();
+    if (first === null && month > HISTORY_TODAY_FLOOR_MONTH) {
+      const date = new Date(month + '-01T12:00:00Z');
+      for (let shard = month; shard > HISTORY_TODAY_FLOOR_MONTH;) {
+        const at = await historyStub(this.env, shard).todayFirstVisit();
+        if (at !== null) first = at; // Every visit in an older civil month is earlier.
+        date.setUTCMonth(date.getUTCMonth() - 1);
+        shard = date.toISOString().slice(0, 7);
+      }
+    }
+    // Empty results must be retried: collection might not have started.
+    if (first === null) return null;
+    const written = await storage.get<number>(HISTORY_TODAY_SINCE_KEY);
+    if (written !== undefined) return written;
+    await storage.put(HISTORY_TODAY_SINCE_KEY, first);
+    return first;
   }
   /** Streaming private recovery export; sealing survives eviction or lost R2
    * acknowledgements. A conditional retry can never replace an existing day. */
@@ -174,7 +222,9 @@ export class HistoryDO extends DurableObject<Env> {
       recordMetric(this.env, 'twin_measurement', 'history-export', 'failed');
       throw error;
     }
-    this.archive.prune(Date.now());
+    const nowMs = Date.now();
+    preserveFirstPrunedVisit(this.ctx.storage.sql, nowMs - 90 * DAY_MS);
+    this.archive.prune(nowMs);
   }
 }
 export function historyStub(env: Pick<Env, 'HISTORY_DO'>, month: string): DurableObjectStub<HistoryDO> {

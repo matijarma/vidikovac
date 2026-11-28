@@ -160,6 +160,16 @@ export function passengerWaitCell(
     summary: versions.releaseId === null ? { ...summary, releaseIds: [] } : summary,
   };
 }
+export function mergeDurationHistograms(a: DurationHistogram, b: DurationHistogram): DurationHistogram {
+  return {
+    boundariesSec: a.boundariesSec,
+    lowerCounts: a.lowerCounts.map((n, i) => n + b.lowerCounts[i]),
+    upperCounts: a.upperCounts.map((n, i) => n + b.upperCounts[i]),
+    upperOverflow: a.upperOverflow + b.upperOverflow,
+    unbounded: a.unbounded + b.unbounded,
+  };
+}
+
 export function mergeHistoryCells(a: HistoryCell, b: HistoryCell): HistoryCell {
   if (historyCellKey(a) !== historyCellKey(b)) throw new TypeError('transit history: incompatible cells');
   const base = {
@@ -203,12 +213,6 @@ export function mergeHistoryCells(a: HistoryCell, b: HistoryCell): HistoryCell {
     serviceDates: [...new Set([...a.serviceDates, ...b.serviceDates])].sort(),
     lowerDurationSumSec: a.lowerDurationSumSec + b.lowerDurationSumSec,
     finiteUpperDurationSumSec: a.finiteUpperDurationSumSec + b.finiteUpperDurationSumSec,
-    histogram: {
-      boundariesSec: a.histogram.boundariesSec,
-      lowerCounts: a.histogram.lowerCounts.map((n, i) => n + b.histogram.lowerCounts[i]),
-      upperCounts: a.histogram.upperCounts.map((n, i) => n + b.histogram.upperCounts[i]),
-      upperOverflow: a.histogram.upperOverflow + b.histogram.upperOverflow,
-      unbounded: a.histogram.unbounded + b.histogram.unbounded,
-    },
+    histogram: mergeDurationHistograms(a.histogram, b.histogram),
   } as DurationCell;
 }

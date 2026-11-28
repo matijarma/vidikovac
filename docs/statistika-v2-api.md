@@ -103,6 +103,63 @@ the row's method; it is null for dwell, separately classified and insufficient
 rows. The report's edge cache key carries a shape tag, so a deployment that
 adds fields never serves a body cached by the previous one.
 
+## Today so far
+
+`GET /api/statistika/v2/today?platform=&route=&direction=&proxy=&mode=`
+requires all five selection fields. It accepts the same platform and route
+IDs, directions, proxies and modes as the period report. Unknown parameters,
+duplicates and missing or malformed values return 400. A valid selection
+that the deployed catalogue does not recognize as a boarding combination
+returns HTTP 200 with `status: 'unavailable'` and `selection-unknown`.
+
+This is one provisional Zagreb civil day. It publishes no passenger waiting
+estimate. The completed-day report reads its own evidence after the day
+closes; it never takes figures from this response.
+
+- `observedSinceMs` is the earliest retained or remembered visit timestamp
+  across the fleet since November 2026. Timetable entries do not start this
+  clock. `observedThroughMs` is the fleet's newest persisted coverage source
+  timestamp for the shards read, independent of the selection. Either can
+  be null. The half-open `window` starts at Zagreb midnight and ends at the
+  earlier of the coverage timestamp and the current time. If coverage is
+  missing or predates midnight, the window is empty.
+- `passages.observed` counts archived visits in the window whose selected
+  endpoint was witnessed: arrival at an intermediate stop or departure from
+  an outbound terminal. `scheduled` counts archived timetable occurrences
+  for the same selection and window. With no matching timetable rows it is
+  null: the archive cannot distinguish a missing schedule from zero service.
+  The first and last times are outer bounds. With at least two passages,
+  `gaps` gives the median and largest gaps as lower and upper bounds in
+  seconds. These gaps describe observed passages, not what a passenger
+  waited. No vehicle, trip, run or event ID leaves the history shard.
+- `dwell` pools the platform's hourly stop-dwell cells across routes. Its
+  median uses the same outer histogram bounds as the period report.
+  `dwell` is null with no samples; its `medianSec` is null when a finite
+  median range cannot be established. Hourly aggregates can include the
+  current partial hour; they cannot be split within an hour.
+- `crossings` lists up to five crossings for the route, direction and mode,
+  by descending `standingLowerSec` (sum of the lower bounds on standing
+  time). An approach ID is included only when all counted cells for that
+  crossing share the approach. `passages` is the number of traversal samples.
+  `stoppedAtLeast` subtracts the first lower-duration bin from those samples:
+  the first bin covers `[0, 5)` seconds, so only stands with a witnessed
+  lower bound of at least five seconds count toward this figure.
+
+The response is `collecting` with `no-passages-today` or `single-passage`,
+and `ready` from two passages on. `no-observation-yet` also appears when
+there is no fleet visit on record. `observation-stale` means the coverage
+timestamp is more than 15 minutes old. `read-truncated` always accompanies
+`truncated: true`: at least one indexed read exceeded its bound, so counts,
+gaps and ranking reflect only the rows read. An unavailable response claims
+no counts, even though the required observed field is zero.
+
+Successful responses use `Cache-Control: public, max-age=0, s-maxage=60`.
+Their edge key is the sorted selection plus the current minute. The weak
+ETag excludes `generatedAtMs`; conditional GET and HEAD are supported.
+An unavailable reader returns HTTP 503 with `history-unavailable` and
+`Cache-Control: no-store`. A body that fails contract validation returns
+HTTP 500 and is also uncached.
+
 ## Next departures
 
 `GET /api/city/arrivals?platform=<GTFS stop id>[&route=<route id>][&direction=0|1]`

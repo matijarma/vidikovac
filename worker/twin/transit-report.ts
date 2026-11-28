@@ -14,7 +14,7 @@ export function provenanceOf(cell: HistoryCell): TransitProvenance {
   return { measurementVersion: cell.measurementVersion, learningVersion: cell.learningVersion,
     catalogueVersion: cell.catalogueVersion, releaseIds: cell.releaseIds, compatibilityKey: cell.compatibilityKey };
 }
-function quantileBounds(cell: DurationCell, q: number): ValueBounds {
+export function quantileBounds(cell: Pick<DurationCell, 'samples' | 'histogram'>, q: number): ValueBounds {
   const target = Math.ceil(cell.samples * q);
   if (!target) return { lowerSec: null, upperSec: null };
   const at = (counts: readonly number[]) => {

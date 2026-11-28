@@ -1,7 +1,9 @@
 import { STATISTIKA_V2, type PublicTransitReport, type PublicUsageReport, type TransitCatalogueEnvelope,
   type TransitReportEnvelope, type TransitReportQuery, type TransitReportRow } from '../../shared/statistika-v2';
+import { publicTransitTodayProblems, STATISTIKA_V2_TODAY_PATH, type PublicTransitToday } from '../../shared/statistika-v2-today';
+import type { BoardingScope } from '../../shared/transit-observations';
 import type { Env } from '../env';
-import { readTransitHistory } from '../twin/history-reader';
+import { readTransitHistory, readTransitToday } from '../twin/history-reader';
 import { json } from '../http';
 import { logError } from '../log';
 import { metricsStub } from '../metrics';
@@ -10,6 +12,7 @@ import { DATA_SECURITY_HEADERS, withSecurityHeaders } from '../security-headers'
 import { buildPublicUsage, publicUsageWindow, unavailablePublicUsage, type EngagementCells } from '../stats/engagement';
 import { loadTransitCatalogue, transitCatalogueEnvelope } from '../stats/transit-catalogue';
 import { emptyTransitReport, parseTransitQuery, TransitQueryError } from '../stats/transit-query';
+import { buildTransitToday, parseTransitToday } from '../stats/transit-today';
 import { transitDigest } from '../stats/transit-timetable';
 
 export const STATISTIKA_V2_API = '/api/statistika/v2';
@@ -25,6 +28,7 @@ type Catalogue = Awaited<ReturnType<typeof loadTransitCatalogue>>;
 export interface StatistikaV2Deps {
   now?: () => Date;
   history?: (env: Env, query: TransitReportQuery) => Promise<TransitReportEnvelope>;
+  today?: (env: Env, selection: BoardingScope, nowMs: number) => Promise<PublicTransitToday>;
   catalogue?: (env: Env) => Promise<Catalogue>;
   /** The engagement cells folded per cohort on or after sinceDay (MetricsDO.engagementCells). */
   usage?: (env: Env, sinceDay: string) => Promise<EngagementCells>;
@@ -49,10 +53,14 @@ function namesFromCatalogue(rows: readonly TransitReportRow[], catalogue: Catalo
 
 async function reportResponse(body: PublicTransitReport | TransitCatalogueEnvelope | PublicUsageReport): Promise<Response> {
   if (body.status === 'unavailable') return json(body, 503, { ...CORS, 'retry-after': '60' });
+  return cachedStatsResponse(body, TRANSIT_REPORT_TTL_SECONDS);
+}
+
+async function cachedStatsResponse(body: { generatedAtMs: number }, ttlSeconds: number): Promise<Response> {
   // generatedAtMs describes serialization time; a new serialization with the
   // same material data can revalidate the client's existing representation.
   const etag = 'W/"' + await transitDigest(new TextEncoder().encode(JSON.stringify({ ...body, generatedAtMs: 0 }))) + '"';
-  return json(body, 200, { ...CORS, etag, 'cache-control': cacheControl(TRANSIT_REPORT_TTL_SECONDS) });
+  return json(body, 200, { ...CORS, etag, 'cache-control': cacheControl(ttlSeconds) });
 }
 
 function finish(request: Request, response: Response): Response {
@@ -67,7 +75,8 @@ function finish(request: Request, response: Response): Response {
 
 export async function handleStatistikaV2(request: Request, env: Env, ctx: ExecutionContext, url: URL,
   deps: StatistikaV2Deps = {}): Promise<Response | null> {
-  if (url.pathname !== STATISTIKA_V2_API && url.pathname !== CATALOGUE_API && url.pathname !== STATISTIKA_V2_USAGE_API) return null;
+  if (url.pathname !== STATISTIKA_V2_API && url.pathname !== CATALOGUE_API && url.pathname !== STATISTIKA_V2_USAGE_API
+    && url.pathname !== STATISTIKA_V2_TODAY_PATH) return null;
   const respond = (response: Response) => withSecurityHeaders(finish(request, response), DATA_SECURITY_HEADERS);
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return respond(json({ error: 'method-not-allowed' }, 405, { ...CORS, allow: 'GET, HEAD' }));
@@ -90,6 +99,7 @@ export async function handleStatistikaV2(request: Request, env: Env, ctx: Execut
     return respond(response);
   }
   if (url.pathname === STATISTIKA_V2_USAGE_API) return respond(await usageResponse(env, ctx, url, now, deps));
+  if (url.pathname === STATISTIKA_V2_TODAY_PATH) return respond(await todayResponse(env, ctx, url, now.getTime(), deps));
 
   let parsed: ReturnType<typeof parseTransitQuery>;
   try { parsed = parseTransitQuery(url, now); }
@@ -122,6 +132,46 @@ export async function handleStatistikaV2(request: Request, env: Env, ctx: Execut
     }
   });
   return respond(response);
+}
+
+function catalogueHasSelection(catalogue: Catalogue, selection: BoardingScope): boolean {
+  const { mode, routeId, direction, proxy, platformId } = selection;
+  return catalogue.routes.some((r) => r.id === routeId && r.mode === mode)
+    && (catalogue.platforms.find((p) => p.id === platformId)?.routeDirections.some((d) =>
+      d.routeId === routeId && d.direction === direction && d.proxy === proxy && d.terminalRole !== 'inbound'
+      && d.pickupAllowed !== false && d.revenue !== false) ?? false);
+}
+
+async function todayResponse(env: Env, ctx: ExecutionContext, url: URL, nowMs: number, deps: StatistikaV2Deps): Promise<Response> {
+  let parsed: ReturnType<typeof parseTransitToday>;
+  try { parsed = parseTransitToday(url); }
+  catch (error) {
+    if (!(error instanceof TransitQueryError)) throw error;
+    return json({ error: error.message }, 400, CORS);
+  }
+  const { selection, cacheParams } = parsed;
+  const key = new Request(`${url.origin}${STATISTIKA_V2_TODAY_PATH}?${cacheParams}&minute=${Math.floor(nowMs / 60_000)}`);
+  const { response } = await edgeCached(ctx, key, async () => {
+    let body: PublicTransitToday;
+    try {
+      const catalogue = await (deps.catalogue ?? loadTransitCatalogue)(env);
+      body = catalogueHasSelection(catalogue, selection)
+        ? await (deps.today ?? readTransitToday)(env, selection, nowMs)
+        : buildTransitToday(selection, nowMs, 'selection-unknown');
+    } catch (error) {
+      logError('statistika-v2-today-read-failed', error);
+      body = buildTransitToday(selection, nowMs, 'history-unavailable');
+    }
+    const problems = publicTransitTodayProblems(body);
+    if (problems.length) {
+      logError('statistika-v2-today-invalid', new Error(problems.join('; ')));
+      return json({ error: 'invalid-today-response' }, 500, CORS);
+    }
+    if (body.status === 'unavailable' && body.reasons.includes('history-unavailable'))
+      return json(body, 503, { ...CORS, 'retry-after': '60' });
+    return cachedStatsResponse(body, 60);
+  });
+  return response;
 }
 
 async function usageResponse(env: Env, ctx: ExecutionContext, url: URL, now: Date, deps: StatistikaV2Deps): Promise<Response> {

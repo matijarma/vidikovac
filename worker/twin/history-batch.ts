@@ -1,5 +1,5 @@
 import type { HistoryCell } from '../../shared/motion/transit-history';
-import type { StopVisit } from '../../shared/transit-observations';
+import type { BoardingScope, StopVisit } from '../../shared/transit-observations';
 import type { ExpectedBoardingOccurrence } from '../../shared/motion/arrival-opportunities';
 import { zagrebDate } from '../../shared/motion/episode-learning';
 
@@ -25,6 +25,7 @@ export interface HistoryBatch {
 }
 export const HISTORY_BACKLOG_BATCHES = 64;
 export const HISTORY_BATCH_BYTES = 192_000;
+export const historyScopeKey = (s: BoardingScope) => JSON.stringify([s.platformId, s.routeId, s.direction, s.mode, s.proxy]);
 export const historyMonth = (atMs: number) => zagrebDate(atMs).slice(0, 7);
 export function historyMonths(fromMs: number, toMs: number): string[] {
   const out: string[] = [];

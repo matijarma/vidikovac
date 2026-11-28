@@ -12,6 +12,7 @@ import { arrivalPartition, type ExpectedBoardingOccurrence } from '../../shared/
 import { projectBoardingProxy, type BoardingScope, type StopVisit } from '../../shared/transit-observations';
 import {
   historyMonth,
+  historyScopeKey,
   HISTORY_BATCH_BYTES,
   type HistoryBatch,
   type HistoryCoverage,
@@ -73,7 +74,6 @@ export function ensureHistoryArchive(sql: SqlStorage) {
   );
   sql.exec('CREATE TABLE IF NOT EXISTS history_exports (day TEXT PRIMARY KEY, state TEXT NOT NULL)');
 }
-const scopeKey = (s: BoardingScope) => JSON.stringify([s.platformId, s.routeId, s.direction, s.mode, s.proxy]);
 
 /** Month shard. The only owner of archived cells, final boarding evidence and
  * report reads; never instantiated by TwinDO. */
@@ -150,7 +150,7 @@ export class HistoryArchive {
           'INSERT OR IGNORE INTO history_visits VALUES (?,?,?,?,?)',
           visit.eventId,
           visit.expectedKey ?? null,
-          scopeKey(scope),
+          historyScopeKey(scope),
           visit.evidenceThroughMs,
           JSON.stringify(visit),
         );
@@ -170,7 +170,7 @@ export class HistoryArchive {
         sql.exec(
           'INSERT INTO history_expected VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body',
           expected.key,
-          scopeKey(expected.scope),
+          historyScopeKey(expected.scope),
           expected.originalScheduledMs,
           JSON.stringify(expected),
         );
@@ -430,7 +430,7 @@ export class HistoryArchive {
     versions: { learningVersion: string; catalogueVersion: string; releaseId?: string | null },
   ): boolean {
     const sql = this.storage.sql,
-      key = scopeKey(scope),
+      key = historyScopeKey(scope),
       toMs = fromMs + HOUR_MS;
     const expected = sql
       .exec<{ body: string }>(
