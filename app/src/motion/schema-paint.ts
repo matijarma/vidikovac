@@ -4,13 +4,8 @@
 import type { XY } from '../../../shared/motion/geo';
 import { vetExternal } from '../../../shared/kiosk/external-text-boundary';
 import { pointAt, type Schema, type SchemaPlacement, type SchemaStop, type createSchemaPlacer } from '../../../shared/motion/schema';
-import { vehicleLabel } from '../map/city-map';
 import { contrastRatio } from '../ui/contrast';
 import type { Drawn } from './integrator';
-import {
-  clusterPills, NOSE_LENGTH_PX, NOSE_WIDTH_PX, PILL_HEIGHT_PX, PILL_LINE_HEIGHT_PX, PILL_MAX_CHARS_CLUSTER, PLATE_RADIUS_PX,
-  pillChars, pillHeightPx, pillRows, pillWidthPx, type PillPoint,
-} from './pills';
 import {
   MIN_VEHICLE_ALPHA, ROUTE_TYPE_TRAM,
   type SchematicContext, type VehicleLayout, type VehicleMark, type VehicleTones,
@@ -32,31 +27,23 @@ export const WALL_LABEL_MIN_PX = 28;
 /** The artwork groups successive label baselines about one em apart. */
 const LABEL_ROW_ADVANCE = 1.1;
 
-// --- The vehicle pills (F3). Every constant carries its reason. ---
+// Compact symbols stay in screen pixels: zoom reveals the parallel rails
+// instead of enlarging a badge over them. Public screens use symbolScale.
+export const SCHEMA_MARK_LENGTH_PX = 10;
+export const SCHEMA_MARK_WIDTH_PX = 4;
+export const SCHEMA_DIAMOND_PX = 6;
+const MARK_OUTLINE_PX = 0.75;
+const MARK_HALO_PX = 0.75;
+const MARK_SELECT_GAP_PX = 2;
+const MARK_SELECT_RING_PX = 1.5;
+/** Includes the selected outline at any rotation, including a canvas edge. */
+export const SCHEMA_MARK_MARGIN_PX = Math.hypot(SCHEMA_MARK_LENGTH_PX / 2 + MARK_SELECT_GAP_PX,
+  SCHEMA_MARK_WIDTH_PX / 2 + MARK_SELECT_GAP_PX) + MARK_SELECT_RING_PX / 2;
 
-/** A single pill sits on a hairline of paper, the same one-CSS-px separation
- *  the rectangles had from the line under them and from a neighbour. */
-const PILL_HALO_PX = 1;
-/** A cluster trades that hairline for a 2 px ring in the ink tone: the city
- *  map's own convention (city-map.ts clusterToFeature) for "several here". */
-const PILL_CLUSTER_RING_PX = 2;
-/** The selected pill's ring, clear of the mark so the pill's own edge
- *  still reads, at the weight the rectangles' selection ring already used. */
-const PILL_SELECT_GAP_PX = 3;
-const PILL_SELECT_RING_PX = 1.5;
-/** The number inside the pill: the city map paints its pills at 12 px
- *  (overlays.ts's vehicle text-size), and the schema is the same badge. */
-const PILL_TEXT_PX = 12;
-/** A two-way cluster's arrows are centred this far past the pill's edge,
- *  one on each side along the line: half a nose, so the triangle's base lies
- *  on the edge under the ink ring and its tip reaches a nose length beyond
- *  -- the arrow grows out of the ring rather than floating beside it. */
-const TWO_WAY_ARROW_GAP_PX = NOSE_LENGTH_PX / 2;
-/** A mark whose centre has left the canvas by less than this still has ink
- *  on it, so it is clipped by the canvas rather than culled: half of the
- *  widest pill a cluster label can take, plus its ring. Below this a pill
- *  half over the edge blinked out, which is exactly what F3 exists to stop. */
-export const PILL_EDGE_MARGIN_PX = pillWidthPx(PILL_MAX_CHARS_CLUSTER) / 2 + PILL_CLUSTER_RING_PX;
+export interface SchemaVehicleMark extends VehicleMark {
+  shape: 'arrow' | 'capsule' | 'diamond';
+  colour: string;
+}
 
 // --- The names and the terminals (F4). Every constant carries its reason. ---
 
@@ -101,7 +88,7 @@ const CHIP_HEIGHT_EM = 1.25;
  *  text in an 18 px pill -- so both badges on the map read at one
  *  weight, and it obeys the same size floor as a name: a line number no one
  *  can read is not a line number. */
-const CHIP_TEXT_RATIO = PILL_TEXT_PX / PILL_HEIGHT_PX;
+const CHIP_TEXT_RATIO = 2 / 3;
 /** Padding on each side of the number, and the space between two chips. */
 const CHIP_PAD_EM = 0.6;
 const CHIP_GAP_PX = 2;
@@ -144,16 +131,6 @@ export interface SchemaMarkViewport extends SchemaViewport {
   symbolScale?: number;
 }
 
-/** The four inks a pill is painted with: the mode's fill and text (light or
- *  dark, from PILL_INKS) and the canvas's own paper and ink tones, which a
- *  single's halo and a cluster's ring take from the app's role tokens. */
-export interface PillInkSet {
-  fill: string;
-  text: string;
-  halo: string;
-  ink: string;
-}
-
 export interface SchemaLayout extends VehicleLayout {
   schema: Schema;
   viewport: SchemaViewport;
@@ -194,17 +171,10 @@ export function schemaPoint(p: XY, viewport: SchemaViewport, density = 1): XY {
   return { x: (viewport.x + p.x * viewport.scale) * density, y: (viewport.y + p.y * viewport.scale) * density };
 }
 
-/** The exact same visibility rule serves the canvas and accessible list.
- *  The viewport is grown by PILL_EDGE_MARGIN_PX on every side: a pill whose
- *  centre has just left the canvas is still half on it, and the canvas
- *  itself is what clips it. The margin is stated in the CSS px the pill
- *  geometry is, and the pill is painted at `symbolScale` -- so on the kiosk,
- *  where every mark is twice as wide, the margin doubles with it. Flat, a
- *  wide cluster pill blinked out on the public screen with ink still showing
- *  (M3), which is exactly what this margin exists to stop. */
+/** Canvas clipping and accessible membership share the symbol's full extent. */
 export function schemaInFrame(p: XY, viewport: SchemaViewport & { symbolScale?: number }): boolean {
   const screen = schemaPoint(p, viewport);
-  const m = PILL_EDGE_MARGIN_PX * (viewport.symbolScale ?? 1);
+  const m = SCHEMA_MARK_MARGIN_PX * (viewport.symbolScale ?? 1);
   return screen.x >= -m && screen.x <= viewport.width + m && screen.y >= -m && screen.y <= viewport.height + m;
 }
 
@@ -222,225 +192,108 @@ function travelDirection(p: SchemaPlacement, v: Drawn): XY | undefined {
   return len > 0 ? { x: (p.track.x * p.sign) / len, y: (p.track.y * p.sign) / len } : undefined;
 }
 
-/** One pill per placeable tram: no shape lookup, live-position projection or
- *  direction offset (a chord deliberately has no track; it must not borrow a
- *  geographic heading), and no rotation either -- a numbered pill is read,
- *  not aimed, and the line under it already says where the rails go. The
- *  direction of travel rides along unpainted, for the arrows of a two-way
- *  cluster (clusterSchemaMarks). */
-export function schemaVehicleMarks(placer: SchemaPlacer, drawn: readonly Drawn[], viewport: SchemaMarkViewport): VehicleMark[] {
-  const marks: VehicleMark[] = [];
-  const density = viewport.density;
-  const size = density * (viewport.symbolScale ?? 1);
+/** One mark per placeable tram, on its own coloured rail. No collision pass
+ * moves, merges or drops a vehicle. Unknown heading never borrows GPS facing. */
+export function schemaVehicleMarks(placer: SchemaPlacer, drawn: readonly Drawn[], viewport: SchemaMarkViewport): SchemaVehicleMark[] {
+  const marks: SchemaVehicleMark[] = [];
+  const size = viewport.density * (viewport.symbolScale ?? 1);
   for (const v of drawn) {
     if (v.type !== ROUTE_TYPE_TRAM || v.onShape === null) continue;
     const p = placer.place(v.path, v.s);
     if (!p || (v.routeId !== undefined && p.line !== v.routeId) || !schemaInFrame(p, viewport)) continue;
-    const label = vehicleLabel(v);
     const dir = travelDirection(p, v);
+    const track = p.track && Math.hypot(p.track.x, p.track.y) > 0 ? p.track : undefined;
+    const shape = dir ? 'arrow' : track ? 'capsule' : 'diamond';
+    const axis = dir ?? track;
     marks.push({
-      id: v.id, kind: 'tram', ...schemaPoint(p, viewport, density),
-      w: pillWidthPx(pillChars(label)) * size, h: PILL_HEIGHT_PX * size,
-      angle: 0,
+      id: v.id, kind: 'tram', ...schemaPoint(p, viewport, viewport.density),
+      w: (shape === 'diamond' ? SCHEMA_DIAMOND_PX : SCHEMA_MARK_LENGTH_PX) * size,
+      h: (shape === 'diamond' ? SCHEMA_DIAMOND_PX : SCHEMA_MARK_WIDTH_PX) * size,
+      angle: axis ? Math.atan2(axis.y, axis.x) : 0, shape, colour: p.colour,
       alpha: MIN_VEHICLE_ALPHA + (1 - MIN_VEHICLE_ALPHA) * Math.min(1, Math.max(0, v.confidence)),
-      label, pill: 'single',
       ...(dir ? { dir } : {}),
     });
   }
-  return marks;
+  // Stable stacking as reports arrive in different orders; selection paints last.
+  return marks.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }
 
-/** A mark as clusterPills measures it, carrying the mark it came from. */
-interface MarkPillPoint extends PillPoint {
-  mark: VehicleMark;
+function markSize(m: SchemaVehicleMark): number {
+  return m.w / (m.shape === 'diamond' ? SCHEMA_DIAMOND_PX : SCHEMA_MARK_LENGTH_PX);
 }
 
-/**
- * Merges the pills that would pile up into one cluster mark each, exactly as
- * the city map does (vehicle-features.ts vehiclesToGeoJson): within one mode, never
- * across it, and measured in the CSS px the pill geometry is stated in --
- * marks are in backing-store pixels, so they are divided by density and by
- * the symbol scale, which is the size the pills are actually painted at. The
- * selected vehicle is never absorbed.
- *
- * A cluster is two-way when two of its members head against each other
- * along the line (a negative dot product of their directions): two trams of
- * one number passing at a stop. It takes the first known direction as its
- * own, so paintPills can lay the arrows along the line.
- */
-export function clusterSchemaMarks(
-  marks: readonly VehicleMark[],
-  viewport: SchemaMarkViewport,
-  selectedId: string | null = null,
-): VehicleMark[] {
-  const size = viewport.density * (viewport.symbolScale ?? 1);
-  const byKind = new Map<VehicleMark['kind'], MarkPillPoint[]>();
-  const out: VehicleMark[] = [];
-  for (const mark of marks) {
-    // A mark with no pill has no label to join one with: it is left alone.
-    if (!mark.pill) {
-      out.push(mark);
-      continue;
-    }
-    const point: MarkPillPoint = { id: mark.id, x: mark.x / size, y: mark.y / size, label: mark.label ?? '', mark };
-    const mode = byKind.get(mark.kind);
-    if (mode) mode.push(point);
-    else byKind.set(mark.kind, [point]);
-  }
-  for (const [kind, points] of byKind) {
-    for (const group of clusterPills(points, { selectedId })) {
-      if (group.kind === 'single') {
-        out.push(group.point.mark);
-        continue;
-      }
-      const dirs = group.members.map((m) => m.mark.dir).filter((d): d is XY => d !== undefined);
-      const dir = dirs[0];
-      out.push({
-        id: group.id, kind,
-        x: group.x * size, y: group.y * size,
-        // A wrapped hub label (pills.ts clusterLabel, decision 23) is a row taller.
-        w: pillWidthPx(pillChars(group.label)) * size, h: pillHeightPx(pillRows(group.label).length) * size,
-        angle: 0,
-        // The group is as solid as its most confident member: a cluster that
-        // faded with its weakest would read as less certain than what it hides.
-        alpha: Math.max(...group.members.map((m) => m.mark.alpha)),
-        label: group.label, pill: 'cluster', ids: group.members.map((m) => m.mark.id),
-        ...(dir ? { dir } : {}),
-        twoWay: dirs.some((a) => dirs.some((b) => a.x * b.x + a.y * b.y < 0)),
-      });
-    }
-  }
-  return out;
+/** Convex outlines, shared with pointer geometry. Coordinates are local to
+ * the mark, whose origin remains the placer's position. */
+function vertices(shape: 'arrow' | 'diamond', w: number, h: number): XY[] {
+  return shape === 'diamond'
+    ? [{ x: -w / 2, y: 0 }, { x: 0, y: -h / 2 }, { x: w / 2, y: 0 }, { x: 0, y: h / 2 }]
+    : [{ x: -w / 2, y: -h / 2 }, { x: w / 2 - h / 2, y: -h / 2 },
+      { x: w / 2, y: 0 }, { x: w / 2 - h / 2, y: h / 2 }, { x: -w / 2, y: h / 2 }];
 }
 
-/** The capsule a pill is: two half-circle ends and the lines between them,
- *  built by hand because the narrow context deliberately has no roundRect
- *  (and neither do the older browsers a kiosk can be left running on). */
-function capsulePath(ctx: SchemaContext, x: number, y: number, w: number, h: number): void {
-  const r = h / 2;
-  const right = x + Math.max(0, w / 2 - r);
-  const left = x - Math.max(0, w / 2 - r);
+function markerPath(ctx: SchemaContext, shape: SchemaVehicleMark['shape'], w: number, h: number): void {
+  if (shape === 'capsule') { roundRectPath(ctx, -w / 2, -h / 2, w, h, h / 2); return; }
   ctx.beginPath();
-  ctx.arc(right, y, r, -Math.PI / 2, Math.PI / 2);
-  ctx.lineTo(left, y + r);
-  ctx.arc(left, y, r, Math.PI / 2, -Math.PI / 2);
-  ctx.lineTo(right, y - r);
+  vertices(shape, w, h).forEach((p, i) => i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y));
   ctx.closePath();
 }
 
-/** The mark's outline, the badge rule (signage.css, the city map's
- *  MARK_IMAGE): a tram the plate, its corner `radius`; anything else the
- *  capsule, and for a wrapped label (two or three rows) the capsule's own
- *  round corner (`endRadius`, half a one-row pill) on straight sides a row
- *  taller for each further row, as the city map's stretchable pill grows
- *  (overlays.ts). Centred on (x, y) like
- *  capsulePath. */
-function markPath(ctx: SchemaContext, kind: VehicleMark['kind'], x: number, y: number, w: number, h: number, radius: number, rows: number, endRadius: number): void {
-  if (kind === 'tram') roundRectPath(ctx, x - w / 2, y - h / 2, w, h, radius);
-  else if (rows > 1) roundRectPath(ctx, x - w / 2, y - h / 2, w, h, endRadius);
-  else capsulePath(ctx, x, y, w, h);
-}
-
-/** An isosceles triangle centred on (cx, cy): its tip half its length along
- *  the unit direction (dx, dy), its base the same distance behind and its
- *  width across the direction -- the schema's own drawing of the city map's
- *  SDF nose (sdf.ts sdfTriangle), one path the caller fills and strokes. */
-function arrowPath(ctx: SchemaContext, cx: number, cy: number, dx: number, dy: number, length: number, width: number): void {
-  const ax = -dy * width / 2, ay = dx * width / 2;
-  const bx = cx - dx * length / 2, by = cy - dy * length / 2;
-  ctx.beginPath();
-  ctx.moveTo(cx + dx * length / 2, cy + dy * length / 2);
-  ctx.lineTo(bx + ax, by + ay);
-  ctx.lineTo(bx - ax, by - ay);
-  ctx.closePath();
-}
-
-/**
- * The vehicle layer as numbered marks (F3): clear, then for every pill mark
- * its shape in the mode's fill with its number centred in it -- a tram a
- * plate, a bus a capsule, the badge rule -- a single ringed by a hairline of
- * paper, a cluster by the ink ring that says it stands for several, and a
- * wider ring in the mark's own shape around the selected one. Alpha carries
- * confidence exactly as the rectangles did; the ring is always opaque,
- * because "this one" is not a matter of confidence.
- *
- * A two-way cluster (two trams of one number passing each other) then gets
- * a nose on each side along the line, pointing outward, in the fill with the
- * paper halo: the owner's ruling on an opposed merge, where a same-direction
- * merge is the plain ringed pill. The arrows are their own paths after the
- * pill, its number and its rings, so nothing about a plain mark's sequence
- * changes.
- *
- * Marks are already in backing-store pixels and already carry the size they
- * are painted at (schemaVehicleMarks), so the stroke weights, the text and
- * the arrows scale with the pill: a public screen's doubled pill keeps its
- * proportions.
- */
-export function paintPills(
-  ctx: SchemaContext,
-  layout: VehicleLayout,
-  marks: readonly VehicleMark[],
-  inks: PillInkSet,
-  selectedId: string | null = null,
+export function paintSchemaVehicles(
+  ctx: SchemaContext, layout: VehicleLayout, marks: readonly SchemaVehicleMark[],
+  tones: VehicleTones, selectedId: string | null = null,
 ): void {
   ctx.clearRect(0, 0, layout.w, layout.h);
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  for (const m of marks) {
-    if (!m.pill) continue;
-    // A wrapped hub label is vetted row by row: the break between its rows
-    // is the painter's own, never text anyone sent.
-    const rows = pillRows(m.label ?? '');
-    if (rows.some((row) => vetExternal('name', row, 'row') === null)) continue;
-    const size = m.h / pillHeightPx(rows.length);
+  const ordered = [...marks.filter(m => m.id !== selectedId), ...marks.filter(m => m.id === selectedId)];
+  // All halos first: a neighbour's paper must not erase a tram already drawn.
+  for (const halo of [true, false]) for (const m of ordered) {
+    const size = markSize(m);
     ctx.save();
-    ctx.globalAlpha = m.alpha;
-    markPath(ctx, m.kind, m.x, m.y, m.w, m.h, PLATE_RADIUS_PX * size, rows.length, (PILL_HEIGHT_PX / 2) * size);
-    ctx.fillStyle = inks.fill;
-    ctx.fill();
-    ctx.strokeStyle = m.pill === 'cluster' ? inks.ink : inks.halo;
-    ctx.lineWidth = (m.pill === 'cluster' ? PILL_CLUSTER_RING_PX : PILL_HALO_PX) * size;
+    ctx.translate(m.x, m.y);
+    ctx.rotate(m.angle);
+    ctx.lineJoin = 'round';
+    markerPath(ctx, m.shape, m.w, m.h);
+    ctx.globalAlpha = halo ? 1 : m.alpha;
+    ctx.strokeStyle = halo ? tones.halo : tones.ink;
+    ctx.lineWidth = (halo ? MARK_OUTLINE_PX + 2 * MARK_HALO_PX : MARK_OUTLINE_PX) * size;
+    if (!halo) { ctx.fillStyle = m.colour; ctx.fill(); }
     ctx.stroke();
-    ctx.fillStyle = inks.text;
-    ctx.font = `600 ${PILL_TEXT_PX * size}px Manrope, system-ui, sans-serif`;
-    // One line height apart about the mark's centre, as MapLibre sets them.
-    rows.forEach((row, i) => ctx.fillText(row, m.x, m.y + (i - (rows.length - 1) / 2) * PILL_LINE_HEIGHT_PX * size));
-    if (m.id === selectedId) {
-      const gap = 2 * PILL_SELECT_GAP_PX * size;
+    if (!halo && m.id === selectedId) {
       ctx.globalAlpha = 1;
-      // The ring's corner is the plate's plus the gap, so the two stay concentric.
-      markPath(ctx, m.kind, m.x, m.y, m.w + gap, m.h + gap, (PLATE_RADIUS_PX + PILL_SELECT_GAP_PX) * size, rows.length, (PILL_HEIGHT_PX / 2 + PILL_SELECT_GAP_PX) * size);
-      ctx.strokeStyle = inks.ink;
-      ctx.lineWidth = PILL_SELECT_RING_PX * size;
+      markerPath(ctx, m.shape, m.w + 2 * MARK_SELECT_GAP_PX * size, m.h + 2 * MARK_SELECT_GAP_PX * size);
+      ctx.lineWidth = MARK_SELECT_RING_PX * size;
+      ctx.strokeStyle = tones.ink;
       ctx.stroke();
-    }
-    if (m.pill === 'cluster' && m.twoWay && m.dir) {
-      // The arrows are part of the mark, so they carry its confidence like
-      // the pill, not the selection ring's opacity.
-      ctx.globalAlpha = m.alpha;
-      ctx.fillStyle = inks.fill;
-      ctx.strokeStyle = inks.halo;
-      ctx.lineWidth = PILL_HALO_PX * size;
-      const reach = m.w / 2 + TWO_WAY_ARROW_GAP_PX * size;
-      for (const way of [1, -1] as const) {
-        const dx = way * m.dir.x, dy = way * m.dir.y;
-        arrowPath(ctx, m.x + dx * reach, m.y + dy * reach, dx, dy, NOSE_LENGTH_PX * size, NOSE_WIDTH_PX * size);
-        ctx.fill();
-        ctx.stroke();
-      }
     }
     ctx.restore();
   }
 }
 
-// --- The names (F4) ------------------------------------------------------
-//
-// The artwork's own rot/anchor no longer place a name: the owner chose
-// horizontal names that cross the coloured lines at the stop's ring, with
-// the vehicle pills (a canvas above this one) driving over them. The
-// artefact is untouched; those two fields simply stop being read.
+function distanceToBody(m: SchemaVehicleMark, p: XY): number {
+  const dx = p.x - m.x, dy = p.y - m.y, cos = Math.cos(m.angle), sin = Math.sin(m.angle);
+  const q = { x: dx * cos + dy * sin, y: -dx * sin + dy * cos };
+  if (m.shape === 'capsule') return Math.max(0, Math.hypot(
+    Math.max(0, Math.abs(q.x) - (m.w - m.h) / 2), q.y) - m.h / 2);
+  const pts = vertices(m.shape, m.w, m.h);
+  let inside = true, distance = Infinity;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length], x = b.x - a.x, y = b.y - a.y;
+    if (x * (q.y - a.y) - y * (q.x - a.x) < 0) inside = false;
+    const t = Math.max(0, Math.min(1, ((q.x - a.x) * x + (q.y - a.y) * y) / (x * x + y * y)));
+    distance = Math.min(distance, Math.hypot(q.x - a.x - t * x, q.y - a.y - t * y));
+  }
+  return inside ? 0 : distance;
+}
 
-/** A name's footprint on the canvas, in backing-store pixels. */
+/** Direct ink hits win over overlapping generous tap areas. Ambiguity stays
+ * local to this tap: there is no transitive grouping across a corridor. */
+export function schemaHitCandidates(
+  marks: readonly SchemaVehicleMark[], point: XY, density: number, tolerancePx: number,
+): SchemaVehicleMark[] {
+  const direct = marks.filter(m => distanceToBody(m, point) <= (MARK_OUTLINE_PX / 2 + MARK_HALO_PX) * markSize(m));
+  return direct.length ? direct : marks.filter(m => Math.hypot(m.x - point.x, m.y - point.y) <= tolerancePx * density);
+}
+
+// Static artwork labels and terminals.
 interface LabelBox {
   x0: number;
   y0: number;

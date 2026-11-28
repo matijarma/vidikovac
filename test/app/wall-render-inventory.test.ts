@@ -266,7 +266,8 @@ describe('every wall text render boundary', () => {
   });
 
   it('checks the actual canvas argument, including the guarded whole-name row projection', () => {
-    expect(canvasWrites).toHaveLength(4);
+    // Vehicle symbols no longer paint text; stop names and terminal chips do.
+    expect(canvasWrites).toHaveLength(3);
     for (const node of canvasWrites) expect(guardedCanvas(node), node.getText()).toBe(true);
   });
 

@@ -173,7 +173,7 @@ export interface VehicleMark {
   /** Optional line identity, supplied by a diagram scene. Geographic marks
    *  keep the shared ink tone when no per-mark colour is present. */
   colour?: string;
-  /** The number painted inside a pill (schema-paint.ts's paintPills): the
+  /** The number associated with a legacy pill: the
    *  vehicle's own line, or a cluster's joined "6·11". A mark without a
    *  `pill` has no text and keeps the rectangle painter below. */
   label?: string;
@@ -189,8 +189,7 @@ export interface VehicleMark {
    *  sign (schema-paint.ts). Absent when the mark does not know it -- a chord
    *  has no track and must not borrow one, and a tram whose facing is
    *  undecided (decision 5: `Drawn.heading` null) has a track but no sign to
-   *  turn it by. It never rotates a pill (a number is read, not aimed); it
-   *  aims the arrows of a two-way cluster. */
+   *  turn it by. The compact schema marker follows this direction when known. */
   dir?: XY;
   /** A cluster whose members head against each other along the line: two
    *  trams of one number passing at a stop read as one pill with an arrow

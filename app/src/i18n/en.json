@@ -353,6 +353,7 @@
     "mapModeSchema": "Line diagram",
     "mapModeMap": "City map",
     "schemaTramsOnly": "The diagram shows trams",
+    "schemaChooseVehicle": "Choose a tram",
     "schemaKeys": "Drag or use Shift and arrow keys to pan. Use + and − to zoom, and 0 to fit the whole diagram.",
     "details": "Details",
     "collapse": "Collapse",

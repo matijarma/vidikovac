@@ -3,9 +3,7 @@ import '../../shared/kiosk/external-text';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createSchemaMap, type SchemaFrame } from '../../app/src/motion/schema-map';
 import { NETWORK_RELOAD_RETRY_MS } from '../../app/src/motion/network-reload';
-import { clusterSchemaMarks, LABEL_MIN_PX_PER_UNIT, paintPills, PILL_EDGE_MARGIN_PX, SCHEMA_FOCUS_DIM_ALPHA, type SchemaContext } from '../../app/src/motion/schema-paint';
-import { clusterLabel, PILL_HEIGHT_PX, PILL_INKS, PILL_LINE_HEIGHT_PX, PILL_MAX_CHARS_CLUSTER, pillChars, pillHeightPx, pillRows, pillWidthPx } from '../../app/src/motion/pills';
-import type { VehicleMark } from '../../app/src/motion/schematic';
+import { LABEL_MIN_PX_PER_UNIT, SCHEMA_FOCUS_DIM_ALPHA } from '../../app/src/motion/schema-paint';
 import { DENSITY } from '../../app/src/ui/canvas';
 import type { CityMapHandle, CityMapOptions, MapPoint } from '../../app/src/map/city-map';
 import { toLonLat } from '../../shared/motion/geo';
@@ -161,11 +159,9 @@ it('shares the accessible scene contract while drawing only placeable plan motio
   h.frame();
   const first = h.frames.at(-1)!;
   expect(first.marks.map((m) => m.id)).toEqual(['tram']);
-  // The vehicle's own number, painted in the city map's tram-blue pill. The
-  // ZET line colour stays where it belongs: on the line under the pill.
-  expect(first.marks[0]).toMatchObject({ label: '1', pill: 'single' });
-  expect(h.vehicleCalls().some((c) => c.op === 'fillStyle' && c.args[0] === PILL_INKS.light.tram)).toBe(true);
-  expect(h.vehicleCalls().some((c) => c.op === 'fillText' && c.args[0] === '1')).toBe(true);
+  expect(first.marks[0]).toMatchObject({ shape: 'arrow', colour: '#cc706f', w: 10 * DENSITY, h: 4 * DENSITY });
+  expect(h.vehicleCalls().some(c => c.op === 'fillStyle' && c.args[0] === '#cc706f')).toBe(true);
+  expect(h.vehicleCalls().some(c => c.op === 'fillText')).toBe(false);
   expect(h.buttons().map((b) => b.dataset.vehicle)).toEqual(['tram']);
   expect(h.buttons()[0].textContent).toContain('C1200');
   expect(h.buttons()[0].textContent).toContain('T600');
@@ -318,47 +314,71 @@ it('shares the accessible scene contract while drawing only placeable plan motio
   expect(bootFit.frames.at(-1)!.viewport.scale).toBeGreaterThanOrEqual(LABEL_MIN_PX_PER_UNIT);
 });
 
-it('merges two trams a pill apart into one cluster mark naming both lines, while the list keeps a button each', async () => {
-  const h = harness({
-    points: [{ ...TRAM, id: 'a' }, { ...TRAM, id: 'b', routeId: '2', path: '2_0' }],
-  }, Promise.resolve(TWO_LINE_ART));
-  await flush();
-  h.frame();
+it('keeps neighbouring trams on their own parallel lines, with one accessible entry each', async () => {
+  const h = harness({ points: [{ ...TRAM, id: 'a' }, { ...TRAM, id: 'b', routeId: '2', path: '2_0' }] }, Promise.resolve(TWO_LINE_ART));
+  await flush(); h.frame();
   const marks = h.frames.at(-1)!.marks;
-  expect(marks).toHaveLength(1);
-  // Both eastbound on their own lines: a merge, not a passing.
-  expect(marks[0]).toMatchObject({ pill: 'cluster', label: '1·2', twoWay: false });
-  expect([...(marks[0].ids ?? [])].sort()).toEqual(['a', 'b']);
-  // One merged pill on the canvas is still two vehicles for a reader.
-  expect(h.buttons().map((b) => b.dataset.vehicle)).toEqual(['a', 'b']);
+  expect(marks).toHaveLength(2);
+  expect(marks.map(m => m.colour)).toEqual(['#cc706f', '#4a8f5a']);
+  expect(marks[0].y).not.toBe(marks[1].y);
+  expect(marks.every(m => m.pill === undefined && m.ids === undefined && m.label === undefined)).toBe(true);
+  expect(h.buttons().map(b => b.dataset.vehicle)).toEqual(['a', 'b']);
+  expect(h.container.querySelector('[data-testid=schema-map]')!.getAttribute('data-markers')).toBe('2');
 });
 
-it('calls a merge of two trams of one line passing each other two-way, and a merge heading one way not, and counts the two-way pills beside data-pills', async () => {
-  // The corridor's return track gets the printed line's own stops, in
-  // reverse, so the placer lays path 1_1 on line '1' with sign -1; the second
-  // tram's arc puts it on the same artwork point as the first (u about 167:
-  // 200 m into 1_0's first bracket, 1300 m into 1_1's).
+it('keeps motion awake when schematic compression hides the first fractions of a pixel', async () => {
+  const art = { ...ART, lines: [{ ...ART.lines[0], pts: [[100, 400], [110, 400]],
+    stops: ART.lines[0].stops.map(stop => ({ ...stop, u: stop.u / 100 })) }] };
+  const h = harness({ points: [TRAM] }, Promise.resolve(art));
+  await flush();
+  for (let i = 0; i < 90; i++) h.frame();
+  expect(h.frames).toHaveLength(90);
+  expect(h.pendingFrames()).toBe(1);
+  expect(h.frames.at(-1)!.drawn[0].s).toBeGreaterThan(h.frames[0].drawn[0].s!);
+});
+
+it('keeps two opposing trams as separate directional symbols', async () => {
   const spec = corridorSpec();
   spec.stops.push({ id: 'T600-w', name: 'T600', edge: 5, s: 900 }, { id: 'T0-w', name: 'T0', edge: 5, s: 1500 });
   spec.routes[0].paths![1].served = ['T600-w', 'T0-w'];
   const net = syntheticNetwork(spec);
   const back: MapPoint = { ...TRAM, id: 'b', path: '1_1', plan: { on: 'path', knots: [[NOW, 1300], [NOW + 60_000, 700]] } };
-  const opposed = harness({ points: [{ ...TRAM, id: 'a' }, back], loadNetwork: async () => net });
-  await flush();
-  opposed.frame();
-  const marks = opposed.frames.at(-1)!.marks;
-  expect(marks).toHaveLength(1);
-  expect(marks[0]).toMatchObject({ pill: 'cluster', label: '1', twoWay: true, angle: 0 });
-  // Aimed along the printed line, whichever member came first.
-  expect(Math.abs(marks[0].dir!.x)).toBeCloseTo(1);
-  expect(marks[0].dir!.y).toBeCloseTo(0);
-  expect(opposed.container.querySelector<HTMLElement>('[data-testid=schema-map]')!.dataset.twoway).toBe('1');
+  const h = harness({ points: [{ ...TRAM, id: 'a' }, back], loadNetwork: async () => net });
+  await flush(); h.frame();
+  const marks = h.frames.at(-1)!.marks;
+  expect(marks).toHaveLength(2);
+  expect(marks.map(m => m.shape)).toEqual(['arrow', 'arrow']);
+  expect(marks[0].dir!.x * marks[1].dir!.x).toBeCloseTo(-1);
+});
 
-  const same = harness({ points: [{ ...TRAM, id: 'a' }, { ...TRAM, id: 'b' }] });
-  await flush();
-  same.frame();
-  expect(same.frames.at(-1)!.marks[0]).toMatchObject({ pill: 'cluster', label: '1', twoWay: false });
-  expect(same.container.querySelector<HTMLElement>('[data-testid=schema-map]')!.dataset.twoway).toBe('0');
+it('zooms ambiguous taps without selecting or following, then offers all local candidates at maximum zoom', async () => {
+  const stopped = { ...TRAM, speed: 0, plan: { on: 'path' as const, knots: [[NOW, 200], [NOW + 60_000, 200]] as [number, number][] } };
+  const h = harness({ points: [{ ...stopped, id: 'a' }, { ...stopped, id: 'b' }], follow: 'a' });
+  await flush(); h.frame();
+  const fit = h.frames.at(-1)!.viewport.fit;
+  function tap() {
+    const m = h.frames.at(-1)!.marks[0];
+    for (const type of ['pointerdown', 'pointerup']) h.canvas().dispatchEvent(new PointerEvent(type, {
+      pointerId: 1, pointerType: 'mouse', button: 0, clientX: m.x / DENSITY, clientY: m.y / DENSITY, bubbles: true,
+    }));
+    h.frame(400); // separate taps, not the double-tap gesture
+  }
+  tap();
+  expect(h.frames.at(-1)!.viewport.scale).toBeCloseTo(fit * 2);
+  expect(h.handle.following!()).toBeNull();
+  expect(h.onUserMove).toHaveBeenCalledWith(null);
+  expect(h.onSelect).not.toHaveBeenCalled();
+  tap(); tap();
+  expect(h.frames.at(-1)!.viewport.scale).toBeCloseTo(fit * 8);
+  tap();
+  const chooser = document.querySelector<HTMLDialogElement>('[data-testid=schema-chooser]')!;
+  expect(chooser.open).toBe(true);
+  const buttons = [...chooser.querySelectorAll<HTMLButtonElement>('button[data-vehicle]')];
+  expect(buttons.map(b => b.dataset.vehicle)).toEqual(['a', 'b']);
+  expect(buttons[0].textContent).toContain('C1200');
+  buttons[1].click();
+  expect(h.onSelect).toHaveBeenLastCalledWith({ kind: 'vehicle', id: 'b' });
+  expect(chooser.open).toBe(false);
 });
 
 it('line focus dims the other lines on the diagram instead of hiding them, and strokes the focused one last', async () => {
@@ -382,34 +402,6 @@ it('line focus dims the other lines on the diagram instead of hiding them, and s
   const plain = h.staticCalls().slice(back).filter((c) => c.op === 'strokeStyle' && ['#cc706f', '#4a8f5a'].includes(String(c.args[0])));
   expect(plain.map((c) => c.args[0])).toEqual(['#cc706f', '#4a8f5a']);
   expect(h.staticCalls().slice(back).some((c) => c.op === 'globalAlpha' && c.args[0] === SCHEMA_FOCUS_DIM_ALPHA)).toBe(false);
-});
-
-it('keeps a mark whose centre has just left the canvas, so a pill at the edge is clipped rather than culled, and reaches twice as far where the kiosk paints the pill twice as wide', async () => {
-  /** The tram's mark after `zooms` steps in and `pans` steps left, to the clamp. */
-  const edgeMark = async (extra: Partial<CityMapOptions>, zooms: number, pans: number) => {
-    const h = harness(extra);
-    await flush();
-    for (let i = 0; i < zooms; i++) key(h.canvas(), '+'); // in: the artwork is now wider than the viewport
-    for (let i = 0; i < pans; i++) key(h.canvas(), 'ArrowRight', true); // pan hard left
-    h.frame();
-    return h.frames.at(-1)!.marks.find((m) => m.id === 'tram');
-  };
-  const mark = await edgeMark({}, 1, 4);
-  expect(mark).toBeDefined();
-  const cssX = mark!.x / DENSITY;
-  expect(cssX).toBeLessThan(0);
-  expect(cssX).toBeGreaterThan(-PILL_EDGE_MARGIN_PX);
-  // A step further in and panned to the clamp, the centre is past the phone's
-  // margin (half the widest, forty-character capsule plus its ring): no ink
-  // left on the canvas, so no mark.
-  expect(await edgeMark({}, 2, 4)).toBeUndefined();
-  // The same centre on the public screen, where every pill is painted at
-  // symbolScale 2: half of a doubled capsule still lies on the glass, and a
-  // flat 56 CSS px blinked a wide cluster out with ink showing (M3).
-  const kiosk = await edgeMark({ symbolScale: 2 }, 2, 4);
-  expect(kiosk).toBeDefined();
-  expect(kiosk!.x / DENSITY).toBeLessThan(-PILL_EDGE_MARGIN_PX);
-  expect(kiosk!.x / DENSITY).toBeGreaterThan(-2 * PILL_EDGE_MARGIN_PX);
 });
 
 it('keeps the selection while the model still draws the vehicle, even after its mark leaves the canvas', async () => {
@@ -469,90 +461,6 @@ it('keeps the wall’s own place among the whole-network schema’s names at the
   expect(own.names).not.toContain('T0');
   expect(own.names).toContain('C1200'); // only the name it meets yields
   expect(own.px.every((px) => px >= 28)).toBe(true);
-});
-
-// Decision 23 on the canvas: a hub label past one row wraps onto a second
-// (and past two onto a third), the pill a line taller for each with the
-// capsule's own corner, the rows painted a line apart and vetted row by row
-// -- the city map's stretchable pill, drawn by hand.
-function paintRecorder(): { ctx: SchemaContext; calls: { op: string; args: unknown[] }[] } {
-  const calls: { op: string; args: unknown[] }[] = [];
-  const props: Record<string, unknown> = {};
-  const ctx = new Proxy({}, {
-    get: (_t, k: string) => k in props ? props[k]
-      : k === 'measureText' ? (text: string) => ({ width: text.length * 7 })
-      : (...args: unknown[]) => { calls.push({ op: k, args }); },
-    set: (_t, k: string, value: unknown) => { props[k] = value; calls.push({ op: `set ${k}`, args: [value] }); return true; },
-  }) as unknown as SchemaContext;
-  return { ctx, calls };
-}
-
-it('wraps a hub past one row onto a second on the canvas too: sixteen bus lines, eight a row, the pill a line taller with the capsule\u2019s own corner (decision 23)', () => {
-  const lines = Array.from({ length: 16 }, (_, i) => String(109 + i));
-  const viewport = { x: 0, y: 0, scale: 1, width: 800, height: 400, density: 2, symbolScale: 2 };
-  const size = viewport.density * viewport.symbolScale;
-  const marks: VehicleMark[] = lines.map((label, i) => ({
-    id: `b${i}`, kind: 'bus', x: (300 + i) * size, y: 200 * size, w: pillWidthPx(pillChars(label)) * size, h: PILL_HEIGHT_PX * size,
-    angle: 0, alpha: 1, label, pill: 'single',
-  }));
-  const merged = clusterSchemaMarks(marks, viewport);
-  expect(merged).toHaveLength(1);
-  const hub = merged[0]!;
-  expect(hub.pill).toBe('cluster');
-  expect(hub.label).toBe(clusterLabel(lines));
-  const rows = pillRows(hub.label!);
-  expect(rows).toHaveLength(2);
-  for (const row of rows) expect(row.length).toBeLessThanOrEqual(PILL_MAX_CHARS_CLUSTER);
-  // Every line, whole, and never a count.
-  expect(hub.label!.split(/[\u00b7\n]/)).toEqual(lines);
-  expect(hub.label).not.toMatch(/\+\d/);
-  expect(hub.w).toBe(pillWidthPx(31) * size);
-  expect(hub.h).toBeCloseTo(pillHeightPx(2) * size, 9);
-
-  const { ctx, calls } = paintRecorder();
-  paintPills(ctx, { w: 1600, h: 800, density: 2 }, merged, { fill: PILL_INKS.light.bus, text: PILL_INKS.light.busText, halo: '#fbfcfe', ink: '#16226b' }, hub.id);
-  const texts = calls.filter((c) => c.op === 'fillText');
-  expect(texts.map((c) => c.args[0])).toEqual(rows);
-  // A line height apart about the mark's centre, as MapLibre sets them.
-  const ys = texts.map((c) => c.args[2] as number);
-  expect(ys[0]).toBeCloseTo(hub.y - (PILL_LINE_HEIGHT_PX * size) / 2, 9);
-  expect(ys[1]).toBeCloseTo(hub.y + (PILL_LINE_HEIGHT_PX * size) / 2, 9);
-  // The capsule's own corner on straight sides, and the selection ring
-  // concentric with it: four arcs of half a one-row pill, then four of that
-  // plus the ring's gap -- not two half-circles of the taller pill.
-  const radii = calls.filter((c) => c.op === 'arc').map((c) => c.args[2] as number);
-  expect(radii).toEqual([...Array<number>(4).fill((PILL_HEIGHT_PX / 2) * size), ...Array<number>(4).fill((PILL_HEIGHT_PX / 2 + 3) * size)]);
-  expect(calls.filter((c) => c.op === 'fill')).toHaveLength(1);
-});
-
-it('wraps a hub past two rows onto a third on the canvas too: twenty-three bus lines, eight, eight and seven, the pill two lines taller with the same corner (decision 23)', () => {
-  const lines = Array.from({ length: 23 }, (_, i) => String(109 + i));
-  const viewport = { x: 0, y: 0, scale: 1, width: 800, height: 400, density: 2, symbolScale: 2 };
-  const size = viewport.density * viewport.symbolScale;
-  const marks: VehicleMark[] = lines.map((label, i) => ({
-    id: `b${i}`, kind: 'bus', x: (300 + i) * size, y: 200 * size, w: pillWidthPx(pillChars(label)) * size, h: PILL_HEIGHT_PX * size,
-    angle: 0, alpha: 1, label, pill: 'single',
-  }));
-  const merged = clusterSchemaMarks(marks, viewport);
-  expect(merged).toHaveLength(1);
-  const hub = merged[0]!;
-  expect(hub.label).toBe(clusterLabel(lines));
-  const rows = pillRows(hub.label!);
-  expect(rows.map((row) => row.split('\u00b7').length)).toEqual([8, 8, 7]);
-  expect(hub.label!.split(/[\u00b7\n]/)).toEqual(lines);
-  expect(hub.w).toBe(pillWidthPx(31) * size);
-  expect(hub.h).toBeCloseTo(pillHeightPx(3) * size, 9);
-
-  const { ctx, calls } = paintRecorder();
-  paintPills(ctx, { w: 1600, h: 800, density: 2 }, merged, { fill: PILL_INKS.light.bus, text: PILL_INKS.light.busText, halo: '#fbfcfe', ink: '#16226b' }, hub.id);
-  const texts = calls.filter((c) => c.op === 'fillText');
-  expect(texts.map((c) => c.args[0])).toEqual(rows);
-  const ys = texts.map((c) => c.args[2] as number);
-  expect(ys[0]).toBeCloseTo(hub.y - PILL_LINE_HEIGHT_PX * size, 9);
-  expect(ys[1]).toBeCloseTo(hub.y, 9);
-  expect(ys[2]).toBeCloseTo(hub.y + PILL_LINE_HEIGHT_PX * size, 9);
-  const radii = calls.filter((c) => c.op === 'arc').map((c) => c.args[2] as number);
-  expect(radii).toEqual([...Array<number>(4).fill((PILL_HEIGHT_PX / 2) * size), ...Array<number>(4).fill((PILL_HEIGHT_PX / 2 + 3) * size)]);
 });
 
 it('the position note is the phone’s: a wall’s or handheld stage’s schema prints no caveat (companion brief §12)', async () => {

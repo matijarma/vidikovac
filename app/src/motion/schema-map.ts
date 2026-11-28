@@ -3,6 +3,7 @@
 import { toLonLat, type XY } from '../../../shared/motion/geo';
 import { loadNetwork, type GraphNetwork, type Network } from '../../../shared/motion/network';
 import '../../../shared/kiosk/external-text';
+import { vetExternal } from '../../../shared/kiosk/external-text-boundary';
 import { createSchemaPlacer, decodeSchema, pointAt, type Schema, type SchemaPlacement, type SchemaStop } from '../../../shared/motion/schema';
 import { createDefaultI18n } from '../i18n/create-default-i18n';
 import {
@@ -16,20 +17,20 @@ import { createPanZoom, MAX_ZOOM_FROM_FIT, type PanZoom, type PanZoomViewport } 
 import { createIntegrator, type Drawn, type Fix, type Model } from './integrator';
 import { createReloadBudget } from './network-reload';
 import { createLoop } from './loop';
-import { PILL_INKS } from './pills';
-import { hitVehicle, type VehicleMark } from './schematic';
+import { createSchemaChooser, type SchemaChoice } from './schema-chooser';
+import { describeVehicle } from './vehicle-card';
 import { mountSceneAccessibility, sceneMarkup, type Scene, type SceneAccessibility } from './schematic-view';
 import {
-  clusterSchemaMarks, KIOSK_LABEL_SCALE, KIOSK_LABEL_MIN_PX, LABEL_MIN_PX_PER_UNIT, paintPills, paintSchema, WALL_LABEL_MIN_PX,
-  schemaInFrame, schemaVehicleMarks,
-  type PillInkSet, type SchemaLayout, type SchemaMarkViewport, type SchemaTones,
+  KIOSK_LABEL_SCALE, KIOSK_LABEL_MIN_PX, LABEL_MIN_PX_PER_UNIT, paintSchemaVehicles, paintSchema, WALL_LABEL_MIN_PX,
+  schemaHitCandidates, schemaInFrame, schemaVehicleMarks,
+  type SchemaVehicleMark, type SchemaLayout, type SchemaMarkViewport, type SchemaTones,
 } from './schema-paint';
 import './schematic.css';
 import './schema.css';
 
 export interface SchemaFrame {
   drawn: readonly Drawn[];
-  marks: readonly VehicleMark[];
+  marks: readonly SchemaVehicleMark[];
   viewport: PanZoomViewport;
   labels: boolean;
 }
@@ -46,14 +47,8 @@ export interface SchemaMapDeps {
 // measured sheet/rail coverage. The controller clamps excessive padding.
 const FIT_MARGIN = 40;
 const STOP_HIT_PX = 14;
-/** A tap on a merged pill cannot mean one vehicle while its members are a few
- *  pixels apart, so the view goes in on them instead of guessing -- until
- *  there is no camera left to spend. The city map stops half a step short of
- *  its own maximum zoom (city-map.ts CLUSTER_ZOOM_IN_UNTIL); this controller
- *  counts in scale, where the same "practically at the end" is a twentieth. */
-const CLUSTER_ZOOM_STOP = 0.95;
-/** One tap in is one doubling, the same step the double tap already takes. */
-const CLUSTER_ZOOM_STEP = 2;
+/** A crowded tap takes the same doubling step as a double tap. */
+const CROWDED_ZOOM_STEP = 2;
 let cachedArtwork: unknown;
 async function loadArtwork(signal: AbortSignal): Promise<unknown> {
   if (cachedArtwork) return cachedArtwork;
@@ -103,9 +98,8 @@ export function createSchemaMap(options: CityMapOptions, deps: SchemaMapDeps = {
   const reloadBudget = createReloadBudget();
   let a11y: SceneAccessibility | null = null;
   let points = options.points ?? [];
-  // Two views of one frame: one pill per vehicle for the accessible list and
-  // the keyboard, and the merged pills for the canvas and the pointer.
-  let lastDrawn: Drawn[] = [], lastVehicleMarks: VehicleMark[] = [], lastMarks: VehicleMark[] = [], signature = '', frames = 0;
+  // The canvas, pointer and accessible list keep the same vehicle identities.
+  let lastDrawn: Drawn[] = [], lastMarks: SchemaVehicleMark[] = [], signature = '', frames = 0;
   let selection: MapSelection | null = options.selection ??
     (options.selectedRoute ? { kind: 'route', id: options.selectedRoute } : options.selectedStop ? { kind: 'stop', id: options.selectedStop } : null);
   let following = options.follow ?? null, stop = options.stop ?? null, padding = options.fitPadding ?? {};
@@ -120,6 +114,7 @@ export function createSchemaMap(options: CityMapOptions, deps: SchemaMapDeps = {
   let origin: XY = { x: 0, y: 0 };
   const sceneListeners = new Set<() => void>();
   let listMembership = '';
+  let lastViewport = '';
   let pendingFit: 'city' | 'selection' | 'stop' | null = null;
   const onSelectionKey = (event: KeyboardEvent): void => {
     if (!interactive || event.key !== 'Escape' || !selection || selection.kind === 'vehicle') return;
@@ -166,14 +161,20 @@ export function createSchemaMap(options: CityMapOptions, deps: SchemaMapDeps = {
     if (id === null) return null;
     return lastDrawn.find(v => v.id === id)?.routeId ?? null;
   };
-  /** The pill's own ink is the city map's (one badge on both maps, light or
-   *  dark by the resolved theme this view already observes); the paper and
-   *  ink around it stay the app's role tokens. */
-  const pillInks = (): PillInkSet => {
-    const t = tones();
-    const pill = PILL_INKS[doc.documentElement.dataset.themeResolved === 'dark' ? 'dark' : 'light'];
-    return { fill: pill.tram, text: pill.tramText, halo: t.halo, ink: t.ink };
-  };
+  const chooser = interactive ? createSchemaChooser({ host: element, canvas: vehicleCanvas, i18n,
+    onSelect: selectVehicle }) : null;
+  function choices(ids?: ReadonlySet<string>): SchemaChoice[] {
+    if (!net || !trams()) return [];
+    return lastDrawn.filter(v => (!ids || ids.has(v.id)) && placeVehicle(v)).flatMap(v => {
+      const card = describeVehicle(i18n, net!, v, new Map());
+      const text = vetExternal('summary', [card.line, card.direction, card.nextStop].filter(Boolean).join(', '), 'row');
+      return text ? [{ id: v.id, text }] : [];
+    });
+  }
+  function selectVehicle(id: string): void {
+    const next: MapSelection = { kind: 'vehicle', id };
+    select(next); options.onSelect?.(next);
+  }
   function setStatus(next: MapStatus): void {
     if (destroyed || status === next) return;
     status = next; container.dataset.mapStatus = next;
@@ -213,9 +214,8 @@ export function createSchemaMap(options: CityMapOptions, deps: SchemaMapDeps = {
     const profile=MAP_PRESENTATIONS[options.presentationProfile??'desktop'];
     return { ...viewport(), density, symbolScale: options.symbolScale??profile.symbolScale };
   }
-  /** One mark per vehicle: the accessible list's membership and the keyboard
-   *  walk are per vehicle even where the canvas merges the pills. */
-  function marks(drawn: readonly Drawn[]): VehicleMark[] {
+  /** One compact mark per vehicle, including for keyboard navigation. */
+  function marks(drawn: readonly Drawn[]): SchemaVehicleMark[] {
     return placer && pan && trams() ? schemaVehicleMarks(placer, drawn, markViewport()) : [];
   }
   /** A graph in: the model and the placer are built on it, so decision 34's
@@ -298,6 +298,14 @@ export function createSchemaMap(options: CityMapOptions, deps: SchemaMapDeps = {
   }
   function viewportChanged(): void {
     if (destroyed) return;
+    // Hosts also report an unchanged camera during poll reconciliation.
+    // Only a real camera/layout change dismisses a choice being read.
+    if (pan) {
+      const v = viewport(), rect = vehicleCanvas.getBoundingClientRect();
+      const key = [v.x, v.y, v.scale, v.width, v.height, rect.left, rect.top].map(n => n.toFixed(6)).join(':');
+      if (key !== lastViewport) chooser?.close();
+      lastViewport = key;
+    }
     paintStatic();
     for (const listener of sceneListeners) listener();
     if (active()) loop.nudge();
@@ -309,8 +317,7 @@ export function createSchemaMap(options: CityMapOptions, deps: SchemaMapDeps = {
     inFrame(v) {
       const p = placeVehicle(v);
       // The mark viewport, not the bare one: the list's membership rule has
-      // to be the canvas's own, symbol scale (and with it the edge margin)
-      // included, or the kiosk lists a pill it no longer paints.
+      // to include the canvas's symbol scale and edge margin.
       return Boolean(p && pan && trams() && schemaInFrame(p, markViewport()));
     },
     paintStatic(ctx) { const l = layout(); if (l) paintSchema(ctx, l, tones()); },
@@ -319,24 +326,20 @@ export function createSchemaMap(options: CityMapOptions, deps: SchemaMapDeps = {
   };
   function paintMarks(): boolean {
     if (!pan) return false;
-    lastVehicleMarks = marks(lastDrawn);
-    lastMarks = clusterSchemaMarks(lastVehicleMarks, markViewport(), selectedVehicle());
-    a11y?.frame(lastDrawn, lastVehicleMarks);
-    const membership = lastVehicleMarks.map(m => m.id).sort().join('\0');
+    lastMarks = marks(lastDrawn);
+    a11y?.frame(lastDrawn, lastMarks);
+    if (chooser?.isOpen()) chooser.reconcile(choices(chooser.ids()));
+    const membership = lastMarks.map(m => m.id).join('\0');
     if (membership !== listMembership) { listMembership = membership; a11y?.reconcile(lastDrawn); }
-    if (vehicleContext) paintPills(vehicleContext, { w: vehicleCanvas.width, h: vehicleCanvas.height, density }, lastMarks, pillInks(), selectedVehicle());
-    // Read-only, and the city map's own `data-pills` on this surface: the
-    // label of every pill the canvas just painted, '|'-joined, so a browser
-    // proof can say the diagram draws numbered pills (F3) rather than the old
-    // unlabelled rectangles. A mark without a pill (the lagano crop scene's
-    // rectangles) contributes nothing.
-    element.dataset.pills = lastMarks.map(m => m.label ?? '').join('|');
-    // And how many of those pills stand for a pair passing each other, so
-    // the proof can see the two-way arrows without reading pixels.
-    element.dataset.twoway = String(lastMarks.filter(m => m.twoWay).length);
-    // The two-way flag is part of the frame: a pair that turns from passing
-    // to following flips its arrows off without moving the pill.
-    const next = lastMarks.map(m => `${m.id}:${m.x.toFixed(2)},${m.y.toFixed(2)},${m.angle.toFixed(3)},${m.alpha.toFixed(2)},${m.twoWay ? 1 : 0}`).join('|');
+    if (vehicleContext) paintSchemaVehicles(vehicleContext, { w: vehicleCanvas.width, h: vehicleCanvas.height, density }, lastMarks, tones(), selectedVehicle());
+    // Read-only browser census; every record is one actual vehicle symbol.
+    element.dataset.markerStyle = 'compact';
+    element.dataset.markers = String(lastMarks.length);
+    // A compressed route can move less than .01 screen px for eight frames
+    // while accelerating. Millimetres along the track keep that real motion
+    // awake; stationary and offscreen vehicles still let the loop park.
+    const progress = new Map(lastDrawn.map(v => [v.id, v.s]));
+    const next = `${selectedVehicle() ?? ''}#${lastMarks.map(m => `${m.id}:${m.x.toFixed(2)},${m.y.toFixed(2)},${m.angle.toFixed(3)},${m.alpha.toFixed(2)},${m.shape},${m.colour},${m.w},${m.h},${progress.get(m.id)?.toFixed(3)}`).join('|')}`;
     const changed = signature !== next;
     signature = next;
     return changed;
@@ -387,6 +390,7 @@ export function createSchemaMap(options: CityMapOptions, deps: SchemaMapDeps = {
     } else pan.fit();
   }
   function select(next: MapSelection | null, move = false): void {
+    chooser?.close();
     selection = next;
     a11y?.select(next?.kind === 'vehicle' ? next.id : null);
     if (move) fit('selection');
@@ -404,38 +408,21 @@ export function createSchemaMap(options: CityMapOptions, deps: SchemaMapDeps = {
     const next: MapSelection | null = gtfs ? { kind: 'stop', id: gtfs.id, ids: net!.stops.filter(s => s.name === gtfs.name).map(s => s.id) } : null;
     select(next); options.onSelect?.(next);
   }
-  /** A tap, in backing-store pixels: a merged pill first (it is not a
-   *  selection but a request to look closer), then the accessible scene's
-   *  own answer, which knows the vehicles and the stops under it. */
+  /** Direct ink selects; a crowded tap spends zoom, then offers the local
+   * candidates. Marker positions and identities are never merged. */
   function tapAt(p: XY): void {
+    if (!interactive || !pan) return;
     const point = { x: p.x * density, y: p.y * density };
-    const hit = hitVehicle(lastMarks, point.x, point.y, density);
-    if (hit?.pill === 'cluster') { openCluster(hit, point); return; }
-    a11y?.tap(point);
-  }
-  /** While the members of a cluster are a few pixels apart no tap can mean
-   *  one of them, so the view goes in on the merged pill instead of guessing;
-   *  nothing is selected on the way in. At the end of the zoom the pills are
-   *  apart and the tap means the member nearest to it. */
-  function openCluster(mark: VehicleMark, point: XY): void {
-    if (!pan) return;
-    const v = pan.snapshot();
-    if (v.scale < v.fit * MAX_ZOOM_FROM_FIT * CLUSTER_ZOOM_STOP) {
-      // toWorld/centreOn are both in the controller's own shifted plane, so
-      // the origin the artwork was moved by cancels out.
-      pan.centreOn(pan.toWorld({ x: mark.x / density, y: mark.y / density }), v.scale * CLUSTER_ZOOM_STEP);
-      return;
-    }
-    const members = new Set(mark.ids ?? []);
-    let nearest: VehicleMark | null = null, best = Infinity;
-    for (const m of lastVehicleMarks) {
-      if (!members.has(m.id)) continue;
-      const d = Math.hypot(m.x - point.x, m.y - point.y);
-      if (d < best) { best = d; nearest = m; }
-    }
-    if (!nearest) return;
-    const next: MapSelection = { kind: 'vehicle', id: nearest.id };
-    select(next); options.onSelect?.(next);
+    const touch = options.presentationProfile === 'handheld' || doc.defaultView?.matchMedia('(pointer: coarse)').matches;
+    const tolerance = Math.max(touch ? 22 : 12, options.hitTolerancePx ?? 0);
+    const candidates = schemaHitCandidates(lastMarks, point, density, tolerance);
+    if (candidates.length === 0) { tapEmpty(point); return; }
+    if (candidates.length === 1) { selectVehicle(candidates[0].id); return; }
+    following = null; options.onUserMove?.(null);
+    const v = pan.snapshot(), max = v.fit * MAX_ZOOM_FROM_FIT;
+    if (v.scale < max - 1e-6) {
+      pan.centreOn(pan.toWorld(p), Math.min(max, v.scale * CROWDED_ZOOM_STEP));
+    } else chooser?.open(choices(new Set(candidates.map(m => m.id))), padding);
   }
   function resize(): void {
     if (destroyed) return;
@@ -486,7 +473,7 @@ export function createSchemaMap(options: CityMapOptions, deps: SchemaMapDeps = {
     pan = createPanZoom(vehicleCanvas, {
       box, interactive, reducedMotion: options.reducedMotion, padding: paddingWithMargin(), document: doc, now,
       onChange: viewportChanged,
-      onUserMove() { following = null; options.onUserMove?.(null); },
+      onUserMove() { chooser?.close(); following = null; options.onUserMove?.(null); },
       onTap: tapAt,
     });
     a11y = mountSceneAccessibility({
@@ -521,16 +508,21 @@ export function createSchemaMap(options: CityMapOptions, deps: SchemaMapDeps = {
       a11y?.reconcile(lastDrawn);
       if (active()) loop.nudge();
     },
-    pause() { if (destroyed) return; paused = true; loop.stop(); },
+    pause() { if (destroyed) return; paused = true; chooser?.close(); loop.stop(); },
     resume() { if (destroyed) return; paused = false; if (active()) loop.start(); },
     destroy() {
       if (destroyed) return;
-      destroyed = true; abort.abort(); loop.stop(); pan?.destroy(); a11y?.destroy(); observer?.disconnect(); themeObserver?.disconnect();
+      destroyed = true; chooser?.destroy(); abort.abort(); loop.stop(); pan?.destroy(); a11y?.destroy(); observer?.disconnect(); themeObserver?.disconnect();
       vehicleCanvas.removeEventListener('keydown', onSelectionKey);
       doc.defaultView?.removeEventListener('resize', resize); sceneListeners.clear(); element.remove();
     },
     setTheme() { if (destroyed) return; paintStatic(); paintMarks(); },
-    setLocale(locale) { if (destroyed) return; i18n.setLocale(locale); refreshWords(); a11y?.locale({ canvas: canvasHint() }); },
+    setLocale(locale) {
+      if (destroyed) return;
+      i18n.setLocale(locale); refreshWords(); chooser?.locale();
+      if (chooser?.isOpen()) chooser.reconcile(choices(chooser.ids()));
+      a11y?.locale({ canvas: canvasHint() });
+    },
     select: (next, opts) => { if (!destroyed) select(next, opts?.fit === true); },
     selection: () => selection,
     follow(target) { if (destroyed) return; following = target; followNow(); if (active()) loop.nudge(); },
@@ -544,7 +536,7 @@ export function createSchemaMap(options: CityMapOptions, deps: SchemaMapDeps = {
     setFeedState(state) {
       if (destroyed) return;
       const wasDown = down; down = state === 'down' || state === 'loading';
-      if (down) loop.stop();
+      if (down) { chooser?.close(); loop.stop(); }
       else if (wasDown) { fold(); if (active()) loop.start(); }
       else if (active()) loop.nudge();
     },

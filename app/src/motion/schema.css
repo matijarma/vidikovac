@@ -51,3 +51,42 @@
 .schema-map[data-interactive='false'] .schema-note {
   font-size: max(var(--type-control), 1.6cqi);
 }
+
+/* The chooser uses viewport coordinates inside the uncovered canvas area.
+   Scope display to an open state so closed native dialogs stay hidden. */
+.schema-chooser {
+  position: fixed;
+  inset: auto;
+  box-sizing: border-box;
+  margin: 0;
+  padding: var(--sp-3, 12px);
+  border: 1px solid var(--tone-stroke-strong);
+  border-radius: var(--radius-sm, 4px);
+  background: var(--tone-surface-1, Canvas);
+  color: var(--tone-text-primary, CanvasText);
+  box-shadow: var(--shadow-soft);
+  font: inherit;
+  overflow: auto;
+  overscroll-behavior: contain;
+  z-index: 3;
+}
+.schema-chooser:is([open], :popover-open) { display: block; }
+.schema-chooser h2 { margin: 0 0 var(--sp-2, 8px); font: inherit; font-weight: 700; }
+.schema-chooser ul { margin: 0; padding: 0; }
+.schema-chooser li { display: block; }
+.schema-chooser button {
+  display: block;
+  inline-size: 100%;
+  min-block-size: 44px;
+  padding: var(--sp-2, 8px);
+  border: 1px solid var(--tone-stroke-strong);
+  border-radius: var(--radius-sm, 4px);
+  background: var(--tone-surface-1, Canvas);
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.schema-chooser li + li, .schema-chooser > button { margin-block-start: var(--sp-2, 8px); }
+.schema-chooser button:focus-visible { outline: 2px solid currentColor; outline-offset: -3px; }
