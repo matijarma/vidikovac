@@ -20,7 +20,7 @@
    - the changed paths must all be generated artefacts (the `GENERATED` set and `app/public/data/lastrun/*.json`); overrides, sources, workflows and config abort the run;
    - offline checks of the manifest and of every staged object (key, size, SHA-256, motion hashes);
    - `npm run typecheck`, `npm run typecheck:tests`, `npm test`, `npm run build`. `npm test` also writes a JSON report; when a red run names at most 8 red files there, exactly those files get **one** rerun alone, on two workers, and the gate passes only if all of them pass it (a test that ran past its timeout on a loaded host passes alone, a defect fails again). No usable report, a red run without a red file, or more files: no rerun;
-   - `node scripts/check-transit-joins.mjs` and the configured acceptance command.
+   - `node scripts/check-transit-joins.mjs --source <this run's archive>` and the configured acceptance command. The join gate (decision D11) sets aside reports of trips the candidate's own source archive never published (trips.txt): `source-unscheduled`, left out of every join denominator, counted and listed in its report. More than 5 % of such reports makes the hour insufficient evidence (exit 3, retried). Exit 1 needs trips the source does publish failing to join (overall below 98 %, or an adequately sampled route below 95 %), or, with a release deployed (the managed clone's HEAD carries `transit-release.json`), the candidate joining the same reports more than 0.5 percentage points worse than the deployed release's trip index.
 
    A missing validator or acceptance command **fails closed**. It is not counted as the candidate's failure, so the run is retried once they exist. Without `--publish` the run ends here (`candidate-ready`) and changes nothing remote.
 

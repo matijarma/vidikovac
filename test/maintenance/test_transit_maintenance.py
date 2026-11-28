@@ -757,7 +757,10 @@ class CheckMode(Run):
         ran = [c[1:] for c in self.world.calls if c[0] in ('npm', 'node')]
         # The install comes first: the builder itself imports esbuild from node_modules.
         self.assertEqual([c[:2] for c in ran], [['ci', '--no-audit'], [tm.BUILDER, '--zip'], ['run', 'typecheck'],
-                                                 ['run', 'typecheck:tests'], ['test', '--'], ['run', 'build'], [tm.JOIN_VALIDATOR], ['run', 'accept']])
+                                                 ['run', 'typecheck:tests'], ['test', '--'], ['run', 'build'], [tm.JOIN_VALIDATOR, '--source'], ['run', 'accept']])
+        # D11: the join gate reads the candidate's own source archive, the one this run downloaded and built from.
+        join = next(c for c in ran if c[0] == tm.JOIN_VALIDATOR)
+        self.assertEqual(Path(join[2]).name, 'source.zip')
         # `npm test` writes a JSON report beside the log, for one rerun of a few red files.
         test_run = next(c for c in ran if c[0] == 'test')
         self.assertEqual(test_run[1:4], ['--', '--reporter=default', '--reporter=json'])
@@ -1818,7 +1821,9 @@ class Rehearsal(Run):
         self.assertEqual([c[1:] for c in ran][0], ['ci', '--offline'])
         self.assertIn(['run', 'typecheck'], [c[1:] for c in ran])
         self.assertNotIn(['test'], [c[1:] for c in ran])
-        self.assertIn([tm.JOIN_VALIDATOR, '--frames', '/tmp/frames'], [c[1:] for c in ran])
+        join = next(c[1:] for c in ran if c[1] == tm.JOIN_VALIDATOR)
+        self.assertEqual(join[:3], [tm.JOIN_VALIDATOR, '--frames', '/tmp/frames'])
+        self.assertEqual(join[3], '--source')
 
     def test_an_injected_crash_dies_exactly_where_it_is_placed_and_the_next_run_resumes(self):
         with mock.patch.object(tm.os, 'kill', side_effect=Killed):

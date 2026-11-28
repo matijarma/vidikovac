@@ -1493,7 +1493,7 @@ class Maintenance:
                 self.log.line(f'removing build output {rel} before the gates')
                 shutil.rmtree(path) if path.is_dir() and not path.is_symlink() else path.unlink()
 
-    def run_gates(self):
+    def run_gates(self, source_zip=None):
         # A demonstrated red gate is the candidate's failure; a missing validator or acceptance command, unavailable
         # or insufficient evidence and a broken tool are not, and are retried.
         self.clear_build_output()
@@ -1504,7 +1504,12 @@ class Maintenance:
         argv = self.acceptance_argv()
         if argv is None:
             raise Abort('acceptance-not-configured', 'root configures acceptanceCommand in config.json: fail closed')
-        self.gate('joins', self.target.join, timeout=900, evidence=True)
+        # D11: the validator sets aside reports of trips the candidate's own source never published, so it reads that
+        # very archive (and compares with the release the clone's HEAD, main, carries).
+        join = list(self.target.join)
+        if source_zip is not None and '--source' not in join:
+            join += ['--source', str(source_zip)]
+        self.gate('joins', join, timeout=900, evidence=True)
         self.gate('acceptance', argv, timeout=1500, evidence=True)
 
     def gate(self, name, argv, timeout, evidence):
@@ -2068,7 +2073,7 @@ class Maintenance:
             self.ensure_dependencies()
             candidate = self.build_candidate(source, now, deployed)
             self.phase('gates', candidate=candidate['releaseId'])
-            self.run_gates()
+            self.run_gates(source['path'])
             if self.changed_paths() != candidate['paths']:  # e.g. a build step regenerating a tracked source
                 raise Abort('gates-changed-tree', 'the gates changed tracked files outside the candidate')
             self.result['candidate'] = {'releaseId': candidate['releaseId'], 'paths': candidate['paths']}

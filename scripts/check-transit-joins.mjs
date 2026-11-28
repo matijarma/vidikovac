@@ -11,6 +11,18 @@
 //   4 unavailable             the recordings could not be read (R2, auth, transport, decode)
 // Only 1 is a demonstrated defect of the candidate; 3 and 4 are retried later.
 // Every exit prints one JSON report naming its `outcome`.
+//
+// What can fail the candidate (decision D11, 28 Nov 2026). A report whose trip
+// is absent from the candidate's OWN source archive (trips.txt of --source)
+// says nothing about the candidate: ZET ran a trip it never published. Such
+// reports are `source-unscheduled`: left out of every join denominator,
+// counted and listed. If they are more than 5 % of the otherwise eligible
+// reports, the hour cannot judge the candidate (insufficient-evidence, 3).
+// Exit 1 then needs (a) trips that ARE in the source failing to join: overall
+// below 98 %, or an adequately sampled route below 95 %; or (b) with a release
+// deployed (the managed clone's HEAD carries app/public/data/
+// transit-release.json), the candidate joining the same reports worse than
+// the deployed release's trip index by more than 0.5 percentage points.
 import { spawnSync } from 'node:child_process';
 import { readFile, readdir, mkdir, writeFile } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
@@ -18,14 +30,17 @@ import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { build } from 'esbuild';
 import Gtfs from 'gtfs-realtime-bindings';
+import { extractEntry, parseCsv, readZipEntries } from './gtfs-routes.mjs';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const BUCKET = 'vidikovac-feed';
 const KEY = /^zet-rt\/\d{4}\/\d{2}\/\d{2}\/\d{6}-(\d+)\.pb$/;
-export const JOIN_GATE = { overall: 0.98, route: 0.95, routeObservations: 30, frames: 10, spanSeconds: 600, observations: 100, latestAgeSeconds: 120 };
+export const JOIN_GATE = { overall: 0.98, route: 0.95, routeObservations: 30, frames: 10, spanSeconds: 600, observations: 100, latestAgeSeconds: 120,
+  sourceUnscheduledMax: 0.05, deployedMargin: 0.005 };
 export const JOIN_EXIT = { pass: 0, 'join-regression': 1, 'candidate-inconsistent': 1, usage: 2, 'insufficient-evidence': 3, unavailable: 4 };
 /** Reasons that say the evidence cannot judge the candidate, not that the candidate failed it. */
-export const EVIDENCE_REASONS = new Set(['too-few-frames', 'observation-span-too-short', 'latest-frame-not-current', 'too-few-observations']);
+export const EVIDENCE_REASONS = new Set(['too-few-frames', 'observation-span-too-short', 'latest-frame-not-current', 'too-few-observations',
+  'source-unscheduled-above-5-percent']);
 /** A failure with its gate outcome (JOIN_EXIT). */
 export class GateError extends Error {
   constructor(outcome, message) { super(message); this.outcome = outcome; }
@@ -37,11 +52,18 @@ export function outcomeOf(report) {
   return report.reasons.some(r => EVIDENCE_REASONS.has(r)) ? 'insufficient-evidence' : 'join-regression';
 }
 
-export function gradeFrame(feed, trips, inDepot = () => false) {
+/** One frame graded against the candidate's `trips`. `source` (the trip ids of the candidate's own source
+ *  archive) sets aside reports of trips ZET never published as source-unscheduled; `deployed` (the deployed
+ *  release's trips) counts how many of the same eligible reports the deployed index joins.
+ *  @param {any} feed
+ *  @param {{ has(id: string): boolean }} trips
+ *  @param {(lon: number, lat: number) => boolean} [inDepot]
+ *  @param {{ source?: { has(id: string): boolean } | null, deployed?: { has(id: string): boolean } | null }} [options] */
+export function gradeFrame(feed, trips, inDepot = () => false, { source = null, deployed = null } = {}) {
   const at = Number(feed.header?.timestamp);
   if (!Number.isSafeInteger(at) || at <= 0) throw new Error('invalid-frame-header');
-  const routes = {}, excluded = { noTrip: 0, stale: 0, future: 0, invalid: 0, depot: 0 };
-  let eligible = 0, joined = 0;
+  const routes = {}, excluded = { noTrip: 0, stale: 0, future: 0, invalid: 0, depot: 0, sourceUnscheduled: 0 }, unscheduled = {};
+  let eligible = 0, joined = 0, deployedJoined = 0;
   const vehicles = new Map();
   for (const entity of feed.entity ?? []) {
     const v = entity.vehicle;
@@ -62,20 +84,42 @@ export function gradeFrame(feed, trips, inDepot = () => false) {
     const stamp = Number(v.timestamp), lon = v.position?.longitude, lat = v.position?.latitude;
     if (inDepot(lon, lat)) { excluded.depot++; continue; }
     const matched = trips.has(trip);
+    if (!matched && source && !source.has(trip)) {
+      excluded.sourceUnscheduled++;
+      const u = unscheduled[trip] ??= { route, reports: 0, startDates: [], first: stamp, last: stamp };
+      u.reports++; u.first = Math.min(u.first, stamp); u.last = Math.max(u.last, stamp);
+      const date = v.trip?.startDate;
+      if (date && !u.startDates.includes(date)) u.startDates.push(date);
+      continue;
+    }
     eligible++; if (matched) joined++;
+    if (deployed && deployed.has(trip)) deployedJoined++;
     const cell = routes[route] ??= { eligible: 0, joined: 0 };
     cell.eligible++; if (matched) cell.joined++;
   }
-  return { at, eligible, joined, routes, excluded };
+  return { at, eligible, joined, routes, excluded, unscheduled, ...(deployed ? { deployedJoined } : {}) };
 }
 
+/** @param {any[]} frames @param {number} nowSec */
 export function assessJoins(frames, nowSec) {
   const unique = new Map(frames.map(f => [f.at, f]));
   const ordered = [...unique.values()].sort((a, b) => a.at - b.at);
-  const routes = {}, excluded = {};
-  let eligible = 0, joined = 0;
+  /** @type {Record<string, { eligible: number, joined: number, share?: number | null }>} */
+  const routes = {};
+  /** @type {Record<string, number>} */
+  const excluded = {};
+  /** @type {Record<string, any>} */
+  const unscheduled = {};
+  let eligible = 0, joined = 0, deployedJoined = 0;
+  const compared = ordered.length > 0 && ordered.every(f => typeof f.deployedJoined === 'number');
   for (const f of ordered) {
     eligible += f.eligible; joined += f.joined;
+    if (compared) deployedJoined += f.deployedJoined;
+    for (const [trip, u] of Object.entries(f.unscheduled ?? {})) {
+      const t = unscheduled[trip] ??= { trip, route: u.route, reports: 0, startDates: [], first: u.first, last: u.last };
+      t.reports += u.reports; t.first = Math.min(t.first, u.first); t.last = Math.max(t.last, u.last);
+      for (const d of u.startDates) if (!t.startDates.includes(d)) t.startDates.push(d);
+    }
     for (const [route, v] of Object.entries(f.routes)) {
       const c = routes[route] ??= { eligible: 0, joined: 0 };
       c.eligible += v.eligible; c.joined += v.joined;
@@ -93,7 +137,18 @@ export function assessJoins(frames, nowSec) {
     c.share = c.eligible ? c.joined / c.eligible : null;
     if (c.eligible >= JOIN_GATE.routeObservations && c.share < JOIN_GATE.route) reasons.push(`route-join-below-95-percent:${route}`);
   }
-  const report = { version: 1, pass: reasons.length === 0, reasons, frames: ordered.length, first, last, eligible, joined, share, routes, excluded, thresholds: JOIN_GATE };
+  // Reports of trips the source never published: out of every denominator, counted, listed, and bounded.
+  const unscheduledReports = excluded.sourceUnscheduled ?? 0;
+  const unscheduledShare = eligible + unscheduledReports ? unscheduledReports / (eligible + unscheduledReports) : 0;
+  if (unscheduledShare > JOIN_GATE.sourceUnscheduledMax) reasons.push('source-unscheduled-above-5-percent');
+  const sourceUnscheduled = { reports: unscheduledReports, share: unscheduledShare,
+    trips: Object.values(unscheduled).sort((a, b) => b.reports - a.reports || a.trip.localeCompare(b.trip)).slice(0, 50)
+      .map(t => ({ ...t, startDates: [...t.startDates].sort(), first: new Date(t.first * 1000).toISOString(), last: new Date(t.last * 1000).toISOString() })) };
+  // With a release deployed, the candidate may not join the same reports worse than the deployed index does.
+  const deployed = compared ? { joined: deployedJoined, share: eligible ? deployedJoined / eligible : null } : null;
+  if (deployed && share !== null && deployed.share !== null && share < deployed.share - JOIN_GATE.deployedMargin) reasons.push('joins-worse-than-deployed');
+  const report = { version: 1, pass: reasons.length === 0, reasons, frames: ordered.length, first, last, eligible, joined, share, routes, excluded,
+    sourceUnscheduled, deployed, thresholds: JOIN_GATE };
   return { ...report, outcome: outcomeOf(report) };
 }
 
@@ -138,23 +193,59 @@ async function candidateOf(root) {
   return { release, index, inDepot };
 }
 
+/** The trip ids of the candidate's own source archive (trips.txt), after checking it IS that archive. */
+async function sourceTrips(path, release) {
+  let bytes;
+  try { bytes = new Uint8Array(await readFile(path)); }
+  catch (error) { throw new GateError('usage', `source-unreadable:${error instanceof Error ? error.message : String(error)}`); }
+  if (createHash('sha256').update(bytes).digest('hex') !== release.sourceZipSha256) throw new GateError('usage', 'source-archive-is-not-the-candidates');
+  try {
+    const entry = readZipEntries(bytes).find(e => e.name === 'trips.txt' || e.name.endsWith('/trips.txt'));
+    if (!entry) throw new Error('no trips.txt');
+    const rows = parseCsv(new TextDecoder('utf-8').decode(extractEntry(bytes, entry)));
+    const column = rows[0].indexOf('trip_id');
+    if (column < 0) throw new Error('no trip_id column');
+    return new Set(rows.slice(1).map(r => (r[column] ?? '').trim()).filter(Boolean));
+  } catch (error) { throw new GateError('candidate-inconsistent', `source-trips-unreadable:${error instanceof Error ? error.message : String(error)}`); }
+}
+
+/** The release the managed clone's HEAD (main, what is deployed) carries, or null when none is: the first activation,
+ *  or a checkout that is no git work tree. Its trip index is what the candidate is compared with. */
+async function deployedOf(root) {
+  const show = (path) => {
+    const p = spawnSync('git', ['-C', root, 'show', `HEAD:${path}`], { encoding: 'buffer', maxBuffer: 64 * 1024 * 1024 });
+    return p.status === 0 ? p.stdout : null;
+  };
+  const manifest = show('app/public/data/transit-release.json');
+  if (manifest === null) return null;
+  const trips = show('app/public/data/zet-trips.json');
+  const { decodeTripIndex } = await runtime();
+  try {
+    const release = JSON.parse(manifest.toString('utf8'));
+    return { releaseId: release.releaseId ?? null, index: decodeTripIndex(JSON.parse(trips.toString('utf8'))) };
+  } catch (error) { throw new GateError('unavailable', `deployed-release-unreadable:${error instanceof Error ? error.message : String(error)}`); }
+}
+
 /** Recorded frames read and graded; a frame that cannot be read or decoded is unavailable evidence. */
-function graded(read, index, inDepot) {
-  try { return gradeFrame(read(), index.tripsById, inDepot); }
+function graded(read, index, inDepot, grading = {}) {
+  try { return gradeFrame(read(), index.tripsById, inDepot, grading); }
   catch (error) { throw new GateError('unavailable', `recording-unreadable:${error instanceof Error ? error.message : String(error)}`); }
 }
 
 export async function main(argv = process.argv.slice(2), deps = {}) {
   const root = deps.root ?? ROOT, cfRead = deps.cf ?? cf;
-  const options = { frames: null, report: '.cache/transit-join-report.json', now: new Date().toISOString() };
+  const options = { frames: null, report: '.cache/transit-join-report.json', now: new Date().toISOString(), source: null };
   for (let i = 0; i < argv.length; i += 2) {
-    const key = { '--frames': 'frames', '--report': 'report', '--now': 'now' }[argv[i]];
-    if (!key || !argv[i + 1]) throw new GateError('usage', 'usage: check-transit-joins.mjs [--frames <private directory>] [--report <file>] [--now <ISO instant>]');
+    const key = { '--frames': 'frames', '--report': 'report', '--now': 'now', '--source': 'source' }[argv[i]];
+    if (!key || !argv[i + 1]) throw new GateError('usage', 'usage: check-transit-joins.mjs [--source <the candidate\'s source zip>] [--frames <private directory>] [--report <file>] [--now <ISO instant>]');
     options[key] = argv[i + 1];
   }
   const nowSec = Math.floor(Date.parse(options.now) / 1000);
   if (!Number.isFinite(nowSec)) throw new GateError('usage', 'invalid-check-clock');
   const { release, index, inDepot } = await candidateOf(root);
+  const source = options.source ? await sourceTrips(resolve(options.source), release) : null;
+  const deployedRelease = await deployedOf(root);
+  const grading = { source, deployed: deployedRelease?.index.tripsById ?? null };
   const since = Math.max(nowSec - 3600, Math.floor(Date.parse(release.builtAt) / 1000));
   const frames = [];
   if (options.frames) {
@@ -167,7 +258,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
       try { feed = Gtfs.transit_realtime.FeedMessage.decode(await readFile(resolve(dir, file))); }
       catch (error) { throw new GateError('unavailable', `recording-unreadable:${file}`); }
       const at = Number(feed.header?.timestamp);
-      if (at >= since && at <= nowSec) frames.push(graded(() => feed, index, inDepot));
+      if (at >= since && at <= nowSec) frames.push(graded(() => feed, index, inDepot, grading));
     }
   } else {
     const items = [];
@@ -195,13 +286,16 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
       try { feed = Gtfs.transit_realtime.FeedMessage.decode(body); }
       catch { throw new GateError('unavailable', `recording-unreadable:${item.key}`); }
       if (Number(feed.header?.timestamp) !== item.at) throw new GateError('unavailable', 'recording-header-mismatch');
-      frames.push(graded(() => feed, index, inDepot));
+      frames.push(graded(() => feed, index, inDepot, grading));
       // Leave room for the recorder-preservation job and other account API reads.
       if (!deps.cf) await new Promise(done => setTimeout(done, Math.max(0, 1200 - (Date.now() - started))));
     }
   }
   const checkedAtSec = argv.includes('--now') ? nowSec : Math.floor(Date.now() / 1000);
-  const report = { ...assessJoins(frames, checkedAtSec), releaseId: release.releaseId, feedVersion: release.feedVersion, checkedAt: new Date(checkedAtSec * 1000).toISOString(), source: options.frames ? 'private-recordings' : 'production-recordings' };
+  const assessed = assessJoins(frames, checkedAtSec);
+  const report = { ...assessed, ...(assessed.deployed ? { deployed: { releaseId: deployedRelease.releaseId, ...assessed.deployed } } : {}),
+    sourceArchive: source ? release.sourceZipSha256 : null, releaseId: release.releaseId, feedVersion: release.feedVersion,
+    checkedAt: new Date(checkedAtSec * 1000).toISOString(), source: options.frames ? 'private-recordings' : 'production-recordings' };
   const file = resolve(root, options.report);
   await mkdir(dirname(file), { recursive: true }); await writeFile(file, JSON.stringify(report, null, 2) + '\n');
   console.log(JSON.stringify(report));

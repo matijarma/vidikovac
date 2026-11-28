@@ -1,4 +1,7 @@
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { gunzipSync } from 'node:zlib';
+import Gtfs from 'gtfs-realtime-bindings';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -101,5 +104,139 @@ describe('transit release join gate outcomes', () => {
     const otherFeed = await run([...now, '--report', 'r.json'], { root: candidate({ feedVersion: '000399' }), cf: () => [] });
     expect(otherFeed).toMatchObject({ code: 1, report: { outcome: 'candidate-inconsistent', reason: 'candidate-feed-version-mismatch' } });
     expect(await run(['--bogus', 'x'], { root: candidate(), cf: () => [] })).toMatchObject({ code: 2, report: { outcome: 'usage' } });
+  });
+});
+
+// Decision D11 (28 Nov 2026): a report whose trip the candidate's own source archive never published says nothing
+// about the candidate. ZET ran 0_15_701_7_10016 on 28 Nov 03:22-03:40 UTC, a trip absent from trips.txt of the
+// pinned archive (and so from both the deployed release and the candidate): route 7 read 598/842 and the gate
+// would have blocked a good release.
+describe('source-unscheduled reports and the deployed release (D11)', () => {
+  type Compact = { at: number; eligible: number; joined: number; deployedJoined: number; routes: [string, number, number][];
+    excluded: Record<string, number>; unscheduled: Record<string, { route: string; reports: number; startDates: string[]; first: number; last: number }> };
+  const hour = JSON.parse(gunzipSync(readFileSync(resolve(import.meta.dirname, '../fixtures/transit-joins-2026-11-28T03.json.gz'))).toString('utf8')) as
+    { now: string; frames: Compact[]; candidateTrips: number; sourceTrips: number };
+  const frames = hour.frames.map(f => ({ ...f, routes: Object.fromEntries(f.routes.map(([route, eligible, joined]) => [route, { eligible, joined }])) }));
+  const nowSec = Date.parse(hour.now) / 1000;
+
+  it('passes the recorded route-7 hour once the unscheduled trip is set aside, listing it', () => {
+    const report = assessJoins(frames, nowSec);
+    expect(report).toMatchObject({ outcome: 'pass', reasons: [], frames: 355, eligible: 43786, joined: 43786, routes: { '7': { eligible: 598, joined: 598 } } });
+    expect(report.sourceUnscheduled.reports).toBe(244);
+    expect(report.sourceUnscheduled.share).toBeLessThan(0.01);
+    expect(report.sourceUnscheduled.trips).toEqual([{ trip: '0_15_701_7_10016', route: '7', reports: 244, startDates: ['20261128'],
+      first: '2026-11-28T02:59:49.000Z', last: '2026-11-28T03:40:43.000Z' }]);
+    // The deployed release (identical trip-id set) joins the same reports exactly as well.
+    expect(report.deployed).toEqual({ joined: 43786, share: 1 });
+  });
+
+  it('is the false block the gate reported before D11 when those reports count as unjoined', () => {
+    const counted = frames.map(f => {
+      const routes = structuredClone(f.routes);
+      let extra = 0;
+      for (const u of Object.values(f.unscheduled)) { extra += u.reports; const c = routes[u.route] ??= { eligible: 0, joined: 0 }; c.eligible += u.reports; }
+      return { ...f, routes, eligible: f.eligible + extra, unscheduled: {}, excluded: { ...f.excluded, sourceUnscheduled: 0 } };
+    });
+    const report = assessJoins(counted, nowSec);
+    expect(report.routes['7']).toMatchObject({ eligible: 842, joined: 598 });
+    expect(report).toMatchObject({ outcome: 'join-regression', reasons: ['route-join-below-95-percent:7'], eligible: 44030, joined: 43786 });
+  });
+
+  const at0 = 1_800_000_000;
+  const vehicle = (id: string, trip: string, route: string, at: number) => ({ id, vehicle: { vehicle: { id }, trip: { tripId: trip, routeId: route, startDate: '20261128' }, timestamp: at, position: { longitude: 15.977, latitude: 45.813 } } });
+  /** Twelve frames a minute apart, each with `n` reports of `trip` per route listed. */
+  function feeds(plan: [string, string, number][]) {
+    return Array.from({ length: 12 }, (_, k) => {
+      const at = at0 + k * 60;
+      const entity = plan.flatMap(([trip, route, n]) => Array.from({ length: n }, (_, i) => vehicle(`${trip}-${i}`, trip, route, at - 5)));
+      return { header: { timestamp: at }, entity };
+    });
+  }
+  const assess = (plan: [string, string, number][], candidate: Set<string>, opts: { source?: Set<string>; deployed?: Set<string> } = {}) =>
+    assessJoins(feeds(plan).map(feed => gradeFrame(feed, candidate, () => false, { source: opts.source ?? null, deployed: opts.deployed ?? null })), at0 + 11 * 60 + 10);
+
+  it('still fails a real builder regression: a trip the source publishes that the candidate cannot join', () => {
+    const source = new Set(['a', 'b', 'lost']), candidate = new Set(['a', 'b']);
+    const report = assess([['a', '6', 10], ['b', '7', 10], ['lost', '7', 2]], candidate, { source });
+    expect(report).toMatchObject({ outcome: 'join-regression', sourceUnscheduled: { reports: 0 } });
+    expect(report.reasons).toEqual(expect.arrayContaining(['overall-join-below-98-percent', 'route-join-below-95-percent:7']));
+  });
+
+  it('calls an hour mostly made of unscheduled trips insufficient (over 5 %), never a block', () => {
+    const source = new Set(['a', 'b']), candidate = new Set(['a', 'b']);
+    const report = assess([['a', '6', 10], ['b', '7', 10], ['ghost', '7', 2]], candidate, { source });
+    expect(report.sourceUnscheduled.share).toBeCloseTo(2 / 22, 6);
+    expect(report).toMatchObject({ outcome: 'insufficient-evidence', reasons: ['source-unscheduled-above-5-percent'] });
+    expect(report.eligible).toBe(20 * 12);
+    // Without the candidate's source the gate cannot tell, and counts the report as unjoined (the old accounting).
+    expect(assess([['a', '6', 10], ['b', '7', 10], ['ghost', '7', 2]], candidate).outcome).toBe('join-regression');
+  });
+
+  it('with a release deployed, fails a candidate that joins the same reports more than 0.5 pp worse; on a first activation compares nothing', () => {
+    // 1 in 101 reports of a published trip the candidate lost: 99.0 % overall and every route over 95 %, so (a) passes ...
+    const source = new Set(['a', 'b', 'c', 'lost']), candidate = new Set(['a', 'b', 'c']);
+    const plan: [string, string, number][] = [['a', '6', 40], ['b', '7', 40], ['c', '9', 20], ['lost', '11', 1]];
+    const first = assess(plan, candidate, { source });
+    expect(first).toMatchObject({ outcome: 'pass', deployed: null });
+    // ... but the deployed release joined that trip: the candidate is 0.99 pp worse on the same reports.
+    const worse = assess(plan, candidate, { source, deployed: new Set(['a', 'b', 'c', 'lost']) });
+    expect(worse.deployed).toEqual({ joined: 101 * 12, share: 1 });
+    expect(worse).toMatchObject({ outcome: 'join-regression', reasons: ['joins-worse-than-deployed'] });
+    // Within half a point (the deployed release lost a trip of its own), it passes.
+    const close = assess(plan, candidate, { source, deployed: new Set(['a', 'b', 'lost']) });
+    expect(close.outcome).toBe('pass');
+  });
+
+  const repos: string[] = [];
+  afterAll(() => { for (const dir of repos) rmSync(dir, { recursive: true, force: true }); });
+  /** A stored ZIP holding trips.txt with these trip ids. */
+  function sourceZip(tripIds: string[]): Buffer {
+    const files: Record<string, string> = { 'trips.txt': 'route_id,service_id,trip_id\n' + tripIds.map(t => `6,s,${t}`).join('\n') + '\n' };
+    const locals: Buffer[] = [], directory: Buffer[] = []; let offset = 0;
+    for (const [name, text] of Object.entries(files)) {
+      const filename = Buffer.from(name), body = Buffer.from(text), local = Buffer.alloc(30), central = Buffer.alloc(46);
+      local.writeUInt32LE(0x04034b50); local.writeUInt32LE(body.length, 18); local.writeUInt32LE(body.length, 22); local.writeUInt16LE(filename.length, 26);
+      central.writeUInt32LE(0x02014b50); central.writeUInt32LE(body.length, 20); central.writeUInt32LE(body.length, 24); central.writeUInt16LE(filename.length, 28); central.writeUInt32LE(offset, 42);
+      locals.push(local, filename, body); directory.push(central, filename); offset += 30 + filename.length + body.length;
+    }
+    const dir = Buffer.concat(directory), end = Buffer.alloc(22);
+    end.writeUInt32LE(0x06054b50); end.writeUInt16LE(1, 8); end.writeUInt16LE(1, 10); end.writeUInt32LE(dir.length, 12); end.writeUInt32LE(offset, 16);
+    return Buffer.concat([...locals, dir, end]);
+  }
+
+  it('reads the source from --source and the deployed release from the clone\'s HEAD, end to end', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {}); vi.spyOn(console, 'error').mockImplementation(() => {});
+    const committed = resolve(import.meta.dirname, '../../app/public/data/zet-trips.json');
+    const index = JSON.parse(readFileSync(committed, 'utf8')) as { feedVersion: string; builtAt: string };
+    const { decodeTripIndex } = await import('../../shared/motion/trips');
+    const known = [...decodeTripIndex(index).tripsById.keys()].slice(0, 3);
+    const root = mkdtempSync(join(tmpdir(), 'join-d11-')); repos.push(root);
+    mkdirSync(join(root, 'app/public/data'), { recursive: true });
+    copyFileSync(committed, join(root, 'app/public/data/zet-trips.json'));
+    const zip = sourceZip(known); const zipPath = join(root, 'source.zip'); writeFileSync(zipPath, zip);
+    const manifest = { releaseId: `${index.feedVersion}-0123456789abcdef`, feedVersion: index.feedVersion, builtAt: index.builtAt,
+      sourceZipSha256: createHash('sha256').update(zip).digest('hex'), motion: { tripsSha256: createHash('sha256').update(readFileSync(committed)).digest('hex') } };
+    writeFileSync(join(root, 'app/public/data/transit-release.json'), JSON.stringify(manifest));
+    const framesDir = join(root, 'frames'); mkdirSync(framesDir);
+    const nowIso = '2026-11-28T04:00:00.000Z', end = Date.parse(nowIso) / 1000;
+    for (let k = 0; k < 12; k++) {
+      const at = end - 5 - (11 - k) * 60;
+      const entity = [...known.flatMap((trip, t) => Array.from({ length: 4 }, (_, i) => vehicle(`v${t}-${i}`, trip, String(6 + t), at - 3))),
+        ...(k < 2 ? [vehicle('ghost', '0_15_701_7_10016', '7', at - 3)] : [])];
+      writeFileSync(join(framesDir, `${at}.pb`), Gtfs.transit_realtime.FeedMessage.encode(Gtfs.transit_realtime.FeedMessage.fromObject({ header: { gtfsRealtimeVersion: '2.0', timestamp: at }, entity })).finish());
+    }
+    const args = ['--source', zipPath, '--frames', framesDir, '--now', nowIso, '--report', 'r.json'];
+    // First activation: no git work tree, so no deployed release to compare with.
+    const firstRun = await run(args, { root });
+    expect(firstRun).toMatchObject({ code: 0, report: { outcome: 'pass', deployed: null, eligible: 144, joined: 144, sourceArchive: manifest.sourceZipSha256,
+      sourceUnscheduled: { reports: 2, trips: [{ trip: '0_15_701_7_10016', reports: 2 }] } } });
+    // A clone whose HEAD carries a release: compared, equal, still a pass.
+    const git = (...a: string[]) => execFileSync('git', ['-C', root, ...a], { stdio: 'pipe' });
+    git('init', '-q'); git('add', 'app/public/data'); git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'deployed');
+    const compared = await run(args, { root });
+    expect(compared).toMatchObject({ code: 0, report: { outcome: 'pass', deployed: { releaseId: manifest.releaseId, joined: 144, share: 1 } } });
+    // Another archive than the candidate's own is a usage error, never a verdict.
+    writeFileSync(zipPath, sourceZip([...known, 'extra']));
+    expect(await run(args, { root })).toMatchObject({ code: 2, report: { outcome: 'usage', reason: 'source-archive-is-not-the-candidates' } });
   });
 });
