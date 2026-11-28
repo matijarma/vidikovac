@@ -1,0 +1,199 @@
+{
+ "schema": 1,
+ "releaseId": "000398-c73c8d7360e84cf9",
+ "feedVersion": "000398",
+ "sourceZipSha256": "04f86825d5056f003afc61a0849c8b7cea51de7b6c964e8f185958c4012851ee",
+ "builtAt": "2026-11-26T11:01:12.000Z",
+ "calendar": {
+  "start": "2026-11-26",
+  "end": "2027-03-31"
+ },
+ "graphHash": "58bec3e1a395efce",
+ "motion": {
+  "networkSha256": "151054a058bfb3b9585cef311af7fbfccc2994183bc8369e79269df4f6b94434",
+  "tripsSha256": "8b594d95df21062f621e8238abec4f000bea165b367b1ecbe15d5ff375bd8211",
+  "expectSha256": "cc747b292b9bf75b8850e44b2cca9e20d702b1f676ac6f4952956f72d97d77b0"
+ },
+ "departures": {
+  "from": "2026-11-27",
+  "through": "2026-12-11",
+  "validUntil": "2026-12-12T04:19:50.000Z"
+ },
+ "zet": {
+  "id": "zet-schedule",
+  "name": "ZET GTFS",
+  "url": "https://www.zet.hr/odredbe/datoteke-u-gtfs-formatu/669",
+  "licence": "Otvorena dozvola (OD)",
+  "kind": "schedules",
+  "status": "live",
+  "count": 3803,
+  "fetchedAt": "2026-11-28T11:02:58.321Z",
+  "chunks": [
+   {
+    "hash": "5f0a0da0547619892c364417d51f45f0c30a776df496151477b514b3a1b158d9",
+    "bytes": 1044412,
+    "part": "00"
+   },
+   {
+    "hash": "f6349d1229d9b082ade1a6aa53dcf9808320505061ec0688a2c3618e87bba16c",
+    "bytes": 1180822,
+    "part": "01"
+   },
+   {
+    "hash": "701d3f74bc62d66cf61102d57b708941ceec5be3a4d65511053127136ac79bc1",
+    "bytes": 1404765,
+    "part": "02"
+   },
+   {
+    "hash": "ac142b1448db1dc5a0397d1d2e035a58177fc6b8266b520aa706f4ac50f8a91a",
+    "bytes": 1536860,
+    "part": "03"
+   },
+   {
+    "hash": "b6eb010a51ecdc945f8cc1d9bc097e43d65c16eee715d6662f6c09a9b38752c9",
+    "bytes": 1380506,
+    "part": "04"
+   },
+   {
+    "hash": "d562a4f8ee5932877e3d30ee6db19408179c1e723192270752dd1c9f52507f13",
+    "bytes": 1722665,
+    "part": "05"
+   },
+   {
+    "hash": "c4697d261fe11b7782b3762f3ff0fd2af1b08d53eb44a7fcfb712495ca7f1031",
+    "bytes": 1901699,
+    "part": "06"
+   },
+   {
+    "hash": "9491ebef8134cb06870639e8a55929a9cf4ab929c6df1ea31ade5ea2c9dc0376",
+    "bytes": 1879814,
+    "part": "07"
+   },
+   {
+    "hash": "17f913732a2589588032e8f4b4314c0636fa74fe271c287280ca9ab14ad1d49d",
+    "bytes": 1880183,
+    "part": "08"
+   },
+   {
+    "hash": "847d67a1aca925b432270e84aecac0a7e04c7f7a5de8b132b35442136af32f15",
+    "bytes": 1584371,
+    "part": "09"
+   },
+   {
+    "hash": "ac49f1886b9c574750f5b05788ef2e4a6c813135658153fed445b3610ba7d359",
+    "bytes": 1710566,
+    "part": "10"
+   },
+   {
+    "hash": "b38fb1d0c218f4bd9804087bae53ce4d40c5d664493daf73a59446f78448ded6",
+    "bytes": 1356813,
+    "part": "11"
+   },
+   {
+    "hash": "09a2a78456c6ba63e6bab919fd0f7b27b1225d67421536ac95b74ffe60a703ac",
+    "bytes": 1173545,
+    "part": "12"
+   },
+   {
+    "hash": "2acf9551bf76c61291c1fc63cd1c809cc7ad088bce6548219eb281b10c399110",
+    "bytes": 1195858,
+    "part": "13"
+   },
+   {
+    "hash": "25a116509fc1e494e3cb2e914f8b3fb2d9840033c629de5442729aacef6c462c",
+    "bytes": 992372,
+    "part": "14"
+   },
+   {
+    "hash": "1db267ef7493cfd29cbe9ccaa4424287862ad9ff2c47b677239e093d265685a0",
+    "bytes": 798512,
+    "part": "15"
+   },
+   {
+    "hash": "c44be54654c6ba6f4e710e4da29551c726c217a1b5b71fae3c80b1778879931c",
+    "bytes": 694072,
+    "part": "16"
+   },
+   {
+    "hash": "21b168598d4db5f660d37761228c767ca32f2c6507f16896fc9fc8f17a16b39d",
+    "bytes": 628606,
+    "part": "17"
+   },
+   {
+    "hash": "8bf60afb62ae67a8140109cf7ed59c66f63aec03ebadaeb84676ae534b8fec7f",
+    "bytes": 431495,
+    "part": "18"
+   },
+   {
+    "hash": "eb595accbf8ce46e0ff0891afcd39273f3603cc838ffaa131dee6a210bacd9b8",
+    "bytes": 336956,
+    "part": "19"
+   },
+   {
+    "hash": "a7d7b030a0526c5c5b0de5367cc701f063831ef4cb62d61771927970a08f856a",
+    "bytes": 219753,
+    "part": "20"
+   },
+   {
+    "hash": "dec9fcd05ed67d3a0030ceece3496e9b2fd6fa3c2edc1ce51ecee0ddab987746",
+    "bytes": 126681,
+    "part": "21"
+   },
+   {
+    "hash": "9b15782427a8e629a853404ec28c8968ad36a6c513eadf4d726d3b8936fafd57",
+    "bytes": 193844,
+    "part": "22"
+   },
+   {
+    "hash": "5301557b24e986da978cb3de70ff399f34e9e97afe2b7b75e5ec01af19be576d",
+    "bytes": 221865,
+    "part": "23"
+   },
+   {
+    "hash": "526e664879967c5551293b81fd6e613df8c1815f147807bcd85ffef2d524d358",
+    "bytes": 385188,
+    "part": "24"
+   },
+   {
+    "hash": "92821e8e11558432161867cc411f9aeb7fd3397409a01f7eea9c3eb0cbffbb89",
+    "bytes": 312083,
+    "part": "25"
+   },
+   {
+    "hash": "75bb0110f2c3efcc06b82836bb9b60b01220fd68842e9a0661b1450b56c17d7b",
+    "bytes": 413035,
+    "part": "26"
+   },
+   {
+    "hash": "bfcff58ef1ec8725ac13dc78edf4bf35c7e2b762ba29eaffac659d3ab6b35233",
+    "bytes": 565088,
+    "part": "27"
+   },
+   {
+    "hash": "20542cb6a641a673205310fa2694bb4ce649d2082865c3754514389e8f5564a3",
+    "bytes": 666437,
+    "part": "28"
+   },
+   {
+    "hash": "e1e7702d75da6cdb37d99ae7d554b99efb0cc4e9e9b736f7126ce572f1e7b44c",
+    "bytes": 686082,
+    "part": "29"
+   },
+   {
+    "hash": "47905d8d4dea6296f6cbe1ce887aeb3cb81f2aaa582e654d52f9a4694154ee2f",
+    "bytes": 828278,
+    "part": "30"
+   },
+   {
+    "hash": "f8b7c24f9b218240b265227854b7820e693e121b41b1b2bfc987fd526e35470d",
+    "bytes": 1020205,
+    "part": "31"
+   },
+   {
+    "hash": "bb3faf920fd9b7522e53ddc9c97784e0ff65b2d4fb6c2c072b2700a1f91049f4",
+    "bytes": 332
+   }
+  ],
+  "updatedAt": "Thu, 26 Nov 2026 11:01:12 GMT"
+ }
+}
