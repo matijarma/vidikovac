@@ -88,21 +88,38 @@ and arrivals all passed their public wire validators.
 
 ## Deployment order
 
-1. Complete P3's feed activation and verified baseline quarantine first.
-   Capture and verify its profile-2 snapshot before introducing profile 3.
-2. Merge X4's source commits while preserving P3's generated release files.
-   Deploy through the normal Git/Workers Builds workflow. Migration `v4` in
-   `wrangler.jsonc` creates the SQLite HistoryDO class; no remote CLI migration
-   is part of this change. Wait for all objects to adopt the code.
-3. Install the reviewed frozen runner with builder version 2 and profile-3
-   support. Run a supervised check, then the authorized publishing workflow:
-   snapshot/verify, build from the current pinned source, stage/read back every
-   shard and all five retained assets, and only then activate the generated
-   manifest through Git. Recheck all release identities, joins and collection.
-4. Keep private history outside the seven-day raw prefix; configure the planned
-   800-day history lifecycle. Retain release assets for at least thirty days
-   and the latest three releases. Refresh the qualification corpus's pinned
-   release after activation.
+1. P3 is complete: release `000398-c73c8d7360e84cf9` is active and the learning
+   baseline is epoch 1. Before P4, the coordinator pauses the publishing timer
+   and lets any active run settle, so it cannot move `main` during integration.
+   Preserve a verified profile-2 snapshot; do not activate the baseline again.
+2. Fetch and merge any newer `main`, preserving its generated release files,
+   and re-gate changes before pushing. Deploy the integrated source through
+   Git/Workers Builds. Migration `v4` in `wrangler.jsonc` creates SQLite
+   HistoryDO; no remote CLI migration is needed. Wait for all four readiness
+   components to adopt one deployment and still name the P3 release. Confirm
+   catalogue/departures work and learning remains epoch 1. Observation history
+   waits for the next release's bound timetable.
+3. From the reviewed deployed checkout, reinstall the frozen runner in check
+   mode with `python3 scripts/install-transit-maintenance.py --enable --access-env "$access_env"`
+   (the existing protected uppercase-key Access file). Check its unit PATH
+   includes `cf`, `gh`, `node` and `npm`, its frozen code has `BUILDER_VERSION = 2`
+   and `SNAPSHOT_PROFILES = (1, 2, 3)`, and its acceptance command is installed.
+   Start the service manually and require `candidate-ready`, with
+   `builder-changed` when the archive is unchanged.
+4. Reinstall with `--publish --enable --access-env "$access_env"` and supervise
+   the service. The runner builds and gates the candidate, captures/verifies
+   profile 3, stages/reads back every shard and all five retained assets, and
+   activates the generated manifest through Git. Require `published` after
+   Workers Build, Durable Object adoption and served checks. Confirm all
+   release identities agree, live joins are at least 98%, and observation
+   history/expected boardings accumulate without dropped batches.
+5. Leave the reviewed six-hourly publishing timer enabled. Keep private history
+   outside the seven-day raw prefix and configure the planned 800-day history
+   lifecycle. Retain release assets for at least thirty days and the latest
+   three releases. Refresh the corpus sealer's pinned release assets and
+   matching ZIP after activation; do not alter completed seals or immutable
+   warm-up inputs. Qualification stays provisional until calibration and
+   candidate selection are complete.
 
 The source branch intentionally leaves generated timetable activation to the
 runner. Local candidate assets and detailed recordings are kept privately.
@@ -116,3 +133,60 @@ transient, so a restore may lose up to six hours of grading.
 This is collection and recovery evidence. Fourteen-day qualification, the
 independent long-visit censoring review before candidate freeze, production
 capacity/latency observations and final promotion/soak gates remain outstanding.
+
+## X5 integration onto activated P3 (28 November)
+
+Source merge `dab7c60a` preserves every generated path from production commit
+`f30b39f9`, including deletions. The additional crossing catalogue already
+matches the deployed graph: `build:crossings -- --check` passes with 42 crossings.
+Both parents' release identity, transient-evidence, pristine-clone and recovery
+guarantees are retained. The README integration link and public catalogue
+regressions pass. Transit and usage defaults are 90 completed days, including
+the static form, URLs, fixtures and Croatian period labels.
+
+Follow-up `da0ccfe0` fixes an error discovered when the local browser server
+resumed a preserved history archive: scheduled hours with no observed boarding
+endpoints tried to construct an empty headway index. Only hours with at least
+two endpoints now construct that index; unresolved opportunities and unknown
+wait bounds remain in the summary. Two regressions failed before the fix.
+The corrected code drains all 2,068 pending jobs in a private SQLite copy,
+retaining 2,111 cells including the original 43.
+
+X5 gates:
+
+- Source and all four test typechecks pass, including after the follow-up.
+- One full suite: 8,212 passed and four 5-second timeouts, across 433 files.
+  Both affected files pass alone on two workers: 35/35. The timed-out cases
+  are the wall-fit replay at 300 reading instants and three crossing-builder
+  checks: cross-graph ID lineage, retained removed-crossing records, and stale
+  or unknown-street overrides. No assertion failure remains.
+- Follow-up history, passenger-wait, report and qualification checks: 183/183.
+  Maintenance/installer checks: 116/116. Production builds pass.
+- Browser gate on port 8891: 77/77, including 40 screenshot cases. After the
+  history fix, nine real-Worker cases/screenshots pass again. Phone, desktop
+  and wall screenshots show the 90-day default and were visually inspected.
+- A pristine clone builds candidate `000398-65f88e3b6fe9c0c1` with builder
+  version 2 because of `builder-changed`, with typechecks, 125 focused tests
+  and build passing. Its five replay asset hashes equal the reviewed X4
+  candidate's. The full suite is not repeated in the runner, per the shared-host
+  limit. Offline artefact acceptance and the candidate's crossing check also
+  pass when run separately after the join failure. All uploads and activation
+  remain unattempted.
+
+**Remaining gate blocker: the latest sealed corpus hour does not pass the
+route-level join threshold.** For the last full UTC hour, 28 November
+03:00–04:00, the candidate joins 43,786/44,030 reports (99.45%) in 355 frames,
+but route 7 joins only 598/842 (71.02%, required 95%). The initial trailing
+60-minute window ending 04:22:11 also fails: 59,592/59,703 overall (99.81%),
+route 7 at 1,337/1,448 (92.33%). The unmatched trip is absent from the original
+GTFS source. The candidate and deployed P3 have identical trip-ID sets; a fresh
+download of ZET's archive has the same SHA-256 as the pinned source. This is
+not a P4 trip-index regression, but the gate correctly refuses the candidate.
+No threshold, trip identity or recorded frame was changed to make it pass.
+The runner therefore ends `failed` / `gate-joins`, **not `candidate-ready`**.
+Require passing current evidence in the supervised check before publication.
+
+The extractor's pre-freeze re-review was completed in PFX/PFX2 after the
+original X4 report above. The qualification freeze is regenerated against the
+integrated source and X5 candidate, pins both completed warm-up inputs, and
+remains provisional. No candidate or ETA cohort is selected or promoted.

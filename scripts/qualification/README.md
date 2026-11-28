@@ -50,10 +50,11 @@ node scripts/qualification/run.mjs --phase holdout --dates "$holdout_days" \
   --corpus "$corpus" --output "$qualification" --release "$x4_release"
 ```
 
-The X4 candidate `000398-175daecb4ff3d04f` supplies the full release for the
+The X5 candidate `000398-65f88e3b6fe9c0c1` supplies the full release for the
 legacy November 27 seal (recorded under `000398-0bc19f0a3fa9beba`). The X4 trip
-index has a different hash. The source ZIP, feed version and network must
-match; the release loader then checks all five motion assets against the X4
+index has a different hash from that seal; X5 retains all five X4 motion asset
+hashes (`000398-175daecb4ff3d04f`). The source ZIP, feed version and network must
+match; the release loader then checks all five motion assets against the fallback
 descriptor. A newer seal that includes both observation assets supplies its
 own verified release, even if its timetable has changed. Reports name the
 recorded and replayed IDs and include the replay descriptors and asset hashes.
