@@ -538,8 +538,10 @@ export function renderToday(slot: HTMLElement, ctx: TodayContext | null): void {
     if (p.observed === 1) facts.push(fact(arrival ? 'Prolazak' : 'Polazak', `u ${clock(p.firstAtMs)}`));
     else facts.push(fact('Prvi i zadnji', p.lastAtMs !== null ? `${clock(p.firstAtMs)} i ${clock(p.lastAtMs)}` : clock(p.firstAtMs)));
   }
-  const between = `Razmak između ${MODE_NOUN[ctx.mode][2]}`;
-  if (p.gaps) facts.push(fact(between, line2(`obično ${gapText(p.gaps.medianSec)}`), line2(`najdulji ${gapText(p.gaps.longestSec)}`)));
+  const between = `Razmak između zabilježenih ${MODE_NOUN[ctx.mode][2]}`;
+  // Only witnessed passages count: one the feed never showed makes its gap look
+  // longer than the service really was, so the longest gap says so.
+  if (p.gaps) facts.push(fact(between, line2(`obično ${gapText(p.gaps.medianSec)}`), line2(`najdulji ${gapText(p.gaps.longestSec)}`), line2('nezabilježen prolazak produljuje razmak')));
   else if (p.observed === 1) facts.push(fact(between, `poznat nakon drugog ${arrival ? 'prolaska' : 'polaska'}`));
   const d = t.dwell;
   if (d) {

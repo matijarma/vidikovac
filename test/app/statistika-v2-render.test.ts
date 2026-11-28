@@ -612,7 +612,7 @@ describe('Danas do sada', () => {
     expect(text(slot.querySelector('.badge'))).toBe('Privremeno · samo današnji dan');
     expect(sp(text(slot.querySelector('[data-sv="today-lead"]')))).toBe(`Do sada ${t.passages.observed} prolazaka tramvaja, po voznom redu ${t.passages.scheduled}.`);
     expect(text(slot)).toMatch(/Prvi i zadnji0\d:\d\d i 17:\d\d/);
-    expect(sp(text(slot))).toMatch(/Razmak između tramvajaobično \d+(,5)?–\d+(,5)? minnajdulji \d+(,5)?–\d+(,5)? min/);
+    expect(sp(text(slot))).toMatch(/Razmak između zabilježenih tramvajaobično \d+(,5)?–\d+(,5)? minnajdulji \d+(,5)?–\d+(,5)? minnezabilježen prolazak produljuje razmak/);
     expect(sp(text(slot))).toContain(`Zadržavanje na stajalištuobično 15–25 s${t.dwell!.samples} zaustavljanja svih linija`);
     const crossings = [...slot.querySelectorAll('[data-sv="today-crossings"] li')].map((li) => text(li));
     expect(crossings[0]).toContain('Savska cesta – Vukovarska ulica · iz Savske, sa sjevera');
@@ -645,7 +645,7 @@ describe('Danas do sada', () => {
     draw('single');
     expect(sp(text(slot.querySelector('[data-sv="today-lead"]')))).toMatch(/^Do sada 1 prolazak tramvaja, po voznom redu \d+\.$/);
     expect(text(slot)).toMatch(/Prolazaku \d\d:\d\d/);
-    expect(text(slot)).toContain('Razmak između tramvajapoznat nakon drugog prolaska');
+    expect(text(slot)).toContain('Razmak između zabilježenih tramvajapoznat nakon drugog prolaska');
     expect(text(slot)).toContain('3 zaustavljanja svih linija, premalo za procjenu');
   });
   it('an unknown timetable count is said in words, never as 0', () => {
