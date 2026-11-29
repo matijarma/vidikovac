@@ -18,11 +18,30 @@ Supply the GTFS ZIP used to build the descriptor. The sealer checks the ZIP,
 asset hashes and service date. Use `--backfill FROM TO` for an inclusive range
 with the same applicable release. `--offline` verifies an existing inventory
 without fetching anything or changing its cutoff. Incomplete days can be
-resumed; completed seals are immutable. Keep the raw objects, receipt and
-processing evidence, manifest and release assets together. Legacy header-only
+resumed; a completed seal's input inventory and cutoff are immutable. Keep the
+raw objects, receipt and processing evidence, manifest and release assets
+together. Legacy header-only
 recordings cannot supply a replay clock. The staged timer runs at 04:30 Zagreb
 time, waits for the previous day's overnight service when necessary, and has
 `Persistent=true`. The generator does not install it.
+
+D12 permits incomplete frame evidence for up to 1% of receipts when at least
+95% of the full service window still has fresh feed coverage after those frames
+are excluded. The 98% trip join threshold still applies to usable evidence.
+The manifest lists each affected receipt in `evidenceIssues` and records the
+count and share in `incompleteFrames`. Replay excludes those receipts from
+learning and scoring and reports the exclusion by day.
+
+```sh
+python3 scripts/qualification/seal-corpus.py --requalify 2026-11-28 --output "$corpus"
+```
+
+Requalification verifies the complete seal locally and uses its pinned
+timetable, trip index and receipt window. It replaces only qualification fields
+in `manifest.json` and preserves the exact original as `manifest.v1.json`.
+This changes the current manifest hash. If the run is still in calibration,
+regenerate the provisional freeze with the usual command and no selected
+candidate. A final freeze must keep its pinned manifests.
 
 Before calibration, build the learner warm-up inputs once (decision D8). Each
 is one recorded service day inside the release calendar, copied and hashed
@@ -65,7 +84,7 @@ replays the protocol warm-up days (smoke: those before its date), then earlier
 qualified calibration dates, all for learner state only and never scored. A
 freeze without `--selected-candidate` is provisional and cannot open holdout.
 Every freeze records the warm-up dates, the hashes of the warm-up inputs that
-exist, the learned-state lifecycle and the protocol decisions (D1, D7, D8,
+exist, the learned-state lifecycle and the protocol decisions (D1, D7, D8, D12,
 C-2); a final freeze needs every warm-up input. After seven qualified
 calibration days, select the candidate and freeze the committed evaluator
 before the first complete holdout seal. The defaults-only comparator cannot be

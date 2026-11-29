@@ -14,6 +14,7 @@ export interface CorpusManifest {
   releaseId: string; feedVersion: string; sourceZipSha256: string;
   serviceWindow: { start: string; end: string };
   freshFeedCoverage: number; tripJoinFraction: number | null;
+  receiptCount: number; evidenceIssues?: string[]; incompleteFrames?: { count: number; share: number | null };
   sha256ListDigest: string; objectCount: number; bytes: number;
   objects: Array<{ key: string; file: string; bytes: number; sha256: string; status: string }>;
   releaseArtifacts: Array<{ file: string; bytes: number; sha256: string }>;
@@ -28,6 +29,25 @@ export function privateFile(root: string, relative: string): string {
   return path;
 }
 export const digest = (bytes: Uint8Array | string): string => createHash('sha256').update(bytes).digest('hex');
+
+function incompleteReceiptKeys(manifest: CorpusManifest): Set<string> {
+  return new Set((manifest.evidenceIssues ?? []).map(issue => issue.slice(issue.indexOf(':') + 1)));
+}
+
+// Apply the same exclusions to the clocks used for learner cutoffs and to
+// the frames replayed by the planners. Inventory hashes still cover all objects.
+export function withoutIncompleteFrames(manifest: CorpusManifest): CorpusManifest {
+  const keys = incompleteReceiptKeys(manifest);
+  if (!keys.size) return manifest;
+  return { ...manifest, frames: manifest.frames.filter(f => !keys.has(f.receiptKey)) };
+}
+
+export function incompleteFrameAudit(manifest: CorpusManifest) {
+  if (manifest.incompleteFrames) return manifest.incompleteFrames;
+  if (!manifest.evidenceIssues) return null;
+  const count = incompleteReceiptKeys(manifest).size;
+  return { count, share: manifest.receiptCount > 0 ? count / manifest.receiptCount : null };
+}
 /** Position truth uses the original wire coordinates; the production engine
  * still gets its normal five-decimal decoded input. */
 export function decodeWire(bytes: Uint8Array): { rawVehicles: RawFix[]; updateServiceDates: Array<string | null> } {
@@ -48,7 +68,7 @@ export function decodeWire(bytes: Uint8Array): { rawVehicles: RawFix[]; updateSe
   return { rawVehicles, updateServiceDates };
 }
 export async function loadCorpus(root: string): Promise<{ manifest: CorpusManifest; frames: AsyncIterable<ReplayFrame>; hasObservationRelease: boolean }> {
-  const manifest = JSON.parse(await readFile(resolve(root, 'manifest.json'), 'utf8')) as CorpusManifest;
+  const manifest = withoutIncompleteFrames(JSON.parse(await readFile(resolve(root, 'manifest.json'), 'utf8')) as CorpusManifest);
   if (manifest.schema !== 1) throw new Error('unsupported-corpus-schema');
   const rows = manifest.objects.filter(o => o.status === 'preserved');
   if (rows.length !== manifest.objectCount || new Set(rows.map(o => o.key)).size !== rows.length ||

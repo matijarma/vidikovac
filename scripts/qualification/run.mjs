@@ -8,18 +8,36 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ROOT, coversWeekAndWeekend, dateSchedule, verifyFreeze } from './freeze.mjs';
 
+async function requireQualifiedDay(corpus, day) {
+  let manifest;
+  try { manifest = JSON.parse(await readFile(join(corpus, day, 'manifest.json'), 'utf8')); }
+  catch (error) {
+    if (error.code === 'ENOENT') throw new Error('service-day-unsealed:' + day + ':manifest-missing');
+    throw error;
+  }
+  if (manifest.serviceDate !== day) throw new Error('corpus-date-mismatch:' + day);
+  if (manifest.complete !== true) throw new Error('service-day-unsealed:' + day + ':partial-service-day');
+  if (manifest.qualified !== true) {
+    const reasons = manifest.reasons?.length ? ':' + manifest.reasons.join(',') : '';
+    throw new Error('service-day-disqualified:' + day + reasons);
+  }
+}
+
 export async function guardPhase({ phase, dates, corpus, freeze, release, root = ROOT }) {
   if (!['smoke', 'calibration', 'holdout'].includes(phase) || !dates.length || new Set(dates).size !== dates.length
     || (phase === 'calibration' && dates.length !== 1)
     || dates.some(d => !/^\d{4}-\d{2}-\d{2}$/.test(d) || new Date(d + 'T12:00:00Z').toISOString().slice(0, 10) !== d)) throw new Error('invalid-phase-or-dates');
   const protocol = JSON.parse(await readFile(join(root, 'scripts/qualification/protocol.json'), 'utf8'));
-  const schedule = dateSchedule(corpus, protocol.calibrationStart, protocol.daysPerPhase);
   if (phase === 'smoke') {
     if (dates.some(d => d >= protocol.calibrationStart)) throw new Error('qualification-dates-forbidden-in-smoke');
     return null;
   }
+  for (const day of dates) await requireQualifiedDay(corpus, day);
+  const schedule = dateSchedule(corpus, protocol.calibrationStart, protocol.daysPerPhase);
   if (phase === 'calibration') {
-    if (dates.some(d => !schedule.calibration.includes(d))) throw new Error('holdout-date-forbidden-in-calibration');
+    const [day] = dates;
+    if (schedule.holdout.includes(day)) throw new Error('holdout-date-forbidden-in-calibration');
+    if (!schedule.calibration.includes(day)) throw new Error('date-outside-calibration:' + day);
     // If a freeze exists, it must match even for a calibration rerun.
     if (freeze) return verifyFreeze(freeze, { root, phase, dates, corpus, release });
     return null;
@@ -27,10 +45,6 @@ export async function guardPhase({ phase, dates, corpus, freeze, release, root =
   const frozen = await verifyFreeze(freeze, { root, phase, dates, corpus, release });
   if (JSON.stringify([...dates].sort()) !== JSON.stringify(schedule.holdout)) throw new Error('holdout-needs-all-seven-qualified-days');
   if (!coversWeekAndWeekend(dates)) throw new Error('holdout-needs-weekdays-and-weekend');
-  for (const day of dates) {
-    const manifest = JSON.parse(await readFile(join(corpus, day, 'manifest.json'), 'utf8'));
-    if (manifest.serviceDate !== day || !manifest.complete || !manifest.qualified) throw new Error('holdout-needs-all-seven-qualified-days');
-  }
   return frozen;
 }
 async function main() {

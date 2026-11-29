@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process';
 import type { RawFix } from '../../worker/twin/feed-decode';
 import { dist, toPlane, type XY } from '../../shared/motion/geo';
 import { adaptCarry, createCandidates, loadCandidateRelease, type CandidateFrame, type Observation, type PlannerCarry, type PlannerCandidate, type PlanTrace, type Prediction } from './candidates';
-import { loadCorpus, loadWarmup, digest, type ReplayFrame, type CorpusManifest } from './corpus';
+import { loadCorpus, loadWarmup, digest, incompleteFrameAudit, withoutIncompleteFrames, type ReplayFrame, type CorpusManifest } from './corpus';
 import { CohortTally } from './cohort';
 import { bindingLines, cohortTable, horizonTable, type HorizonRow } from './report-tables';
 import type { PositionRow } from './metrics';
@@ -160,7 +160,8 @@ export async function evaluate(options: EvaluateOptions) {
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error((warmupInput(day) ? 'warmup-manifest-missing:' : 'corpus-manifest-missing:') + day); throw error; }
     // A warm-up manifest lists only accepted fresh frames (the loader re-checks).
     if (warmupInput(day)) return { frames: m.frames.map(f => ({ ...f, accepted: true, fresh: true })) };
-    return benchmark ? benchmarkManifest(m as CorpusManifest, day, benchmark.blocks) : m;
+    const sealed = withoutIncompleteFrames(m as CorpusManifest);
+    return benchmark ? benchmarkManifest(sealed, day, benchmark.blocks) : sealed;
   }));
   const usable = (m: { frames: readonly FrameClock[] }) => m.frames.filter(f => f.accepted && f.fresh).reduce((min, f) => Math.min(min, f.receivedAtMs), Infinity);
   const pending = new Map(FORECAST_HORIZONS.map(h => [h, [] as Pending[][]]));
@@ -269,7 +270,8 @@ export async function evaluate(options: EvaluateOptions) {
             (!verified.hasObservationRelease && sealed.releaseArtifacts.find(a => a.file === 'release/zet-network.json')?.sha256 !== loaded.pin.networkSha256))
           throw new Error('replay-release-does-not-match-corpus-source:' + day);
         input = { kind: 'seal', recordedReleaseId: sealed.releaseId, frames: sealed.frames.length, qualified: sealed.qualified,
-          reasons: sealed.reasons, freshFeedCoverage: sealed.freshFeedCoverage, tripJoinFraction: sealed.tripJoinFraction };
+          reasons: sealed.reasons, freshFeedCoverage: sealed.freshFeedCoverage, tripJoinFraction: sealed.tripJoinFraction,
+          incompleteFrames: incompleteFrameAudit(sealed) };
       }
       net = loaded.net;
       used.set(loaded.pin.releaseId, loaded.pin);
@@ -426,12 +428,14 @@ export async function evaluate(options: EvaluateOptions) {
     '## Learned state and warm-up', '',
     protocol.lifecycle, '',
     `Protocol warm-up days (decision D8, never scored): ${protocol.warmup.dates.join(', ')}. Replayed unscored in this run: ${warmupDays.length ? warmupDays.join(', ') : 'none'}.`, '',
-    '| Day | Scored | Input | Frames replayed | Clocks | Restored lessons: edges / dwells / node waits | Episodes finalized (service-matched), first candidate | Carried into |',
-    '| --- | --- | --- | ---: | --- | ---: | ---: | --- |',
+    '| Day | Scored | Input | Frames replayed | Incomplete frames excluded (source seal) | Clocks | Restored lessons: edges / dwells / node waits | Episodes finalized (service-matched), first candidate | Carried into |',
+    '| --- | --- | --- | ---: | ---: | --- | ---: | ---: | --- |',
     ...(dayReports as Array<Record<string, unknown>>).map(d => {
       const learned = d.learning as Record<string, TickPlannerAudit>, r = learned['restored-planner'], c = Object.entries(learned).find(([id]) => id !== 'restored-planner')?.[1];
       const clocks = d.receiptClock ? Object.entries(d.receiptClock as Record<string, number>).map(([k, n]) => `${k} ${n}`).join(', ') : 'receipt';
-      return `| ${d.day} | ${d.warmup ? 'no' : 'yes'} | ${d.kind}${d.recordedReleaseId ? ` (recorded ${d.recordedReleaseId})` : ''} | ${d.acceptedUniqueFreshFrames} | ${clocks} | ` +
+      const incomplete = d.incompleteFrames as ReturnType<typeof incompleteFrameAudit> | undefined;
+      const skipped = incomplete ? `${incomplete.count}${incomplete.share === null ? '' : ` (${(100 * incomplete.share).toFixed(3)} %)`}` : '—';
+      return `| ${d.day} | ${d.warmup ? 'no' : 'yes'} | ${d.kind}${d.recordedReleaseId ? ` (recorded ${d.recordedReleaseId})` : ''} | ${d.acceptedUniqueFreshFrames} | ${skipped} | ${clocks} | ` +
         `${r ? `${r.edges} / ${r.dwells} / ${r.waits}` : '—'} | ${c ? `${c.finals} (${c.serviceMatched})` : '—'} | ${d.carriedInto ?? '—'} |`;
     }), '',
     '## Positions by horizon (C-11)', '',

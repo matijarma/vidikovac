@@ -62,9 +62,24 @@ describe('freeze and phase refusal', () => {
   });
   it('never allows calibration dates in holdout or holdout through smoke/calibration', () => {
     const o = fixture();
+    for (const date of ['2026-11-28', '2026-12-05']) sealFixture(o.corpus, date, true);
     for (const [phase, date] of [['smoke', '2026-12-05'], ['calibration', '2026-12-05'], ['holdout', '2026-11-28']]) {
       expect(() => node(`await r.guardPhase({...${JSON.stringify(o)}, phase:${JSON.stringify(phase)}, dates:[${JSON.stringify(date)}], freeze:${JSON.stringify(o.output)}});`)).toThrow();
     }
+  });
+  it('reports the requested seal status before applying the shifted schedule', () => {
+    const o = fixture(), date = '2026-11-28';
+    const guard = `await r.guardPhase({...${JSON.stringify(o)}, phase:'calibration', dates:['${date}']}); console.log('null');`;
+    expect(() => node(guard)).toThrow(`service-day-unsealed:${date}:manifest-missing`);
+    mkdirSync(join(o.corpus, date));
+    const manifest = (complete: boolean, qualified: boolean, reasons: string[]) =>
+      writeFileSync(join(o.corpus, date, 'manifest.json'), JSON.stringify({ serviceDate: date, complete, qualified, reasons }));
+    manifest(false, false, ['partial-service-day']);
+    expect(() => node(guard)).toThrow(`service-day-unsealed:${date}:partial-service-day`);
+    manifest(true, false, ['incomplete-receipt-evidence']);
+    expect(() => node(guard)).toThrow(`service-day-disqualified:${date}:incomplete-receipt-evidence`);
+    manifest(true, true, []);
+    expect(node(guard)).toBeNull();
   });
   it('shifts one day for each completed disqualified day; partial days stay pending', () => {
     const o = fixture();

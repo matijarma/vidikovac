@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
+import { incompleteFrameAudit, withoutIncompleteFrames, type CorpusManifest } from '../../scripts/qualification/corpus';
 
 const script = resolve('scripts/qualification/seal-corpus.py');
 function python(code: string) {
@@ -33,4 +34,26 @@ it('seals a complete synthetic service day, resumes without GETs and refuses cor
   const output = execFileSync('python3', [resolve('test/qualification/seal_fixture.py')], { encoding: 'utf8' });
   const result = JSON.parse(output.split('\n').find(line => line.startsWith('RESULT:'))!.slice(7));
   expect(result).toEqual({ qualified: true, coverage: 1, joins: 1, objects: 9, sameManifest: true, gets: 9, corruptRefused: true });
+
+  const d12 = JSON.parse(output.split('\n').find(line => line.startsWith('D12:'))!.slice(4));
+  expect(d12.atThreshold).toMatchObject({ qualified: true, reasons: [], freshFeedCoverage: 1, receiptCount: 100, acceptedFreshFrames: 3,
+    incompleteFrames: { count: 1, share: 0.01 }, evidenceIssues: [expect.stringMatching(/^missing-processing:/)] });
+  expect(d12.overThreshold).toMatchObject({ qualified: false, reasons: ['incomplete-receipt-evidence'], freshFeedCoverage: 1,
+    incompleteFrames: { count: 2, share: 2 / 101 }, evidenceIssues: expect.arrayContaining([expect.stringMatching(/^missing-raw:/)]) });
+  expect(d12.lowCoverage).toMatchObject({ qualified: false, reasons: ['fresh-feed-coverage-below-0.95', 'incomplete-receipt-evidence'],
+    freshFeedCoverage: 56 / 60, incompleteFrames: { count: 1, share: 0.01 } });
+  expect(d12.requalified).toEqual(d12.atThreshold);
+  expect(d12.changedFields).toEqual(['qualified', 'reasons', 'incompleteFrames']);
+  expect(d12).toMatchObject({ idempotent: true, untouched: true, corruptRefused: true });
+});
+
+it('excludes marked receipt keys from replay clocks and audits the excluded share', () => {
+  const frame = (receiptKey: string, receivedAtMs: number) => ({
+    receiptKey, receivedAtMs, rawKey: 'raw', processingKey: 'processing', releaseId: 'test', headerSec: 10, accepted: true, fresh: true,
+  });
+  const bad = frame('receipt:bad', 10_000), good = frame('receipt:good', 11_000);
+  const manifest = { frames: [bad, good], receiptCount: 100, evidenceIssues: ['missing-processing:receipt:bad'] } as CorpusManifest;
+  expect(withoutIncompleteFrames(manifest).frames).toEqual([good]);
+  expect(incompleteFrameAudit(manifest)).toEqual({ count: 1, share: 0.01 });
+  expect(manifest.frames).toHaveLength(2);
 });

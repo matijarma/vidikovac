@@ -17,6 +17,7 @@
     "D1": "Qualification clock runs on the recorded corpus: day 1 is the 2026-11-28 Zagreb service day, seven calibration days then seven holdout days, shifted by one day per completed disqualified day. A day qualifies only with at least 95 % fresh-feed coverage and 98 % trip joins.",
     "D7": "Keep the frozen launch cohort. Repair the terminal departure proxy instead of replacing selections: the observation gap is judged inside the endpoint's own bracket, and a platform visit survives a trip change while the vehicle has not moved.",
     "D8": "Historical dwell cells pool routes (platform x hour band x day type). Every comparator and candidate warms up on the recorded service days 2026-11-26 and 2026-11-27 (inside the 000398 calendar, no forced service matching); warm-up days are never scored.",
+    "D12": "Exclude incomplete receipt evidence from fresh-feed coverage, trip joins and replay. Disqualify for incomplete evidence when it affects more than 1 % of receipts or coverage after exclusion is below 95 %.",
     "C-2": "The restored comparator carries its legacy learning across days from the same warm-up point as the candidates, as production does after the baseline activation."
   },
   "position": {

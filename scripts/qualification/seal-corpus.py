@@ -18,6 +18,7 @@ import os
 from pathlib import Path
 import struct
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
@@ -31,6 +32,9 @@ UTC = dt.timezone.utc
 ACCOUNT = '8c662765d8a5778fee4feb508fc6832c'
 BUCKET = 'vidikovac-feed'
 FRESH_SECONDS = 30
+MIN_COVERAGE = .95
+MIN_JOINS = .98
+MAX_INCOMPLETE_SHARE = .01
 
 
 def sha(data):
@@ -39,9 +43,14 @@ def sha(data):
 
 def atomic_json(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + '.partial')
-    tmp.write_text(json.dumps(value, indent=2, ensure_ascii=False) + '\n')
-    tmp.replace(path)
+    with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, delete=False) as output:
+        tmp = Path(output.name)
+        try:
+            output.write(json.dumps(value, indent=2, ensure_ascii=False) + '\n')
+            output.close()
+            tmp.replace(path)
+        finally:
+            tmp.unlink(missing_ok=True)
 
 
 def iso(sec):
@@ -231,10 +240,175 @@ def checked_file(root, relative):
     return path
 
 
+def assess_evidence(root, day, objects, by_key, release_id, start, end, cutoff, active_trips, tram_routes, trip_ids):
+    intervals, receipts, accepted, frames = [], [], [], []
+    eligible, joined, routes, excluded = 0, 0, {}, {}
+    issues = []
+    def exclude(reason):
+        excluded[reason] = excluded.get(reason, 0) + 1
+    for key, item in by_key.items():
+        if '/capture/' not in key or not key.endswith('.json') or key.endswith('.processing.json'):
+            continue
+        receipt = json.loads((root / item['file']).read_text())
+        received = receipt.get('receivedAtMs')
+        if received is None or not start <= received / 1000 <= min(end, cutoff):
+            continue
+        at = received / 1000; receipts.append(at)
+        raw_key = receipt.get('rawKey'); raw = by_key.get(raw_key)
+        processing_item = by_key.get(key[:-5] + '.processing.json')
+        processing = json.loads((root / processing_item['file']).read_text()) if processing_item else None
+        if not raw:
+            if raw_key:
+                issues.append('missing-raw:' + key)
+            continue
+        if raw['sha256'] != receipt.get('rawSha256') or raw['bytes'] != receipt.get('rawBytes'):
+            raise ValueError('acquisition-sha256-mismatch:' + key)
+        if not processing:
+            issues.append('missing-processing:' + key); continue
+        # Preserve error responses and rejected payloads without interpreting
+        # them as fresh evidence or failing a whole seal on invalid protobuf.
+        if processing.get('accepted') is not True:
+            continue
+        header, vehicles = decode_raw((root / raw['file']).read_bytes())
+        if processing.get('headerSec') != header:
+            issues.append('processing-header-mismatch:' + key); continue
+        fresh = header is not None and 0 <= at - header <= FRESH_SECONDS
+        frames.append({'receiptKey': key, 'rawKey': raw_key, 'processingKey': processing_item['key'],
+                       'receivedAtMs': received, 'headerSec': header, 'accepted': True, 'fresh': fresh,
+                       'releaseId': release_id, 'recordedArtifactFeedVersion': receipt.get('artifactFeedVersion')})
+        if not fresh:
+            continue
+        accepted.append(at); intervals.append((max(start, at), min(end, cutoff, header + FRESH_SECONDS)))
+        unique = {}
+        for v in vehicles:
+            if not v['id'] or v['at'] is None or not all(math.isfinite(v[k]) for k in ('lon', 'lat')):
+                exclude('invalid'); continue
+            if v['at'] > at or at - v['at'] > 180:
+                exclude('future-or-stale'); continue
+            old_v = unique.get(v['id'])
+            if not old_v or v['at'] > old_v['at']:
+                unique[v['id']] = v
+        for v in unique.values():
+            if v['route'] not in tram_routes:
+                exclude('not-tram-or-unknown-route'); continue
+            if not v['trip'] or in_depot(v['lon'], v['lat']):
+                exclude('no-trip-or-depot'); continue
+            if v['serviceDate'] and v['serviceDate'] != day.strftime('%Y%m%d'):
+                exclude('other-service-day'); continue
+            # Unknown trips remain denominator failures; they cannot disappear
+            # merely because the pinned release does not know them.
+            match = v['trip'] in trip_ids and active_trips.get(v['trip'], {}).get('route_id') == v['route']
+            eligible += 1; joined += int(match)
+            cell = routes.setdefault(v['route'], {'eligible': 0, 'joined': 0})
+            cell['eligible'] += 1; cell['joined'] += int(match)
+    receipts.sort(); accepted.sort(); frames.sort(key=lambda r: (r['receivedAtMs'], r['receiptKey']))
+    boundaries = [start] + accepted + [end]
+    gaps = [{'from': iso(a), 'to': iso(b), 'seconds': b - a} for a, b in zip(boundaries, boundaries[1:]) if b - a > 30]
+    coverage = union_length(intervals) / (end - start)
+    joins = joined / eligible if eligible else None
+    reasons = []
+    if cutoff < end + 120:
+        reasons.append('partial-service-day')
+    if coverage < MIN_COVERAGE:
+        reasons.append('fresh-feed-coverage-below-0.95')
+    if joins is None or joins < MIN_JOINS:
+        reasons.append('trip-join-fraction-below-0.98')
+    # D12 uses captured receipts as its denominator. An incomplete copy of
+    # the listed inventory can be missing receipts themselves.
+    if any(r['status'] != 'preserved' for r in objects):
+        reasons.append('objects-expired-before-copy')
+    share = len(issues) / len(receipts) if receipts else None
+    if issues and (share > MAX_INCOMPLETE_SHARE or coverage < MIN_COVERAGE):
+        reasons.append('incomplete-receipt-evidence')
+    receipt_fields = {'firstReceiptTime': iso(receipts[0]) if receipts else None,
+                      'lastReceiptTime': iso(receipts[-1]) if receipts else None,
+                      'receiptCount': len(receipts), 'acceptedFreshFrames': len(accepted),
+                      'gapsOver30Seconds': gaps, 'frames': frames}
+    qualification = {
+        'freshFeedCoverage': coverage,
+        'coverageDefinition': 'union of [receipt, header+30s], clipped to the FULL declared service window; accepted frames with complete evidence only, future headers excluded',
+        'tripJoinFraction': joins, 'joins': {'eligible': eligible, 'joined': joined, 'routes': routes, 'excluded': excluded},
+        'thresholds': {'freshFeedCoverage': MIN_COVERAGE, 'tripJoinFraction': MIN_JOINS,
+                       'maxIncompleteFrameShare': MAX_INCOMPLETE_SHARE},
+        'qualified': not reasons, 'reasons': reasons, 'evidenceIssues': issues,
+        'incompleteFrames': {'count': len(issues), 'share': share},
+    }
+    return receipt_fields, qualification
+
+
+def read_trip_ids(path):
+    index = json.loads(path.read_text())
+    trip_ids, previous = set(), ''
+    for common, suffix in zip(index['trips']['idCommon'], index['trips']['idSuffix'], strict=True):
+        previous = previous[:common] + suffix; trip_ids.add(previous)
+    return trip_ids
+
+
+def verify_inventory(root, day, old):
+    preserved = [item for item in old['objects'] if item['status'] == 'preserved']
+    listing = ''.join(f"{item['sha256']}  {item['key']}\n" for item in preserved)
+    if (old['serviceDate'] != str(day) or len(preserved) != old['objectCount'] or
+            len({item['key'] for item in old['objects']}) != len(old['objects']) or
+            sum(item['bytes'] for item in preserved) != old['bytes'] or
+            sha(listing.encode()) != old['sha256ListDigest']):
+        raise ValueError('manifest-inventory-verification-failed')
+    for item in [*preserved, *old['releaseArtifacts']]:
+        data = checked_file(root, item['file']).read_bytes()
+        if len(data) != item['bytes'] or sha(data) != item['sha256']:
+            raise ValueError('local-object-verification-failed:' + item['file'])
+    return {item['key']: item for item in preserved}
+
+
+def requalify_locked(day, root):
+    path = root / 'manifest.json'
+    if not path.exists():
+        raise ValueError('requalify-requires-complete-seal')
+    old = json.loads(path.read_bytes())
+    if old.get('schema') != 1 or old.get('complete') is not True:
+        raise ValueError('requalify-requires-complete-seal')
+    by_key = verify_inventory(root, day, old)
+    artifacts = {item['file']: item for item in old['releaseArtifacts']}
+    archive, trips = 'release/source.zip', 'release/zet-trips.json'
+    if artifacts[archive]['sha256'] != old['sourceZipSha256']:
+        raise ValueError('sealed-archive-sha256-mismatch')
+    window, active_trips, tram_routes, version = timetable(root / archive, day)
+    if window != old['serviceWindow'] or version != old['feedVersion']:
+        raise ValueError('sealed-service-window-or-feed-mismatch')
+    start, end = (dt.datetime.fromisoformat(window[k]).timestamp() for k in ('start', 'end'))
+    cutoff = dt.datetime.fromisoformat(old['sealedAt']).timestamp()
+    _, qualification = assess_evidence(root, day, old['objects'], by_key, old['releaseId'],
+                                       start, end, cutoff, active_trips, tram_routes, read_trip_ids(root / artifacts[trips]['file']))
+    new = {**old, **qualification}
+    if new != old:
+        # Keep the exact original bytes. Link before replacing the current manifest
+        # so an interruption cannot lose the last version of either file.
+        backup = root / 'manifest.v1.json'
+        try:
+            os.link(path, backup)
+        except FileExistsError:
+            pass  # Already backed up by a previous requalification.
+        atomic_json(path, new)
+    print_qualification(new)
+    return new
+
+
+def print_qualification(manifest):
+    keys = ['serviceDate', 'objectCount', 'bytes', 'receiptCount', 'acceptedFreshFrames', 'freshFeedCoverage',
+            'tripJoinFraction', 'incompleteFrames', 'qualified', 'reasons']
+    print(json.dumps({k: manifest[k] for k in keys}), flush=True)
+
+
 def seal(args, day):
-    root = args.output / day.isoformat(); root.mkdir(parents=True, exist_ok=True)
+    root = args.output / day.isoformat()
+    if args.requalify:
+        if not (root / 'manifest.json').is_file():
+            raise ValueError('requalify-requires-complete-seal')
+    else:
+        root.mkdir(parents=True, exist_ok=True)
     with (root / '.seal.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if args.requalify:
+            return requalify_locked(day, root)
         return seal_locked(args, day, root)
 
 
@@ -244,16 +418,7 @@ def seal_locked(args, day, root):
     if args.offline or old.get('complete'):
         if not old:
             raise ValueError('offline-requires-existing-manifest')
-        preserved = [item for item in old['objects'] if item['status'] == 'preserved']
-        listing = ''.join(f"{item['sha256']}  {item['key']}\n" for item in preserved)
-        if (old['serviceDate'] != str(day) or len(preserved) != old['objectCount'] or
-                sum(item['bytes'] for item in preserved) != old['bytes'] or
-                sha(listing.encode()) != old['sha256ListDigest']):
-            raise ValueError('manifest-inventory-verification-failed')
-        for item in [*preserved, *old['releaseArtifacts']]:
-            data = checked_file(root, item['file']).read_bytes()
-            if len(data) != item['bytes'] or sha(data) != item['sha256']:
-                raise ValueError('local-object-verification-failed:' + item['file'])
+        verify_inventory(root, day, old)
         print(day, 'reverified immutable inventory of', old['objectCount'], 'objects', flush=True)
         return old
     # A rerun pins the original archive/release, never silently takes today's.
@@ -291,10 +456,7 @@ def seal_locked(args, day, root):
     window, active_trips, tram_routes, version = timetable(archive, day)
     if version != release['feedVersion'] or not release['calendar']['start'] <= day.isoformat() <= release['calendar']['end']:
         raise ValueError('release-invalid-for-service-day')
-    index = json.loads((pin / 'zet-trips.json').read_text())
-    trip_ids, previous = set(), ''
-    for common, suffix in zip(index['trips']['idCommon'], index['trips']['idSuffix'], strict=True):
-        previous = previous[:common] + suffix; trip_ids.add(previous)
+    trip_ids = read_trip_ids(pin / 'zet-trips.json')
     start, end = (dt.datetime.fromisoformat(window[k]).timestamp() for k in ('start', 'end'))
     index = json.loads(index_path.read_text()) if index_path.exists() else None
     if args.wait_for_service_end and time.time() < end + 120:
@@ -365,82 +527,8 @@ def seal_locked(args, day, root):
             if n % 250 == 0:
                 print(day, 'verified', n, '/', len(rows), flush=True)
     by_key = {r['key']: r for r in objects if r['status'] == 'preserved'}
-    intervals, receipts, accepted, frames = [], [], [], []
-    eligible, joined, routes, excluded = 0, 0, {}, {}
-    issues = []
-    def exclude(reason):
-        excluded[reason] = excluded.get(reason, 0) + 1
-    for key, item in by_key.items():
-        if '/capture/' not in key or not key.endswith('.json') or key.endswith('.processing.json'):
-            continue
-        receipt = json.loads((root / item['file']).read_text())
-        received = receipt.get('receivedAtMs')
-        if received is None or not start <= received / 1000 <= min(end, cutoff):
-            continue
-        at = received / 1000; receipts.append(at)
-        raw_key = receipt.get('rawKey'); raw = by_key.get(raw_key)
-        processing_item = by_key.get(key[:-5] + '.processing.json')
-        processing = json.loads((root / processing_item['file']).read_text()) if processing_item else None
-        if not raw:
-            if raw_key:
-                issues.append('missing-raw:' + key)
-            continue
-        if raw['sha256'] != receipt.get('rawSha256') or raw['bytes'] != receipt.get('rawBytes'):
-            raise ValueError('acquisition-sha256-mismatch:' + key)
-        if not processing:
-            issues.append('missing-processing:' + key); continue
-        # Preserve error responses and rejected payloads without interpreting
-        # them as fresh evidence or failing a whole seal on invalid protobuf.
-        if processing.get('accepted') is not True:
-            continue
-        header, vehicles = decode_raw((root / raw['file']).read_bytes())
-        if processing.get('headerSec') != header:
-            issues.append('processing-header-mismatch:' + key); continue
-        fresh = header is not None and 0 <= at - header <= FRESH_SECONDS
-        frames.append({'receiptKey': key, 'rawKey': raw_key, 'processingKey': processing_item['key'],
-                       'receivedAtMs': received, 'headerSec': header, 'accepted': True, 'fresh': fresh,
-                       'releaseId': release['releaseId'], 'recordedArtifactFeedVersion': receipt.get('artifactFeedVersion')})
-        if not fresh:
-            continue
-        accepted.append(at); intervals.append((max(start, at), min(end, cutoff, header + FRESH_SECONDS)))
-        unique = {}
-        for v in vehicles:
-            if not v['id'] or v['at'] is None or not all(math.isfinite(v[k]) for k in ('lon', 'lat')):
-                exclude('invalid'); continue
-            if v['at'] > at or at - v['at'] > 180:
-                exclude('future-or-stale'); continue
-            old_v = unique.get(v['id'])
-            if not old_v or v['at'] > old_v['at']:
-                unique[v['id']] = v
-        for v in unique.values():
-            if v['route'] not in tram_routes:
-                exclude('not-tram-or-unknown-route'); continue
-            if not v['trip'] or in_depot(v['lon'], v['lat']):
-                exclude('no-trip-or-depot'); continue
-            if v['serviceDate'] and v['serviceDate'] != day.strftime('%Y%m%d'):
-                exclude('other-service-day'); continue
-            # Unknown trips remain denominator failures; they cannot disappear
-            # merely because the pinned release does not know them.
-            match = v['trip'] in trip_ids and active_trips.get(v['trip'], {}).get('route_id') == v['route']
-            eligible += 1; joined += int(match)
-            cell = routes.setdefault(v['route'], {'eligible': 0, 'joined': 0})
-            cell['eligible'] += 1; cell['joined'] += int(match)
-    receipts.sort(); accepted.sort(); frames.sort(key=lambda r: (r['receivedAtMs'], r['receiptKey']))
-    boundaries = [start] + accepted + [end]
-    gaps = [{'from': iso(a), 'to': iso(b), 'seconds': b - a} for a, b in zip(boundaries, boundaries[1:]) if b - a > 30]
-    coverage = union_length(intervals) / (end - start)
-    joins = joined / eligible if eligible else None
-    reasons = []
-    if cutoff < end + 120:
-        reasons.append('partial-service-day')
-    if coverage < .95:
-        reasons.append('fresh-feed-coverage-below-0.95')
-    if joins is None or joins < .98:
-        reasons.append('trip-join-fraction-below-0.98')
-    if any(r['status'] != 'preserved' for r in objects):
-        reasons.append('objects-expired-before-copy')
-    if issues:
-        reasons.append('incomplete-receipt-evidence')
+    receipt_fields, qualification = assess_evidence(
+        root, day, objects, by_key, release['releaseId'], start, end, cutoff, active_trips, tram_routes, trip_ids)
     hashes = ''.join(f"{r['sha256']}  {r['key']}\n" for r in objects if r['status'] == 'preserved')
     artifacts = [{'file': 'release/' + p.name, 'bytes': p.stat().st_size, 'sha256': sha(p.read_bytes())}
                  for p in sorted(pin / name for name in [*names, 'source.zip', 'stop-dwell-overrides.json'])]
@@ -449,16 +537,11 @@ def seal_locked(args, day, root):
                 'sourceZipSha256': release['sourceZipSha256'], 'releaseArtifacts': artifacts,
                 'serviceWindow': window, 'objectCount': len(by_key), 'bytes': sum(r['bytes'] for r in by_key.values()),
                 'sha256ListDigest': sha(hashes.encode()), 'objects': objects,
-                'firstReceiptTime': iso(receipts[0]) if receipts else None, 'lastReceiptTime': iso(receipts[-1]) if receipts else None,
-                'receiptCount': len(receipts), 'acceptedFreshFrames': len(accepted), 'gapsOver30Seconds': gaps,
-                'freshFeedCoverage': coverage, 'coverageDefinition': 'union of [receipt, header+30s], clipped to the FULL declared service window; accepted frames only, future headers excluded',
-                'tripJoinFraction': joins, 'joins': {'eligible': eligible, 'joined': joined, 'routes': routes, 'excluded': excluded},
-                'thresholds': {'freshFeedCoverage': .95, 'tripJoinFraction': .98},
-                'qualified': not reasons, 'reasons': reasons, 'evidenceIssues': issues, 'frames': frames}
+                **receipt_fields, **qualification}
     # Preserve each inventory revision; only the latest pointer is replaced.
     revision = root / 'manifests' / (sha(json.dumps(manifest, sort_keys=True).encode()) + '.json')
     atomic_json(revision, manifest); atomic_json(root / 'manifest.json', manifest)
-    print(json.dumps({k: manifest[k] for k in ['serviceDate', 'objectCount', 'bytes', 'acceptedFreshFrames', 'freshFeedCoverage', 'tripJoinFraction', 'qualified', 'reasons']}), flush=True)
+    print_qualification(manifest)
     return manifest
 
 
@@ -468,9 +551,11 @@ def main():
     dates.add_argument('--date', type=dt.date.fromisoformat)
     dates.add_argument('--previous-service-day', action='store_true')
     dates.add_argument('--backfill', nargs=2, type=dt.date.fromisoformat, metavar=('FROM', 'TO'))
+    dates.add_argument('--requalify', type=dt.date.fromisoformat, metavar='DATE',
+                       help='recompute qualification for a complete seal using only verified local objects')
     p.add_argument('--output', type=Path, required=True)
-    p.add_argument('--gtfs', type=Path, required=True)
-    p.add_argument('--release-dir', type=Path, required=True)
+    p.add_argument('--gtfs', type=Path)
+    p.add_argument('--release-dir', type=Path)
     p.add_argument('--account', default=ACCOUNT)
     p.add_argument('--auth', type=Path, default=Path.home() / '.config/cloudflare/config/default.json')
     p.add_argument('--reuse', type=Path, help='optional preserve_r2.py destination for locally preserved legacy bytes')
@@ -478,9 +563,12 @@ def main():
     p.add_argument('--offline', action='store_true', help='reverify existing manifest without remote reads')
     p.add_argument('--wait-for-service-end', action='store_true', help='timer: wait through timetable overnight service + 120s metadata grace')
     args = p.parse_args()
+    if not (args.requalify or args.offline) and not (args.gtfs and args.release_dir):
+        p.error('--gtfs and --release-dir are required when sealing')
     if args.interval < .36:
         p.error('interval must be >=0.36s')
-    first, last = args.backfill or (args.date, args.date)
+    day = args.requalify or args.date
+    first, last = args.backfill or (day, day)
     if args.previous_service_day:
         first = last = dt.datetime.now(TZ).date() - dt.timedelta(days=1)
     if first > last:
