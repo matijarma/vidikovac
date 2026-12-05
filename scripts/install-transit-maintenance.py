@@ -24,9 +24,9 @@ is never touched; it is refused unless the frozen runner can run on it.
 
 The units are kajima-transit-maintenance.*, with their own state directory.
 The old deployment's runner (vidikovac-transit-maintenance) is never read,
-changed or reused here; --enable only asks systemd whether its timer is still
-enabled and refuses while it is, so two runners never push to main at once
-(cutover step TC 1 disables it). A publishing install needs --account-id.
+changed or reused here; --enable only asks systemd (is-enabled, is-active) and
+refuses unless its timer is disabled and inactive and its service is not
+running, so two runners never push to main at once (cutover TC 1 stops it). A publishing install needs --account-id.
 Python standard library only; no token or credential is read here.
 """
 from __future__ import annotations
@@ -46,7 +46,7 @@ import tempfile
 from pathlib import Path
 
 NAME = 'kajima-transit-maintenance'
-LEGACY_NAME = 'vidikovac-transit-maintenance'  # the old deployment's runner: only asked whether its timer is enabled
+LEGACY_NAME = 'vidikovac-transit-maintenance'  # the old deployment's runner: only asked whether it is off
 RUNNER = Path(__file__).resolve().with_name('transit-maintenance.py')
 SITE_JSON = Path(__file__).resolve().parents[1] / 'shared' / 'site.json'
 ACCOUNT_ID = re.compile(r'^[a-f0-9]{32}$')
@@ -168,6 +168,32 @@ class mock_site:
         self.runner.SITE_JSON = self.saved
 
 
+# What systemd must answer about the old runner before this one is enabled (two runners would push to main).
+# The service has no [Install] section, so `static` is its quiet is-enabled state; a missing unit is `not-found`.
+LEGACY_QUIET = {'timer': ({'disabled', 'masked', 'not-found'}, {'inactive', 'failed'}),
+                'service': ({'disabled', 'masked', 'not-found', 'static'}, {'inactive', 'failed'})}
+SYSTEMD_STATES = re.compile(r'^[a-z-]{1,32}$')
+
+
+def legacy_problems(run) -> list:
+    """Read only (cutover TC 1 disables the old timer, never this script): systemd must confirm that the old timer
+    is disabled and inactive and that no run of the old service is in progress. A query that fails or answers
+    anything else is a refusal, never taken for "off"."""
+    problems = []
+    for kind, (enabled_ok, active_ok) in LEGACY_QUIET.items():
+        unit = f'{LEGACY_NAME}.{kind}'
+        for query, ok in (('is-enabled', enabled_ok), ('is-active', active_ok)):
+            rc, out = run(['systemctl', '--user', query, unit])
+            lines = out.strip().splitlines()
+            state = lines[-1].strip() if len(lines) == 1 else ''
+            if not SYSTEMD_STATES.match(state) or rc in (126, 127):
+                problems.append(f'could not confirm {unit} {query} (exit {rc}): refusing until systemd answers')
+            elif state not in ok:
+                problems.append(f'{unit} is {state}: two runners would push to main. Disable it with --now and wait '
+                                f'until its service is inactive (cutover TC 1)')
+    return problems
+
+
 def preflight(state: Path, path_env: str, missing: list, run, euid: int, access_env: Path | None,
               frozen: Path | None = None, digest: str | None = None, publish: bool = False, account_id: str | None = None) -> list:
     """What must hold before anything is written or enabled. Writes nothing; returns the problems."""
@@ -182,10 +208,7 @@ def preflight(state: Path, path_env: str, missing: list, run, euid: int, access_
     rc, out = run(['loginctl', 'show-user', getpass.getuser(), '--property=Linger', '--value'])
     if rc != 0 or out.strip() != 'yes':
         problems.append('Linger is not enabled for this user (loginctl enable-linger)')
-    # Read only: the old runner's timer is disabled at cutover (TC 1), never by this script.
-    rc, out = run(['systemctl', '--user', 'is-enabled', f'{LEGACY_NAME}.timer'])
-    if rc == 0 or out.strip() in ('enabled', 'enabled-runtime'):
-        problems.append(f'{LEGACY_NAME}.timer is still enabled: two runners would push to main (disable it first, cutover TC 1)')
+    problems += legacy_problems(run)
     if publish and account_id is None:
         problems.append('a publishing runner names the Cloudflare account of its cf calls: --account-id <id>')
     try:

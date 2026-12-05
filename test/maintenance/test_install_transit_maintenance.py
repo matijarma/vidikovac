@@ -37,7 +37,8 @@ class Installer(unittest.TestCase):
         self.calls = []
         self.linger = 'yes'
         self.verify_rc = 0
-        self.legacy_timer = 'disabled'
+        # What systemd answers about the old runner's units: (is-enabled, is-active) per unit, rc as systemd's.
+        self.legacy = {'timer': ('disabled', 'inactive'), 'service': ('static', 'inactive')}
         self.units = self.home / '.config' / 'systemd' / 'user'
         self.state = self.home / '.local' / 'state' / inst.NAME
         self.frozen = self.state / 'lib' / DIGEST / 'transit-maintenance.py'
@@ -50,9 +51,14 @@ class Installer(unittest.TestCase):
         self.calls.append(argv)
         if argv[0] == 'loginctl':
             return 0, self.linger + '\n'
-        if argv[:3] == ['systemctl', '--user', 'is-enabled']:
-            assert argv[3] == 'vidikovac-transit-maintenance.timer', argv  # a read; the old timer is never changed here
-            return (0 if self.legacy_timer == 'enabled' else 1), self.legacy_timer + '\n'
+        if argv[:3] in (['systemctl', '--user', 'is-enabled'], ['systemctl', '--user', 'is-active']):
+            # Reads only; the old units are never changed here.
+            assert argv[3] in ('vidikovac-transit-maintenance.timer', 'vidikovac-transit-maintenance.service'), argv
+            answer = self.legacy[argv[3].rsplit('.', 1)[1]][0 if argv[2] == 'is-enabled' else 1]
+            if isinstance(answer, tuple):
+                return answer
+            ok = answer in ('enabled', 'enabled-runtime', 'static', 'active', 'activating', 'reloading')
+            return (0 if ok else 4 if answer == 'not-found' else 1 if argv[2] == 'is-enabled' else 3), answer + '\n'
         if argv[0] == 'systemd-analyze':
             # What exists when the units are verified: the rendered files only, nothing installed yet.
             self.seen_at_verify = (self.files(), [Path(p).read_text() for p in argv[3:]])
@@ -110,7 +116,7 @@ class Installer(unittest.TestCase):
         code, out = self.install('--enable')
         self.assertEqual(code, 1)
         self.assertIn('Linger', out)
-        self.assertEqual([c[:3] for c in self.calls], [['loginctl', 'show-user', self.calls[0][2]], ['systemctl', '--user', 'is-enabled']])
+        self.assertEqual([c[:3] for c in self.calls], [['loginctl', 'show-user', self.calls[0][2]]] + [['systemctl', '--user', q] for q in ('is-enabled', 'is-active')] * 2)
         self.assertFalse((self.home / '.config').exists())
         self.assertFalse((self.home / '.local').exists())  # preflight does not even create the state directory
 
@@ -150,7 +156,7 @@ class Installer(unittest.TestCase):
         code, out = self.install('--enable')
         self.assertEqual(code, 1)
         self.assertEqual(self.files(), [])
-        self.assertFalse(any(c[:2] == ['systemctl', '--user'] and c[2] != 'is-enabled' for c in self.calls))
+        self.assertFalse(any(c[:2] == ['systemctl', '--user'] and c[2] not in ('is-enabled', 'is-active') for c in self.calls))
 
     def test_enable_verifies_then_freezes_the_runner_and_enables_the_timer(self):
         access = self.access_env()
@@ -166,8 +172,9 @@ class Installer(unittest.TestCase):
                       service.read_text())
         self.assertEqual(service.stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.state.stat().st_mode & 0o777, 0o700)
-        self.assertEqual([c[:3] for c in self.calls], [['loginctl', 'show-user', self.calls[0][2]], ['systemctl', '--user', 'is-enabled'],
-                                                       ['systemd-analyze', '--user', 'verify'],
+        self.assertEqual([c[:3] for c in self.calls], [['loginctl', 'show-user', self.calls[0][2]]]
+                                                      + [['systemctl', '--user', q] for q in ('is-enabled', 'is-active')] * 2
+                                                      + [['systemd-analyze', '--user', 'verify'],
                                                        ['systemctl', '--user', 'daemon-reload'], ['systemctl', '--user', 'enable']])
         self.assertEqual(self.calls[-1][-1], f'{inst.NAME}.timer')
         # The reviewed acceptance command, which the runner reads and fails closed without, and the deployment it
@@ -194,16 +201,33 @@ class Installer(unittest.TestCase):
         self.assertNotIn('vidikovac-transit-maintenance.service', out)
         self.assertNotIn('vidikovac-transit-maintenance/', out)
 
-    def test_enable_refuses_while_the_old_runner_timer_is_enabled(self):
-        self.legacy_timer = 'enabled'
+    def test_enable_refuses_unless_systemd_confirms_the_old_runner_is_disabled_and_idle(self):
         self.access_env()
-        code, out = self.install('--enable', '--publish', '--account-id', ACCOUNT)
-        self.assertEqual(code, 1)
-        self.assertIn('vidikovac-transit-maintenance.timer is still enabled', out)
-        self.assertEqual(self.files(), ['projects/cloudflare.env'])
-        for state in ('disabled', 'not-found', 'masked'):
-            self.legacy_timer = state
-            self.assertNotIn('still enabled', self.install('--enable', '--publish', '--account-id', ACCOUNT)[1])
+        refused = (
+            ({'timer': ('enabled', 'active')}, 'vidikovac-transit-maintenance.timer is enabled'),
+            ({'timer': ('disabled', 'active')}, 'vidikovac-transit-maintenance.timer is active'),
+            # Disabling the timer does not stop a run already in progress: wait until the service is inactive.
+            ({'service': ('static', 'active')}, 'vidikovac-transit-maintenance.service is active'),
+            ({'service': ('static', 'activating')}, 'vidikovac-transit-maintenance.service is activating'),
+            ({'service': ('enabled', 'inactive')}, 'vidikovac-transit-maintenance.service is enabled'),
+            # A query that fails or answers nothing systemd defines is never taken for "off".
+            ({'timer': ((1, 'Failed to connect to bus: No medium found\n'), 'inactive')}, 'could not confirm'),
+            ({'service': ('static', (127, 'systemctl: not found'))}, 'could not confirm'),
+            ({'timer': ('static', 'inactive')}, 'vidikovac-transit-maintenance.timer is static'),
+        )
+        for over, problem in refused:
+            with self.subTest(problem=problem):
+                self.legacy = {'timer': ('disabled', 'inactive'), 'service': ('static', 'inactive'), **over}
+                code, out = self.install('--enable', '--publish', '--account-id', ACCOUNT)
+                self.assertEqual(code, 1)
+                self.assertIn(problem, out)
+                self.assertEqual(self.files(), ['projects/cloudflare.env'])
+        for timer, service in ((('disabled', 'inactive'), ('static', 'inactive')), (('masked', 'inactive'), ('static', 'failed')),
+                               (('not-found', 'inactive'), ('not-found', 'inactive'))):
+            with self.subTest(timer=timer, service=service):
+                self.legacy = {'timer': timer, 'service': service}
+                code, out = self.install('--enable', '--publish', '--account-id', ACCOUNT)
+                self.assertEqual(code, 0, out)
 
     def test_a_publishing_install_names_the_account_of_its_cf_calls(self):
         self.access_env()

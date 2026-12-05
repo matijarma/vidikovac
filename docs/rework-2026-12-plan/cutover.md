@@ -43,7 +43,12 @@ Its runner pushes timetable releases to `main` four times a day, and its seal re
 
 ## TC, cutover: about 15 to 16 Dec, after the recovery session has closed
 
-1. Stop and disable the old runner: `systemctl --user disable --now vidikovac-transit-maintenance.timer`.
+1. Stop and disable the old runner, and let a run already in progress finish. Disabling the timer does not stop its service:
+   - `systemctl --user disable --now vidikovac-transit-maintenance.timer`;
+   - wait for the service: `until [ "$(systemctl --user is-active vidikovac-transit-maintenance.service)" = inactive ]; do sleep 30; done` (`failed` also means no run is in progress; read its log first);
+   - verify: `systemctl --user is-enabled vidikovac-transit-maintenance.timer` prints `disabled`, and `is-active` prints `inactive` for both the timer and the service. The new installer refuses otherwise (step 6).
+   
+   Only then does the final R2 sync below start, so no old release lands after it.
 2. **Owner:**
    - the old account's Worker builds move to a branch `legacy/aningfilm` (created at `origin/main`), or are disconnected;
    - the `kajima` production branch becomes `main`.
