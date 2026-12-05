@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest';
 
 const APP = join(import.meta.dirname, '..', '..', 'app');
 const read = (...parts: string[]): string => readFileSync(join(APP, ...parts), 'utf8');
-const PAGES = ['index.html', 'd/index.html', 's/index.html', 'kiosk/index.html', 'izvori/index.html', 'privatnost/index.html', 'pristupacnost/index.html', 'statistika/index.html', 'snimka/index.html'];
+const PAGES = ['index.html', 's/index.html', 'kiosk/index.html', 'izvori/index.html', 'privatnost/index.html', 'pristupacnost/index.html', 'statistika/index.html', 'snimka/index.html'];
 
 describe('the page icon', () => {
   const svg = read('public', 'favicon.svg');
@@ -37,15 +37,5 @@ describe('the page icon', () => {
     const offset = ico.readUInt32LE(18);
     expect(ico.subarray(offset, offset + 8).toString('latin1')).toBe('\x89PNG\r\n\x1a\n');
     expect(ico.length).toBeLessThan(4096);
-  });
-});
-
-describe('the hero captures state their size on every candidate', () => {
-  const html = read('index.html');
-  const hero = html.slice(html.indexOf('<figure class="ld-hero-figure">'), html.indexOf('</figure>'));
-  it.each([['kiosk', '1920', '1080'], ['phone', '390', '844']])('%s: the dark <source> and the <img> both say %sx%s', (capture, width, height) => {
-    const picture = hero.slice(hero.indexOf(`<picture data-capture="${capture}">`), hero.indexOf('</picture>', hero.indexOf(`<picture data-capture="${capture}">`)));
-    expect(picture).toMatch(new RegExp(`<source [^>]*width="${width}" height="${height}"`));
-    expect(picture).toMatch(new RegExp(`<img [^>]*width="${width}" height="${height}"`));
   });
 });

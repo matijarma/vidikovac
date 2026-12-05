@@ -22,6 +22,7 @@ const PORTS = e2ePorts();
 const APP_URL = process.env.E2E_APP_URL ?? localOrigin(PORTS.app);
 const SHORT_URL = process.env.E2E_SHORT_URL ?? localOrigin(PORTS.short);
 const MANAGED_SERVERS = !process.env.E2E_NO_WEBSERVER;
+const ZET_RT_URL = process.env.E2E_ZET_RT_URL ?? 'http://127.0.0.1:9/gtfs-rt-protobuf';
 
 export default defineConfig({
   testDir: './e2e',
@@ -70,10 +71,13 @@ export default defineConfig({
       timeout: 300_000,
     },
   ],
+  // The twin of a local test server polls ZET_RT_URL instead of ZET (worker/twin/poll.ts upstreamUrl, APP_ENV=test only):
+  // E2E_ZET_RT_URL names a replay (scripts/replay-server.mjs); unset, a closed local port, so no run ever reaches live
+  // ZET (rework 2026-12). Specs answer the feeds they read through page.route.
   webServer: MANAGED_SERVERS
     ? [
         {
-          command: `npm run build && npm run dev -- --local --port ${PORTS.app} --inspector-port ${PORTS.appInspector} --var APP_ENV:test`,
+          command: `npm run build && npm run dev -- --local --port ${PORTS.app} --inspector-port ${PORTS.appInspector} --var APP_ENV:test --var ZET_RT_URL:${ZET_RT_URL}`,
           url: `${APP_URL}/api/health`,
           timeout: 240_000,
           reuseExistingServer: !process.env.CI,
@@ -82,7 +86,7 @@ export default defineConfig({
         },
         {
           command:
-            `node scripts/require-app-build.mjs && npx wrangler dev --local --port ${PORTS.short} --inspector-port ${PORTS.shortInspector} --var APP_ENV:test --var SESSION_MINUTES:0.2 --persist-to .wrangler/state-e2e-short`,
+            `node scripts/require-app-build.mjs && npx wrangler dev --local --port ${PORTS.short} --inspector-port ${PORTS.shortInspector} --var APP_ENV:test --var ZET_RT_URL:${ZET_RT_URL} --var SESSION_MINUTES:0.2 --persist-to .wrangler/state-e2e-short`,
           url: `${SHORT_URL}/api/health`,
           timeout: 120_000,
           reuseExistingServer: !process.env.CI,

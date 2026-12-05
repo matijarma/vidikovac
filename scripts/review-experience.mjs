@@ -484,7 +484,7 @@ try {
     page.on('pageerror', (error) => errors.push(error.message));
     await page.addInitScript(() => { localStorage.setItem('vidikovac-locale', 'hr'); });
     const session = await installExperienceFixture(page, await experienceSnapshots());
-    await page.goto(`${base}${FIXTURE_DASHBOARD.replace('/d/', '/d/?lagano=1')}`);
+    await page.goto(`${base}${FIXTURE_DASHBOARD}?lagano=1`);
     await page.locator('[data-testid=sada-place]').waitFor();
     await openLayer(page, 'u-pokretu');
     if (await page.locator('canvas').count()) findings.push({ scene: 'phone-lagano', layer: 'u-pokretu', problem: 'canvas-on-lightweight-path' });

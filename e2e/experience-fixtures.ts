@@ -1,19 +1,18 @@
 // Browser-test fixtures only. The shipped app has no demo route or fake grant.
-// Real parser snapshots are supplied through Playwright's request/socket mocks
-// so UI state tests are deterministic and never depend on upstream availability.
+// Real parser snapshots are supplied through Playwright's request mocks so UI
+// state tests are deterministic and never depend on upstream availability. The
+// app at / needs no code and opens no socket (rework 2026-12): the page asks
+// the public HTTP routes, and these answer them.
 import type { Page } from '@playwright/test';
 import type { ModuleId, ModuleSnapshot } from '../worker/feed/schema';
 import { MODULE_IDS, MODULES, teaserSubset } from '../worker/feed/registry';
-import type { Role, RoomServerMessage, ScreenStop } from '../worker/protocol';
+import type { ScreenStop } from '../shared/stop-ref';
 import { FIXTURE_CONTEXTS, FIXTURE_NOW } from '../test/feed/fixture-contexts';
-import type { PresentationState } from '../worker/presentation';
 import type { DepartureBoard } from '../shared/city/types';
-import type { WrittenSentence } from '../shared/kiosk/sentence';
 
 export type FixtureState = 'ready' | 'empty' | 'down' | 'stale';
-const FIXTURE_ROOM = '0000000000000000';
 
-/** The screen's stop: Trg bana J. Jelačića lies in Gornji grad – Medveščak by the City's own boundary data (R-DG19). */
+/** The app's default place: Trg bana J. Jelačića lies in Gornji grad – Medveščak by the City's own boundary data (R-DG19). */
 export const FIXTURE_STOP: ScreenStop = {
   id: '106_1', name: 'Trg bana J. Jelačića', lon: 15.97726, lat: 45.81286,
   routes: ['6', '11', '12', '13', '14', '17'], district: 'gornji-grad-medvescak',
@@ -105,21 +104,12 @@ export async function installWallFixture(page: Page, options: WallFixtureOptions
   }));
 }
 
-/** One request the phone made for model-written sentences (POST /api/kiosk/sentences, WP4 step 12). */
-export interface SentenceCall {
-  /** Node's clock when the request arrived; the page's own clock is the fake one. */
-  at: number;
-  /** The JSON body as sent (SentenceRequest: locale, budget, facts), or null when it was not JSON. */
-  body: unknown;
-}
-
-export interface FixtureSession {
-  expire(): void;
-  acknowledgePresentation(): void;
+/** What the fixture saw of the page: the feed modules it asked for, and any request to a route the app must not call. */
+export interface FixtureApp {
+  /** Every module id the page asked /api/data/ for, in order. */
   requests: string[];
-  events: Record<string, unknown>[];
-  /** Every sentence request the page made, in order. */
-  sentenceRequests: SentenceCall[];
+  /** Requests to the retired session, teaser and sentence routes (/api/scan, /api/teaser, /api/kiosk/, /ws/): always empty. */
+  forbidden: string[];
   /** The page's clock as the Node side knows it: FIXTURE_NOW plus the real time since the clock was installed (a spec that jumps the page's clock adds the jump itself). */
   now(): number;
 }
@@ -127,47 +117,40 @@ export interface FixtureSession {
 /** A departures board for a stop at the page's time (the shape of worker/city/schedules.ts departuresFrom). */
 export type FixtureDepartures = (stopId: string, operator: DepartureBoard['operator'], now: number) => DepartureBoard;
 
-/** How the room answers the join (the driver with a screen by default; the two cases in which casting is disabled (D5) opt out) and what the page's departures and sentence requests answer. */
+/** What the page's departures requests answer. */
 export interface FixtureOptions {
-  /** 'scanner' (the room's driver) by default; 'phone' is the one-hop peer whose screen follows the scanning phone. */
-  role?: Role;
-  /** True by default; false joins a session that has no screen at all. */
-  screen?: boolean;
   /**
-   * What /api/city/departures answers, at the page's clock (FixtureSession.now): wallDepartures by
-   * default, so Sada's departures block and a stop's sheet always have their rows at FIXTURE_NOW (a
-   * timetable row always exists, WP4 step 2) instead of a board the local server computes for the
-   * real clock. False leaves the request to the server. A route a spec registers later
-   * (installCityFixture, installWallFixture) answers first, as Playwright's last route does.
+   * What /api/city/departures answers, at the page's clock (FixtureApp.now): wallDepartures by default, so Sada's
+   * departures block and a stop's sheet always have their rows at FIXTURE_NOW (a timetable row always exists, WP4
+   * step 2) instead of a board the local server computes for the real clock. False leaves the request to the
+   * server. A route a spec registers later (installCityFixture, installWallFixture) answers first, as Playwright's
+   * last route does.
    */
   departures?: false | FixtureDepartures;
-  /** The model sentences /api/kiosk/sentences answers; none by default, so Sada shows its template sentence and no run reaches Workers AI. */
-  sentences?: readonly WrittenSentence[];
 }
 
 export async function installExperienceFixture(
   page: Page,
   snapshots: Record<ModuleId, ModuleSnapshot>,
   options: FixtureOptions = {},
-): Promise<FixtureSession> {
+): Promise<FixtureApp> {
   const now = FIXTURE_NOW.getTime();
   await page.clock.install({ time: now });
   const installedAt = Date.now();
   const pageNow = (): number => now + (Date.now() - installedAt);
   const requests: string[] = [];
-  const events: Record<string, unknown>[] = [];
-  const sentenceRequests: SentenceCall[] = [];
-  const sockets: { send(message: string): void }[] = [];
-  let presentation: PresentationState = { version: 1, revision: 0, target: null, owner: null, expiresAt: null, status: 'idle', online: true, supported: true,capabilities:['city-v1'] };
-  const joined: RoomServerMessage = {
-    t: 'joined', role: options.role ?? 'scanner', expiresAt: now + 600_000, serverNow: now,
-    resumeToken: 'fixture-resume', dataToken: 'fixture-data-token', participants: 1,
-    ...(options.screen ?? true ? { screen: { kind: 'temporary', expiresAt: now + 86_400_000, stop: FIXTURE_STOP } } : {}),
-    ...((options.role ?? 'scanner') === 'scanner' && (options.screen ?? true) ? { presentation } : {}),
-  };
+  const forbidden: string[] = [];
+  page.on('request', (request) => {
+    const url = new URL(request.url());
+    if (/^\/(?:api\/(?:scan|teaser|kiosk\/|dev\/)|ws\/)/.test(url.pathname)) forbidden.push(`${request.method()} ${url.pathname}`);
+  });
+  page.on('websocket', (socket) => { forbidden.push(`WS ${new URL(socket.url()).pathname}`); });
   await page.route('**/api/data/**', async (route) => {
-    const id = new URL(route.request().url()).pathname.split('/').at(-1) as ModuleId;
+    const request = route.request();
+    const id = new URL(request.url()).pathname.split('/').at(-1) as ModuleId;
     requests.push(id);
+    // The data API is public: a request that carries a credential is one the app must not make.
+    if (request.headers().authorization) forbidden.push(`authorization ${id}`);
     const snapshot = snapshots[id];
     await route.fulfill({
       status: snapshot ? 200 : 404, contentType: 'application/json',
@@ -180,47 +163,16 @@ export async function installExperienceFixture(
     const operator = url.searchParams.get('operator') === 'hz' ? 'hz' : 'zet';
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(departures(url.searchParams.get('stop') ?? '', operator, pageNow())) });
   });
-  await page.route((url) => url.pathname === '/api/kiosk/sentences', (route) => {
-    let body: unknown = null;
-    try { body = route.request().postDataJSON(); } catch { body = null; }
-    sentenceRequests.push({ at: Date.now(), body });
-    return route.fulfill({
-      status: 200, contentType: 'application/json', headers: { 'cache-control': 'private, no-store' },
-      body: JSON.stringify({ generatedAt: new Date(pageNow()).toISOString(), sentences: options.sentences ?? [] }),
-    });
-  });
-  await page.routeWebSocket('**/ws/room/**', (socket) => {
-    sockets.push(socket);
-    socket.onMessage((raw) => {
-      if (typeof raw !== 'string') return;
-      const message = JSON.parse(raw) as Record<string, unknown>;
-      events.push(message);
-      if (message.t === 'join' || message.t === 'resume') socket.send(JSON.stringify(joined));
-      if (message.t === 'presentation-get') socket.send(JSON.stringify({ t: 'presentation', state: presentation }));
-      if (message.t === 'present') {
-        const command = message.command as { requestId: string; action: string; target?: PresentationState['target'] };
-        presentation = { ...presentation, revision: presentation.revision + 1, target: command.target ?? null, owner: command.action === 'present' ? 'self' : null, expiresAt: now + 600_000, status: command.action === 'present' ? 'pending' : 'idle' };
-        socket.send(JSON.stringify({ t: 'presentation', state: presentation }));
-        socket.send(JSON.stringify({ t: 'presentation-result', result: { requestId: command.requestId, state: presentation } }));
-      }
-      if (message.t === 'share') socket.send(JSON.stringify({
-        t: 'codes', serverNow: now,
-        batch: [{ code: 'ABCDEFGH', slotStart: now, slotEnd: now + 30_000 }],
-      }));
-    });
-  });
-  return {
-    requests, events, sentenceRequests,
-    now: pageNow,
-    acknowledgePresentation() {
-      presentation = { ...presentation, status: 'displayed' };
-      for (const socket of sockets) socket.send(JSON.stringify({ t: 'presentation', state: presentation }));
-    },
-    expire() { for (const socket of sockets) socket.send(JSON.stringify({ t: 'expired' })); },
-  };
+  return { requests, forbidden, now: pageNow };
 }
 
-export const FIXTURE_DASHBOARD = `/d/#room=${FIXTURE_ROOM}&ticket=fixture-ticket`;
+/** The app at / (rework 2026-12): no room, no ticket, nothing in the fragment. */
+export const FIXTURE_DASHBOARD = '/';
+
+/** The app with a query (`lagano=1`) and a fragment (`layer=u-pokretu&kind=route&id=6`), each optional. */
+export function fixtureUrl(query = '', hash = ''): string {
+  return `${FIXTURE_DASHBOARD}${query ? `?${query}` : ''}${hash ? `#${hash}` : ''}`;
+}
 
 /** Options of installKioskFeedFixture. */
 export interface KioskFeedFixtureOptions {
@@ -252,4 +204,13 @@ export async function installKioskFeedFixture(page: Page, state: FixtureState = 
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(snapshots[id]) });
   });
   return snapshots;
+}
+
+/**
+ * The app has mounted and drawn its first view: the shell, its status line with the wordmark, and the workspace.
+ * What a spec waited for as "the session joined" before the rework; the app is live from its first moment now.
+ */
+export async function appReady(page: Page): Promise<void> {
+  await page.getByTestId('status-line').locator('.ki-wordmark').waitFor({ state: 'visible' });
+  await page.getByTestId('dash-view').locator('section.layer').first().waitFor({ state: 'attached' });
 }

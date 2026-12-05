@@ -10,7 +10,7 @@ import { airIndexLabel } from './air';
 /** Compact contextual opportunities, not static-inventory dashboard tiles. */
 export function dayOpportunities(ctx:LayerContext):string {
   const city=ctx.city;if(!city)return '';
-  const ref=ctx.location??defaultLocation(ctx.screen);
+  const ref=ctx.location??defaultLocation();
   const bikes=dynamicPlaces(city,ctx.now).filter(p=>p.sourceId==='bajs'&&p.facts?.fresh&&p.facts.operational&&Number(p.facts.bikes)>0&&located(p))
     .sort((x,y)=>distanceM(ref,{lon:x.lon!,lat:x.lat!})-distanceM(ref,{lon:y.lon!,lat:y.lat!}))[0];
   const link=(id:string,text:string,sub:string)=>`<a class="day-opportunity" href="#layer=u-pokretu&kind=place&id=${a(id)}" data-action="nav" data-layer="u-pokretu" data-selection="${a(JSON.stringify({kind:'place',id}))}"><strong>${e(text)}</strong><span>${e(sub)} ↗</span></a>`;

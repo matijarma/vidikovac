@@ -852,7 +852,7 @@ export async function routeSnimka(page: Page, fixture: SnimkaFixture): Promise<v
 
 // ---- the live card's one read (V5) ----------------------------------------------------
 
-/** A minimal /api/teaser answer: the zet-rt module with its service verdict, as shared/city/service-state.ts reads it. */
+/** A minimal /api/data/zet-rt answer: the transit snapshot with its service verdict, as shared/city/service-state.ts reads it. */
 function teaserBody(service: { state: 'normal' | 'reduced' | 'silent' | 'unknown'; seen: number; expected: number } | null, status: 'live' | 'down'): unknown {
   // The answer of now: a summary whose source is hours old reads "unconfirmed" (shared/city/service-state.ts), not a state.
   const now = new Date().toISOString();
@@ -862,15 +862,15 @@ function teaserBody(service: { state: 'normal' | 'reduced' | 'silent' | 'unknown
     sources: service ? { zet: { status: 'live', sourceUpdatedAt: now, service: { state: service.state, since: '2026-10-02T05:00:00.000Z', expected: service.expected, seen: service.seen, ratio: Math.round((service.seen / service.expected) * 100) / 100, confidence: 0.9, baseline: 'declared', byMode: { tram: [Math.round(service.seen * 0.55), Math.round(service.expected * 0.55)], bus: [service.seen - Math.round(service.seen * 0.55), service.expected - Math.round(service.expected * 0.55)] } } } } : {},
     items: [],
   };
-  return { generatedAt: now, modules: [module] };
+  return module;
 }
 
-/** /api/teaser answers a normal service: 380 vehicles in motion of 400 scheduled. */
+/** /api/data/zet-rt answers a normal service: 380 vehicles in motion of 400 scheduled (the band "I danas"). */
 export async function stubTeaserNormal(page: Page): Promise<void> {
-  await page.route('**/api/teaser*', (route) => route.fulfill({ status: 200, headers: JSON_HEADERS, body: JSON.stringify(teaserBody({ state: 'normal', seen: 380, expected: 400 }, 'live')) }));
+  await page.route('**/api/data/zet-rt*', (route) => route.fulfill({ status: 200, headers: JSON_HEADERS, body: JSON.stringify(teaserBody({ state: 'normal', seen: 380, expected: 400 }, 'live')) }));
 }
 
-/** /api/teaser answers with the zet-rt module down: no service verdict. */
+/** /api/data/zet-rt answers with the module down: no service verdict. */
 export async function stubTeaserDown(page: Page): Promise<void> {
-  await page.route('**/api/teaser*', (route) => route.fulfill({ status: 200, headers: JSON_HEADERS, body: JSON.stringify(teaserBody(null, 'down')) }));
+  await page.route('**/api/data/zet-rt*', (route) => route.fulfill({ status: 200, headers: JSON_HEADERS, body: JSON.stringify(teaserBody(null, 'down')) }));
 }

@@ -38,7 +38,7 @@ function boards(held: readonly DepartureBoard[]) {
   return { ensure: vi.fn(), get: (_op: string, id: string) => held.find((b) => b.stopId === id), destroy: vi.fn() };
 }
 const place = (stop: ScreenStop | null, over: Partial<PlaceContext> = {}): PlaceContext =>
-  ({ name: stop?.name ?? 'Trg bana J. Jelačića', lon: 15.97726, lat: 45.81286, kind: 'screen', stop, departuresStop: stop, ...over });
+  ({ name: stop?.name ?? 'Trg bana J. Jelačića', lon: 15.97726, lat: 45.81286, kind: 'saved', stop, departuresStop: stop, ...over });
 const ctx = (over: Partial<LayerContext> = {}): LayerContext =>
   ({ i18n: createDefaultI18n('hr'), snapshots: { 'zet-rt': ZET_RT }, now: NOW, stops: [STOP, SIBLING, OTHER], ...over });
 const dom = (html: string): HTMLElement => {
@@ -105,14 +105,6 @@ describe('departuresBlock', () => {
       expect(text(over.row)).toBe('Nema najavljenih polazaka.');
     });
 
-    it('a frozen view asks for nothing and says the timetable never came', () => {
-      const cache = boards([]);
-      const frozen = empty(departuresBlock(ctx({ boards: cache, frozenAt: NOW, session: { expiresAt: NOW, frozen: true } }), place(STOP)));
-      expect(cache.ensure).not.toHaveBeenCalled();
-      expect(text(frozen.row)).toBe('Sesija je završila prije nego što je stigao vozni red.');
-      expect(frozen.list.hasAttribute('aria-busy')).toBe(false);
-    });
-
     it('waits for the catalogue with a placeholder, and boards nothing when no platform is within reach', () => {
       const waiting = empty(departuresBlock(ctx({ stops: undefined, boards: boards([]) }), place(null, { kind: 'city' })));
       expect(waiting.list.getAttribute('aria-busy')).toBe('true');
@@ -127,51 +119,6 @@ describe('departuresBlock', () => {
     });
   });
 
-  it('frozen, a tracked row keeps its dot but is no longer live and never says "uživo"', () => {
-    const html = departuresBlock(ctx({ boards: boards([board('106_1', 'live', [4])]), frozenAt: NOW, session: { expiresAt: NOW, frozen: true } }), place(STOP));
-    const row = dom(html).querySelector<HTMLElement>('li.sada-departure')!;
-    expect(row.dataset.live).toBe('false');
-    expect(row.querySelector('.t-live')).not.toBeNull();
-    expect(html).not.toContain('uživo');
-  });
-
-  it('frozen by the session flag alone, the block uses one frozen moment: no board asked for, no live row, no "uživo"', () => {
-    const cache = boards([board('106_1', 'live', [4, 9])]);
-    const html = departuresBlock(ctx({ boards: cache, session: { expiresAt: NOW, frozen: true } }), place(STOP));
-    expect(cache.ensure).not.toHaveBeenCalled();
-    const rows = [...dom(html).querySelectorAll<HTMLElement>('li.sada-departure')];
-    expect(rows).toHaveLength(2);
-    expect(rows.map((r) => r.dataset.live)).toEqual(['false', 'false']);
-    expect(rows[0]!.querySelector('.t-live')?.getAttribute('aria-label')).toBe('podaci od 17:20');
-    expect(html).not.toContain('data-live="true"');
-    expect(html).not.toContain('uživo');
-  });
-});
-
-// R1 (docs/reveal-2026-10-plan/R1.md, D1): the desk's Sada draws its departures as one row of three cells; the phone keeps its rows.
-describe('the desk\u2019s departures line', () => {
-  it('marks the list data-line="1" when asked, or on a desktop context, and keeps the rows the phone draws', () => {
-    const cache = boards([board('106_1', 'live', [4, 12, 25]), board('106_2', 'live', [7, 18])]);
-    const lined = dom(departuresBlock(ctx({ boards: cache }), place(STOP), { line: true }));
-    const list = lined.querySelector<HTMLElement>('[data-testid=day-departures]')!;
-    expect(list.dataset.line).toBe('1');
-    expect(list.querySelectorAll(':scope > li.sada-departure[data-kind=departure]')).toHaveLength(3);
-    const desk = { surface: 'desktop', locale: 'hr', theme: 'light', themePreference: 'light', lightweight: false, reducedMotion: false } as const;
-    expect(dom(departuresBlock(ctx({ boards: cache, screen: desk }), place(STOP))).querySelector<HTMLElement>('[data-testid=day-departures]')!.dataset.line).toBe('1');
-    // Asked not to, a desktop context keeps the rows; a phone context never draws the line by itself.
-    expect(dom(departuresBlock(ctx({ boards: cache, screen: desk }), place(STOP), { line: false })).querySelector('[data-testid=day-departures]')!.hasAttribute('data-line')).toBe(false);
-    expect(dom(departuresBlock(ctx({ boards: cache, screen: { ...desk, surface: 'phone' } }), place(STOP))).querySelector('[data-testid=day-departures]')!.hasAttribute('data-line')).toBe(false);
-  });
-  it('holds one busy row under the line, not three, and the stylesheet says so', () => {
-    const waiting = dom(departuresBlock(ctx({ boards: boards([]) }), place(STOP), { line: true }));
-    const list = waiting.querySelector<HTMLElement>('[data-testid=day-departures]')!;
-    expect(list.getAttribute('aria-busy')).toBe('true');
-    expect(list.dataset.line).toBe('1');
-    expect(list.querySelectorAll('li')).toHaveLength(1);
-    const css = readFileSync(join(import.meta.dirname, '../../app/src/ui/overview.css'), 'utf8');
-    expect(css).toContain(".sada-departure-list[data-line='1'][aria-busy='true'] > .sada-departure-empty { min-block-size: 3.5rem; }");
-    expect(css).toContain(".sada-departure-list[data-line='1'] { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));");
-  });
 });
 
 describe('nextDepartures (the old entry point, until Sada calls departuresBlock)', () => {
@@ -179,9 +126,9 @@ describe('nextDepartures (the old entry point, until Sada calls departuresBlock)
     const cache = boards([board('200_1', 'live', [3]), board('106_1', 'live', [4])]);
     const fromPage = dom(nextDepartures(ctx({ boards: cache, place: place(OTHER) })));
     expect(fromPage.querySelector('section')?.getAttribute('aria-label')).toBe('Sljedeći polasci, Kvaternikov trg');
-    // No page place: the screen's stop, then (none here) Trg bana J. Jelačića from the catalogue.
-    const screen = { surface: 'phone', locale: 'hr', theme: 'light', themePreference: 'auto', lightweight: false, reducedMotion: false, stop: OTHER } as const;
-    expect(dom(nextDepartures(ctx({ boards: cache, screen }))).querySelector('section')?.getAttribute('aria-label')).toBe('Sljedeći polasci, Kvaternikov trg');
+    // No page place: a saved stop, else Trg bana J. Jelačića from the catalogue.
+    const saved = { list: () => [{ kind: 'stop' as const, id: OTHER.id }], has: () => true };
+    expect(dom(nextDepartures(ctx({ boards: cache, saved }))).querySelector('section')?.getAttribute('aria-label')).toBe('Sljedeći polasci, Kvaternikov trg');
     const city = dom(nextDepartures(ctx({ boards: cache })));
     expect(city.querySelector('section')?.getAttribute('aria-label')).toBe('Sljedeći polasci, Trg bana J. Jelačića');
     // The place is the stop here, so no heading repeats it.
@@ -210,13 +157,6 @@ describe('live only while the feed is (WP4 review)', () => {
     // A fresh feed whose one vehicle reported five minutes ago: that fix alone is stale.
     const oldFix = { ...ZET_RT, items: [{ ...ZET_RT.items[0]!, at: iso(NOW - 5 * 60_000) }] };
     expect(live(departuresBlock(ctx({ boards: cache, snapshots: { 'zet-rt': oldFix } }), place(STOP)))).toEqual(['false', 'false', 'false']);
-  });
-  it('the frozen flag alone stops every live mark, with one moment for the whole block', () => {
-    const cache = boards([board('106_1', 'live', [4, 12, 25])]);
-    const html = departuresBlock(ctx({ boards: cache, session: { expiresAt: null, frozen: true } }), place(STOP));
-    expect(live(html)).toEqual(['false', 'false', 'false']);
-    expect(dom(html).textContent).not.toContain('uživo');
-    expect(cache.ensure).not.toHaveBeenCalled();
   });
   it('the staleness threshold is the twin\'s own eviction', () => {
     expect(LIVE_FIX_MAX_AGE_MS).toBe(EVICT_S * 1000);

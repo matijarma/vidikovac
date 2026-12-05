@@ -7,7 +7,11 @@
 import type { ModuleId, ModuleSnapshot } from '../../worker/feed/schema';
 import { CITY_AREA } from '../../worker/city/areas';
 import type { CodeSlot, CreateBeaconResponse, LayerId, ScreenMetadata } from '../../worker/protocol';
-import { fetchData as fetchDataImpl, fetchSentences as fetchSentencesImpl, fetchTeaser as fetchTeaserImpl, type TeaserResponse } from './api';
+import { fetchData as fetchDataImpl } from './api';
+// Lane L2 (rework 2026-12): the route this page called is gone from api.ts; the page itself goes with lane L3.
+type TeaserResponse = { modules: ModuleSnapshot[] };
+const fetchTeaserImpl = async (_fetch?: unknown, _stopId?: string): Promise<TeaserResponse> => ({ modules: [] });
+const fetchSentencesImpl = async (_request?: unknown): Promise<WrittenSentence[]> => [];
 import { createBeaconClient, parseProvisionHash, readBeacon, reloadBeacon, storeBeacon, type BeaconClient, type BeaconClientDeps, type BeaconCredentials } from './beacon';
 import { BUILT_AT } from './motion/network-meta';
 import type { MotionMetadata } from '../../shared/motion/wire';
@@ -228,7 +232,7 @@ export function mountKiosk(root: HTMLElement, deps: KioskDeps): KioskHandle {
   const reducedMotion = Boolean(deps.reducedMotion);
   const fetchTeaser = deps.fetchTeaser ?? ((stopId?: string) => fetchTeaserImpl(fetch, stopId));
   const fetchSentences = deps.fetchSentences ?? fetchSentencesImpl;
-  const fetchData = deps.fetchData ?? ((module: ModuleId, token: string) => fetchDataImpl(module, token));
+  const fetchData = deps.fetchData ?? ((module: ModuleId, _token: string) => fetchDataImpl(module));
   const fetchLastRun = deps.loadLastRun ?? ((stopId: string) => loadLastRunImpl(stopId));
   const fetchOpenHours = deps.loadOpenHours ?? (() => loadOpenHoursImpl());
   const loadStops = deps.loadStops ?? (() => loadStopsImpl());

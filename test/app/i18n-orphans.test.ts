@@ -174,8 +174,11 @@ describe('i18n orphans: every catalogue leaf is read (WP5 A1)', () => {
     // kiosk.setup.previewCity (the empty-field preview now names the default place and its Kadar): 1,153 hr, 1,125 en.
     // A new leaf changes this number on purpose, with its reader.
     // The schema's crowded-tap chooser adds one heading in each language.
-    expect(leaves.length).toBe(1154);
-    expect(leafKeys(en).length).toBe(1126);
+    // The app at / without sessions (rework 2026-12, lane L2): +3 shell.documentTitle, shell.resumeRefresh (moved out of
+    // session.*, which goes) and directory.about (Još's link to /o-aplikaciji/); -10 for the pill, the empty page, the
+    // safety shortcut and Još's session and countdown rows: 1,147 hr, 1,119 en.
+    expect(leaves.length).toBe(1147);
+    expect(leafKeys(en).length).toBe(1119);
     expect(leafKeys(hr.city).length).toBe(93);
   });
 });

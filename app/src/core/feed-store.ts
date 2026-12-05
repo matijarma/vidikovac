@@ -9,8 +9,8 @@ export interface FeedStoreState {
 }
 
 export interface FeedStoreDeps {
-  fetchData: (id: ModuleId, token: string) => Promise<ModuleSnapshot>;
-  token: () => string | null;
+  /** The public data API (api.ts fetchData): no token, no session. */
+  fetchData: (id: ModuleId) => Promise<ModuleSnapshot>;
   now?: () => number;
 }
 
@@ -39,8 +39,7 @@ export function createFeedStore(deps: FeedStoreDeps): FeedStore {
     subscribe(listener) { listeners.add(listener); listener(state); return () => { listeners.delete(listener); }; },
     setModules(ids) { modules = [...new Set(ids)]; },
     async refresh(ids = modules) {
-      const token = deps.token();
-      if (disposed || state.paused || !token) return;
+      if (disposed || state.paused) return;
       const generation = epoch;
       const wanted = [...new Set(ids)].filter((id) => !pending.has(id));
       if (!wanted.length) return;
@@ -49,7 +48,7 @@ export function createFeedStore(deps: FeedStoreDeps): FeedStore {
       emit();
       await Promise.all(wanted.map(async (id) => {
         try {
-          const snapshot = await deps.fetchData(id, token);
+          const snapshot = await deps.fetchData(id);
           if (disposed || epoch !== generation || state.paused) return;
           if (snapshot.module !== id || !Array.isArray(snapshot.items)) throw new Error('invalid-snapshot');
           const errors = { ...state.errors };
