@@ -77,6 +77,27 @@ export function fixtureDeliveries(): HistoryDelivery[] {
   ];
 }
 
+/** A terminal chain on 27 November: at the outbound terminal the twin first finalises a stub visit without a
+ * departure, then one with the real departure, both naming the same expectation, in three deliveries. The
+ * old archive linked the later one (the last visit after the expectation); the link rule takes the latest. */
+export function terminalChainDeliveries(): HistoryDelivery[] {
+  const at = Date.parse('2026-11-27T09:00:00Z');
+  const terminal = { ...fixtureSelection, proxy: 'terminal-departure' as const };
+  const base = { version: 2 as const, source: 'b'.repeat(64), month: '2026-11' };
+  const coverage = [0, 1, 2].map((h) => ({ routeId: fixtureSelection.routeId, fromMs: at - HOUR_MS + h * HOUR_MS, toMs: at + h * HOUR_MS,
+    sourceThroughMs: at + h * HOUR_MS - 5_000, fresh: true, joined: true }));
+  return [
+    { ...base, sequence: 10, fromMs: at - HOUR_MS, throughMs: at, cells: [stopDwell(at, 12, 20)], visits: [],
+      expected: [{ ...expected(at + 90_000, terminal), key: 'chain' }, { ...expected(at + 1_800_000, terminal), key: 'later' }], coverage },
+    { ...base, sequence: 11, fromMs: at, throughMs: at + 900_000, cells: [], expected: [], coverage: [],
+      visits: [{ ...visit(at, 'stub', { terminal: 'outbound', status: 'censored', departure: null, dwell: { lowerSec: 10, upperSec: null } }),
+        expectedKey: 'chain' }] },
+    { ...base, sequence: 12, fromMs: at + 900_000, throughMs: at + 1_800_000, cells: [], expected: [], coverage: [],
+      visits: [{ ...visit(at + 60_000, 'real', { terminal: 'outbound' }), expectedKey: 'chain' },
+        { ...visit(at + 1_800_000, 'chain-next', { terminal: 'outbound' }), expectedKey: 'later' }] },
+  ];
+}
+
 function busiest<T>(values: readonly T[], key: (value: T) => string | null): string | null {
   const counts = new Map<string, number>();
   for (const v of values) {
@@ -163,10 +184,15 @@ export async function runGoldenScenario(env: Env, driver: GoldenDriver, twinDeli
   const noon = Date.parse('2026-11-28T12:00:00Z');
   outputs.today.fixture = await readTransitToday(env, fixtureSelection, noon);
   outputs.today['fixture-terminal'] = await readTransitToday(env, { ...fixtureSelection, proxy: 'terminal-departure' }, noon);
+  // Part C: a terminal chain on the day before, delivered after the today reads so they stay as captured.
+  for (const d of terminalChainDeliveries()) await driver.deliver(d.month, d);
   const closed = Date.parse('2026-11-29T06:00:00Z');
   await driver.settle('2026-11', closed);
   outputs.reports['fixture-platform'] = await report(env, '?days=7&band=all&platform=platform&route=17&direction=0&proxy=arrival', closed);
+  outputs.reports['terminal-chain'] = await report(env, '?days=7&band=all&platform=platform&route=17&direction=0&proxy=terminal-departure', closed);
+  outputs.rollups['2026-11-27'] = await rollupsOf(env, '2026-11-27');
   outputs.rollups['2026-11-28'] = await rollupsOf(env, '2026-11-28');
+  await exportOf('2026-11-27');
   await exportOf('2026-11-28');
   return outputs;
 }
