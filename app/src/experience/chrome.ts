@@ -10,6 +10,7 @@
 import type { LayerId } from '../../../shared/layers';
 import { devMarkSlot } from '../core/dev-mode';
 import type { NotifyFlags, NotifyKey } from '../core/notify-store';
+import type { PwaView } from '../core/sw-client';
 import { zagrebTime } from '../format';
 import type { I18n } from '../i18n/i18n';
 import { escapeAttribute, escapeHtml } from '../ui/dom/escape';
@@ -51,6 +52,27 @@ export interface ShellState {
    * holds no node and takes no width.
    */
   pwa?: string;
+}
+
+/**
+ * The reserved area's content (lane L10): the offline mark and the update icon, both small and subtle (owner): icon
+ * only, no border, no new row. Offline, a muted no-network glyph with the time of the data on screen (the words are
+ * for readers and the tooltip). An update waiting, one 44 px icon button; the press applies it (core/sw-client.ts),
+ * nothing else ever reloads the page. '' when there is neither, so the area takes no width.
+ */
+export function pwaMarkup(i18n: I18n, v: PwaView): string {
+  if (!v.offline && !v.updateReady) return '';
+  let inner = '';
+  if (v.offline) {
+    const time = v.dataAt !== null ? zagrebTime(v.dataAt) : '';
+    const words = time ? i18n.t('pwa.offlineSince', { time }) : i18n.t('pwa.offline');
+    inner += `<span class="ki-pwa-offline" data-testid="pwa-offline" title="${escapeAttribute(words)}">${iconMarkup('wifi-off')}${time ? `<span class="ki-pwa-age" aria-hidden="true">${escapeHtml(time)}</span>` : ''}<span class="visually-hidden">${escapeHtml(words)}</span></span>`;
+  }
+  if (v.updateReady) {
+    const label = i18n.t('pwa.update');
+    inner += `<button type="button" class="ki-pwa-update" data-action="pwa-update" data-testid="pwa-update" aria-label="${escapeAttribute(label)}" title="${escapeAttribute(label)}">${iconMarkup('refresh-cw')}</button>`;
+  }
+  return `<div class="ki-pwa" data-key="pwa">${inner}</div>`;
 }
 
 /** The domain's one word, the same in the tab and the title: "Karta" for u-pokretu (layers.*). */

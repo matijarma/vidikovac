@@ -177,8 +177,10 @@ describe('i18n orphans: every catalogue leaf is read (WP5 A1)', () => {
     // The schema's crowded-tap chooser adds one heading in each language.
     // The December 2026 rework (L3, after L2): the wall, code entry, landing page, sessions, the presentation and
     // Sigurnost go with their words: 608 hr, 596 en.
-    expect(leaves.length).toBe(608);
-    expect(leafKeys(en).length).toBe(596);
+    // The installable app (L10) +4 pwa.offline, offlineSince, update (the status line's marks, experience/chrome.ts
+    // pwaMarkup) and arrivals.offline (the departures offline, city/next-departures.ts): 612 hr, 600 en.
+    expect(leaves.length).toBe(612);
+    expect(leafKeys(en).length).toBe(600);
     expect(leafKeys(hr.city).length).toBe(93);
   });
 });

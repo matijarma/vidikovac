@@ -8,6 +8,7 @@ import { bootPage } from '../boot';
 import { readDevMode, showDev } from '../core/dev-mode';
 import { mapLegacyFragment } from '../core/legacy-fragment';
 import { createMapModeStore } from '../core/map-mode-store';
+import { startServiceWorker } from '../core/sw-client';
 import { mountDashboard } from '../dashboard';
 import { engage } from '../engagement-hooks';
 import { canExportCalendarItem, copyWithAttribution, geojsonFile, icsFile, icsForItem, itemExportText, printAct, shareLink } from '../export';
@@ -83,6 +84,10 @@ const mapMode = createMapModeStore({ storage: safeLocalStorage() });
 // makes Vite emit fonts.css as its own chunk, loaded only on the modern path.
 if (!lightweight) void import('../ui/fonts.css');
 
+// Installable and offline (lane L10): /sw.js registers after the load event; the status line shows the offline mark and,
+// when a newer build waits, the update icon, which is the only thing that ever reloads the page.
+const pwa = startServiceWorker();
+
 const reducedMotion = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
 const snapshots = new Map<string, ModuleSnapshot>();
 /** The toast's close button, said in the page's language at the moment the toast appears. */
@@ -106,6 +111,7 @@ mountDashboard(root, {
   location,
   history,
   matchMedia: (query) => globalThis.matchMedia(query),
+  pwa,
   fetchData: async (module) => {
     const snapshot = await fetchData(module);
     snapshots.set(module, snapshot);

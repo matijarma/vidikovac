@@ -40,6 +40,9 @@ export default defineConfig({
     screenshot: 'only-on-failure',
     locale: 'hr-HR',
     timezoneId: 'Europe/Zagreb',
+    // The app registers /sw.js (lane L10), and a request a service worker answers never reaches page.route, which is
+    // how every spec answers the feeds it reads. Blocked here; e2e/pwa.spec.ts allows it and routes on the context.
+    serviceWorkers: 'block',
   },
   // Three projects. `chromium` is the desk: every behavioural spec, at whatever
   // viewport each test sets. `mobile` is a Pixel 7 (isMobile, hasTouch, a real

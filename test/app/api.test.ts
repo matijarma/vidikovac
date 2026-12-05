@@ -5,6 +5,17 @@ import { DataError, fetchData } from '../../app/src/api';
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
 describe('fetchData', () => {
+  it('reads a snapshot the service worker served from its cache as stale since the copy was stored (lane L10)', async () => {
+    const live = { module: 'zet-rt', tier: 'session', status: 'live', fetchedAt: '2026-12-05T12:00:00.000Z', attribution: { text: 'a', url: 'u', licence: 'l' }, items: [] };
+    const cached = async () => new Response(JSON.stringify(live), { headers: { 'content-type': 'application/json', 'x-kajima-stale': '1', 'x-kajima-cached-at': '2026-12-05T12:00:05.000Z' } });
+    const s = await fetchData('zet-rt', cached as unknown as typeof fetch);
+    expect(s.status).toBe('stale');
+    expect(s.staleSince).toBe('2026-12-05T12:00:05.000Z');
+    const down = async () => new Response(JSON.stringify({ ...live, status: 'down' }), { headers: { 'content-type': 'application/json', 'x-kajima-stale': '1' } });
+    expect((await fetchData('zet-rt', down as unknown as typeof fetch)).status).toBe('down');
+    const fresh = async () => new Response(JSON.stringify(live), { headers: { 'content-type': 'application/json' } });
+    expect((await fetchData('zet-rt', fresh as unknown as typeof fetch)).status).toBe('live');
+  });
   it('aborts a hanging feed request and does not leave a permanent loading state', async () => {
     vi.useFakeTimers();
     try {

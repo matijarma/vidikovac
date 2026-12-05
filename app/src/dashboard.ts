@@ -23,7 +23,8 @@ import { askBoards, loadSadaFeed, nearbyInput, sadaFeed } from './city/feed';
 import { defaultLocation, type LocationContext } from './city/location';
 import { resolvePlace } from './city/place';
 import { createLocalSentences } from './city/sentence-api';
-import { bannersMarkup, statusLineMarkup, tabbarMarkup, type ShellState, type Surface } from './experience/chrome';
+import { bannersMarkup, pwaMarkup, statusLineMarkup, tabbarMarkup, type ShellState, type Surface } from './experience/chrome';
+import type { PwaView } from './core/sw-client';
 import { directoryModules, nextLocale, nextTheme, renderDirectory } from './experience/directory';
 import { createNotifySheet } from './experience/notify-sheet';
 import { storeLocale } from './i18n/create-default-i18n';
@@ -122,6 +123,16 @@ export interface DashboardDeps {
   history?: Pick<History, 'pushState' | 'replaceState'> & Partial<Pick<History, 'back'>>;
   matchMedia?: (query: string) => MediaLike;
   onLocaleChange?: (locale: LocaleCode) => void;
+  /** The installable app's state (core/sw-client.ts): the status line's offline mark and update icon; omitted, the
+   *  reserved area stays empty. */
+  pwa?: PwaSource;
+}
+
+/** What the shell needs of the service-worker client: its view, its changes, and the update press. */
+export interface PwaSource {
+  snapshot(): PwaView;
+  subscribe(cb: (view: PwaView) => void): () => void;
+  applyUpdate(): void;
 }
 
 export interface DashboardHandle {
@@ -297,7 +308,18 @@ export function mountDashboard(root: HTMLElement, deps: DashboardDeps): Dashboar
       lastRefresh, mapFull,
       surface: surface(),
       notify, notifyActive: activeCount(notify, notifyKeys), notifyKeys,
+      pwa: pwaArea(),
     };
+  }
+
+  /** The reserved area's marks (lane L10). Offline with no time from the worker (no cached copy served yet, or no
+   *  worker at all), the age is that of the newest snapshot the page holds. */
+  function pwaArea(): string | undefined {
+    if (!deps.pwa) return undefined;
+    const v = deps.pwa.snapshot();
+    if (!v.offline || v.dataAt !== null) return pwaMarkup(i18n, v);
+    const times = Object.values(store.snapshot().snapshots).map((snapshot) => Date.parse(snapshot?.fetchedAt ?? '')).filter(Number.isFinite);
+    return pwaMarkup(i18n, times.length ? { ...v, dataAt: Math.max(...times) } : v);
   }
 
   /** Arms the slow-fetch mark while something is loading, and drops it the moment nothing is. */
@@ -360,6 +382,7 @@ export function mountDashboard(root: HTMLElement, deps: DashboardDeps): Dashboar
       ensureCity: ids => { if (!disposed) void cityStore.ensure(ids); },
       onDispose:fn=>workspaceDisposals.add(fn),
       i18n, snapshots: feed.snapshots, now: now(), errors: feed.errors, view: view.snapshot(), screen: screen(),
+      offline: deps.pwa?.snapshot().offline ?? false,
       location: locationContext ?? defaultLocation(),
       // Sada's title and the stop its departures come from (city/place.ts), resolved on every draw.
       place: resolvePlace({ saved, stops: stops ?? undefined, location: locationContext }),
@@ -798,6 +821,8 @@ export function mountDashboard(root: HTMLElement, deps: DashboardDeps): Dashboar
         return;
       }
       case 'directory': toggleDirectory(); return;
+      // The one way an update reloads the page: the reader's press on the update icon (core/sw-client.ts).
+      case 'pwa-update': deps.pwa?.applyUpdate(); return;
       case 'save': case 'unsave': {
         if (!d.kind || !d.id) return;
         const ref = { kind: d.kind as SavedKind, id: d.id };
@@ -897,6 +922,8 @@ export function mountDashboard(root: HTMLElement, deps: DashboardDeps): Dashboar
   if (deps.history && deps.location) win.addEventListener?.('popstate', onPopState);
   // The city's public catalogue and live stations from the first moment (core/city-store.ts): nothing waits for a code.
   void cityStore.start();
+  // Offline and back, or an update waiting: the status line's marks, and the blocks that say why they are empty.
+  const stopPwa = deps.pwa?.subscribe(() => { if (!disposed) { paintShell(); render(); } }) ?? ((): void => {});
   updateTitle();
   paintShell();
   // Sada's selection and sentence chunk is asked for at once, so it is in flight before the first draw (a phone
@@ -929,6 +956,7 @@ export function mountDashboard(root: HTMLElement, deps: DashboardDeps): Dashboar
       cityStore.destroy();
       disposed = true;
       stopReturn();
+      stopPwa();
       stopPolls();
       if (slowFetchTimer !== null) { clearTimer(slowFetchTimer); slowFetchTimer = null; }
       stopView();

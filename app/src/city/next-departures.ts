@@ -68,6 +68,9 @@ function trainRows(ctx: LayerContext, station: { id: string }, board: DepartureB
   return { rows: out, status: answer.status };
 }
 
+/** The board could not be had: offline, because there is no network (lane L10); else the source is down. */
+const downText = (ctx: LayerContext): string => ctx.i18n.t(ctx.offline ? 'arrivals.offline' : 'arrivals.down');
+
 /** One row in the rows' own box: a placeholder while the board is on its way, else one short sentence. */
 const emptyRow = (text: string | null): string => text === null
   ? '<li class="sada-departure-empty" aria-hidden="true"><span class="skeleton"></span></li>'
@@ -94,12 +97,12 @@ export function departuresBlock(ctx: LayerContext, place: PlaceContext, opts: De
       body = emptyRow(null);
     } else {
       const got = trainRows(ctx, station, board, opts.rows ?? DEPARTURE_ROWS);
-      body = got.rows.length ? got.rows.join('') : emptyRow(i18n.t(got.status === 'down' ? 'arrivals.down' : 'sada.noTrains'));
+      body = got.rows.length ? got.rows.join('') : emptyRow(got.status === 'down' ? downText(ctx) : i18n.t('sada.noTrains'));
     }
   } else if (!stop) {
     // No catalogue yet: on its way, or down when its load failed.
     busy = !ctx.stopsDown;
-    body = emptyRow(ctx.stopsDown ? i18n.t('arrivals.down') : null);
+    body = emptyRow(ctx.stopsDown ? downText(ctx) : null);
   } else {
     const ids = platformIds(stop, ctx.stops);
     ctx.boards?.ensure('zet', ids, ctx.onLocalData);
@@ -121,7 +124,7 @@ export function departuresBlock(ctx: LayerContext, place: PlaceContext, opts: De
       busy = true;
       body = emptyRow(null);
     } else {
-      body = emptyRow(i18n.t(answer.status === 'down' ? 'arrivals.down' : 'arrivals.none'));
+      body = emptyRow(answer.status === 'down' ? downText(ctx) : i18n.t('arrivals.none'));
     }
   }
   // The stop's name is ZET's text too, the station's HŽ's: vetted before either names the block or heads it.

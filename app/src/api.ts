@@ -2,6 +2,7 @@
 // contracts; `fetchImpl` is injectable so tests never touch the network.
 // Every route here is public and cached at the edge: no token, no session (rework 2026-12).
 import type { ModuleId, ModuleSnapshot } from '../../worker/feed/schema';
+import { CACHED_AT_HEADER, STALE_HEADER } from './sw/routes';
 
 export class DataError extends Error {
   readonly status: number;
@@ -43,6 +44,18 @@ export function dataPriority(module: ModuleId): 'high' | 'low' | 'auto' {
 }
 const LATER_MODULES: ReadonlySet<ModuleId> = new Set<ModuleId>(['dogadanja', 'glasnik', 'emsc', 'dhmz-forecast', 'dhmz-cap', 'ckan-geo', 'kultura-zg', 'programi', 'dhmz-hourly', 'hak', 'prekidi', 'dhmz-bio', 'dhmz-waves']);
 
+/** Whether the service worker answered from its cache (sw/sw.ts): the network failed or ran out of time. */
+function servedStale(response: Response): boolean {
+  return response.headers.get(STALE_HEADER) === '1';
+}
+
+/** The worker's cached copy is the last live answer, not a live one: stale since it was stored (a down one stays down). */
+function staleCopy(body: ModuleSnapshot, response: Response): ModuleSnapshot {
+  if (body.status === 'down') return body;
+  const since = body.staleSince ?? response.headers.get(CACHED_AT_HEADER) ?? body.fetchedAt;
+  return { ...body, status: 'stale', staleSince: since };
+}
+
 /** One feed module's snapshot from the public data API (`GET /api/data/<id>`), with no credential of any kind. */
 export async function fetchData(module: ModuleId, fetchImpl: typeof fetch = fetch): Promise<ModuleSnapshot> {
   // The priority hint is the browser's (lib.dom); the Worker's own RequestInit does not name it.
@@ -52,5 +65,5 @@ export async function fetchData(module: ModuleId, fetchImpl: typeof fetch = fetc
   };
   const { response, body } = await requestJson<ModuleSnapshot>(`/api/data/${module}`, init, fetchImpl);
   if (!response.ok) throw new DataError(response.status);
-  return body;
+  return servedStale(response) ? staleCopy(body, response) : body;
 }

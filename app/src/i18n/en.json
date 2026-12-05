@@ -264,6 +264,7 @@
     "note": "Estimated from ZET’s own vehicle data; the rest follow the timetable.",
     "none": "No announced departures.",
     "down": "The timetable is unavailable right now.",
+    "offline": "No network connection: departures will show when it returns.",
     "timetable": "Timetable",
     "cancelledRoute": "Line {route}: ZET reports cancelled departures.",
     "noteReduced": "ZET: {seen} moving, about {expected} by the timetable. Times are from the timetable, not confirmed by vehicles.",
@@ -692,5 +693,10 @@
     "phone": "Phone",
     "desktop": "Computer",
     "all": "All together"
+  },
+  "pwa": {
+    "offline": "No network connection.",
+    "offlineSince": "No network connection. Showing data from {time}.",
+    "update": "Load the new version of the app"
   }
 }

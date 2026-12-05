@@ -113,6 +113,14 @@ describe('createThemeController', () => {
     createThemeController({ root, media: media(true), storage: fakeStorage(), documentRef: document });
     expect(document.querySelector('meta[name="theme-color"]')?.getAttribute('content')).toBe('#111922');
   });
+  it('writes the resolved canvas into both media-scoped theme-color metas, so a chosen theme wins over the OS', () => {
+    document.head.innerHTML = '<meta name="theme-color" content="#f1f4f7" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#111922" media="(prefers-color-scheme: dark)">';
+    const root = document.createElement('html'); // detached: the palette fallback
+    const c = createThemeController({ root, media: media(true), storage: fakeStorage(), documentRef: document });
+    c.setPreference('light');
+    const contents = [...document.querySelectorAll('meta[name="theme-color"]')].map((m) => m.getAttribute('content'));
+    expect(contents).toEqual(['#f1f4f7', '#f1f4f7']);
+  });
   it('tolerates a storage that throws', () => {
     const root = document.createElement('html');
     const throwing = { getItem: () => { throw new Error('denied'); }, setItem: () => { throw new Error('denied'); } };
