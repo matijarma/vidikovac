@@ -8,8 +8,8 @@ import { STATISTIKA_TTL_SECONDS, allowSameOriginFrame, handleStatistika, type St
 import { APP_SECURITY_HEADERS, DATA_SECURITY_HEADERS } from '../../worker/security-headers';
 import { foldPublic } from '../../worker/stats/public';
 
-// The router sends this path to MetricsDO.fetch (worker/router.ts), which lane L9 adds; until it lands on this branch,
-// the whole-Worker case has no object to answer it and waits.
+// The router sends this path to MetricsDO.fetch (worker/router.ts), which lane L9 adds. Until L9 merges, the
+// whole-Worker case has no object to answer it and stays skipped (F3, 5 Dec 2026); it switches on by itself then.
 const METRICS_PENDING = !('fetch' in MetricsDO.prototype);
 
 const allowAll = { limit: async () => ({ success: true }) };

@@ -1,19 +1,41 @@
 /// <reference types="vite/client" />
+// The feed paths through the whole Worker (worker/router.ts): the router sends /api/data/:id and the radar crop to
+// FeedDO (the object's own behaviour is test/feed/feed-do.workers.test.ts), and /api/data/zet-rt to the twin
+// (test/budget/router.workers.test.ts). What is pinned here is what a browser sees.
 import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import type { Env } from '../../worker/env';
 import type { ModuleId, ModuleSnapshot } from '../../worker/feed/schema';
-import { MODULES } from '../../worker/feed/registry';
-import { handleFeed } from '../../worker/routes/feed';
+import { MODULES, MODULE_IDS, clearFetcherOverrides, setFetcherForTest } from '../../worker/feed/registry';
 import worker from '../../worker/index';
 
 const testEnv = env as unknown as Env;
-const NOW = new Date('2026-09-11T10:00:00.000Z');
+
+async function dispatch(path: string, init: RequestInit = {}): Promise<Response> {
+  const ctx = createExecutionContext();
+  const response = await worker.fetch(new Request(`https://vidikovac.test${path}`, init), testEnv, ctx);
+  await waitOnExecutionContext(ctx);
+  return response;
+}
+
+function snapshot(module: ModuleId, now: Date): ModuleSnapshot {
+  const spec = MODULES[module];
+  return {
+    module,
+    tier: spec.tier,
+    status: 'live',
+    fetchedAt: now.toISOString(),
+    attribution: spec.attribution,
+    items: [{ id: `${module}-1`, module, kind: 'poi', tier: spec.tier, title: 'Stavka' }],
+  };
+}
+
+afterEach(() => clearFetcherOverrides());
 
 // Rework, December 2026: model-written sentences (Workers AI) are gone. The header sentence is the page's own
 // template (app/src/city/sentence.ts); nothing on the Worker answers for it and nothing binds Workers AI.
 describe('POST /api/kiosk/sentences is gone, and so is Workers AI', () => {
-  it('answers 404 through the Worker dispatcher', async () => {
+  it('answers 404 through the Worker', async () => {
     const response = await dispatch('/api/kiosk/sentences', {
       method: 'POST', body: JSON.stringify({ locale: 'hr', budget: 80, facts: [] }), headers: { 'content-type': 'application/json' },
     });
@@ -33,135 +55,43 @@ describe('POST /api/kiosk/sentences is gone, and so is Workers AI', () => {
   });
 });
 
-function snapshot(module: ModuleId): ModuleSnapshot {
-  const spec = MODULES[module];
-  return {
-    module,
-    tier: spec.tier,
-    status: 'live',
-    fetchedAt: NOW.toISOString(),
-    attribution: spec.attribution,
-    items:
-      module === 'zet-rt'
-        ? [
-            { id: 'vehicle:1', module, kind: 'vehicle', tier: spec.tier, title: 'Linija 12', geo: { type: 'Point', coordinates: [15.98, 45.81] } },
-            { id: 'route:12', module, kind: 'vehicle', tier: spec.tier, title: 'Linija 12', data: { routeId: '12', routeShortName: '12', medianDelaySeconds: 0, vehicles: 1 } },
-          ]
-        : [{ id: `${module}-1`, module, kind: 'poi', tier: spec.tier, title: 'Stavka' }],
-  };
-}
-
-function deps(over: Partial<Parameters<typeof handleFeed>[4]> = {}) {
-  return {
-    getModules: async (_e: Env, _c: ExecutionContext, ids: ModuleId[]) => ids.map(snapshot),
-    ...over,
-  };
-}
-
-async function call(path: string, init: RequestInit = {}, over = {}): Promise<Response> {
-  const url = new URL(`https://vidikovac.test${path}`);
-  const request = new Request(url, init);
-  const ctx = createExecutionContext();
-  const response = await handleFeed(request, testEnv, ctx, url, deps(over));
-  await waitOnExecutionContext(ctx);
-  if (!response) throw new Error(`handleFeed declined ${path}`);
-  return response;
-}
-
-async function dispatch(path: string, init: RequestInit = {}): Promise<Response> {
-  const ctx = createExecutionContext();
-  const response = await worker.fetch(new Request(`https://vidikovac.test${path}`, init), testEnv, ctx);
-  await waitOnExecutionContext(ctx);
-  return response;
-}
-
 describe('the screen-era feed endpoints are gone', () => {
   it('GET /api/teaser is 404', async () => {
     const response = await dispatch('/api/teaser');
     expect(response.status).toBe(404);
     expect(await response.json()).toEqual({ error: 'not-found' });
-    const url = new URL('https://vidikovac.test/api/teaser');
-    expect(await handleFeed(new Request(url), testEnv, createExecutionContext(), url, deps())).toBeNull();
   });
 
   it('GET /api/data (the aggregate) is 404, with or without a bearer', async () => {
     expect((await dispatch('/api/data')).status).toBe(404);
     expect((await dispatch('/api/data', { headers: { authorization: 'Bearer dobar-token' } })).status).toBe(404);
-    const url = new URL('https://vidikovac.test/api/data');
-    expect(await handleFeed(new Request(url), testEnv, createExecutionContext(), url, deps())).toBeNull();
   });
 });
 
-describe('GET /api/data/:module', () => {
-  it('serves an open module without a token', async () => {
-    const response = await call('/api/data/emsc');
-    expect(response.status).toBe(200);
-    const body = (await response.json()) as ModuleSnapshot;
-    expect(body.module).toBe('emsc');
-    expect(body.tier).toBe('open');
-    expect(body.items).toHaveLength(1);
-  });
-
-  it('serves a session-tier module without any Authorization, the tier kept in the body', async () => {
-    const response = await call('/api/data/dhmz-now');
-    expect(response.status).toBe(200);
-    const body = (await response.json()) as ModuleSnapshot;
-    expect(body.module).toBe('dhmz-now');
-    expect(body.tier).toBe('session');
-  });
-
-  it('serves every module without a token, and ignores a stale bearer or ?token=', async () => {
-    for (const id of Object.keys(MODULES) as ModuleId[]) {
-      const response = await call(`/api/data/${id}`);
+describe('GET /api/data/:module through the Worker', () => {
+  it('serves every FeedDO module to anyone, the tier kept in the body, x-kajima-ttl turned into the edge lifetime', async () => {
+    const feedModules = MODULE_IDS.filter((id) => !MODULES[id].twin);
+    expect(feedModules).not.toContain('zet-rt');
+    for (const id of feedModules) setFetcherForTest(id, async (ctx) => snapshot(id, ctx.now()));
+    for (const id of feedModules) {
+      // A stale bearer or ?token= changes nothing: the router asks FeedDO with a fresh GET of the keyed URL.
+      const response = await dispatch(`/api/data/${id}?token=lose`, { headers: { authorization: 'Bearer lose' } });
       expect(response.status, id).toBe(200);
-      expect(((await response.json()) as ModuleSnapshot).module, id).toBe(id);
-    }
-    expect((await call('/api/data/glasnik', { headers: { authorization: 'Bearer lose' } })).status).toBe(200);
-    expect((await call('/api/data/glasnik?token=lose')).status).toBe(200);
-  });
-
-  it('404s an unknown module and declines paths that are not its own', async () => {
-    const unknown = await call('/api/data/nepostojeci');
-    expect(unknown.status).toBe(404);
-    expect(await unknown.json()).toEqual({ error: 'not-found' });
-
-    const url = new URL('https://vidikovac.test/api/scan');
-    const ctx = createExecutionContext();
-    expect(await handleFeed(new Request(url), testEnv, ctx, url, deps())).toBeNull();
-    await waitOnExecutionContext(ctx);
-  });
-
-  it('answers 405 for a write method', async () => {
-    const response = await call('/api/data/emsc', { method: 'POST' });
-    expect(response.status).toBe(405);
-    expect(response.headers.get('allow')).toBe('GET');
-  });
-
-  it('does not fail when the feed layer is down: getModules already degrades', async () => {
-    const response = await call('/api/data/emsc', {}, {
-      getModules: async (_e: Env, _c: ExecutionContext, ids: ModuleId[]) =>
-        ids.map((id) => ({ ...snapshot(id), status: 'down' as const, items: [] })),
-    });
-    expect(response.status).toBe(200);
-    expect(((await response.json()) as ModuleSnapshot).status).toBe('down');
-  });
-});
-
-// Without a stand-in the route asks FeedDO: the answer is the object's, minus its edge-lifetime header.
-describe('GET /api/data/:module through FeedDO', () => {
-  it('forwards to FeedDO and never hands x-kajima-ttl to the browser', async () => {
-    const { setFetcherForTest, clearFetcherOverrides } = await import('../../worker/feed/registry');
-    setFetcherForTest('emsc', async (ctx) => ({ ...snapshot('emsc'), fetchedAt: ctx.now().toISOString() }));
-    try {
-      const response = await dispatch('/api/data/emsc');
-      expect(response.status).toBe(200);
-      expect(response.headers.get('x-kajima-ttl')).toBeNull();
-      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('x-kajima-ttl'), id).toBeNull();
+      expect(response.headers.get('cache-control'), id).toMatch(/^public, max-age=\d+, s-maxage=\d+$/);
       const body = (await response.json()) as ModuleSnapshot;
-      expect(body.module).toBe('emsc');
-      expect(body.status).toBe('live');
-    } finally {
-      clearFetcherOverrides();
+      expect(body.module, id).toBe(id);
+      expect(body.tier, id).toBe(MODULES[id].tier);
     }
+  });
+
+  it('404s an unknown module, uncached, and 405s a write method', async () => {
+    const unknown = await dispatch('/api/data/nepostojeci');
+    expect(unknown.status).toBe(404);
+    expect(unknown.headers.get('cache-control')).toBe('no-store');
+    expect(await unknown.json()).toEqual({ error: 'not-found' });
+    const post = await dispatch('/api/data/emsc', { method: 'POST' });
+    expect(post.status).toBe(405);
+    expect(post.headers.get('allow')).toBe('GET, HEAD');
   });
 });

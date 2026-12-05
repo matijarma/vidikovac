@@ -1,39 +1,13 @@
-// Final check of Area D through the real dispatcher (worker/index.ts): the
+// Final check of Area D through the real Worker (worker/index.ts, the router; /open* answered by FeedDO): the
 // routes are reached, the headers are on, the 404s are uniform. /hitno is
 // gone: the Worker passes it to the asset layer, whose _redirects sends it to /.
 import { SELF, createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import type { Env } from '../../worker/env';
-import type { ModuleSnapshot } from '../../worker/feed/schema';
 import worker from '../../worker/index';
-import { handleOpen } from '../../worker/routes/open';
 import { DATA_SECURITY_HEADERS, PAGE_SECURITY_HEADERS, STATS_SECURITY_HEADERS } from '../../worker/security-headers';
-import { FeedDO } from '../../worker/do/feed-do';
-// The router sends /open* to FeedDO.fetch (worker/router.ts); until lane L8 replaces the 501 stub on this branch, the
-// whole-Worker cases have no object to answer them and wait.
-const FEED_PENDING = String(FeedDO.prototype.fetch).includes('Not Implemented');
 
 const testEnv = env as unknown as Env;
-
-const CAP: ModuleSnapshot = {
-  module: 'dhmz-cap',
-  tier: 'open',
-  status: 'live',
-  fetchedAt: new Date().toISOString(),
-  attribution: { text: 'Izvor: DHMZ, Otvorena dozvola', url: 'https://meteo.hr/upozorenja/cap_hr_today.xml', licence: 'Otvorena dozvola' },
-  items: [
-    {
-      id: 'w',
-      module: 'dhmz-cap',
-      kind: 'warning',
-      tier: 'open',
-      title: 'Crveno upozorenje za obilnu kišu',
-      severity: 'extreme',
-      at: new Date(Date.now() - 60_000).toISOString(),
-      until: new Date(Date.now() + 3_600_000).toISOString(),
-    },
-  ],
-};
 
 describe('Area D through the Worker', () => {
   it('/hitno is not the Worker\'s any more: every method goes to the asset layer, and no feed is read', async () => {
@@ -47,11 +21,9 @@ describe('Area D through the Worker', () => {
       expect(await response.text()).toBe('asset');
     }
     expect(seen).toEqual(['GET /hitno', 'GET /hitno/', 'POST /hitno']);
-    const request = new Request('https://integ-hitno.test/hitno');
-    expect(await handleOpen(request, testEnv, createExecutionContext(), new URL(request.url), { getModules: async () => [CAP] })).toBeNull();
   });
 
-  it.skipIf(FEED_PENDING)('GET /open/catalog.json answers as specified through SELF', async () => {
+  it('GET /open/catalog.json answers as specified through SELF', async () => {
     const response = await SELF.fetch('https://zagreb.aningfilm.hr/open/catalog.json');
     expect(response.status).toBe(200);
     expect(response.headers.get('content-type')).toBe('application/json; charset=utf-8');
@@ -63,7 +35,7 @@ describe('Area D through the Worker', () => {
     expect(body['dcat:dataset'].map((d) => d['dct:identifier'])).toEqual(['dhmz-cap', 'emsc', 'prometnice', 'ckan-geo', 'snimka-2026-09']);
   });
 
-  it.skipIf(FEED_PENDING)('GET /open/ and GET /open serve the HTML index with the page set', async () => {
+  it('GET /open/ and GET /open serve the HTML index with the page set', async () => {
     for (const path of ['/open/', '/open']) {
       const response = await SELF.fetch(`https://zagreb.aningfilm.hr${path}`);
       expect(response.status, path).toBe(200);
@@ -76,7 +48,7 @@ describe('Area D through the Worker', () => {
     }
   });
 
-  it.skipIf(FEED_PENDING)('GET /open/<unknown>.json is a uniform JSON 404 without any upstream call', async () => {
+  it('GET /open/<unknown>.json is a uniform JSON 404 without any upstream call', async () => {
     const response = await SELF.fetch('https://zagreb.aningfilm.hr/open/nepoznato.json');
     expect(response.status).toBe(404);
     await expect(response.json()).resolves.toEqual({ error: 'not-found' });

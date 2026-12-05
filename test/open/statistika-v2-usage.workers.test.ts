@@ -6,16 +6,12 @@ import { describe, expect, it } from 'vitest';
 import { publicUsageReportProblems, publicTransitReportProblems, type PublicTransitReport, type PublicUsageReport } from '../../shared/statistika-v2';
 import type { Env } from '../../worker/env';
 import { MetricsDO } from '../../worker/metrics-do';
-import { HistoryDO } from '../../worker/do/history-do';
 import { handleStatistikaV2, STATISTIKA_V2_USAGE_API, type StatistikaV2Deps } from '../../worker/routes/statistika-v2';
 
-// The router sends this path to MetricsDO.fetch (worker/router.ts), which lane L9 adds; until it lands on this branch,
-// the whole-Worker case has no object to answer it and waits.
+// The router sends this path to MetricsDO.fetch (worker/router.ts), which lane L9 adds. Until L9 merges, the
+// whole-Worker case has no object to answer it and stays skipped (F3, 5 Dec 2026); it switches on by itself then.
 const METRICS_PENDING = !('fetch' in MetricsDO.prototype);
 
-// The router sends this path to the current month's HistoryDO.fetch (worker/router.ts), which lane L6 adds; until it
-// lands on this branch, the whole-Worker case has no object to answer it and waits.
-const HISTORY_PENDING = !('fetch' in HistoryDO.prototype);
 
 const ENV = env as unknown as Env;
 const now = () => new Date('2026-11-27T12:00:00Z');
@@ -94,7 +90,7 @@ describe('/api/statistika/v2/usage', () => {
     expect(publicUsageReportProblems(body)).toEqual([]);
   });
 
-  it.skipIf(HISTORY_PENDING)('the transit report through the whole Worker conforms to the closed vocabularies', async () => {
+  it('the transit report through the whole Worker conforms to the closed vocabularies', async () => {
     const response = await SELF.fetch('https://x3a-report.test/api/statistika/v2?days=7&platform=106_1&route=6&direction=0&proxy=arrival&mode=tram');
     expect(response.status).toBe(200);
     expect(publicTransitReportProblems(await response.json<PublicTransitReport>())).toEqual([]);

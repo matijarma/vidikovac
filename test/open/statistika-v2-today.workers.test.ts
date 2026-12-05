@@ -3,16 +3,13 @@ import { describe, expect, it } from 'vitest';
 import { CROSSINGS_PATH, CROSSINGS_VERSION } from '../../shared/motion/crossings';
 import { TRAM_ROUTE_TYPE } from '../../shared/motion/expect';
 import { publicTransitTodayProblems, STATISTIKA_V2_TODAY_PATH, type PublicTransitToday } from '../../shared/statistika-v2-today';
-import { HistoryDO, historyStub } from '../../worker/do/history-do';
+import { historyStub } from '../../worker/do/history-do';
 import type { Env } from '../../worker/env';
 import { handleStatistikaV2, type StatistikaV2Deps } from '../../worker/routes/statistika-v2';
 import { buildTransitToday } from '../../worker/stats/transit-today';
 import { readTransitToday } from '../../worker/twin/history-reader';
 import { expected, selection, visit } from '../twin/history-today-fixture';
 
-// The router sends this path to the current month's HistoryDO.fetch (worker/router.ts), which lane L6 adds; until it
-// lands on this branch, the whole-Worker case has no object to answer it and waits.
-const HISTORY_PENDING = !('fetch' in HistoryDO.prototype);
 
 const ENV = env as unknown as Env;
 const stamp = Date.parse('2026-11-28T12:00:00Z');
@@ -40,11 +37,9 @@ async function api(host: string, query = params, deps: StatistikaV2Deps = {}, in
 describe('/api/statistika/v2/today', () => {
   it('is routed through the Worker and uses the same asset catalogue as the catalogue route', async () => {
     const base = 'https://today-deployed.test';
-    if (!HISTORY_PENDING) {
-      // The router keeps `days` out of the key and the request (review focus 5): no selection is left, a 400.
-      const invalid = await SELF.fetch(base + STATISTIKA_V2_TODAY_PATH + '?days=7');
-      expect(invalid.status).toBe(400);
-    }
+    // The router keeps `days` out of the key and the request (review focus 5): no selection is left, a 400.
+    const invalid = await SELF.fetch(base + STATISTIKA_V2_TODAY_PATH + '?days=7');
+    expect(invalid.status).toBe(400);
     const assets: Record<string, unknown> = {
       '/data/zet-network.json': { version: 3, feedVersion: 'feed', graphHash: 'graph', origin: [16, 45.8], scale: 1e-5,
         routes: { id: ['17'], short: ['17'], type: [TRAM_ROUTE_TYPE] },

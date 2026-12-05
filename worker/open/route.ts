@@ -1,21 +1,19 @@
 // GET /open/*: catalog.json, <module>.json for open-tier modules,
 // prometnice.geojson, and (Task D5) the /open/ index page. The bytes are made
-// in FeedDO (openDataResponse, worker/do/feed-do.ts), which holds the modules;
-// the route keeps the method gate, RL_OPEN by IP and the edge cache keyed on
-// the path until the rework's router takes those over.
+// in FeedDO (worker/do/feed-do.ts calls openDataResponse), which holds the
+// modules; the router (worker/router.ts) does the method gate, RL_OPEN by IP,
+// the edge cache keyed on the path and the security headers.
 //
-// deps, edgeCached/cacheControl/openRateLimited (worker/open/http.ts) and json
-// (worker/http.ts) are the controller-owned seams (R-03, R-04); this module
-// holds no HTTP plumbing of its own.
-import type { Env } from '../env';
-import { TTL_HEADER, feedStub } from '../feed/feed-stub';
+// cacheControl (worker/open/http.ts) and json (worker/http.ts) are the
+// controller-owned seams (R-03, R-04); this module holds no HTTP plumbing of
+// its own.
+import { TTL_HEADER } from '../feed/feed-stub';
 import type { ModuleId, ModuleSnapshot } from '../feed/schema';
 import { json } from '../http';
 import { fillAttribution } from './attribution';
 import { CATALOG_TTL_SECONDS, buildCatalog, findOpenDataset } from './catalog';
-import type { OpenDeps } from './deps';
 import { closuresToGeoJson } from './geojson';
-import { cacheControl, edgeCached, openRateLimited } from './http';
+import { cacheControl } from './http';
 import { renderOpenIndex } from './index-page';
 
 const MODULE_JSON = /^\/open\/([a-z][a-z0-9-]*)\.json$/;
@@ -51,49 +49,6 @@ async function loadOpenSnapshot(load: OpenLoad, id: ModuleId): Promise<SnapshotR
     );
     return { ok: false, response: feedUnavailable() };
   }
-}
-
-export async function handleOpenData(
-  request: Request,
-  env: Env,
-  ctx: ExecutionContext,
-  url: URL,
-  deps: OpenDeps = {},
-): Promise<Response> {
-  if (request.method !== 'GET' && request.method !== 'HEAD') {
-    return json({ error: 'method-not-allowed' }, 405, { allow: 'GET, HEAD', ...CORS });
-  }
-  if (await openRateLimited(env, 'open', request)) {
-    return json(
-      { error: 'rate-limited', message: 'Previše zahtjeva. Pokušaj ponovno za minutu.' },
-      429,
-      { 'retry-after': '60', ...CORS },
-    );
-  }
-
-  // Every branch below funnels through this one return so HEAD stripping
-  // (RFC 9110 §9.3.2: same headers, no body) applies uniformly, including the
-  // 404s for a path that never reaches the feed at all.
-  const path = url.pathname;
-  const canonical = path === '/open' ? '/open/' : path;
-  const cacheKey = new Request(`${url.origin}${canonical}`, { method: 'GET' });
-  const { response } = await edgeCached(ctx, cacheKey, async () => {
-    if (deps.getModules) {
-      const load = deps.getModules;
-      return withoutTtl(await openDataResponse(url, (ids) => load(env, ctx, ids), deps.now ?? (() => new Date())));
-    }
-    return withoutTtl(await feedStub(env).fetch(new Request(`${url.origin}${path}`)));
-  });
-  if (request.method === 'HEAD') return new Response(null, response);
-  return response;
-}
-
-/** The FeedDO's edge-lifetime header stays between the object and the Worker. */
-function withoutTtl(response: Response): Response {
-  if (!response.headers.has(TTL_HEADER)) return response;
-  const headers = new Headers(response.headers);
-  headers.delete(TTL_HEADER);
-  return new Response(response.body, { status: response.status, headers });
 }
 
 /** The answer for one /open path, with its edge lifetime in `x-kajima-ttl` (0: do not keep). */
