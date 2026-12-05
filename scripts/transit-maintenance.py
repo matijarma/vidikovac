@@ -2051,6 +2051,9 @@ def main(argv=None, commands=None, http=None, clock=None, environ=None) -> int:
         state = check_state_root(Path(args.state_dir))
         config = load_config(state)
         target = rehearsal_target(Path(args.rehearsal), config) if args.rehearsal else Target(config)
+        if args.publish and not target.rehearsal and target.account_id is None:
+            # Before the first R2 call (the heartbeat, a resume): cf's default account is never written to.
+            raise Abort('config-account-missing', 'a publishing run names its Cloudflare account: accountId in config.json')
     except Abort as error:
         print(f'transit-maintenance: {error}', file=sys.stderr)
         return 1

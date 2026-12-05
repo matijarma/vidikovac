@@ -38,6 +38,7 @@ ACCESS_ID, ACCESS_SECRET, OTHER_TOKEN = 'access-id-SECRET-1', 'access-secret-SEC
 ROOT = Path(__file__).resolve().parents[2]
 SITE = json.loads((ROOT / 'shared' / 'site.json').read_text())
 APP, USER_AGENT = SITE['origin'], SITE['userAgent']  # the runner's defaults when config.json names no app or User-Agent
+ACCOUNT = '0123456789abcdef0123456789abcdef'  # the new account every publishing run names (config.json accountId)
 CHECKPOINT_KEY = 'private/twin/checkpoints/2026-11-27T06:15:00.000Z.json.gz'
 CHECKPOINT_SHA = 'ab' * 32
 CANDIDATE_ID = '000399-0123456789abcdef'
@@ -459,7 +460,7 @@ class Run(unittest.TestCase):
         self.access.write_text(f'CF_ACCESS_CLIENT_ID={ACCESS_ID}\nexport CF_ACCESS_CLIENT_SECRET="{ACCESS_SECRET}"\nCLOUDFLARE_API_TOKEN={OTHER_TOKEN}\n')
         os.chmod(self.access, 0o600)
         self.state.mkdir(mode=0o700)
-        (self.state / 'config.json').write_text(json.dumps({'acceptanceCommand': ['npm', 'run', 'accept']}))
+        (self.state / 'config.json').write_text(json.dumps({'acceptanceCommand': ['npm', 'run', 'accept'], 'accountId': ACCOUNT}))
         self.clock = Clock()
         self.world = World(self.state, self.clock)
 
@@ -1350,7 +1351,7 @@ class GateOutcomes(Run):
         self.world.build_ok = False
         code, result = self.main('--publish')
         self.assertEqual(result['outcome'], 'reverted')
-        (self.state / 'config.json').write_text(json.dumps({'acceptanceCommand': ['npm', 'run', 'accept:other']}))
+        (self.state / 'config.json').write_text(json.dumps({'acceptanceCommand': ['npm', 'run', 'accept:other'], 'accountId': ACCOUNT}))
         self.world.build_ok = True
         code, result = self.later(6 * 3600, '--publish')
         self.assertEqual((code, result['outcome']), (0, 'blocked-failed-candidate'))
@@ -1700,7 +1701,7 @@ class Rehearsal(Run):
         t = tm.Target(tm.load_config(self.state))
         self.assertFalse(t.rehearsal)
         self.assertEqual((t.app, t.origin, t.source_url, t.bucket, t.fault), (APP, tm.ORIGIN, tm.SOURCE_URL, tm.BUCKET, None))
-        self.assertEqual((t.check_name, t.user_agent, t.account_id), (tm.CHECK_NAME, USER_AGENT, None))
+        self.assertEqual((t.check_name, t.user_agent, t.account_id), (tm.CHECK_NAME, USER_AGENT, ACCOUNT))
         self.assertEqual(t.check_argv('a' * 40), ['gh', 'api', f'repos/{tm.PROJECT}/commits/{"a" * 40}/check-runs?per_page=100'])
         self.assertEqual(t.r2_get_argv('k', 'f'), ['cf', 'r2', 'objects', 'get', 'k', '--bucket-name', tm.BUCKET])
         self.assertTrue(t.r2_get_to_stdout)
@@ -1810,7 +1811,7 @@ class Configuration(Run):
     defaults from shared/site.json and the Worker's own configuration; nothing names the old deployment."""
 
     def configure(self, **doc):
-        (self.state / 'config.json').write_text(json.dumps({'acceptanceCommand': ['npm', 'run', 'accept'], **doc}))
+        (self.state / 'config.json').write_text(json.dumps({'acceptanceCommand': ['npm', 'run', 'accept'], 'accountId': ACCOUNT, **doc}))
 
     def test_the_configured_app_bucket_and_check_name_are_what_the_runner_uses(self):
         self.configure(app='https://kajima.matijar.info', bucket='kajima-maps', checkName='Workers Builds: kajima')
@@ -1844,7 +1845,8 @@ class Configuration(Run):
         self.assertEqual(self.reverts(), [])
 
     def test_missing_keys_default_from_site_json_and_the_worker_configuration(self):
-        config = tm.load_config(self.state)  # setUp's config.json names only the acceptance command
+        self.configure(accountId=None)
+        config = tm.load_config(self.state)  # names only the acceptance command
         self.assertEqual({k: config[k] for k in ('app', 'bucket', 'checkName', 'userAgent')},
                          {'app': SITE['origin'], 'bucket': 'kajima-maps', 'checkName': 'Workers Builds: kajima', 'userAgent': SITE['userAgent']})
         self.assertIsNone(config.get('accountId'))
@@ -1895,7 +1897,7 @@ class Configuration(Run):
             with self.subTest(account=account):
                 envs.clear()
                 self.fresh()
-                self.configure(**({'accountId': account} if account else {}))
+                self.configure(accountId=account)
                 with mock.patch.object(tm, 'Commands', Recording), contextlib.redirect_stdout(io.StringIO()):
                     self.assertEqual(tm.main(['--state-dir', str(self.state)], http=self.world, clock=self.clock, environ=environ), 0)
                 self.assertEqual(len(envs), 1)
@@ -1907,3 +1909,26 @@ class Configuration(Run):
         text = tm.__loader__.get_source(tm.__name__) if hasattr(tm.__loader__, 'get_source') else Path(tm.__file__).read_text()
         for old in ('aningfilm', 'vidikovac-maps', 'vidikovac-feed', 'Workers Builds: vidikovac', '/api/admin/recovery/'):
             self.assertNotIn(old, text)
+
+
+class PublishNeedsAnAccount(Run):
+    """Review finding 2: cf's default account is never used. A publishing run (a resume included) names its account
+    in config.json, or stops before its first command, request or R2 heartbeat."""
+
+    def test_a_publishing_run_without_an_account_touches_nothing(self):
+        (self.state / 'config.json').write_text(json.dumps({'acceptanceCommand': ['npm', 'run', 'accept']}))
+        for pending in (False, True):
+            with self.subTest(pending=pending):
+                if pending:  # a pushed activation waiting to be resumed
+                    (self.state / 'inflight.json').write_text(json.dumps({'schema': 2, 'state': 'activating', 'commit': OURS}))
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                    code = tm.main(['--state-dir', str(self.state), '--access-env', str(self.access), '--publish'],
+                                   commands=self.world, http=self.world, clock=self.clock)
+                self.assertEqual(code, 1)
+                self.assertIn('config-account-missing', err.getvalue())
+                self.assertEqual((self.world.calls, self.world.http_calls), ([], []))
+        # A check-only run needs no account: it changes nothing remote.
+        (self.state / 'inflight.json').unlink()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(tm.main(['--state-dir', str(self.state)], commands=self.world, http=self.world, clock=self.clock), 0)
