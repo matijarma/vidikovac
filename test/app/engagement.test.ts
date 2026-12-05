@@ -795,14 +795,14 @@ describe('engage: the collector loads after the page', () => {
 
 describe('the privacy page states the rule in plain Croatian', () => {
   const html = readFileSync(new URL('../../app/privatnost/index.html', import.meta.url), 'utf8');
+  // The page's wording is lane L11's short rewrite (5 Dec 2026). /hitno and the public screen are gone, and so are
+  // the sentences about them.
   it.each([
-    ['the two events, once per opening', 'svaki najviše jednom po otvaranju stranice'],
-    ['foreground time only', 'vrijeme dok je kartica u pozadini ne računa se'],
-    ['not unique people', 'Ti brojevi nisu jedinstveni posjetitelji ni trajanje posjeta.'],
-    ['the opt-out', 'u pregledniku uključi Do Not Track („Ne prati“) ili Global Privacy Control: tada se ta dva događaja ne šalju.'],
-    ['the zero-JavaScript pages', 'Sigurnost (/hitno) i otvoreni podaci (/open/) rade bez JavaScripta i ništa od toga ne šalju.'],
+    ['the two events, once per opening', 'Stranice aplikacije šalju najviše dva događaja po otvaranju'],
+    ['visible time only', 'page_visible kada je stranica ukupno 10 sekundi bila vidljiva'],
+    ['no identifier, only the page and the hour', 'na kojoj stranici i u kojem satu, bez identifikatora'],
+    ['the opt-out', 'Ako u pregledniku uključiš Do Not Track („Ne prati“) ili Global Privacy Control, ti se događaji ne šalju'],
     ['the memory-only token', 'postoji samo u memoriji te stranice'],
-    ['the running screen', 'a zaslon koji je postavljen i radi ne broji se nikad'],
   ])('%s', (_name, sentence) => {
     expect(html).toContain(sentence);
   });
