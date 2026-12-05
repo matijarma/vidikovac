@@ -8,21 +8,14 @@
 
 import { runInDurableObject } from 'cloudflare:test';
 import { afterEach, describe, expect, it } from 'vitest';
-import { gunzipSync } from 'node:zlib';
 import type { TwinDO } from '../../worker/do/twin-do';
 import type { TransitHistoryStore } from '../../worker/twin/transit-history-store';
 import {
-  GOLDEN_FIXTURES, canonical, clearSeams, emptySinks, fixtureFrames, goldenTwin, installSeams, metricSums, pinSalts, replayTicks,
-  splitMetricSums, type DeliveryGolden, type GoldenFixture, type TwinGolden,
+  FIXTURE_FEED, GOLDEN_FIXTURES, canonical, clearSeams, emptySinks, fixtureFrames, goldenTwin, installSeams, loadGolden, metricSums, pinSalts, replayTicks,
+  splitMetricSums, type DeliveryGolden, type TwinGolden,
 } from './golden-harness';
 
-const FILES = import.meta.glob('../fixtures/golden/twin/*.json.gz', { query: '?base64', import: 'default', eager: true }) as Record<string, string>;
-
-function golden<T>(fixture: GoldenFixture, kind: 'twin' | 'deliveries'): T {
-  const entry = Object.entries(FILES).find(([path]) => path.endsWith(`/${fixture}.${kind}.json.gz`));
-  if (!entry) throw new Error(`no golden ${fixture}.${kind}`);
-  return JSON.parse(new TextDecoder().decode(gunzipSync(Buffer.from(entry[1], 'base64')))) as T;
-}
+const golden = loadGolden;
 
 describe('the twin after the storage rewrite matches its goldens', () => {
   afterEach(() => clearSeams());
@@ -33,7 +26,7 @@ describe('the twin after the storage rewrite matches its goldens', () => {
       const deliveryGolden = golden<DeliveryGolden>(fixture, 'deliveries');
       const frames = fixtureFrames(fixture);
       const sinks = emptySinks();
-      installSeams(frames, sinks);
+      installSeams(frames, sinks, FIXTURE_FEED[fixture]);
       const { stub } = await goldenTwin(sinks, (_instance, state) => pinSalts(state));
       const ticks = await replayTicks(stub, frames);
 

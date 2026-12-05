@@ -15,7 +15,7 @@ import type { TwinDO } from '../../worker/do/twin-do';
 import type { HistoryBatch } from '../../worker/twin/history-batch';
 import { deliverySource, deliveryWindowOf, DeliveryWindow } from '../../worker/twin/delivery';
 import {
-  GOLDEN_DEPLOYMENT, GOLDEN_FIXTURES, GOLDEN_ROOT_SALT, GOLDEN_SALT, canonical, clearSeams, emptySinks, fixtureFrames,
+  FIXTURE_FEED, GOLDEN_DEPLOYMENT, GOLDEN_FIXTURES, GOLDEN_ROOT_SALT, GOLDEN_SALT, canonical, clearSeams, emptySinks, fixtureFrames,
   goldenTwin, installSeams, metricSums, replayTicks, splitMetricSums, type DeliveryGolden, type TwinGolden,
 } from './golden-harness';
 
@@ -28,7 +28,7 @@ describe.skipIf(!CAPTURE)('golden twin capture, pre-rewrite storage', () => {
     it(fixture, { timeout: 1_800_000 }, async ({ task }) => {
       const frames = fixtureFrames(fixture);
       const sinks = emptySinks();
-      const upstream = installSeams(frames, sinks);
+      const upstream = installSeams(frames, sinks, FIXTURE_FEED[fixture]);
       const { stub, alarms } = await goldenTwin(sinks, (_instance, state) => {
         for (const [key, value] of [['processing-root-salt', GOLDEN_ROOT_SALT], ['processing-salt', GOLDEN_SALT], ['processing-deployment', GOLDEN_DEPLOYMENT]]) {
           state.storage.sql.exec('INSERT INTO transit_observation_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', key, value);
