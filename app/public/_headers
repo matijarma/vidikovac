@@ -1,19 +1,36 @@
-# Static-asset security headers. Applied by the Workers static-asset layer to
-# everything it serves (never to Worker-generated responses; /api/*, /ws/*,
-# /hitno, /open, /open/*, /stats and /stats/* are routed to the Worker first and
-# get their headers from worker/security-headers.ts). This file must equal
-# APP_SECURITY_HEADERS in worker/security-headers.ts; test/open/security-headers.test.ts
-# fails when they drift.
+# Static-asset headers. Applied by the Workers static-asset layer to everything it serves, every HTML page included
+# (never to Worker-generated responses: /api/*, /maps/*, /open, /open/*, /stats and /stats/* are routed to the Worker
+# first and get their headers from worker/security-headers.ts). Every matching rule applies in file order; "! Name"
+# detaches what an earlier rule set. test/open/security-headers.test.ts fails when this file and the Worker's
+# APP_SECURITY_HEADERS (and its sameOriginFramed form for / and /statistika/*) drift.
 /*
-  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://tile.openstreetmap.org; connect-src 'self' wss://zagreb.aningfilm.hr https://tile.openstreetmap.org; worker-src 'self' blob:; child-src 'self' blob:; font-src 'self'; manifest-src 'self'; media-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://tile.openstreetmap.org; connect-src 'self' https://tile.openstreetmap.org; worker-src 'self' blob:; child-src 'self' blob:; font-src 'self'; manifest-src 'self'; media-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'
   Strict-Transport-Security: max-age=31536000
   Referrer-Policy: strict-origin-when-cross-origin
   X-Content-Type-Options: nosniff
   X-Frame-Options: DENY
-  Permissions-Policy: camera=(self), geolocation=(self), microphone=(), payment=(), usb=(), browsing-topics=()
+  Permissions-Policy: camera=(), geolocation=(self), microphone=(), payment=(), usb=(), browsing-topics=()
+
+# The app, frameable by this origin only: the /dev/ grid shows / at phone and desk widths.
+/
+  ! Content-Security-Policy
+  ! X-Frame-Options
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://tile.openstreetmap.org; connect-src 'self' https://tile.openstreetmap.org; worker-src 'self' blob:; child-src 'self' blob:; font-src 'self'; manifest-src 'self'; media-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'
+  X-Frame-Options: SAMEORIGIN
+
+# The public report, frameable by this origin only: /prijava/ opens it in a dialog.
+/statistika/*
+  ! Content-Security-Policy
+  ! X-Frame-Options
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://tile.openstreetmap.org; connect-src 'self' https://tile.openstreetmap.org; worker-src 'self' blob:; child-src 'self' blob:; font-src 'self'; manifest-src 'self'; media-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'
+  X-Frame-Options: SAMEORIGIN
+
+# The service worker is checked on every navigation, so a new build is seen at once (and applied on a tap).
+/sw.js
+  Cache-Control: no-cache
 
 # The vendored Manrope files are not content-hashed; without a rule the asset layer revalidates them on every
-# warm /d/ open (max-age=0, must-revalidate) and the place paints once in the metric fallback before the 304s land
+# warm open (max-age=0, must-revalidate) and the place paints once in the metric fallback before the 304s land
 # (round 5, phone finding B2). A week fresh, a month served while revalidating; the files change only with a rename.
 /fonts/*
   Cache-Control: public, max-age=604800, stale-while-revalidate=2592000

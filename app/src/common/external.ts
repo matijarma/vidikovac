@@ -1,5 +1,5 @@
 import type { ExternalTextKind } from '../../../shared/kiosk/external-text';
-import type { PresentationTarget } from '../../../worker/presentation';
+import type { PublicSelection } from '../../../worker/public-selection';
 import { vetExternal } from '../../../shared/kiosk/external-text-boundary';
 import { escapeHtml } from '../ui/dom/escape';
 
@@ -23,6 +23,6 @@ export function itemTitleKind(module: string): ExternalTextKind {
 
 /** The kind of a presentation target's label (experience/presentation.ts): a
  *  place, street, stop, route or layer is named; an item reads as its title. */
-export function presentationLabelKind(target: PresentationTarget): ExternalTextKind {
+export function presentationLabelKind(target: { selection?: PublicSelection }): ExternalTextKind {
   return target.selection?.kind === 'item' ? itemTitleKind(target.selection.module) : 'name';
 }

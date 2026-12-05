@@ -4,7 +4,7 @@
 // alone; and the folded read kept apart from the City's.
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
-import { ENGAGEMENT_VISIBLE_MS, type EngagementClaims, type EngagementCohort, type EngagementSurface } from '../../shared/engagement';
+import { ENGAGEMENT_TOKEN_TTL_MS, ENGAGEMENT_VISIBLE_MS, type EngagementClaims, type EngagementCohort, type EngagementSurface } from '../../shared/engagement';
 import { issueEngagementClaims, signEngagementToken } from '../../worker/engagement';
 import type { Env } from '../../worker/env';
 import { ENGAGEMENT_NONCE_COLUMNS, METRICS_SNAPSHOT_EXCLUDED_TABLES, MetricsDO, type MetricsDailyRow } from '../../worker/metrics-do';
@@ -31,11 +31,10 @@ async function pinClock(stub: DurableObjectStub<MetricsDO>, ms: number): Promise
 
 async function token(
   issuedAt: number,
-  surface: EngagementSurface = 'landing',
+  surface: EngagementSurface = 'statistika',
   cohort: EngagementCohort = 'public',
-  ceiling?: number,
 ): Promise<{ token: string; claims: EngagementClaims }> {
-  const claims = issueEngagementClaims(surface, cohort, issuedAt, ceiling)!;
+  const claims = issueEngagementClaims(surface, cohort, issuedAt);
   return { token: await signEngagementToken(testEnv, claims), claims };
 }
 
@@ -87,8 +86,8 @@ describe('MetricsDO.recordEngagement', () => {
     expect(await stub.recordEngagement(t.token, 'visible')).toBe('recorded');
     expect(await stub.recordEngagement(t.token, 'visible')).toBe('duplicate');
     const rows = await stub.query('2030-01-01');
-    expect(count(rows, 'page_visible', 'landing', 'public')).toBe(1);
-    expect(count(rows, 'page_engaged', 'landing', 'public')).toBe(0);
+    expect(count(rows, 'page_visible', 'statistika', 'public')).toBe(1);
+    expect(count(rows, 'page_engaged', 'statistika', 'public')).toBe(0);
   });
 
   it('counts once when the same milestone arrives concurrently', async () => {
@@ -105,14 +104,14 @@ describe('MetricsDO.recordEngagement', () => {
 
   it('an engaged that arrives first implies visible, and neither counts again', async () => {
     const stub = fresh();
-    const t = await token(T0, 'dashboard', 'session-evaluation', T0 + 600_000);
+    const t = await token(T0, 'dashboard', 'public');
     await pinClock(stub, T0 + 11_000);
     expect(await stub.recordEngagement(t.token, 'engaged')).toBe('recorded');
     expect(await stub.recordEngagement(t.token, 'visible')).toBe('duplicate');
     expect(await stub.recordEngagement(t.token, 'engaged')).toBe('duplicate');
     const rows = await stub.query('2030-01-01');
-    expect(count(rows, 'page_visible', 'dashboard', 'session-evaluation')).toBe(1);
-    expect(count(rows, 'page_engaged', 'dashboard', 'session-evaluation')).toBe(1);
+    expect(count(rows, 'page_visible', 'dashboard', 'public')).toBe(1);
+    expect(count(rows, 'page_engaged', 'dashboard', 'public')).toBe(1);
     expect((await nonceRows(stub))[0]!.milestone_bits).toBe(3);
   });
 
@@ -181,20 +180,21 @@ describe('MetricsDO.recordEngagement', () => {
 
   it('is the only way in: recordMany and record drop the engagement events', async () => {
     const stub = fresh();
-    await stub.recordMany([{ event: 'page_visible', dim1: 'landing', dim2: 'public', count: 50 }]);
-    await stub.record('page_engaged', 'landing', 'public');
-    await stub.record('hitno_view');
+    await stub.recordMany([{ event: 'page_visible', dim1: 'statistika', dim2: 'public', count: 50 }]);
+    await stub.record('page_engaged', 'statistika', 'public');
+    await stub.record('static_watch', 'current');
     const rows = await stub.query('2000-01-01');
-    expect(rows.map((r) => r.event)).toEqual(['hitno_view']);
+    expect(rows.map((r) => r.event)).toEqual(['static_watch']);
   });
 });
 
 describe('MetricsDO engagement cleanup alarm', () => {
   it('arms at the earliest expiry before the nonce is written, never postpones it, and empties the table when idle', async () => {
     const stub = fresh();
-    const a = await token(T0, 'landing', 'public');
-    const b = await token(T0, 'dashboard', 'session-venue', T0 + 60_000);
-    const c = await token(T0, 'dashboard', 'session-venue', T0 + 30_000);
+    // Every token lives ENGAGEMENT_TOKEN_TTL_MS from its issue: an earlier issue is an earlier expiry.
+    const a = await token(T0, 'statistika', 'public');
+    const b = await token(T0 + 60_000 - ENGAGEMENT_TOKEN_TTL_MS, 'dashboard', 'public');
+    const c = await token(T0 + 30_000 - ENGAGEMENT_TOKEN_TTL_MS, 'dashboard', 'public');
     await pinClock(stub, T0 + 11_000);
 
     expect(await stub.recordEngagement(a.token, 'visible')).toBe('recorded');
@@ -202,7 +202,7 @@ describe('MetricsDO engagement cleanup alarm', () => {
     expect(await stub.recordEngagement(b.token, 'visible')).toBe('recorded');
     expect(await armedAlarm(stub)).toBe(T0 + 60_000);
     // Later expiries, at once: none of them may raise the alarm.
-    const later = await Promise.all([1, 2, 3].map((i) => token(T0, 'landing', 'public', T0 + 120_000 + i)));
+    const later = await Promise.all([1, 2, 3].map((i) => token(T0 + 120_000 + i - ENGAGEMENT_TOKEN_TTL_MS, 'statistika', 'public')));
     await Promise.all(later.map((t) => stub.recordEngagement(t.token, 'visible')));
     expect(await armedAlarm(stub)).toBe(T0 + 60_000);
     expect(await stub.recordEngagement(c.token, 'engaged')).toBe('recorded');
@@ -226,8 +226,8 @@ describe('MetricsDO engagement cleanup alarm', () => {
     expect(await armedAlarm(stub)).toBeNull();
     // The counts stay: the alarm only forgets nonces.
     const rows = await stub.query('2030-01-01');
-    expect(count(rows, 'page_visible', 'landing', 'public')).toBe(4);
-    expect(count(rows, 'page_visible', 'dashboard', 'session-venue')).toBe(2);
+    expect(count(rows, 'page_visible', 'statistika', 'public')).toBe(4);
+    expect(count(rows, 'page_visible', 'dashboard', 'public')).toBe(2);
   });
 
   it('a replayed token after cleanup is expired, never counted again', async () => {
@@ -239,7 +239,7 @@ describe('MetricsDO engagement cleanup alarm', () => {
     await runDurableObjectAlarm(stub);
     expect(await nonceRows(stub)).toEqual([]);
     expect(await stub.recordEngagement(t.token, 'visible')).toBe('expired');
-    expect(count(await stub.query('2030-01-01'), 'page_visible', 'landing', 'public')).toBe(1);
+    expect(count(await stub.query('2030-01-01'), 'page_visible', 'statistika', 'public')).toBe(1);
   });
 });
 
@@ -323,8 +323,8 @@ describe('MetricsDO engagement: the W0 inert seam and the one queue', () => {
     // interleaving (the runtime picks one); it asserts the invariant every interleaving must keep, a few times over.
     for (let i = 0; i < 4; i++) {
       const stub = fresh();
-      const early = await token(T0, 'dashboard', 'session-venue', T0 + 30_000);
-      const late = await token(T0 + 15_000, 'landing', 'public');
+      const early = await token(T0 + 30_000 - ENGAGEMENT_TOKEN_TTL_MS, 'dashboard', 'public');
+      const late = await token(T0 + 15_000, 'statistika', 'public');
       await pinClock(stub, T0 + 25_000);
       expect(await stub.recordEngagement(early.token, 'visible')).toBe('recorded');
       expect(await armedAlarm(stub)).toBe(T0 + 30_000);
@@ -339,24 +339,24 @@ describe('MetricsDO engagement: the W0 inert seam and the one queue', () => {
 });
 
 describe('MetricsDO.engagementCells', () => {
-  it('folds each cohort apart and never reaches publicCells or grad.csv', async () => {
+  it('folds the public cohort alone, ignores rows of the retired session cohorts, and never reaches publicCells or grad.csv', async () => {
     const stub = fresh();
     await runInDurableObject(stub, (_i: MetricsDO, state) => {
       const put = (event: string, dim1: string, dim2: string, n: number) =>
         state.storage.sql.exec('INSERT INTO metrics_hourly (day, hour, event, dim1, dim2, count) VALUES (?, ?, ?, ?, ?, ?)', '2030-01-15', 10, event, dim1, dim2, n);
-      put('page_visible', 'landing', 'public', 42);
-      put('page_engaged', 'landing', 'public', 17);
+      put('page_visible', 'statistika', 'public', 42);
+      put('page_engaged', 'statistika', 'public', 17);
       put('page_visible', 'dashboard', 'session-venue', 12);
       put('page_visible', 'dashboard', 'session-evaluation', 3);
       put('session_start', 'kiosk', 'donji-grad', 30);
     });
     const cells = await stub.engagementCells('2030-01-01');
     expect(cells.public.map((c) => [c.event, c.dim1, c.count])).toEqual([
-      ['page_engaged', 'landing', 15],
-      ['page_visible', 'landing', 40],
+      ['page_engaged', 'statistika', 15],
+      ['page_visible', 'statistika', 40],
     ]);
-    expect(cells['session-venue'].map((c) => [c.event, c.dim1, c.count])).toEqual([['page_visible', 'dashboard', 10]]);
-    expect(cells['session-evaluation']).toEqual([]);
+    expect(Object.keys(cells)).toEqual(['public']);
+    expect(JSON.stringify(cells)).not.toContain('session-');
     expect(JSON.stringify(cells)).not.toMatch(/nonce|[0-9a-f]{64}/);
 
     const pub = await stub.publicCells('2030-01-01');

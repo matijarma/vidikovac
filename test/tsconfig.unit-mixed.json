@@ -13,7 +13,6 @@
   "include": [
     "./city/city.test.ts",
     "./city/reliability.test.ts",
-    "./pairing/place-contract.test.ts",
     "../app/src/vite-env.d.ts"
   ]
 }

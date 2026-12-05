@@ -4,7 +4,7 @@ import type { Env } from '../../worker/env';
 import { metricsStub, recordMetric, zagrebDayHour } from '../../worker/metrics';
 import { EXPORT_PAGE_ROWS, METRICS_DO_NAME, MetricsDO, QUERY_MAX_ROWS, RETENTION_DAYS, retentionCutoff, type MetricsDailyRow, type MetricsRowKey } from '../../worker/metrics-do';
 import { summarizeRows } from '../../worker/metrics-rows';
-import { waitForRows } from './helpers';
+import { waitForRows } from './metrics-helpers';
 
 const testEnv = env as unknown as Env;
 
@@ -29,12 +29,12 @@ describe('MetricsDO', () => {
 
   it('upserts (day, hour, event, dim1, dim2) and stores the Zagreb hour', async () => {
     const s = stub();
-    await s.record('session_start', 'kiosk', 'donji-grad');
-    await s.record('session_start', 'kiosk', 'donji-grad');
-    await s.record('session_start', 'phone');
+    await s.record('twin_acquisition', 'ok', 'warm');
+    await s.record('twin_acquisition', 'ok', 'warm');
+    await s.record('twin_acquisition', 'error');
     const list = await rows();
-    expect(total(list, 'session_start', 'kiosk', 'donji-grad')).toBe(2);
-    expect(total(list, 'session_start', 'phone')).toBe(1);
+    expect(total(list, 'twin_acquisition', 'ok', 'warm')).toBe(2);
+    expect(total(list, 'twin_acquisition', 'error')).toBe(1);
     const expected = zagrebDayHour(new Date());
     for (const row of list) {
       expect(row.day).toBe(expected.day);
@@ -46,11 +46,14 @@ describe('MetricsDO', () => {
     const s = stub();
     await s.record('page_view');
     await s.record('');
-    await s.record('hitno_view', 'x'.repeat(200));
+    await s.record('session_start', 'kiosk');
+    await s.record('hitno_view', 'page');
+    await s.record('twin_tick', 'x'.repeat(200));
     const list = await rows();
     expect(list.filter((r) => r.event === 'page_view')).toHaveLength(0);
     expect(list.filter((r) => r.event === '')).toHaveLength(0);
-    expect(total(list, 'hitno_view', 'x'.repeat(64))).toBe(1);
+    expect(list.filter((r) => r.event === 'session_start' || r.event === 'hitno_view')).toHaveLength(0);
+    expect(total(list, 'twin_tick', 'x'.repeat(64))).toBe(1);
   });
 
   it('query validates the day shape and orders rows', async () => {
@@ -65,8 +68,8 @@ describe('MetricsDO', () => {
     await runInDurableObject(s, async (instance: MetricsDO) => {
       await expect(instance.query('yesterday')).rejects.toThrow(/invalid-since-day/);
     });
-    await s.record('scan_fail', 'code-used');
-    await s.record('over_cap', 'kiosk');
+    await s.record('twin_plan', 'floor');
+    await s.record('twin_order', 'hold');
     const list = await rows();
     const keys = list.map((r) => `${r.day}|${r.hour}|${r.event}|${r.dim1}|${r.dim2}`);
     expect(keys).toEqual([...keys].sort());
@@ -81,23 +84,23 @@ describe('MetricsDO', () => {
   });
 
   it('recordMetric is void and fire-and-forget: it never throws, and the write lands', async () => {
-    expect(recordMetric(testEnv, 'kiosk_online', 'sesvete')).toBeUndefined();
+    expect(recordMetric(testEnv, 'static_watch', 'newer')).toBeUndefined();
     expect(recordMetric(testEnv, 'not_an_event' as never)).toBeUndefined();
-    const list = await waitForRows(stub(), (list) => total(list, 'kiosk_online', 'sesvete') > 0);
-    expect(total(list, 'kiosk_online', 'sesvete')).toBe(1);
+    const list = await waitForRows(stub(), (list) => total(list, 'static_watch', 'newer') > 0);
+    expect(total(list, 'static_watch', 'newer')).toBe(1);
     expect(list.filter((r) => r.event === 'not_an_event')).toHaveLength(0);
   });
 
   it('queryEvents reads only the named events, ignores words outside the vocabulary, oldest first', async () => {
     const s = stub();
     await s.recordMany([
-      { event: 'session_start', dim1: 'knjiznica', dim2: 'trnje', count: 4 },
+      { event: 'twin_processing', dim1: 'ok', dim2: 'planned', count: 4 },
       { event: 'twin_tick', dim1: 'ok', dim2: 'warm', count: 90 },
-      { event: 'hitno_view', dim1: 'page', count: 2 },
+      { event: 'twin_measurement', dim1: '30s', count: 2 },
     ]);
-    const list = await s.queryEvents('2020-01-01', ['session_start', 'hitno_view', 'no_such_event']);
-    expect(new Set(list.map((r) => r.event))).toEqual(new Set(['session_start', 'hitno_view']));
-    expect(total(list, 'session_start', 'knjiznica', 'trnje')).toBe(4);
+    const list = await s.queryEvents('2020-01-01', ['twin_processing', 'twin_measurement', 'session_start', 'no_such_event']);
+    expect(new Set(list.map((r) => r.event))).toEqual(new Set(['twin_processing', 'twin_measurement']));
+    expect(total(list, 'twin_processing', 'ok', 'planned')).toBe(4);
     const keys = list.map((r) => `${r.day}|${r.hour}|${r.event}|${r.dim1}|${r.dim2}`);
     expect(keys).toEqual([...keys].sort());
     expect(await s.queryEvents('2020-01-01', ['no_such_event'])).toEqual([]);
@@ -120,8 +123,8 @@ describe('MetricsDO', () => {
   it('keeps the newest rows when a window runs past the cap', async () => {
     const s = stub();
     await runInDurableObject(s, async (instance: MetricsDO, state) => {
-      state.storage.sql.exec(`INSERT INTO metrics_hourly (day, hour, event, dim1, dim2, count) VALUES ('2026-01-01', 0, 'hitno_view', 'page', '', 1)`);
-      state.storage.sql.exec(`INSERT INTO metrics_hourly (day, hour, event, dim1, dim2, count) VALUES ('2026-09-01', 0, 'hitno_view', 'page', '', 1)`);
+      state.storage.sql.exec(`INSERT INTO metrics_hourly (day, hour, event, dim1, dim2, count) VALUES ('2026-01-01', 0, 'twin_tick', 'ok', '', 1)`);
+      state.storage.sql.exec(`INSERT INTO metrics_hourly (day, hour, event, dim1, dim2, count) VALUES ('2026-09-01', 0, 'twin_tick', 'ok', '', 1)`);
       // The same select the cap guards, at a cap of one: the newest day must win.
       const newest = (instance as unknown as { newestFirstCapped(sql: string, b: unknown[]): MetricsDailyRow[] }).newestFirstCapped(
         `SELECT day, hour, event, dim1, dim2, count FROM metrics_hourly WHERE day >= ? AND day <= '2026-09-01' ORDER BY day DESC, hour DESC, event DESC, dim1 DESC, dim2 DESC LIMIT 1`,
@@ -139,10 +142,10 @@ describe('MetricsDO', () => {
     await runInDurableObject(s, (instance: MetricsDO, state) => {
       (instance as unknown as { prunedDay: string }).prunedDay = '';
       for (const day of [tooOld, old]) {
-        state.storage.sql.exec(`INSERT INTO metrics_hourly (day, hour, event, dim1, dim2, count) VALUES (?, 0, 'hitno_view', 'page', '', 1)`, day);
+        state.storage.sql.exec(`INSERT INTO metrics_hourly (day, hour, event, dim1, dim2, count) VALUES (?, 0, 'twin_tick', 'ok', '', 1)`, day);
       }
     });
-    await s.record('hitno_view', 'page');
+    await s.record('twin_tick', 'ok');
     const days = (await s.query('2000-01-01')).map((r) => r.day);
     expect(days).not.toContain(tooOld);
     expect(days).toContain(old);
@@ -260,7 +263,7 @@ describe('MetricsDO over more rows than the old cap', () => {
     const s = stub();
     await writeBigWindow(s, `'session_start'`);
     // Every row is 1..97; the fold publishes the hour cells of 10 or more and folds the rest.
-    const capped = await s.queryEvents(BIG_SINCE, ['session_start']);
+    const capped = await s.queryEvents(BIG_SINCE, ['source_fetch']);
     expect(capped.some((r) => r.day === BIG_SINCE)).toBe(false);
     const cells = await s.publicCells(BIG_SINCE);
     expect(cells.city.some((c) => c.day === BIG_SINCE)).toBe(true);
@@ -273,7 +276,7 @@ describe('MetricsDO over more rows than the old cap', () => {
       await expect(instance.summary('2026-02-30', '2026-03-01')).rejects.toThrow(/invalid-since-day/);
       await expect(instance.summary('2026-03-02', '2026-03-01')).rejects.toThrow(/invalid-until-day/);
       await expect(instance.page('2026-03-01', 'tomorrow', null)).rejects.toThrow(/invalid-until-day/);
-      const key = { day: '2026-02-28', hour: 0, event: 'hitno_view', dim1: '', dim2: '' };
+      const key = { day: '2026-02-28', hour: 0, event: 'twin_tick', dim1: '', dim2: '' };
       await expect(instance.page('2026-03-01', '2026-03-31', key)).rejects.toThrow(/invalid-cursor/);
       await expect(instance.page('2026-03-01', '2026-03-31', { ...key, day: '2026-03-02', hour: 24 })).rejects.toThrow(/invalid-cursor/);
       await expect(instance.page('2026-03-01', '2026-03-31', { ...key, day: '2026-03-02', dim1: 'x'.repeat(65) })).rejects.toThrow(/invalid-cursor/);

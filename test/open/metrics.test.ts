@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Env } from '../../worker/env';
-import { EXPORT_KINDS, LAYERS, TWIN_TICK_DIMS } from '../../worker/protocol';
-import { METRIC_EVENTS, isMetricEvent, metricScope, recordMetric, zagrebDayHour } from '../../worker/metrics';
+import { LAYERS } from '../../shared/layers';
+import { EXPORT_KINDS, SERVER_EVENTS, TWIN_TICK_DIMS } from '../../shared/metric-events';
+import * as metrics from '../../worker/metrics';
+import { METRIC_EVENTS, RETIRED_EVENTS, isMetricEvent, isReadableEvent, recordMetric, zagrebDayHour } from '../../worker/metrics';
 import { brokenMetrics, delayedMetrics, holdingContext, settlesSoon } from './metrics-fake';
 
 /** The console.error lines recordMetric wrote for a failed write. */
@@ -10,13 +12,20 @@ function writeFailures(spy: { mock: { calls: unknown[][] } }): string[] {
 }
 
 describe('metric vocabulary', () => {
-  it('lists every server and client event exactly once', () => {
+  it('accepts every live server event exactly once, and nothing session-bound', () => {
     expect([...METRIC_EVENTS].sort()).toEqual(
-      ['session_start', 'session_end', 'scan_fail', 'kiosk_online', 'source_fetch', 'hitno_view', 'over_cap', 'panel_open', 'export', 'evaluation', 'twin_tick', 'twin_hindsight', 'twin_hindsight_sign', 'twin_order', 'twin_plan', 'static_watch', 'twin_acquisition', 'twin_processing', 'twin_measurement', 'page_visible', 'page_engaged'].sort(),
+      ['source_fetch', 'twin_tick', 'twin_hindsight', 'twin_hindsight_sign', 'twin_order', 'twin_plan', 'static_watch', 'twin_acquisition', 'twin_processing', 'twin_measurement', 'page_visible', 'page_engaged'].sort(),
     );
-    expect(isMetricEvent('panel_open')).toBe(true);
+    expect([...RETIRED_EVENTS].sort()).toEqual(['evaluation', 'hitno_view', 'kiosk_online', 'over_cap', 'scan_fail', 'session_end', 'session_start']);
+    expect([...METRIC_EVENTS, ...RETIRED_EVENTS].sort()).toEqual([...SERVER_EVENTS].sort());
+    for (const gone of [...RETIRED_EVENTS, 'panel_open', 'export']) expect(isMetricEvent(gone), gone).toBe(false);
+    expect(isMetricEvent('source_fetch')).toBe(true);
     expect(isMetricEvent('page_view')).toBe(false);
     expect(isMetricEvent(42)).toBe(false);
+  });
+  it('keeps every vocabulary word readable, so rows stored before an event retired can still be read', () => {
+    for (const e of SERVER_EVENTS) expect(isReadableEvent(e), e).toBe(true);
+    for (const gone of ['panel_open', 'export', 'page_view', 42]) expect(isReadableEvent(gone), String(gone)).toBe(false);
   });
   it("names every dim the twin writes under twin_tick, the tick outcomes and the one fault that is not one", () => {
     // I3: `overrides_unreadable` says the owner's stop-dwell-overrides.json
@@ -29,8 +38,8 @@ describe('metric vocabulary', () => {
     expect([...TWIN_TICK_DIMS]).toEqual(['ok', 'unchanged', 'error', 'stale_index', 'overrides_unreadable', 'regressed', 'future', 'deferred']);
   });
   it('export kinds and layers are closed lists', () => {
-    // EXPORT_KINDS lives only in protocol.ts (R-44); metrics.ts no longer
-    // duplicates it.
+    // EXPORT_KINDS lives only in shared/metric-events.ts (R-44); metrics.ts no
+    // longer duplicates it.
     expect(EXPORT_KINDS).toEqual(['copy', 'share', 'ics', 'geojson', 'print']);
     expect(LAYERS).toHaveLength(6);
   });
@@ -70,13 +79,13 @@ describe('recordMetric', () => {
     try {
       let result: void;
       expect(() => {
-        result = recordMetric(brokenEnv, 'kiosk_online', 'donji-grad');
+        result = recordMetric(brokenEnv, 'static_watch', 'current');
       }).not.toThrow();
       expect(result).toBeUndefined();
       expect(consoleError).toHaveBeenCalledTimes(1);
       const [line] = consoleError.mock.calls[0] as [string];
       expect(line).toContain('metrics-write-failed');
-      expect(line).toContain('kiosk_online');
+      expect(line).toContain('static_watch');
     } finally {
       consoleError.mockRestore();
     }
@@ -100,8 +109,8 @@ describe('recordMetric with a Worker handler\'s lifetime', () => {
   it('hands ctx.waitUntil the write itself: still void to the caller, held unsettled until MetricsDO answers', async () => {
     const { binding, writes } = delayedMetrics();
     const { ctx, held } = holdingContext();
-    expect(recordMetric({ METRICS_DO: binding } as Env, 'hitno_view', 'page', '', ctx)).toBeUndefined();
-    expect(writes.map(({ event, dim1, dim2 }) => [event, dim1, dim2])).toEqual([['hitno_view', 'page', '']]);
+    expect(recordMetric({ METRICS_DO: binding } as Env, 'twin_tick', 'ok', '', ctx)).toBeUndefined();
+    expect(writes.map(({ event, dim1, dim2 }) => [event, dim1, dim2])).toEqual([['twin_tick', 'ok', '']]);
     expect(held).toHaveLength(1);
     // A Promise.resolve() handed over before the RPC finished would settle here.
     expect(await settlesSoon(held[0]!)).toBe(false);
@@ -116,13 +125,13 @@ describe('recordMetric with a Worker handler\'s lifetime', () => {
     const { ctx, held } = holdingContext();
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
-      recordMetric({ METRICS_DO: binding } as Env, 'scan_fail', 'bad-request', 'unattributed', ctx);
+      recordMetric({ METRICS_DO: binding } as Env, 'twin_plan', 'floor', 'tram', ctx);
       expect(await settlesSoon(held[0]!)).toBe(false);
       expect(consoleError).not.toHaveBeenCalled();
       writes[0]!.fail(new Error('MetricsDO overloaded'));
       await expect(held[0]).resolves.toBeUndefined();
       expect(writeFailures(consoleError)).toHaveLength(1);
-      expect(writeFailures(consoleError)[0]).toContain('scan_fail');
+      expect(writeFailures(consoleError)[0]).toContain('twin_plan');
       expect(consoleError).toHaveBeenCalledTimes(1);
     } finally {
       consoleError.mockRestore();
@@ -159,20 +168,14 @@ describe('recordMetric with a Worker handler\'s lifetime', () => {
 
   it('without a lifetime (the Durable Object callers) the write is sent and nothing else changes', () => {
     const { binding, writes } = delayedMetrics();
-    expect(recordMetric({ METRICS_DO: binding } as Env, 'kiosk_online', 'donji-grad')).toBeUndefined();
-    expect(writes.map(({ event, dim1, dim2 }) => [event, dim1, dim2])).toEqual([['kiosk_online', 'donji-grad', '']]);
+    expect(recordMetric({ METRICS_DO: binding } as Env, 'static_watch', 'current')).toBeUndefined();
+    expect(writes.map(({ event, dim1, dim2 }) => [event, dim1, dim2])).toEqual([['static_watch', 'current', '']]);
     writes[0]!.land();
   });
 });
 
-describe('metricScope: where a screen\'s person-events are counted', () => {
-  it('a venue screen under its own names, a temporary one under evaluation, a DEV screen nowhere (worker/routes/dev.ts)', () => {
-    expect(metricScope({ kind: 'venue' })).toBe('venue');
-    expect(metricScope(undefined)).toBe('venue');
-    expect(metricScope(null)).toBe('venue');
-    expect(metricScope({ kind: 'temporary' })).toBe('evaluation');
-    // A DEV screen is a temporary screen by kind; the flag wins, so it never lands under evaluation either.
-    expect(metricScope({ kind: 'temporary', dev: true })).toBe('dev');
-    expect(metricScope({ kind: 'venue', dev: true })).toBe('dev');
+describe('no screen scope is left', () => {
+  it('metrics.ts exports no metricScope: nothing is counted per screen any more', () => {
+    expect(Object.keys(metrics)).not.toContain('metricScope');
   });
 });

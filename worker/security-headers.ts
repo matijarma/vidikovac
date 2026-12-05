@@ -1,15 +1,16 @@
 // Security headers, one typed definition.
 //
-// HOW THEY ARE APPLIED. Static assets (everything under app/dist) never invoke
-// the Worker: `run_worker_first` in wrangler.jsonc lists only /api/*, /ws/*,
-// /hitno, /open, /open/*, /stats and /stats/*. Their headers come from
-// `app/public/_headers`, which the asset layer applies without a Worker
-// invocation; that file is hand-authored to equal APP_SECURITY_HEADERS and
-// test/open/security-headers.test.ts fails when the two drift. Worker-generated
-// responses get their set stamped in code: worker/routes/open.ts and
-// worker/routes/stats.ts call withSecurityHeaders.
+// HOW THEY ARE APPLIED. Static assets (everything under app/dist, every HTML
+// page included) never invoke the Worker: `run_worker_first` in wrangler.jsonc
+// lists only /api/*, /maps/*, /open, /open/*, /stats and /stats/*. Their
+// headers come from `app/public/_headers`, which the asset layer applies
+// without a Worker invocation; that file is hand-authored to give every page
+// APP_SECURITY_HEADERS (and `/` and `/statistika/*` the sameOriginFramed form
+// of it), and test/open/security-headers.test.ts fails when the two drift.
+// Worker-generated responses get their set stamped in code:
+// worker/routes/open.ts and worker/routes/stats.ts call withSecurityHeaders.
 //
-// THE APP POLICY (kiosk, scan page, dashboard):
+// THE APP POLICY (the app at / and every static page):
 //   script-src 'self'            no inline scripts, no eval. Theme init is an
 //                                external module. INLINE_SCRIPT_HASHES exists for
 //                                the day a hashed inline bootstrap is unavoidable:
@@ -19,28 +20,21 @@
 //   img-src / connect-src TILE_HOST   raster tiles; MapLibre fetches tiles with
 //                                fetch(), so both directives name the host.
 //   worker-src 'self' blob:      MapLibre GL spawns its worker from a blob URL.
-//   connect-src wss://zagreb.aningfilm.hr   the room and beacon sockets on the
-//                                custom domain; 'self' already covers same-origin
-//                                WebSockets in current browsers, the explicit
-//                                entry is for older Safari.
-//   Permissions-Policy camera=(self) for the in-app QR scanner, geolocation=(self)
-//   for a user-initiated "my location" control on the map: nothing asks for a
-//   position on its own, the browser prompts when the person taps, and the
-//   coordinates stay on the phone (never sent to the Worker).
+//   Permissions-Policy geolocation=(self) for a user-initiated "my location"
+//   control on the map: nothing asks for a position on its own, the browser
+//   prompts when the person taps, and the coordinates stay on the phone (never
+//   sent to the Worker). No camera: there is no code to scan.
 //
-// THE PAGE POLICY (/hitno, /open/): server-rendered, zero JS, one inline
-// <style>, no fetch of any kind, so `default-src 'none'` holds.
+// THE PAGE POLICY (/open/): server-rendered, zero JS, one inline <style>, no
+// fetch of any kind, so `default-src 'none'` holds.
 // THE STATS POLICY adds noindex and no-store: the page sits behind Access.
-// THE FRAMEABLE PAGES: /statistika/, the public report, is served with the
-// app policy above except `frame-ancestors 'self'` and X-Frame-Options
-// SAMEORIGIN (worker/routes/statistika.ts allowSameOriginFrame), so /prijava/
-// can open it in a dialog; /kiosk/, /d/, /s/ (the same way, worker/routes/dev.ts)
-// and /hitno (HITNO_SECURITY_HEADERS) likewise, so the /dev/ grid can show them
-// side by side. Every other page stays 'none' / DENY.
+// THE FRAMEABLE PAGES: `/` (the /dev/ grid frames the app at two widths) and
+// /statistika/ (the /prijava/ dialog) carry the app policy with
+// `frame-ancestors 'self'` and X-Frame-Options SAMEORIGIN (sameOriginFramed),
+// set in app/public/_headers. Every other page stays 'none' / DENY.
 // THE DATA POLICY (/open/*.json, .geojson): nothing executes, nothing frames.
 
 export const TILE_HOST = 'https://tile.openstreetmap.org';
-export const SOCKET_ORIGIN = 'wss://zagreb.aningfilm.hr';
 
 /** `sha256-...` tokens for inline scripts the app cannot avoid. Empty by design. */
 export const INLINE_SCRIPT_HASHES: readonly string[] = [];
@@ -52,7 +46,7 @@ export const APP_CSP = [
   `script-src ${scriptSrc}`,
   "style-src 'self' 'unsafe-inline'",
   `img-src 'self' data: blob: ${TILE_HOST}`,
-  `connect-src 'self' ${SOCKET_ORIGIN} ${TILE_HOST}`,
+  `connect-src 'self' ${TILE_HOST}`,
   "worker-src 'self' blob:",
   "child-src 'self' blob:",
   "font-src 'self'",
@@ -73,13 +67,13 @@ export const APP_SECURITY_HEADERS: Readonly<Record<string, string>> = {
   'Referrer-Policy': REFERRER,
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
-  'Permissions-Policy': 'camera=(self), geolocation=(self), microphone=(), payment=(), usb=(), browsing-topics=()',
+  'Permissions-Policy': 'camera=(), geolocation=(self), microphone=(), payment=(), usb=(), browsing-topics=()',
 };
 
 const NONE_CSP =
   "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
-/** /hitno and /open/ index: public, cacheable, zero-JS pages. */
+/** The /open/ index: a public, cacheable, zero-JS page. */
 export const PAGE_SECURITY_HEADERS: Readonly<Record<string, string>> = {
   'Content-Security-Policy': NONE_CSP,
   'Strict-Transport-Security': HSTS,
@@ -89,7 +83,8 @@ export const PAGE_SECURITY_HEADERS: Readonly<Record<string, string>> = {
   'Permissions-Policy': 'camera=(), geolocation=(), microphone=(), payment=(), usb=(), browsing-topics=()',
 };
 
-/** A header set that lets a page of this origin frame the page: frame-ancestors 'self', X-Frame-Options SAMEORIGIN. */
+/** A header set that lets a page of this origin frame the page: frame-ancestors 'self', X-Frame-Options SAMEORIGIN.
+ *  `/` and `/statistika/*` carry sameOriginFramed(APP_SECURITY_HEADERS) through app/public/_headers. */
 export function sameOriginFramed(set: Readonly<Record<string, string>>): Readonly<Record<string, string>> {
   const csp = set['Content-Security-Policy'];
   return {
@@ -98,9 +93,6 @@ export function sameOriginFramed(set: Readonly<Record<string, string>>): Readonl
     'X-Frame-Options': 'SAMEORIGIN',
   };
 }
-
-/** /hitno: the page set, frameable by this origin (the /dev/ grid, worker/routes/dev.ts). /open/ keeps PAGE_SECURITY_HEADERS. */
-export const HITNO_SECURITY_HEADERS: Readonly<Record<string, string>> = sameOriginFramed(PAGE_SECURITY_HEADERS);
 
 /** /open/*.json and .geojson. CORS is set by the route, not here. */
 export const DATA_SECURITY_HEADERS: Readonly<Record<string, string>> = {

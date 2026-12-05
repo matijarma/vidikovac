@@ -101,7 +101,7 @@ describe('the generated /hitno and /open/ style', () => {
   });
 
   it('is the only place a palette hex lives: the two renderers carry none', () => {
-    for (const file of ['worker/hitno/render.ts', 'worker/open/index-page.ts']) {
+    for (const file of ['worker/open/index-page.ts']) {
       const source = readFileSync(join(ROOT, file), 'utf8');
       expect(source.match(/#[0-9a-fA-F]{6}\b/g) ?? [], `${file} paints a literal colour`).toEqual([]);
     }

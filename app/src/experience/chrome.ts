@@ -4,7 +4,7 @@
 // for the session's own states. Pure markup builders over a ShellState; the
 // dashboard reconciles each region in place. The rail, the sidebar and the
 // desk's six-domain bar are gone (plan D4, D10; companion WP4).
-import type { LayerId, Role } from '../../../worker/protocol';
+import type { LayerId } from '../../../shared/layers';
 import type { CastReason } from '../core/contracts';
 import { devMarkSlot } from '../core/dev-mode';
 import type { NotifyFlags, NotifyKey } from '../core/notify-store';

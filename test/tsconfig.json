@@ -19,7 +19,6 @@
     // worker code: tsconfig.unit-worker.json
     "./feed/**",
     "./open/**",
-    "./pairing/**",
     "./recovery/**",
     "./smoke/**",
     "./twin/**",

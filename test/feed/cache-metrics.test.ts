@@ -9,8 +9,8 @@ import type { Env } from '../../worker/env';
 import { getModule } from '../../worker/feed/cache';
 import { MODULES, clearFetcherOverrides, setFetcherForTest } from '../../worker/feed/registry';
 import type { ModuleSnapshot } from '../../worker/feed/schema';
-import type { ServerEvent } from '../../worker/protocol';
-import { delayedMetrics, holdingContext, unsettledCount } from '../pairing/metrics-fake';
+import type { ServerEvent } from '../../shared/metric-events';
+import { delayedMetrics, holdingContext, unsettledCount } from '../open/metrics-fake';
 
 const NOW = new Date('2026-09-11T10:00:00.000Z');
 const now = () => NOW;

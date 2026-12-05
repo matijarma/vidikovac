@@ -117,8 +117,6 @@ export interface EngagementEnv {
 
 export interface EngagementOptions {
   surface: EngagementSurface;
-  /** /d/ only: the session's existing data token, sent as a Bearer on the start request and never on an event. */
-  bearer?: string | null;
   /** Whether the surface counts from the start (default true). */
   active?: boolean;
   /**
@@ -132,7 +130,7 @@ export interface EngagementOptions {
 export type EngagementStatus = 'excluded' | 'waiting' | 'starting' | 'running' | 'done' | 'stopped';
 
 export interface EngagementHandle {
-  /** Pause (false) or resume (true) qualification while a /d/ session is reconnecting. */
+  /** Pause (false) or resume (true) qualification. */
   setActive(active: boolean): void;
   /** Ends the collector for this document; nothing restarts it. */
   stop(): void;
@@ -165,8 +163,6 @@ export function startEngagement(options: EngagementOptions, env: EngagementEnv |
 
 function excluded(options: EngagementOptions, env: EngagementEnv): boolean {
   if (!isEngagementSurface(options.surface)) return true;
-  // /d/ counts only an authenticated session; every other surface is public and sends no credential of its own.
-  if (options.surface === 'dashboard' ? !(typeof options.bearer === 'string' && options.bearer.length > 0) : options.bearer != null) return true;
   const { window: win, document: doc } = env;
   if (typeof doc.visibilityState !== 'string') return true;
   const protocol = win.location?.protocol;
@@ -258,8 +254,6 @@ const CAPTURE: AddEventListenerOptions = { capture: true, passive: true };
 function createCollector(options: EngagementOptions, env: EngagementEnv): EngagementHandle {
   const { window: win, document: doc } = env;
   const surface = options.surface;
-  // Kept until a token is issued (a retried start needs it again), then dropped; never sent on an event.
-  let bearer: string | null = options.surface === 'dashboard' ? options.bearer ?? null : null;
   const startOn = options.startOn === 'activation' ? 'activation' : 'load';
 
   let status: EngagementStatus = 'waiting';
@@ -437,9 +431,8 @@ function createCollector(options: EngagementOptions, env: EngagementEnv): Engage
   function begin(): void {
     status = 'starting';
     const payload: EngagementStartRequest = { surface };
-    const headers = bearer ? { authorization: `Bearer ${bearer}` } : undefined;
     const sentAt = env.now();
-    void request(ENGAGEMENT_START_PATH, JSON.stringify(payload), { ...(headers ? { headers } : {}) }, async (response) => (response.status === 204 ? null : parseStart(await response.json())))
+    void request(ENGAGEMENT_START_PATH, JSON.stringify(payload), {}, async (response) => (response.status === 204 ? null : parseStart(await response.json())))
       .then((outcome) => {
         startController = null;
         if (finished()) return;
@@ -454,7 +447,6 @@ function createCollector(options: EngagementOptions, env: EngagementEnv): Engage
         if (outcome.kind !== 'ok' || outcome.value === null) { stop(); return; }
         const answer = outcome.value;
         const receivedAt = env.now();
-        bearer = null;
         startAttempts = 0;
         tokens += 1;
         token = answer.token;
@@ -574,7 +566,6 @@ function createCollector(options: EngagementOptions, env: EngagementEnv): Engage
     removePrerender();
     if (segmentStart !== null) segmentStart = null;
     token = null;
-    bearer = null;
   }
   function finish(): void {
     if (finished()) return;

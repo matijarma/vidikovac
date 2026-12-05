@@ -1,6 +1,6 @@
 import type { Env } from '../env';
 import type { TwinDO } from '../do/twin-do';
-import type { ServerEvent } from '../protocol';
+import type { MetricEvent } from '../metrics';
 import type { FeedPayload } from './payload';
 import type { ModuleId, ModuleSnapshot, ModuleSpec } from './schema';
 import { TWIN_DO_NAME } from '../twin/twin-name';
@@ -76,7 +76,7 @@ export interface FeedCacheDeps {
   /** Counter sink. A test's sink is called as it is; by default the source_fetch
    *  counter goes to worker/metrics.ts recordMetric with the caller's `ctx`
    *  attached (`defaultRecorder`), so its write is held until it lands. */
-  recordMetric?: (env: Env, event: ServerEvent, dim1?: string, dim2?: string) => void;
+  recordMetric?: (env: Env, event: MetricEvent, dim1?: string, dim2?: string) => void;
   /** Clock; defaults to the system clock. */
   now?: () => Date;
 }

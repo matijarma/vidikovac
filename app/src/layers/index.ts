@@ -1,7 +1,7 @@
 // The six layers, by LayerId, plus the modules each one reads so the dashboard
 // and the kiosk poll exactly what is on screen and nothing else.
 import type { ModuleId } from '../../../worker/feed/schema';
-import { LAYERS, type LayerId } from '../../../worker/protocol';
+import { LAYERS, type LayerId } from '../../../shared/layers';
 import { renderGradSada } from './grad-sada';
 import { renderKultura } from './kultura';
 import { renderSigurnost } from './sigurnost';

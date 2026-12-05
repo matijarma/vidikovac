@@ -1,12 +1,12 @@
 // The engagement routes inside workerd: wired into the dispatcher, the real
-// RL_OPEN binding, the real RoomDO scope and the real MetricsDO store.
+// RL_OPEN binding and the real MetricsDO store.
 import { SELF, createExecutionContext, env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import type { EngagementStartResponse } from '../../shared/engagement';
 import type { Env } from '../../worker/env';
 import { metricsStub } from '../../worker/metrics';
 import type { MetricsDO } from '../../worker/metrics-do';
-import { base64UrlDecode, signDataToken } from '../../worker/pairing/tokens';
+import { base64UrlDecode } from '../../worker/crypto';
 import { handleEngagement, type EngagementDeps } from '../../worker/routes/engagement';
 
 const testEnv = env as unknown as Env;
@@ -42,7 +42,7 @@ function count(rows: { event: string; dim1: string; dim2: string; count: number 
 
 describe('engagement routes in the Worker', () => {
   it('are dispatched, guarded and never redirected', async () => {
-    const ok = await SELF.fetch(post('/api/engagement/start', { surface: 'landing' }));
+    const ok = await SELF.fetch(post('/api/engagement/start', { surface: 'statistika' }));
     expect(ok.status).toBe(200);
     expect(ok.headers.get('cache-control')).toBe('no-store');
     expect(ok.headers.get('access-control-allow-origin')).toBeNull();
@@ -50,15 +50,15 @@ describe('engagement routes in the Worker', () => {
     expect(((await ok.json()) as EngagementStartResponse).token).toMatch(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/);
 
     const { origin: _o, ...noOrigin } = BROWSER;
-    const forbidden = await SELF.fetch(new Request(`${ORIGIN}/api/engagement/start`, { method: 'POST', headers: noOrigin, body: '{"surface":"landing"}' }));
+    const forbidden = await SELF.fetch(new Request(`${ORIGIN}/api/engagement/start`, { method: 'POST', headers: noOrigin, body: '{"surface":"statistika"}' }));
     expect(forbidden.status).toBe(403);
     await forbidden.arrayBuffer();
 
-    const bot = await SELF.fetch(post('/api/engagement/start', { surface: 'landing' }, { 'user-agent': 'Mozilla/5.0 HeadlessChrome/130.0' }));
+    const bot = await SELF.fetch(post('/api/engagement/start', { surface: 'statistika' }, { 'user-agent': 'Mozilla/5.0 HeadlessChrome/130.0' }));
     expect(bot.status).toBe(204);
     expect(await bot.text()).toBe('');
 
-    const slash = await SELF.fetch(post('/api/engagement/start/', { surface: 'landing' }), { redirect: 'manual' });
+    const slash = await SELF.fetch(post('/api/engagement/start/', { surface: 'statistika' }), { redirect: 'manual' });
     expect(slash.status).toBe(404);
     await slash.arrayBuffer();
   });
@@ -90,21 +90,17 @@ describe('engagement routes in the Worker', () => {
     }
   });
 
-  it('a dashboard session is counted under its room scope, and the room is in neither token nor row', async () => {
-    const roomId = 'ENGAGEMENTROOM01';
+  it('the app at / is counted under public with no credential, and an old data token in a Bearer changes nothing', async () => {
     const now = Date.now();
-    const sessionEnds = now + 300_000;
-    const dataToken = await signDataToken(testEnv, roomId, sessionEnds);
     const started = await direct(
-      post('/api/engagement/start', { surface: 'dashboard' }, { authorization: `Bearer ${dataToken}` }),
+      post('/api/engagement/start', { surface: 'dashboard' }, { authorization: 'Bearer RUVOR0FHRU1FTlRST09NMDE.1790000000000.AAAA' }),
       { now: () => now, verifyAccess: async () => false },
     );
     expect(started.status).toBe(200);
     const body = (await started.json()) as EngagementStartResponse;
-    expect(body.expiresAt).toBe(sessionEnds);
-    const claims = new TextDecoder().decode(base64UrlDecode(body.token.split('.')[0]!)!);
-    expect(claims).not.toContain(roomId);
-    expect(JSON.parse(claims).cohort).toBe('session-venue'); // a room with no screen record is a venue room (metricScope)
+    expect(body.expiresAt).toBe(now + 15 * 60_000);
+    const claims = JSON.parse(new TextDecoder().decode(base64UrlDecode(body.token.split('.')[0]!)!)) as Record<string, unknown>;
+    expect(claims).toMatchObject({ surface: 'dashboard', cohort: 'public' });
 
     await pinMetricsClock(body.notBefore);
     try {
@@ -114,12 +110,20 @@ describe('engagement routes in the Worker', () => {
       });
       expect(response.status).toBe(204);
       const rows = await metricsStub(testEnv).query('2000-01-01');
-      expect(count(rows, 'page_visible', 'dashboard', 'session-venue')).toBe(1);
-      expect(JSON.stringify(rows)).not.toContain(roomId);
+      expect(count(rows, 'page_visible', 'dashboard', 'public')).toBe(1);
+      expect(rows.some((r) => r.dim2.startsWith('session-'))).toBe(false);
     } finally {
-      await pinMetricsClock(sessionEnds);
+      await pinMetricsClock(body.expiresAt);
       await runDurableObjectAlarm(metricsStub(testEnv));
       await pinMetricsClock(null);
+    }
+  });
+
+  it('refuses the screen-era surfaces with 400', async () => {
+    for (const surface of ['landing', 'code-entry', 'kiosk-setup']) {
+      const response = await SELF.fetch(post('/api/engagement/start', { surface }));
+      expect(response.status, surface).toBe(400);
+      await response.arrayBuffer();
     }
   });
 });

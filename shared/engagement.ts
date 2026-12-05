@@ -2,13 +2,14 @@
 // optional first-party page-engagement collector. A token is valid for one
 // document only; it is never a visitor identifier or a cross-page session.
 
+// `dashboard` is the app at / (the wire value kept from when the app lived at /d/); `about` is /o-aplikaciji/.
 export const ENGAGEMENT_SURFACES = [
-  'landing', 'statistika', 'snimka', 'proposal', 'sources', 'privacy',
-  'accessibility', 'code-entry', 'kiosk-setup', 'dashboard',
+  'dashboard', 'about', 'statistika', 'snimka', 'proposal', 'sources', 'privacy', 'accessibility',
 ] as const;
 export type EngagementSurface = (typeof ENGAGEMENT_SURFACES)[number];
 
-export const ENGAGEMENT_COHORTS = ['public', 'session-venue', 'session-evaluation'] as const;
+/** One cohort: everyone is the public. The two session cohorts left with the screens (December 2026). */
+export const ENGAGEMENT_COHORTS = ['public'] as const;
 export type EngagementCohort = (typeof ENGAGEMENT_COHORTS)[number];
 
 export const ENGAGEMENT_MILESTONES = ['visible', 'engaged'] as const;

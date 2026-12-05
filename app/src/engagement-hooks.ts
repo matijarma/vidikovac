@@ -41,29 +41,9 @@ export function engage(options: EngagementOptions, load: () => Promise<Collector
 /** The surface of a prose page served by entries/static.ts, from its path; null for any other path. */
 export function staticPageSurface(pathname: string): EngagementSurface | null {
   const path = pathname.replace(/\/index\.html$/, '').replace(/\/+$/, '');
+  if (path === '/o-aplikaciji') return 'about';
   if (path === '/izvori') return 'sources';
   if (path === '/privatnost') return 'privacy';
   if (path === '/pristupacnost') return 'accessibility';
   return null;
-}
-
-/**
- * /kiosk/: the setup wizard alone is a surface, and only once somebody uses it.
- * The collector is created the first time the phase is 'setup' and waits there
- * for a trusted activation (a screen showing the wizard to an empty room is not
- * a visitor and sends nothing); it ends for good when the screen starts running
- * (invitation, paired, a notice), and a later return to setup cannot restart it.
- * A screen running on its credentials never reaches 'setup' unless a person
- * presses start-over on it, so it never even loads the collector.
- */
-export function kioskSetupEngagement(start: (options: EngagementOptions) => EngagementHandle = (o) => engage(o)): (phase: string) => void {
-  let handle: EngagementHandle | null = null;
-  let ended = false;
-  return (phase) => {
-    try {
-      if (ended) return;
-      if (phase === 'setup') handle ??= start({ surface: 'kiosk-setup', startOn: 'activation' });
-      else if (handle !== null) { ended = true; handle.stop(); }
-    } catch { /* optional */ }
-  };
 }

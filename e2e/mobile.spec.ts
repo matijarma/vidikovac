@@ -17,7 +17,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type CDPSession, type Page } from '@playwright/test';
-import type { LayerId } from '../worker/protocol';
+import type { LayerId } from '../shared/layers';
 import { experienceSnapshots, FIXTURE_DASHBOARD, installExperienceFixture, type FixtureSession } from './experience-fixtures';
 import { EDGE_TOLERANCE_PX, geometryIssues, PHONE_SHELL, PHONE_TYPE_FLOOR, ruleViolations, SOURCE_LINK_TARGETS, TARGET_MIN_PX, TYPE_FLOOR_PX } from './geometry';
 

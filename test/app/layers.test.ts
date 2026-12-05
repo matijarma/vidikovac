@@ -3,7 +3,7 @@
 import '../../shared/kiosk/external-text';
 import { describe, expect, it, vi } from 'vitest';
 import type { ModuleSnapshot } from '../../worker/feed/schema';
-import { LAYERS } from '../../worker/protocol';
+import { LAYERS } from '../../shared/layers';
 import { createDefaultI18n } from '../../app/src/i18n/create-default-i18n';
 import { publicItemKey } from '../../app/src/core/contracts';
 import { ALL_LAYER_MODULES, LAYER_MODULES, LAYER_RENDERERS, renderLayer } from '../../app/src/layers';

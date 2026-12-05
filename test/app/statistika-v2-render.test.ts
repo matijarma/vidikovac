@@ -518,19 +518,18 @@ describe('drawing', () => {
     expect(text(root)).not.toMatch(/za \d+ min/);
     expect(text(root)).toContain('procjena je istekla');
   });
-  it('the usage disclosure shows suppressed counts as "nema objavljivog broja", never 0, each opening cohort apart', () => {
+  it('the usage disclosure shows suppressed counts as "nema objavljivog broja", never 0, and the public openings alone', () => {
     const usage = document.createElement('div');
     const draw = (stats: ReturnType<typeof usageFixture> | null, engagement: ReturnType<typeof usageV2Fixture> | null) =>
       renderUsage(usage, { stats, statsError: null, engagement, engagementError: null, loading: false });
     draw(usageFixture('empty'), usageV2Fixture('empty'));
     const cells = [...usage.querySelectorAll('tbody tr')].map((tr) => [...tr.querySelectorAll('td.sv-num')].map((td) => text(td)));
-    expect(cells.flat()).toEqual(Array(9).fill('nema objavljivog broja'));
+    expect(cells.flat()).toEqual(Array(5).fill('nema objavljivog broja'));
     draw(usageFixture('busy'), usageV2Fixture('sparse'));
     expect(text(usage.querySelector('tr[data-usage="evaluation"] td'))).toMatch(/^\d/);
     const sparse = usageV2Fixture('sparse');
     expect(text(usage.querySelector('tr[data-usage="engagement-public"] td'))).toBe(String(sparse.cohorts[0]!.qualified.total));
-    expect(text(usage.querySelector('tr[data-usage="engagement-session-venue"] td'))).toBe('nema objavljivog broja');
-    expect(text(usage.querySelector('tr[data-usage="engagement-session-evaluation"] td'))).toBe('nema objavljivog broja');
+    expect(usage.querySelector('tr[data-usage^="engagement-session-"]')).toBeNull();
     expect(text(usage)).toContain('Otvaranja stranica, 90 završenih dana (29. 8. – 26. 11. 2026.)');
     expect(text(usage)).toContain('nikad se ne zbrajaju');
     // One part failing never hides the other.

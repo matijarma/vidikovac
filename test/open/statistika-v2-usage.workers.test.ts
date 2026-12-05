@@ -32,11 +32,11 @@ describe('/api/statistika/v2/usage', () => {
     const body = await response.json<PublicUsageReport>();
     expect(publicUsageReportProblems(body)).toEqual([]);
     expect(body).toMatchObject({ version: 2, status: 'ready', window: { days: 90, completedDaysOnly: true }, rules: { minCell: 10, roundTo: 5 } });
-    expect(body.cohorts.map((c) => c.cohort)).toEqual(['public', 'session-venue', 'session-evaluation']);
+    expect(body.cohorts.map((c) => c.cohort)).toEqual(['public']);
     expect(body.cohorts.every((c) => c.qualified.total === null && c.interacted.total === null)).toBe(true);
   });
 
-  it('folds the real counters per cohort, leaves the current day out, and caches with an ETag', async () => {
+  it('folds the real public counters, ignores the retired session cohorts, leaves the current day out, and caches with an ETag', async () => {
     const stub = metrics(`usage-${crypto.randomUUID()}`);
     await runInDurableObject(stub, (_i: MetricsDO, state) => {
       const put = (day: string, event: string, dim1: string, dim2: string, n: number) =>
@@ -56,11 +56,11 @@ describe('/api/statistika/v2/usage', () => {
     const body = await response.json<PublicUsageReport>();
     expect(publicUsageReportProblems(body)).toEqual([]);
     expect(body.window).toEqual({ days: 7, fromDay: '2026-11-20', throughDay: '2026-11-26', timeZone: 'Europe/Zagreb', completedDaysOnly: true });
-    const [pub, venue, evaluation] = body.cohorts;
+    expect(body.cohorts.map((c) => c.cohort)).toEqual(['public']);
+    const [pub] = body.cohorts;
     expect(pub).toMatchObject({ qualified: { total: 40 }, interacted: { total: 15 } });
     expect(pub!.qualified.daily.at(-1)).toBe(40);
-    expect(venue).toMatchObject({ qualified: { total: 10 }, interacted: { total: null } });
-    expect(evaluation).toMatchObject({ qualified: { total: null }, interacted: { total: null } });
+    expect(JSON.stringify(body)).not.toContain('session-');
     // Request traffic (hitno_view) and today's 90 never enter it.
     expect(JSON.stringify(body)).not.toMatch(/90|200|hitno/);
     const tag = response.headers.get('etag')!;

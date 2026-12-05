@@ -17,19 +17,20 @@ import {
   parseEngagementClaims,
   parseEventBody,
   parseStartBody,
+  requireEngagementSecret,
   signEngagementToken,
   verifyEngagementToken,
 } from '../../worker/engagement';
-import { base64UrlDecode, base64UrlEncode, hmacSha256, signDataToken, utf8 } from '../../worker/pairing/tokens';
+import { base64UrlDecode, base64UrlEncode, hmacSha256, utf8 } from '../../worker/crypto';
 
-const env = { SESSION_SECRET: 'unit-session-secret-0123456789' } as Env;
-const otherEnv = { SESSION_SECRET: 'another-session-secret-98765' } as Env;
+const env = { ENGAGEMENT_SECRET: 'unit-engagement-secret-0123456789' } as Env;
+const otherEnv = { ENGAGEMENT_SECRET: 'another-engagement-secret-98765' } as Env;
 const T = 1_790_000_000_000;
 const ORIGIN = 'https://vidikovac.test';
 const BROWSER_UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36';
 
 function claims(overrides: Partial<EngagementClaims> = {}): EngagementClaims {
-  const issued = issueEngagementClaims('landing', 'public', T)!;
+  const issued = issueEngagementClaims('statistika', 'public', T);
   return { ...issued, ...overrides };
 }
 
@@ -53,20 +54,19 @@ describe('engagement claims', () => {
     expect(issueEngagementClaims('statistika', 'public', T)!.nonce).not.toBe(c.nonce);
   });
 
-  it('shortens the lifetime to a session ceiling and gives none when 10 s or less would remain', () => {
-    expect(issueEngagementClaims('dashboard', 'session-venue', T, T + 120_000)!.expiresAt).toBe(T + 120_000);
-    expect(issueEngagementClaims('dashboard', 'session-venue', T, T + ENGAGEMENT_VISIBLE_MS + 1)!.expiresAt).toBe(T + ENGAGEMENT_VISIBLE_MS + 1);
-    expect(issueEngagementClaims('dashboard', 'session-venue', T, T + ENGAGEMENT_VISIBLE_MS)).toBeNull();
-    expect(issueEngagementClaims('dashboard', 'session-venue', T, T + 5_000)).toBeNull();
-    expect(issueEngagementClaims('dashboard', 'session-venue', T, T - 1)).toBeNull();
+  it('gives every token the full lifetime: no session ceiling is left to shorten it', () => {
+    expect(issueEngagementClaims('dashboard', 'public', T).expiresAt).toBe(T + ENGAGEMENT_TOKEN_TTL_MS);
+    expect(issueEngagementClaims.length).toBe(3);
   });
 
-  it('refuses a surface and cohort that do not belong together', () => {
-    expect(parseEngagementClaims(claims({ surface: 'dashboard', cohort: 'public' }))).toBeNull();
-    expect(parseEngagementClaims(claims({ surface: 'landing', cohort: 'session-venue' }))).toBeNull();
-    expect(parseEngagementClaims(claims({ surface: 'kiosk-setup', cohort: 'session-evaluation' }))).toBeNull();
-    expect(parseEngagementClaims(claims({ cohort: 'dev' as never }))).toBeNull();
-    expect(parseEngagementClaims(claims({ surface: 'admin' as never }))).toBeNull();
+  it('refuses every cohort but public, and the screen-era surfaces', () => {
+    expect(parseEngagementClaims(claims({ surface: 'dashboard', cohort: 'public' }))).not.toBeNull();
+    expect(parseEngagementClaims(claims({ surface: 'about', cohort: 'public' }))).not.toBeNull();
+    expect(parseEngagementClaims(claims({ surface: 'dashboard', cohort: 'session-venue' as never }))).toBeNull();
+    expect(parseEngagementClaims(claims({ surface: 'dashboard', cohort: 'session-evaluation' as never }))).toBeNull();
+    for (const surface of ['landing', 'code-entry', 'kiosk-setup']) {
+      expect(parseEngagementClaims(claims({ surface: surface as never })), surface).toBeNull();
+    }
   });
 
   it('refuses unsafe or inconsistent times', () => {
@@ -107,8 +107,8 @@ describe('engagement claims', () => {
 });
 
 describe('engagement token', () => {
-  it('round-trips, and carries neither a room nor anything but the six claims', async () => {
-    const c = issueEngagementClaims('dashboard', 'session-evaluation', T, T + 60_000)!;
+  it('round-trips, and carries nothing but the six claims', async () => {
+    const c = issueEngagementClaims('dashboard', 'public', T);
     const token = await signEngagementToken(env, c);
     expect(await verifyEngagementToken(env, token)).toEqual(c);
     expect(Object.keys(payloadOf(token)).sort()).toEqual(['cohort', 'expiresAt', 'issuedAt', 'nonce', 'notBefore', 'surface']);
@@ -117,7 +117,7 @@ describe('engagement token', () => {
   it('refuses any change to the payload or the MAC, and another secret', async () => {
     const token = await signEngagementToken(env, claims());
     const [payload, mac] = token.split('.') as [string, string];
-    const changed = base64UrlEncode(utf8(JSON.stringify({ ...payloadOf(token), surface: 'statistika' })));
+    const changed = base64UrlEncode(utf8(JSON.stringify({ ...payloadOf(token), surface: 'snimka' })));
     expect(await verifyEngagementToken(env, `${changed}.${mac}`)).toBeNull();
     const flipped = mac.slice(0, -2) + (mac.at(-2) === 'A' ? 'B' : 'A') + mac.at(-1);
     expect(await verifyEngagementToken(env, `${payload}.${flipped}`)).toBeNull();
@@ -128,24 +128,31 @@ describe('engagement token', () => {
     expect(await verifyEngagementToken(env, 42)).toBeNull();
   });
 
-  it('does not share a signing domain with the session secret itself or the data token', async () => {
-    // Signed with SESSION_SECRET directly rather than the engagement key: refused.
-    expect(await verifyEngagementToken(env, await forged(claims(), env.SESSION_SECRET!))).toBeNull();
-    // A data token is never an engagement token.
-    expect(await verifyEngagementToken(env, await signDataToken(env, 'ROOM000000000001', T + 60_000))).toBeNull();
+  it('MACs with the derived key, never with ENGAGEMENT_SECRET itself', async () => {
+    // Signed with ENGAGEMENT_SECRET directly rather than the engagement key: refused.
+    expect(await verifyEngagementToken(env, await forged(claims(), env.ENGAGEMENT_SECRET!))).toBeNull();
+  });
+
+  it('needs ENGAGEMENT_SECRET of at least 16 characters, and never falls back to the retired SESSION_SECRET', async () => {
+    expect(requireEngagementSecret(env)).toBe('unit-engagement-secret-0123456789');
+    for (const broken of [{}, { ENGAGEMENT_SECRET: '' }, { ENGAGEMENT_SECRET: 'x'.repeat(15) }, { SESSION_SECRET: 'unit-session-secret-0123456789' }]) {
+      expect(() => requireEngagementSecret(broken as Env), JSON.stringify(broken)).toThrow(/ENGAGEMENT_SECRET/);
+      await expect(signEngagementToken(broken as Env, claims())).rejects.toThrow(/ENGAGEMENT_SECRET/);
+    }
   });
 
   it('refuses a correctly MACed payload whose claims are wrong', async () => {
-    const key = await hmacSha256(env.SESSION_SECRET!, 'engagement-v1');
+    const key = await hmacSha256(env.ENGAGEMENT_SECRET!, 'engagement-v1');
     expect(await verifyEngagementToken(env, await forged(claims(), key))).not.toBeNull();
     expect(await verifyEngagementToken(env, await forged({ ...claims(), expiresAt: T + ENGAGEMENT_TOKEN_TTL_MS * 4 }, key))).toBeNull();
-    expect(await verifyEngagementToken(env, await forged({ ...claims(), surface: 'dashboard' }, key))).toBeNull();
+    expect(await verifyEngagementToken(env, await forged({ ...claims(), cohort: 'session-venue' }, key))).toBeNull();
+    expect(await verifyEngagementToken(env, await forged({ ...claims(), surface: 'landing' }, key))).toBeNull();
     expect(await verifyEngagementToken(env, await forged({ ...claims(), count: 9 }, key))).toBeNull();
   });
 
   it('will not sign claims it would refuse', async () => {
     await expect(signEngagementToken(env, claims({ notBefore: T }))).rejects.toThrow();
-    await expect(signEngagementToken(env, claims({ cohort: 'session-venue' }))).rejects.toThrow();
+    await expect(signEngagementToken(env, claims({ cohort: 'session-venue' as never }))).rejects.toThrow();
   });
 
   it('stores a SHA-256 of the nonce, never the nonce', async () => {
@@ -225,13 +232,18 @@ describe('engagement request gates', () => {
 
 describe('engagement bodies', () => {
   it('start takes {surface} and nothing else', () => {
-    expect(parseStartBody('{"surface":"landing"}')).toEqual({ surface: 'landing' });
+    expect(parseStartBody('{"surface":"statistika"}')).toEqual({ surface: 'statistika' });
+    expect(parseStartBody('{"surface":"about"}')).toEqual({ surface: 'about' });
+    expect(parseStartBody('{"surface":"dashboard"}')).toEqual({ surface: 'dashboard' });
     for (const text of [
       '',
       'null',
       '[]',
       '"landing"',
       '{"surface":"nowhere"}',
+      '{"surface":"landing"}',
+      '{"surface":"code-entry"}',
+      '{"surface":"kiosk-setup"}',
       '{"surface":"landing","cohort":"session-venue"}',
       '{"surface":"dashboard","cohort":"session-evaluation"}',
       '{"surface":"landing","roomId":"ROOM000000000001"}',
