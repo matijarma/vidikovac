@@ -475,6 +475,18 @@ describe('the token: per document, replaced only while nothing was sent on it', 
     expect(handle.status()).toBe('stopped');
   });
 
+  it('a dashboard token is never replaced (the session bounds it)', async () => {
+    const h = harness({ start: numberedStarts() });
+    const handle = h.start({ surface: 'dashboard', bearer: 'dt' });
+    await h.advance(1_000);
+    h.hide();
+    await h.advance(ENGAGEMENT_TOKEN_TTL_MS);
+    h.show();
+    await h.advance(60_000);
+    expect(h.starts()).toHaveLength(1);
+    expect(handle.status()).toBe('stopped');
+  });
+
   it('the page bounds the token by the contract\'s TTL even when the server allows longer', async () => {
     const h = harness({ start: numberedStarts({ expiresAt: SERVER_NOW + 4 * ENGAGEMENT_TOKEN_TTL_MS }) });
     h.start();
@@ -521,12 +533,12 @@ describe('the token: per document, replaced only while nothing was sent on it', 
     expect(handle.status()).toBe('stopped');
   });
 
-  it('a start that recovers on a retry counts as usual, and the app\'s retry carries no credential either', async () => {
+  it('a start that recovers on a retry counts as usual, and the app at / sends no credential on any try', async () => {
     let n = 0;
     const h = harness({ start: async () => (++n === 1 ? reply(502) : reply(200, START_OK)) });
     h.start({ surface: 'dashboard' });
     await h.advance(ENGAGEMENT_RETRY_DELAYS_MS[0]!);
-    expect(h.starts().map((c) => (c.init.headers as Record<string, string> | undefined)?.authorization)).toEqual([undefined, undefined]);
+    expect(h.starts().map((c) => (c.init.headers as Record<string, string>).authorization)).toEqual([undefined, undefined]);
     await h.advance(ENGAGEMENT_VISIBLE_MS);
     expect(h.events()).toEqual(['visible']);
   });
@@ -663,19 +675,6 @@ describe('exclusions: nothing is asked at all', () => {
     dash.start({ surface: 'dashboard' });
     await dash.flush();
     expect(dash.starts().map((c) => c.body)).toEqual([{ surface: 'dashboard' }]);
-    await dash.advance(60_000);
-  });
-  it('no surface carries a credential, the app\'s included (rework 2026-12), and an unknown surface asks nothing', async () => {
-    const pub = harness();
-    expect(pub.start({ surface: 'landing', bearer: 'dt' }).status()).toBe('excluded');
-    const dash = harness();
-    expect(dash.start({ surface: 'dashboard', bearer: 'dt' }).status()).toBe('excluded');
-    const unknown = harness();
-    expect(unknown.start({ surface: 'stats-dev' as never }).status()).toBe('excluded');
-    await Promise.all([pub.advance(60_000), dash.advance(60_000), unknown.advance(60_000)]);
-    expect([...pub.calls, ...dash.calls, ...unknown.calls]).toEqual([]);
-    const app = harness();
-    expect(app.start({ surface: 'dashboard' }).status()).not.toBe('excluded');
   });
 
   it('missing web APIs leave the page alone', async () => {
@@ -710,7 +709,6 @@ describe('the entries that carry the count', () => {
     ['statistika.ts', "engage({ surface: 'statistika' })"],
     ['snimka.ts', "engage({ surface: 'snimka' })"],
     ['prijava.ts', "engage({ surface: 'proposal' })"],
-    ['dashboard.ts', "else engage({ surface: 'dashboard' })"],
   ])('%s starts its surface once, at the entry', (file, call) => {
     const source = read(`app/src/entries/${file}`);
     expect(source.split(call).length - 1).toBe(1);
@@ -724,7 +722,9 @@ describe('the entries that carry the count', () => {
       expect(source, file).toMatch(/from '\.\.\/engagement-(?:hooks|session)'/);
       expect(source, file).not.toMatch(/from '\.\.\/engagement'/);
     }
-    expect(read('app/src/engagement-hooks.ts')).not.toMatch(/^import (?!type )[^;]*from '\.\/engagement';/m);
+    for (const file of ['engagement-hooks.ts', 'engagement-session.ts']) {
+      expect(read(`app/src/${file}`), file).not.toMatch(/^import (?!type )[^;]*from '\.\/engagement';/m);
+    }
   });
   it('the proposal\'s hosted page loads its entry from the builder; the submitted file never does', async () => {
     const { render } = await import('../../scripts/build-prijava.mjs');
@@ -760,7 +760,7 @@ describe('engage: the collector loads after the page', () => {
   it('remembers a pause from before the module arrived', async () => {
     const h = harness();
     const module = deferred();
-    const handle = engage({ surface: 'dashboard' }, () => module.promise);
+    const handle = engage({ surface: 'dashboard', bearer: 'dt' }, () => module.promise);
     handle.setActive(false);
     module.resolve({ startEngagement: (o) => h.start(o) });
     await h.advance(60_000);
