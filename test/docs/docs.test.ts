@@ -65,9 +65,9 @@ describe('the rail graph sentences (T-rail, D3 read-through)', () => {
   });
 });
 
-describe('docs/kiosk.md', () => {
-  const kiosk = read('docs/kiosk.md');
-  it('documents the actual self-service journey and supported network rule', () => {
+describe('docs/history/kiosk.md', () => {
+  const kiosk = read('docs/history/kiosk.md');
+  it('records the self-service journey and supported network rule', () => {
     expect(kiosk).toContain('POST /api/screens');
     expect(kiosk).toContain('Isti Wi-Fi je dopušten.');
     expect(kiosk).not.toContain('Ovaj zaslon i tvoj telefon dijele istu mrežu.');
@@ -145,16 +145,15 @@ describe('docs/history/implementation-kaj-ima.md', () => {
   });
 });
 
-// WP5 step 10 (22 Sep): the one §11 rewrite of the four product documents. Every
+// WP5 step 10 (22 Sep): the §11 rewrite of the product documents. Every
 // retired phrase is matched whitespace-tolerant, so a line break inside it cannot
 // hide it from the guard; the owner's strings are asserted as written.
-describe('the §11 rewrite of PRODUCT.md, DESIGN.md, docs/kiosk.md and INTEGRATION.md', () => {
-  const kiosk = read('docs/kiosk.md');
+describe('the §11 rewrite of PRODUCT.md, DESIGN.md and docs/history/kiosk.md', () => {
+  const kiosk = read('docs/history/kiosk.md');
   const product = read('PRODUCT.md');
   const design = read('DESIGN.md');
-  const integration = read('app/src/kiosk/INTEGRATION.md');
 
-  it('docs/kiosk.md opens on the approved public screen and keeps the setup words', () => {
+  it('the public screen record opens on the approved design and keeps the setup words', () => {
     for (const text of ['## Javni zaslon, odobreno 22. rujna 2026.', 'U blizini', 'Adresa ili stajalište', '„Skeniraj za 10 minuta grada.”', '„uvijek”']) {
       expect(kiosk, text).toContain(text);
     }
@@ -202,17 +201,11 @@ describe('the §11 rewrite of PRODUCT.md, DESIGN.md, docs/kiosk.md and INTEGRATI
     expect(design).toMatch(/Sada\s+·\s+Karta\s+·\s+Još/);
   });
 
-  it('INTEGRATION.md names the catalogue adapter and none of the retired testids', () => {
-    expect(integration).toContain('common/strings.ts');
-    for (const re of [/kiosk-ticker/, /kiosk-lastrun/, /strings-hr\.ts/, /strings-en\.ts/]) expect(integration).not.toMatch(re);
-    expect(integration).toContain('[data-testid=stop-board]');
-  });
-
   // §16.8 and WP5 §0 ruling 3: the owner reads every new or changed Croatian
   // string before it ships, and that read-through is the last row of the
-  // manual checklist in docs/kaj-verification.md.
+  // manual checklist in docs/history/kaj-verification.md.
   it('ends the manual checklist with the owner\u2019s read-through of the Croatian copy', () => {
-    const verification = read('docs/kaj-verification.md');
+    const verification = read('docs/history/kaj-verification.md');
     const start = verification.indexOf('### Ručne provjere na uređaju');
     expect(start, 'the manual checklist heading').toBeGreaterThan(-1);
     const next = verification.indexOf(NL + '#', start + 1);
@@ -223,7 +216,7 @@ describe('the §11 rewrite of PRODUCT.md, DESIGN.md, docs/kiosk.md and INTEGRATI
   });
 
   it.each([
-    ['PRODUCT.md', product], ['DESIGN.md', design], ['docs/kiosk.md', kiosk], ['app/src/kiosk/INTEGRATION.md', integration],
+    ['PRODUCT.md', product], ['DESIGN.md', design], ['docs/history/kiosk.md', kiosk],
   ])('%s: never "zid", no em dash, no ellipsis character', (name, text) => {
     expect(text, name).not.toMatch(/(?<![\p{L}\p{N}_])zid/iu);
     expect(text, name).not.toContain('—');

@@ -1992,7 +1992,7 @@ istom računalu, iz zasebnog radnog stabla, dobiva vlastite lokalne poslužitelj
 tada sluša na 8797, poslužitelj s kratkom sesijom na 8798, a bez varijable ostaju 8787 i 8788.
 Uzorak okvira za redak U1
 opisan je u
-[`test/fixtures/frames/2026-09-21-1715-1744/README.md`](../test/fixtures/frames/2026-09-21-1715-1744/README.md):
+[`test/fixtures/frames/2026-09-21-1715-1744/README.md`](../../test/fixtures/frames/2026-09-21-1715-1744/README.md):
 162 okvira ZET-ova GTFS-RT-a samo s tramvajima, od 21. rujna 2026., od 17:15 do 17:44, isključivo
 testni podatak repozitorija. Retci A1 do A12 čitaju ključeve iz tablice „Kapija paketa WP0” iznad,
 gdje su i polazišta prije WP0.

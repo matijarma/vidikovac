@@ -1,8 +1,8 @@
 # October 2026 upgrade pass: execution files
 
-*Executed. Moved here from `docs/upgrade-2026-10-plan/` by U4 as the record of the round; the brief stays at `docs/upgrade-2026-10.md`.*
+*Executed. Moved here from `docs/upgrade-2026-10-plan/` by U4 as the record of the round.*
 
-These five files are the execution plan referenced by `docs/upgrade-2026-10.md` §4 (the packages) and §5 (lanes, seams, rules, the execution model). The brief is the master; each file here is one package with its own agent briefs, and the whole pass runs as nine briefs in parallel from one base commit, one integration, one gate, three pushes.
+These five files are the execution plan referenced by [the upgrade brief](../upgrade-2026-10.md) §4 (the packages) and §5 (lanes, seams, rules, the execution model). The brief is the master; each file here is one package with its own agent briefs, and the whole pass runs as nine briefs in parallel from one base commit, one integration, one gate, three pushes.
 
 | File | Package | Briefs | Deploy |
 |---|---|---|---|

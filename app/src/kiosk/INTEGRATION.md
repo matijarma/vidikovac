@@ -100,7 +100,7 @@ Lagano is the one place the lines board still lies in the map's cell, as
 twice for one screen and never reaches into MapLibre itself.
 
 Contract testids across this hand-off (global constraints, contract 8; the
-whole probe list is `docs/companion-2026-09-22.md` §15.6): `kiosk-live` names
+whole probe list is `docs/history/companion-2026-09-22.md` §15.6): `kiosk-live` names
 the field's section; `kiosk-map-host` and `kiosk-map` name the map container
 inside it, and `kiosk-map-host` carries `data-frame="2|4|6"` and, once the
 style idles, `data-major-labels="<count>"`; `map-note` is the outage

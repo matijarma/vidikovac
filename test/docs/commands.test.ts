@@ -5,13 +5,13 @@ import { createRequire } from 'node:module';
 // WP6 step 11: every command the verification documents tell a reader to run
 // exists. An `npm run <name>` is a script in package.json, a `node scripts/<file>`
 // is a file in scripts/, so a renamed or retired script turns this red instead of
-// leaving a dead line in README.md, docs/kiosk.md or docs/kaj-verification.md.
-// The acceptance section of docs/kaj-verification.md is held to its own floor
+// leaving a dead line in README.md, docs/history/kiosk.md or docs/history/kaj-verification.md.
+// The acceptance section of docs/history/kaj-verification.md is held to its own floor
 // (WP6 acceptance A12: at least twelve table rows) and to the house style of
 // every new Croatian document: no em dash, no ellipsis, no "zid".
 const url = (path: string) => new URL(`../../${path}`, import.meta.url);
 const read = (path: string) => readFileSync(url(path), 'utf8');
-const DOCS = ['README.md', 'docs/kiosk.md', 'docs/kaj-verification.md'];
+const DOCS = ['README.md', 'docs/history/kiosk.md', 'docs/history/kaj-verification.md'];
 const SCRIPTS = new Set(Object.keys((JSON.parse(read('package.json')) as { scripts: Record<string, string> }).scripts));
 
 /** The text from a `## ` heading up to the next `## ` heading (or the end). */
@@ -62,8 +62,8 @@ describe('commands cited in the verification documents', () => {
   });
 });
 
-describe('docs/kaj-verification.md, "Prihvaćanje, companion 2026-09"', () => {
-  const doc = read('docs/kaj-verification.md');
+describe('docs/history/kaj-verification.md, "Prihvaćanje, companion 2026-09"', () => {
+  const doc = read('docs/history/kaj-verification.md');
   const acceptance = section(doc, 'Prihvaćanje, companion 2026-09');
 
   it('holds the acceptance table, the 3-metre rule, the device checklist and what never enters git', () => {
