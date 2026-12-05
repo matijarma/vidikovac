@@ -319,11 +319,28 @@ describe('migrate-r2 CLI', () => {
     const json = result.json[0];
     expect(json.copied).toEqual({ objects: 1, bytes: 3 });
     expect(json.overLimit).toEqual(['archive/strike-2026-09/public/huge.pb']);
-    expect(json.failed.map((f: { key: string }) => f.key).sort()).toEqual(['archive/strike-2026-09/public/a.pb', 'archive/strike-2026-09/public/huge.pb']);
-    expect(json.failed.find((f: { key: string }) => f.key.endsWith('a.pb')).reason).toMatch(/read-back/);
+    // Other bytes read back after our put: another write landed (or the upload broke). Never counted as copied.
+    expect(json.conflicts).toEqual([{ key: 'archive/strike-2026-09/public/a.pb', reason: expect.stringMatching(/read-back/) }]);
+    expect(json.failed.map((f: { key: string }) => f.key)).toEqual(['archive/strike-2026-09/public/huge.pb']);
     expect(json.failed.find((f: { key: string }) => f.key.endsWith('huge.pb')).reason).toMatch(/put limit/);
     expect(calls().some((c) => c.argv[3]?.endsWith('huge.pb'))).toBe(false);
     expect(readdirSync(tmp)).toEqual([]);
+  });
+
+  it('without --overwrite a put is create-only: a key written since the listing is a conflict, never overwritten', () => {
+    put(OLD, 'vidikovac-maps', 'city/v1/chunks/race.json', 'old bytes');
+    put(OLD, 'vidikovac-maps', 'city/v1/chunks/calm.json', 'calm');
+    const result = run([...accounts(), '--prefix', 'city/v1/'], { FAKE_CF_APPEAR: 'city/v1/chunks/race.json' });
+    expect(result.status).toBe(1);
+    expect(result.json[0]).toMatchObject({ copied: { objects: 1 }, failed: [], differs: [] });
+    expect(result.json[0].conflicts).toEqual([{ key: 'city/v1/chunks/race.json', reason: expect.stringMatching(/appeared/) }]);
+    expect(object(NEW, 'kajima-maps', 'city/v1/chunks/race.json').toString()).toBe('written by another writer');
+    expect(calls().filter((c) => c.argv[2] === 'put').map((c) => c.argv[3])).toEqual(['city/v1/chunks/calm.json']);
+    // With --overwrite there is no create-only check: replacing is what was asked for.
+    rmSync(join(cfRoot, 'calls.ndjson'));
+    const forced = run([...accounts(), '--prefix', 'city/v1/', '--overwrite']);
+    expect(forced.status).toBe(0);
+    expect(object(NEW, 'kajima-maps', 'city/v1/chunks/race.json').toString()).toBe('old bytes');
   });
 
   it('a key gone between list and get is a failure with the 10007 reason, not a crash', () => {

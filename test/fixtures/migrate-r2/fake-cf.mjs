@@ -9,7 +9,10 @@
 // as {contentType, custom_metadata, size} (size overrides the listed size). Verbs: r2 objects list|get|put; anything
 // else exits 3. $FAKE_CF_CORRUPT_PUT=<key> stores other bytes on a put of that
 // key (to prove the read-back check); $FAKE_CF_GET_MISSING=<key> answers a get
-// of that key with the missing-key error (a key gone between list and get).
+// of that key with the missing-key error (a key gone between list and get);
+// $FAKE_CF_APPEAR=<key> makes another writer's object appear at that key in the
+// listed account when a list asks for exactly that key as its prefix (a write
+// that races the copy).
 // Credentials: a call with CLOUDFLARE_API_TOKEN logs it as `token`; $FAKE_CF_TOKENS
 // ({token: account}) scopes each token to one account, as a Cloudflare API token
 // scoped to one account is: any call with it on another account fails with 403.
@@ -59,6 +62,10 @@ function keys(dir, prefix = '') {
 
 if (verb === 'list') {
   const prefix = option('--prefix') ?? '';
+  if (process.env.FAKE_CF_APPEAR && process.env.FAKE_CF_APPEAR === prefix) {
+    mkdirSync(dirname(join(base, prefix)), { recursive: true });
+    writeFileSync(join(base, prefix), 'written by another writer');
+  }
   const after = option('--start-after');
   const perPage = Number(option('--per-page') ?? 1000);
   const page = keys(base).filter((k) => k.startsWith(prefix) && (after === undefined || k > after)).sort().slice(0, perPage);

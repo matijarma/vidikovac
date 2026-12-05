@@ -40,6 +40,12 @@
 // (city/v1/manifest.json is the new CatalogueDO's). Only --overwrite replaces such
 // objects with the old account's bytes (the TC resync of transit/, whose registry
 // only the old runner writes until cutover). A `differs` without --overwrite exits 1.
+// A put without --overwrite is create-only. cf 1.0.0-beta.28 has no conditional
+// put (no If-None-Match), so it is emulated: the exact key is listed on the
+// destination right before the put, and one that appeared since the first
+// listing is a `conflict` and not written; after the put, a read-back with other
+// bytes is a `conflict` too (another write landed). Conflicts exit 1. What stays
+// open is the moment between that check and the put itself.
 // Otherwise (missing at the destination) the source is downloaded into a private temp dir (removed at the end, also on
 // error), its size checked against the listing, put with the source's
 // content-type (custom metadata cannot be carried by cf), read back and compared
@@ -50,7 +56,8 @@
 //   {"prefix","from":{"account","bucket"},"to":{"account","bucket"},"dryRun","before",
 //    "source":{"objects","bytes"},"excluded","present":{"objects","bytes"},
 //    "toCopy":{"objects","bytes"},"otherSize":{"objects","bytes"},"overwrite","overLimit":[key],
-//    "same":{"objects","bytes"},"copied":{"objects","bytes"},"differs":[key],"failed":[{"key","reason"}]}
+//    "same":{"objects","bytes"},"copied":{"objects","bytes"},"differs":[key],"conflicts":[{"key","reason"}],
+//    "failed":[{"key","reason"}]}
 // `present` = at the destination with the same size (verified by hash in a real
 // run), `toCopy` = missing or of another size, `otherSize` = the part of toCopy
 // the destination holds with another size (copied only with --overwrite). `before` is null except for
@@ -368,7 +375,14 @@ function checkSize(path, size, what) {
   if (actual !== size) throw new Error(`${what} is ${actual} bytes, the listing says ${size}`);
 }
 
-/** One object of a real run: `same`, `copied`, `differs` (the destination holds other bytes; kept) or `failed`. */
+/** Whether the destination holds exactly this key now (a list with the key as prefix). */
+async function exists(cf, bucket, key) {
+  const page = JSON.parse(await cf('to', 'list', { bucket, prefix: key, perPage: 10 }));
+  return Array.isArray(page) && page.some((item) => item?.key === key);
+}
+
+/** One object of a real run: `same`, `copied`, `differs` (the destination holds other bytes; kept), `conflict`
+ * (another write raced this one; kept) or `failed`. */
 async function migrateObject(cf, entry, { src, dst }, tmp, n, overwrite = false) {
   const files = { src: join(tmp, `${n}.src`), dst: join(tmp, `${n}.dst`), back: join(tmp, `${n}.back`) };
   try {
@@ -389,9 +403,14 @@ async function migrateObject(cf, entry, { src, dst }, tmp, n, overwrite = false)
       checkSize(files.src, src.size, 'the source download');
       srcHash = await sha256File(files.src);
     }
+    if (!overwrite && await exists(cf, entry.to, src.key)) {
+      return { state: 'conflict', key: src.key, reason: 'appeared at the destination since the listing: another writer; kept (create-only)' };
+    }
     await cf('to', 'put', { bucket: entry.to, key: src.key, file: files.src, contentType: src.http_metadata?.contentType || 'application/octet-stream' });
     await cf('to', 'get', { bucket: entry.to, key: src.key, out: files.back });
-    if (statSync(files.back).size !== src.size || (await sha256File(files.back)) !== srcHash) throw new Error('the read-back differs from the source (SHA-256)');
+    if (statSync(files.back).size !== src.size || (await sha256File(files.back)) !== srcHash) {
+      return { state: 'conflict', key: src.key, reason: 'the read-back differs from the source (SHA-256): another write landed, or the upload broke' };
+    }
     return { state: 'copied', key: src.key, size: src.size };
   } catch (error) {
     return { state: 'failed', key: src.key, reason: error instanceof Error ? error.message : String(error) };
@@ -410,6 +429,7 @@ export async function migratePrefix({ cf, prefix, accounts, before, dryRun, over
     prefix, from: { account: accounts.from, bucket: entry.from }, to: { account: accounts.to, bucket: entry.to }, dryRun,
     before: entry.history ? before : null, source: zero, excluded: 0, present: zero, toCopy: zero, otherSize: zero, overwrite,
     /** @type {string[]} */ overLimit: [], same: zero, copied: zero, /** @type {string[]} */ differs: [],
+    /** @type {{ key: string, reason: string }[]} */ conflicts: [],
     /** @type {{ key: string | null, reason: string }[]} */ failed: [],
   };
   log(`migrate-r2: ${prefix} ${entry.from} (${accounts.from}) -> ${entry.to} (${accounts.to})${dryRun ? ', dry run' : ''}${result.before ? `, days before ${result.before}` : ''}`);
@@ -441,14 +461,15 @@ export async function migratePrefix({ cf, prefix, accounts, before, dryRun, over
   const work = [...plan.present, ...plan.toCopy];
   const outcomes = await pool(work, jobs, async (item, n) => {
     const outcome = await migrateObject(cf, entry, item, tmp, n, overwrite);
-    log(`  ${outcome.state} ${outcome.key}${outcome.state === 'failed' ? `: ${outcome.reason}` : outcome.state === 'differs' ? ' (other bytes at the destination; kept without --overwrite)' : ` (${outcome.size} bytes)`}`);
+    log(`  ${outcome.state} ${outcome.key}${outcome.state === 'failed' || outcome.state === 'conflict' ? `: ${outcome.reason}` : outcome.state === 'differs' ? ' (other bytes at the destination; kept without --overwrite)' : ` (${outcome.size} bytes)`}`);
     return outcome;
   });
   result.same = tally(outcomes.filter((o) => o.state === 'same'));
   result.copied = tally(outcomes.filter((o) => o.state === 'copied'));
   result.differs = outcomes.filter((o) => o.state === 'differs').map((o) => o.key);
+  result.conflicts = outcomes.filter((o) => o.state === 'conflict').map((o) => ({ key: o.key, reason: o.reason }));
   result.failed = outcomes.filter((o) => o.state === 'failed').map((o) => ({ key: o.key, reason: o.reason }));
-  log(`  done: ${result.copied.objects} copied, ${result.same.objects} same, ${result.differs.length} differ (kept), ${result.failed.length} failed`);
+  log(`  done: ${result.copied.objects} copied, ${result.same.objects} same, ${result.differs.length} differ (kept), ${result.conflicts.length} conflicts (kept), ${result.failed.length} failed`);
   return result;
 }
 
@@ -482,7 +503,7 @@ export async function main(argv) {
   try {
     for (const prefix of options.prefixes) {
       const result = await migratePrefix({ cf, prefix, accounts, before: options.before, dryRun: options.dryRun, overwrite: options.overwrite, jobs: options.jobs, tmp });
-      if (result.failed.length || result.differs.length) failed = true;
+      if (result.failed.length || result.differs.length || result.conflicts.length) failed = true;
       console.log(JSON.stringify(result));
     }
   } finally {
