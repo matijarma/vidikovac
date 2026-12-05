@@ -64,12 +64,27 @@ const VI = /(?<![\p{L}\p{N}_])(?:Vi|Vam)(?![\p{L}\p{N}_])|(?<![\p{L}\p{N}_])Vaš
 
 describe('punctuation: no em dash and no double hyphen in copy', () => {
   it('covers the catalogues, the two worker pages and every static HTML entry', () => {
-    expect(staticHtml()).toEqual(['app/dev/index.html', 'app/index.html', 'app/izvori/index.html', 'app/prijava/index.html', 'app/pristupacnost/index.html', 'app/privatnost/index.html', 'app/snimka/index.html', 'app/statistika/index.html']);
+    expect(staticHtml()).toEqual(['app/dev/index.html', 'app/index.html', 'app/izvori/index.html', 'app/o-aplikaciji/index.html', 'app/prijava/index.html', 'app/pristupacnost/index.html', 'app/privatnost/index.html', 'app/snimka/index.html', 'app/statistika/index.html']);
   });
   it.each(PUNCTUATION_FILES)('%s carries no U+2014 and no " -- "', (file) => {
     const text = read(file);
     expect(text, 'U+2014').not.toContain('—');
     expect(text, '" -- "').not.toContain(' -- ');
+  });
+});
+
+// Rework 2026-12: the pages rewritten for the new reality, the decline banner and the copy record are new documents:
+// no "zid", no em dash and no ellipsis character.
+describe('new copy of the rework (2026-12)', () => {
+  const NEW_COPY = [
+    'app/o-aplikaciji/index.html', 'app/privatnost/index.html', 'app/pristupacnost/index.html', 'app/src/izvori-render.ts',
+    'docs/prijava/src/odluka.html', 'docs/copy-hr-2026-12.md',
+  ];
+  it.each(NEW_COPY)('%s: never "zid", no em dash, no ellipsis character', (file) => {
+    const text = read(file);
+    expect(text).not.toMatch(/(?<![\p{L}\p{N}_])zid/iu);
+    expect(text).not.toContain('\u2014');
+    expect(text).not.toContain('\u2026');
   });
 });
 

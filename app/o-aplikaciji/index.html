@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="hr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kaj ima? · O aplikaciji</title>
+<meta name="description" content="Kaj ima? je besplatna web-aplikacija za Zagreb: polasci, vozila na karti, vrijeme i događanja. Tko je izrađuje, kako je nastala i gdje je izvorni kod.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/src/ui/tokens.css">
+<link rel="stylesheet" href="/src/ui/base.css">
+<script type="module" src="/src/entries/theme-init.ts"></script>
+</head>
+<body>
+<a class="skip-link" href="#sadrzaj">Prijeđi na sadržaj</a>
+<header class="page-head">
+  <p class="page-nav"><a class="page-brand" href="/">Kaj ima<span class="mark">?</span></a></p>
+</header>
+<main class="page">
+  <h1 id="sadrzaj">O aplikaciji</h1>
+  <section id="sto-je" aria-labelledby="sto-je-h">
+    <h2 id="sto-je-h">Što je Kaj ima?</h2>
+    <p>Kaj ima? je besplatna web-aplikacija za Zagreb. Na jednom mjestu pokazuje polaske tramvaja i autobusa, vozila na karti uživo, vrijeme i stanje u gradu te što se u gradu događa. Podaci dolaze iz otvorenih i javno dostupnih izvora, a uz svaki je naveden izvor.</p>
+    <p>Aplikacija se otvara u pregledniku, na telefonu i na računalu, bez korisničkog računa. Može se dodati i na početni zaslon telefona. <a href="/">Otvori aplikaciju</a>.</p>
+  </section>
+  <section id="tko" aria-labelledby="tko-h">
+    <h2 id="tko-h">Tko je izrađuje</h2>
+    <p>Aplikaciju izrađuje i održava Matija Radeljak, osobno, u Zagrebu. Besplatna je, bez oglasa i bez praćenja.</p>
+  </section>
+  <section id="nastanak" aria-labelledby="nastanak-h">
+    <h2 id="nastanak-h">Kako je nastala</h2>
+    <p>Aplikacija je nastala 2026. za Javni poziv Grada Zagreba za projekte korištenja otvorenih podataka. Prijava je predlagala javne zaslone u kafićima i knjižnicama, s kojih bi se aplikacija na telefonu otvarala na deset minuta.</p>
+    <p>Grad Zagreb je 4. prosinca 2026. obavijestio da projekt nije dobio potporu. Aplikacija je ostala jer je njezin autor koristi svaki dan, sada bez zaslona i bez vremenskog ograničenja: otvara se odmah, svakome. Prijava je sačuvana onakva kakva je predana, uz službenu obavijest: <a href="/prijava/">Prijava projekta</a>.</p>
+  </section>
+  <section id="sadrzaj-aplikacije" aria-labelledby="sadrzaj-aplikacije-h">
+    <h2 id="sadrzaj-aplikacije-h">Što još ima</h2>
+    <ul>
+      <li><a href="/izvori/">Izvori</a>: svi izvori podataka, s licencom i navodom izvora.</li>
+      <li><a href="/statistika/">Statistika</a>: koliko se čeka tramvaj na stajalištu, izmjereno iz ZET-ovih podataka o vozilima.</li>
+      <li><a href="/open/">Otvoreni podaci</a>: izvedeni skupovi podataka koje aplikacija smije ponovno objaviti, s katalogom.</li>
+      <li><a href="/snimka/">Snimka</a>: tri dana bez tramvaja, od 28. do 30. rujna 2026., iz podataka koje je aplikacija tada imala.</li>
+    </ul>
+  </section>
+  <section id="privatnost" aria-labelledby="privatnost-h">
+    <h2 id="privatnost-h">Privatnost</h2>
+    <p>Nema korisničkog računa, oglasa ni praćenja. Spremljene linije, stajališta i mjesta te postavke ostaju na tvom uređaju. Poslužitelj prima samo zahtjeve za podatke i broji otvaranja stranica, bez identifikatora. Položaj uređaja aplikacija koristi samo kad na karti dodirneš gumb za lokaciju, i ne šalje ga poslužitelju. Sve pojedinosti su na stranici <a href="/privatnost/">Privatnost</a>.</p>
+  </section>
+  <section id="kod" aria-labelledby="kod-h">
+    <h2 id="kod-h">Izvorni kod</h2>
+    <p>Izvorni kod je javan na GitHubu, u repozitoriju <a href="https://github.com/matijarma/vidikovac" rel="noopener noreferrer">matijarma/vidikovac</a>, pod licencom AGPL-3.0-or-later. Podaci imaju vlastite licence, navedene na stranici <a href="/izvori/">Izvori</a>.</p>
+    <p class="izvor-meta">AGPL-3.0-or-later · Matija Radeljak · Zagreb</p>
+  </section>
+  <section id="kontakt" aria-labelledby="kontakt-h">
+    <h2 id="kontakt-h">Kontakt</h2>
+    <p>Pitanja, pogreške i prijedloge piši kao prijavu na GitHubu: <a href="https://github.com/matijarma/vidikovac/issues" rel="noopener noreferrer">github.com/matijarma/vidikovac/issues</a>. To je jedini kontakt; za pisanje treba GitHub račun. Prijave su javne, pa u njih ne upisuj osobne podatke.</p>
+  </section>
+</main>
+<footer class="page-foot">
+  <nav class="page-nav" aria-label="Stranice"><a href="/">Aplikacija</a> <a href="/o-aplikaciji/" aria-current="page">O aplikaciji</a> <a href="/statistika/">Statistika</a> <a href="/izvori/">Izvori</a> <a href="/open/">Otvoreni podaci</a> <a href="/privatnost/">Privatnost</a> <a href="/pristupacnost/">Pristupačnost</a></nav>
+</footer>
+<script type="module" src="/src/entries/static.ts"></script>
+</body>
+</html>
