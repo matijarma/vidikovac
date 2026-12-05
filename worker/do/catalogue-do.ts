@@ -5,6 +5,14 @@ import { contentHash } from '../city/normalize';
 import type {ReferenceSource} from '../city/sources';
 import { loadRetainedReleases, loadTransitRelease, protectedReleaseHashes, refreshableSources, transitIdentityOf, type TransitIdentity, type TransitReleaseState } from '../city/transit-release';
 import type {CatalogueEntry} from '../../shared/city/types';
+import { staticWatchDeps, watchStaticFeed, type StaticWatchDeps } from '../feed/static-watch';
+import { logError } from '../log';
+
+/** Test seam for the static-feed watch: a stand-in for its HEAD. Under APP_ENV=test the watch runs only with one. */
+let staticWatchHead: StaticWatchDeps['head'] | null = null;
+export function setStaticWatchHeadForTest(head: StaticWatchDeps['head'] | null): void {
+  staticWatchHead = head;
+}
 export class CatalogueDO extends DurableObject<Env> {
   private running = false;
   runtimeIdentity(): { apiVersion: 1; deploymentId: string | null } {
@@ -24,6 +32,13 @@ export class CatalogueDO extends DurableObject<Env> {
   }
   async ensureRunning(): Promise<void> {
     if (await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(Date.now() + 1000);
+    await this.watchStatic().catch((error) => logError('static_watch_failed', error));
+  }
+  /** Once an hour (its clock in a meta row): has ZET published a static GTFS newer than our artefacts? */
+  async watchStatic(): Promise<void> {
+    if (this.env.APP_ENV === 'test' && !staticWatchHead) return;
+    const deps = staticWatchDeps(this.env, this.ctx.storage, this.ctx);
+    await watchStaticFeed(staticWatchHead ? { ...deps, head: staticWatchHead } : deps);
   }
   async alarm(): Promise<void> {
     if (this.running) return;

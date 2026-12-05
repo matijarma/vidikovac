@@ -5,11 +5,8 @@ import {
   CETVRTI_DATASET,
   CKAN_GEO_SOURCE_LIMIT,
   POI_CATEGORIES,
-  ZBORNA_MJESTA_LAYER,
-  ZBORNA_MJESTA_URL,
   featureCentroid,
   fetchCkanGeo,
-  parseCkanRecords,
   parseGradskeCetvrti,
   ringCentroid,
   titleCaseHr,
@@ -18,17 +15,14 @@ import { DATA_KEYS, type FetchContext } from '../../worker/feed/schema';
 
 const cetvrti = JSON.parse(readFileSync(new URL('../fixtures/gradske_cetvrti.geojson', import.meta.url), 'utf8'));
 const NOW = '2026-09-11T10:00:00.000Z';
-const ASSEMBLY_URL = ZBORNA_MJESTA_URL;
 const emptyCollection = { type: 'FeatureCollection', features: [] };
-const goodAssembly = [{ naziv: 'Zrinjevac', lat: 45.811, lon: 15.978 }];
 const response = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 
-function context(overrides: { districts?: () => Response; assembly?: () => Response } = {}): FetchContext {
+function context(overrides: { districts?: () => Response } = {}): FetchContext {
   return {
     now: () => new Date(NOW),
     fetch: async (url) => {
       if (url === ARCGIS_CETVRTI_URL) return overrides.districts?.() ?? response(cetvrti);
-      if (url === ASSEMBLY_URL) return overrides.assembly?.() ?? response(goodAssembly);
       throw new Error(`unexpected source URL: ${url}`);
     },
   };
@@ -117,183 +111,28 @@ describe('parseGradskeCetvrti', () => {
   });
 });
 
-describe('parseCkanRecords', () => {
-  it('reads either a FeatureCollection or a flat record list', () => {
-    const geo = parseCkanRecords(
-      {
-        type: 'FeatureCollection',
-        features: [
-          { properties: { naziv: 'Zrinjevac', adresa: 'Trg Nikole Šubića Zrinskog' }, geometry: { type: 'Point', coordinates: [15.978, 45.811] } },
-        ],
-      },
-      ZBORNA_MJESTA_LAYER,
-    );
-    expect(geo).toHaveLength(1);
-    expect(geo[0]).toMatchObject({
-      kind: 'poi',
-      title: 'Zrinjevac',
-      summary: 'Trg Nikole Šubića Zrinskog',
-      geo: { type: 'Point', coordinates: [15.978, 45.811] },
-      data: { layer: ZBORNA_MJESTA_LAYER, category: POI_CATEGORIES[ZBORNA_MJESTA_LAYER] },
-    });
-
-    const flat = parseCkanRecords(
-      [{ naziv: 'Park Stara Trešnjevka', lat: 45.805, lon: 15.94 }, { ime: 'Bez koordinata' }, 'smeće'],
-      ZBORNA_MJESTA_LAYER,
-    );
-    expect(flat.map((item) => item.title)).toEqual(['Park Stara Trešnjevka', 'Bez koordinata']);
-    expect(flat[0].geo).toEqual({ type: 'Point', coordinates: [15.94, 45.805] });
-    expect(flat[1].geo).toBeUndefined();
-    expect(parseCkanRecords(null, 'x')).toEqual([]);
-  });
-
-  it('reads the exact official assembly schema and preserves source spelling and ids', () => {
-    // Samples from the successful official GeoJSON download, resource
-    // d30eb215-3ce2-48f8-88b2-6ffac82d46b5. These are not invented POIs.
-    const features = [
-      { type: 'Feature', id: 1, geometry: { type: 'Point', coordinates: [15.9807010621406, 45.8157108589494] },
-        properties: { OBJECTID: 1, gradska_ce: 'Gornji Grad-Medveščak', zboriste: 'Park Ribnjak' } },
-      { type: 'Feature', id: 4, geometry: { type: 'Point', coordinates: [16.0140627292642, 45.8742610441023] },
-        properties: { OBJECTID: 4, gradska_ce: 'Podsljeme', zboriste: 'OŠ Markueevec' } },
-    ];
-    const items = parseCkanRecords({ type: 'FeatureCollection', features }, ZBORNA_MJESTA_LAYER);
-    expect(items).toHaveLength(2);
-    expect(items[0]).toMatchObject({
-      id: 'zborna-mjesta:1', title: 'Park Ribnjak', summary: 'Gornji Grad-Medveščak',
-      geo: { type: 'Point', coordinates: [15.9807010621406, 45.8157108589494] },
-    });
-    expect(items[1].title).toBe('OŠ Markueevec');
-    expect(parseCkanRecords({ features: [...features].reverse() }, ZBORNA_MJESTA_LAYER).map((item) => item.id))
-      .toEqual(['zborna-mjesta:4', 'zborna-mjesta:1']);
-  });
-
-  it('carries the district as data.district when the record names one, and no key at all when it does not (R-K4)', () => {
-    const items = parseCkanRecords({ type: 'FeatureCollection', features: [
-      { type: 'Feature', id: 1, geometry: { type: 'Point', coordinates: [15.9807010621406, 45.8157108589494] },
-        properties: { OBJECTID: 1, gradska_ce: 'Gornji Grad-Medveščak', zboriste: 'Park Ribnjak', adresa: 'Ribnjak 1' } },
-      { type: 'Feature', id: 2, geometry: { type: 'Point', coordinates: [15.978, 45.811] },
-        properties: { OBJECTID: 2, zboriste: 'Zrinjevac' } },
-    ] }, ZBORNA_MJESTA_LAYER);
-    expect(items[0].data).toEqual({ layer: ZBORNA_MJESTA_LAYER, category: POI_CATEGORIES[ZBORNA_MJESTA_LAYER], district: 'Gornji Grad-Medveščak' });
-    // The address still wins the summary; the district is its own field now, not only the fallback.
-    expect(items[0].summary).toBe('Ribnjak 1');
-    expect(items[1].data).toEqual({ layer: ZBORNA_MJESTA_LAYER, category: POI_CATEGORIES[ZBORNA_MJESTA_LAYER] });
-    expect(DATA_KEYS.poi).toContain('district');
-  });
-
-  it.each([null, undefined, '', ' ', false, true, {}, [], [0], 'NaN', Infinity])(
-    'does not manufacture coordinates from %j', (value) => {
-      const items = parseCkanRecords([{ naziv: 'Bez koordinata', lon: value, lat: value }], ZBORNA_MJESTA_LAYER);
-      expect(items).toHaveLength(1);
-      expect(items[0].geo).toBeUndefined();
-    },
-  );
-
-  it('accepts explicit numeric strings and real zeroes, but rejects invalid coordinate ranges', () => {
-    const items = parseCkanRecords([
-      { naziv: 'Str', lon: '15.98', lat: '45.81' },
-      { naziv: 'Zero', lon: 0, lat: 0 },
-      { naziv: 'Projected', x: 459000, y: 5073000 },
-      { naziv: 'Fallback', lon: null, lng: '15.98', lat: null, latitude: '45.81' },
-    ], ZBORNA_MJESTA_LAYER);
-    expect(items[0].geo?.coordinates).toEqual([15.98, 45.81]);
-    expect(items[1].geo?.coordinates).toEqual([0, 0]);
-    expect(items[2].geo).toBeUndefined();
-    expect(items[3].geo?.coordinates).toEqual([15.98, 45.81]);
-  });
-
-  it('only emits string names and summaries', () => {
-    const items = parseCkanRecords([
-      { naziv: { name: 'object' }, adresa: 'wrong' },
-      { naziv: ' Named ', adresa: { value: 'object' } },
-      { naziv: 'District', adresa: [], gradska_ce: ' Podsljeme ' },
-      { naziv: 'No summary', adresa: 123 },
-      { naziv: 'Blank summary', adresa: '  ' },
-    ], ZBORNA_MJESTA_LAYER);
-    expect(items.map((item) => item.title)).toEqual(['Named', 'District', 'No summary', 'Blank summary']);
-    expect(items.map((item) => item.summary)).toEqual([undefined, 'Podsljeme', undefined, undefined]);
-  });
-
-});
-
+// The civil-protection assembly points went with the safety page (rework, December 2026): one layer, the districts.
 describe('fetchCkanGeo', () => {
-  it('reads the assembly points straight from the portal resource, never through CKAN /api/, and keeps the districts', async () => {
+  it('reads only the districts, straight from the City\'s ArcGIS service, never through CKAN /api/', async () => {
     const asked: string[] = [];
     const payload = await fetchCkanGeo({
-      now: () => new Date('2026-09-11T10:00:00.000Z'),
-      fetch: async (url) => {
-        asked.push(url);
-        if (url === ARCGIS_CETVRTI_URL) return new Response(JSON.stringify(cetvrti));
-        return new Response(JSON.stringify([{ naziv: 'Zrinjevac', lat: 45.811, lon: 15.978 }]), {
-          headers: { 'last-modified': 'Tue, 01 Sep 2026 08:00:00 GMT' },
-        });
-      },
+      now: () => new Date(NOW),
+      fetch: async (url) => { asked.push(url); return response(cetvrti); },
     });
-
-    expect(asked).toEqual([ARCGIS_CETVRTI_URL, ZBORNA_MJESTA_URL]);
-    for (const url of asked) expect(url).not.toContain('data.zagreb.hr/api/');
-    expect(payload.items.filter((item) => item.data?.layer === CETVRTI_DATASET)).toHaveLength(17);
-    expect(payload.items.filter((item) => item.data?.layer === ZBORNA_MJESTA_LAYER)).toHaveLength(1);
+    expect(asked).toEqual([ARCGIS_CETVRTI_URL]);
+    expect(asked[0]).not.toContain('data.zagreb.hr/api/');
+    expect(payload.items).toHaveLength(17);
+    expect(payload.items.every((item) => item.data?.layer === CETVRTI_DATASET)).toBe(true);
     expect(payload.sourceUpdatedAt).toBeUndefined();
-    expect(payload.sources).toEqual({
-      'gradske-cetvrti': { status: 'live', itemCount: 17, totalItems: 17, fetchedAt: NOW },
-      'zborna-mjesta': {
-        status: 'live', itemCount: 1, totalItems: 1, fetchedAt: NOW, sourceUpdatedAt: '2026-09-01T08:00:00.000Z',
-      },
-    });
-    expect(payload.coverage).toEqual({ shown: 18, total: 18, limited: false });
+    expect(payload.sources).toEqual({ 'gradske-cetvrti': { status: 'live', itemCount: 17, totalItems: 17, fetchedAt: NOW } });
+    expect(payload.coverage).toEqual({ shown: 17, total: 17, limited: false });
   });
 
-  it('keeps the districts when the portal is unreachable, and throws only when both layers fail', async () => {
-    const partial = await fetchCkanGeo({
-      now: () => new Date('2026-09-11T10:00:00.000Z'),
-      fetch: async (url) => {
-        if (url === ARCGIS_CETVRTI_URL) return new Response(JSON.stringify(cetvrti));
-        throw new Error('upstream 503');
-      },
-    });
-    expect(partial.items).toHaveLength(17);
-    expect(partial.sources?.['zborna-mjesta']).toEqual({ status: 'down', itemCount: 0 });
-    expect(partial.coverage).toEqual({ shown: 17, limited: true });
-
-    await expect(
-      fetchCkanGeo({
-        now: () => new Date('2026-09-11T10:00:00.000Z'),
-        fetch: async () => {
-          throw new Error('upstream 503');
-        },
-      }),
-    ).rejects.toThrow(/ckan-geo/);
-  });
-
-  it('keeps assembly availability independent when the district request fails', async () => {
-    const payload = await fetchCkanGeo(context({ districts: () => response(emptyCollection, 503) }));
-    expect(payload.items).toHaveLength(1);
-    expect(payload.sources?.['gradske-cetvrti']).toEqual({ status: 'down', itemCount: 0 });
-    expect(payload.sources?.['zborna-mjesta']).toMatchObject({ status: 'live', itemCount: 1, totalItems: 1 });
-    expect(payload.coverage).toEqual({ shown: 1, limited: true });
-  });
-
-  it('accepts successful empty collections for both sources', async () => {
-    const payload = await fetchCkanGeo(context({
-      districts: () => response(emptyCollection),
-      assembly: () => response(emptyCollection),
-    }));
+  it('accepts a successful empty collection as live zero', async () => {
+    const payload = await fetchCkanGeo(context({ districts: () => response(emptyCollection) }));
     expect(payload.items).toEqual([]);
     expect(payload.sources?.['gradske-cetvrti']).toEqual({ status: 'live', itemCount: 0, totalItems: 0, fetchedAt: NOW });
-    expect(payload.sources?.['zborna-mjesta']).toMatchObject({ status: 'live', itemCount: 0, totalItems: 0, fetchedAt: NOW });
     expect(payload.coverage).toEqual({ shown: 0, total: 0, limited: false });
-  });
-
-  it.each(['districts', 'assembly'] as const)('does not throw when only %s succeeds with an empty collection', async (source) => {
-    const payload = await fetchCkanGeo(context({
-      districts: () => response(source === 'districts' ? emptyCollection : { error: { code: 500 } }),
-      assembly: () => response(source === 'assembly' ? [] : { error: { code: 500 } }),
-    }));
-    expect(payload.items).toEqual([]);
-    expect(payload.sources?.[source === 'districts' ? CETVRTI_DATASET : ZBORNA_MJESTA_LAYER])
-      .toMatchObject({ status: 'live', itemCount: 0, totalItems: 0 });
-    expect(payload.coverage).toEqual({ shown: 0, limited: true });
   });
 
   it.each([
@@ -309,54 +148,8 @@ describe('fetchCkanGeo', () => {
     ['wrong features shape', () => response({ features: {} })],
     ['wrong GeoJSON type', () => response({ type: 'Feature', features: [] })],
     ['unreadable nonempty collection', () => response({ type: 'FeatureCollection', features: [{ unexpected: true }] })],
-  ] as const)('treats %s as failure, not successful zero', async (_label, failedResponse) => {
-    const partial = await fetchCkanGeo(context({ assembly: failedResponse }));
-    expect(partial.items).toHaveLength(17);
-    expect(partial.sources?.['zborna-mjesta']).toEqual({ status: 'down', itemCount: 0 });
-    expect(partial.coverage).toEqual({ shown: 17, limited: true });
-    await expect(fetchCkanGeo(context({ districts: failedResponse, assembly: failedResponse }))).rejects.toThrow(/ckan-geo/);
-  });
-
-  it.each([
-    () => response(emptyCollection, 503),
-    () => new Response('<html>portal down</html>'),
-    () => response({ success: false }),
-  ])('does not equate an unreadable assembly download with an empty assembly layer', async (assembly) => {
-    const payload = await fetchCkanGeo(context({ assembly }));
-    expect(payload.sources?.['zborna-mjesta']).toEqual({ status: 'down', itemCount: 0 });
-    expect(payload.coverage).toEqual({ shown: 17, limited: true });
-  });
-
-  it('takes the assembly date from the portal Last-Modified header, never the fetch time or a shared district timestamp', async () => {
-    const payload = await fetchCkanGeo(context({ assembly: () => new Response(JSON.stringify(goodAssembly), {
-      headers: { 'last-modified': 'Thu, 02 Jan 2025 12:39:07 GMT' },
-    }) }));
-    expect(payload.sources?.['zborna-mjesta']?.sourceUpdatedAt).toBe('2025-01-02T12:39:07.000Z');
-    expect(payload.sources?.['gradske-cetvrti']?.sourceUpdatedAt).toBeUndefined();
-    expect(payload.sourceUpdatedAt).toBeUndefined();
-  });
-
-  it('omits an unparsable or missing Last-Modified without replacing it with fetchedAt', async () => {
-    const payload = await fetchCkanGeo(context({ assembly: () => new Response(JSON.stringify(goodAssembly), {
-      headers: { 'last-modified': 'not a date' },
-    }) }));
-    expect(payload.sources?.['zborna-mjesta']?.sourceUpdatedAt).toBeUndefined();
-    expect(payload.sources?.['zborna-mjesta']?.fetchedAt).toBe(NOW);
-  });
-
-  it('reports pre-cap row counts rather than pretending the cap is the whole collection', async () => {
-    const total = CKAN_GEO_SOURCE_LIMIT + 3;
-    const payload = await fetchCkanGeo(context({ assembly: () => response(
-      Array.from({ length: total }, (_, index) => ({ id: index, naziv: `Test ${index}`, lon: 15.98, lat: 45.81 })),
-    ) }));
-    expect(payload.sources?.['zborna-mjesta']).toMatchObject({ status: 'live', itemCount: CKAN_GEO_SOURCE_LIMIT, totalItems: total });
-    expect(payload.coverage).toEqual({ shown: 17 + CKAN_GEO_SOURCE_LIMIT, total: 17 + total, limited: true });
-  });
-
-  it('reports omitted malformed rows as incomplete coverage', async () => {
-    const payload = await fetchCkanGeo(context({ assembly: () => response([...goodAssembly, null, { adresa: 'No name' }]) }));
-    expect(payload.sources?.['zborna-mjesta']).toMatchObject({ status: 'live', itemCount: 1, totalItems: 3 });
-    expect(payload.coverage).toEqual({ shown: 18, total: 20, limited: true });
+  ] as const)('throws on %s, so the last good copy serves, never a successful zero', async (_label, failedResponse) => {
+    await expect(fetchCkanGeo(context({ districts: failedResponse }))).rejects.toThrow();
   });
 
   it.each([
@@ -370,7 +163,7 @@ describe('fetchCkanGeo', () => {
   ])('omits unknown or implausible upstream totals: %j', async (metadata) => {
     const payload = await fetchCkanGeo(context({ districts: () => response({ ...cetvrti, ...metadata }) }));
     expect(payload.sources?.['gradske-cetvrti']?.totalItems).toBeUndefined();
-    expect(payload.coverage).toEqual({ shown: 18, limited: true });
+    expect(payload.coverage).toEqual({ shown: 17, limited: true });
   });
 
   it('can report an explicit upstream total larger than the received page', async () => {
@@ -378,7 +171,7 @@ describe('fetchCkanGeo', () => {
       ...cetvrti, exceededTransferLimit: true, numberMatched: 30,
     }) }));
     expect(payload.sources?.['gradske-cetvrti']?.totalItems).toBe(30);
-    expect(payload.coverage).toEqual({ shown: 18, total: 31, limited: true });
+    expect(payload.coverage).toEqual({ shown: 17, total: 30, limited: true });
   });
 });
 
@@ -391,10 +184,9 @@ describe('spatial and gazette catalogue descriptions', () => {
     const row = docs.split('\n').find((line) => line.startsWith('| `ckan-geo` |'))!;
     for (const description of [name, row]) {
       expect(description).toContain('gradske četvrti');
-      expect(description).toContain('zborna mjesta');
+      expect(description).not.toContain('zborna mjesta');
       expect(description).not.toMatch(/ljekarne|vatrogasci|policija|zdenci|knjižnice|muzeji|javni WC/);
     }
-    expect(row).toContain(ZBORNA_MJESTA_URL);
     expect(row).not.toContain('data.zagreb.hr/api/');
     expect(row).toContain(ARCGIS_CETVRTI_URL);
     expect(docs).toContain(`najviše ${CKAN_GEO_SOURCE_LIMIT} čitljivih stavki po sloju`);

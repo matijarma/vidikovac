@@ -1356,7 +1356,7 @@ const u3 = (base: FeedSnapshots, extra: Record<string, ModuleSnapshot>): FeedSna
 const u3snap = (module: string, items: FeedItem[], status: ModuleSnapshot['status'] = 'live'): ModuleSnapshot => snap(module as ModuleId, items, status);
 const u3item = (module: string, id: string, kind: string, title: string, extra: Partial<FeedItem> = {}): FeedItem =>
   item(module as ModuleId, id, kind as FeedItem['kind'], title, extra);
-const breadthKinds = ['rail', 'rain', 'cut', 'road', 'open'] as const;
+const breadthKinds = ['rail', 'rain', 'open'] as const;
 
 describe('the trains (rail, S3): a Glavni kolodvor scene', () => {
   const NOW_GK = at('2026-09-22T15:45:00Z'); // Tue 17:45
@@ -1473,50 +1473,9 @@ describe('the rain row (S2, J1): the nearest station’s next wet step', () => {
   });
 });
 
-describe('the cut row (S2): power and water', () => {
-  const HEP = u3item('prekidi', 'prekidi:hep:2026-09-23:ilica', 'cut', 'Ilica', {
-    at: '2026-09-23T06:00:00Z', until: '2026-09-23T12:00:00Z', geo: { type: 'Point', coordinates: [15.9745, 45.8131] },
-    data: { utility: 'struja', source: 'hep-ods', street: 'ILICA', houseNumbers: '12-20', district: 'Donji grad', precision: 'time' },
-  });
-  const HEP_FAR = u3item('prekidi', 'prekidi:hep:2026-09-23:vlaska', 'cut', 'Vlaška ulica', {
-    at: '2026-09-23T07:00:00Z', until: '2026-09-23T11:00:00Z', geo: { type: 'Point', coordinates: [15.987, 45.814] },
-    data: { utility: 'struja', source: 'hep-ods', street: 'VLAŠKA', precision: 'time' },
-  });
-  const VIO = u3item('prekidi', 'prekidi:vio:2026-09-23:jurisiceva', 'cut', 'Jurišićeva ulica', {
-    at: '2026-09-22T22:00:00Z', until: '2026-09-23T22:00:00Z', geo: { type: 'Point', coordinates: [15.9795, 45.8133] },
-    data: { utility: 'voda', source: 'vio', street: 'Jurišićevoj ulici', precision: 'day' },
-  });
-  const cuts = (now: number, items: FeedItem[]): NearbyRow[] => selectNearby(input(now, { snapshots: u3(snapshots(), { prekidi: u3snap('prekidi', items) }) }));
-
-  it('lists the nearest cut starting within 36 hours at its start, with its street, its short house numbers and its hours', () => {
-    const now = at('2026-09-22T15:45:00Z'); // Tue 17:45, the cut is tomorrow 08:00 to 14:00
-    expect(one(cuts(now, [HEP_FAR, HEP]), 'cut')).toMatchObject({
-      id: 'cut:prekidi:hep:2026-09-23:ilica', atMs: at('2026-09-23T06:00:00Z'), untilMs: at('2026-09-23T12:00:00Z'),
-      title: 'Ilica 12-20', titleShort: 'Ilica', sub: 'bez struje 08:00–14:00', live: false, source: 'prekidi',
-      detail: { kind: 'cut', utility: 'struja', street: 'Ilica', allDay: false },
-    });
-    // Under way it stands at its end; past its end, and more than 36 hours ahead, it is not listed.
-    expect(one(cuts(at('2026-09-23T08:00:00Z'), [HEP]), 'cut').atMs).toBe(at('2026-09-23T12:00:00Z'));
-    expect(cuts(at('2026-09-23T12:00:00Z'), [HEP]).some((r) => r.kind === 'cut')).toBe(false);
-    expect(cuts(at('2026-09-21T15:00:00Z'), [HEP]).some((r) => r.kind === 'cut')).toBe(false);
-    // House numbers the address check refuses, or too long for the row, are not carried: the street stands alone.
-    for (const houseNumbers of ['nazovi 091 234 5678', '1, 3, 5, 7, 9, 11, 13, 15, 17, 19']) {
-      const row = one(cuts(now, [{ ...HEP, data: { ...HEP.data, houseNumbers } }]), 'cut');
-      expect([row.title, row.titleShort]).toEqual(['Ilica', undefined]);
-    }
-  });
-
-  it('a VIO row: a whole day without water, no hours, day precision', () => {
-    const row = one(cuts(at('2026-09-22T15:45:00Z'), [VIO]), 'cut');
-    expect(row).toMatchObject({ title: 'Jurišićeva ulica', sub: 'bez vode', atMs: at('2026-09-22T22:00:00Z'), detail: { kind: 'cut', utility: 'voda', allDay: true } });
-    expect(row.titleShort).toBeUndefined();
-    expect(one(selectNearby(input(at('2026-09-22T15:45:00Z'), { locale: 'en', i18n: en, snapshots: u3(snapshots(), { prekidi: u3snap('prekidi', [HEP]) }) })), 'cut').sub)
-      .toBe('no power 08:00–14:00');
-  });
-});
-
-// R3: DHMZ's radar near Zagreb, and Gradska plinara Zagreb's gas cuts (docs/reveal-2026-10-plan/R3.md step 12).
-describe('the radar row and the gas cut (R3)', () => {
+// R3: DHMZ's radar near Zagreb (docs/reveal-2026-10-plan/R3.md step 12). The gas, power and water cuts and HAK's
+// road states went with their relays in December 2026.
+describe('the radar row (R3)', () => {
   const NOW_R = at('2026-09-22T15:45:00Z'); // Tue 17:45
   const radar = (ageMin: number, rainNear: boolean): ModuleSnapshot => u3snap('dhmz-radar', [u3item('dhmz-radar', 'dhmz-radar:1790091600', 'radar', 'Radar DHMZ, Zagreb', {
     at: new Date(NOW_R - ageMin * 60_000).toISOString(), until: new Date(NOW_R - ageMin * 60_000 + 10 * 60_000).toISOString(),
@@ -1544,34 +1503,6 @@ describe('the radar row and the gas cut (R3)', () => {
     expect(both.map((r) => r.id)).toEqual(['rain:dhmz-hourly:gric:2026-09-22T16:25:00Z']);
     expect(rows({ 'dhmz-radar': radar(11, true) }).some((r) => r.kind === 'rain')).toBe(false);
     expect(rows({ 'dhmz-radar': radar(4, false) }).some((r) => r.kind === 'rain')).toBe(false);
-  });
-
-  const GPZ = (precision: 'day' | 'time') => u3item('prekidi', 'prekidi:gpz:2026-09-23:jurisiceva', 'cut', 'Jurišićeva ulica', {
-    at: precision === 'day' ? '2026-09-22T22:00:00Z' : '2026-09-23T06:00:00Z', until: precision === 'day' ? '2026-09-23T22:00:00Z' : '2026-09-23T12:00:00Z',
-    geo: { type: 'Point', coordinates: [15.9795, 45.8133] },
-    data: { utility: 'plin', source: 'gpz', street: 'JURIŠIĆEVA', houseNumbers: '4', precision },
-  });
-
-  it('a GPZ day cut inside the circle is a cut row, "bez plina", all day; a timed one prints its hours', () => {
-    const day = one(rows({ prekidi: u3snap('prekidi', [GPZ('day')]) }), 'cut');
-    expect(day).toMatchObject({ sub: 'bez plina', detail: { kind: 'cut', utility: 'plin', allDay: true } });
-    expect(timeLabel(day, NOW_R, hr)).toBe('cijeli dan');
-    expect(one(rows({ prekidi: u3snap('prekidi', [GPZ('time')]) }), 'cut').sub).toBe('bez plina 08:00–14:00');
-    expect(one(rows({ prekidi: u3snap('prekidi', [GPZ('day')]) }, { locale: 'en', i18n: en }), 'cut').sub).toBe('no gas');
-  });
-});
-
-describe('the road row (S2): a HAK state near the place, by its end', () => {
-  const road = (id: string, until: string, lon: number, lat: number, state = 'privremena regulacija'): FeedItem => u3item('hak', `hak:${id}`, 'road', `Ulica ${id}`, {
-    at: '2026-09-22T14:00:00Z', until, geo: { type: 'Point', coordinates: [lon, lat] }, summary: 'Radovi, promet jednim trakom.',
-    data: { source: 'hak', section: 'Ažurirano', state, street: `Ulica ${id}` },
-  });
-  it('the nearest whose end is within 36 hours, standing at its end', () => {
-    const now = at('2026-09-22T15:45:00Z');
-    const rows = selectNearby(input(now, { snapshots: u3(snapshots(), { hak: u3snap('hak', [
-      road('a', '2026-09-30T20:00:00Z', 15.978, 45.8128), road('b', '2026-09-22T20:00:00Z', 15.98, 45.803, 'zatvoreno za promet'), road('c', '2026-09-22T19:00:00Z', 16.2, 45.9),
-    ]) }) }));
-    expect(one(rows, 'road')).toMatchObject({ id: 'road:hak:b', atMs: at('2026-09-22T20:00:00Z'), title: 'Ulica b', sub: 'zatvoreno za promet', source: 'hak', detail: { kind: 'road', state: 'zatvoreno' } });
   });
 });
 
@@ -1812,12 +1743,6 @@ describe('one row of each new kind, in time order, inside the bounds', () => {
           u3item('dhmz-hourly', 'dhmz-hourly:gric:a', 'forecast', 'Zagreb-Grič', { at: '2026-09-22T16:00:00Z', until: '2026-09-22T17:00:00Z', geo: { type: 'Point', coordinates: [15.97, 45.81] }, data: { station: 'gric', precip: 1, prob: 80, weather: 'kiša' } }),
           u3item('dhmz-hourly', 'dhmz-hourly:gric:b', 'forecast', 'Zagreb-Grič', { at: '2026-09-22T17:00:00Z', until: '2026-09-22T18:00:00Z', geo: { type: 'Point', coordinates: [15.97, 45.81] }, data: { station: 'gric', precip: 1, prob: 80, weather: 'kiša' } }),
         ]),
-        prekidi: u3snap('prekidi', ['a', 'b'].map((id) => u3item('prekidi', `prekidi:hep:x:${id}`, 'cut', `Ulica ${id}`, {
-          at: '2026-09-23T06:00:00Z', until: '2026-09-23T12:00:00Z', geo: { type: 'Point', coordinates: [15.975, id === 'a' ? 45.8131 : 45.815] }, data: { utility: 'struja', precision: 'time' },
-        }))),
-        hak: u3snap('hak', ['a', 'b'].map((id) => u3item('hak', `hak:${id}`, 'road', `Cesta ${id}`, {
-          until: '2026-09-22T20:00:00Z', geo: { type: 'Point', coordinates: [15.98, id === 'a' ? 45.803 : 45.806] }, data: { state: 'radovi' },
-        }))),
       }),
     }));
     for (const kind of breadthKinds.filter((k) => k !== 'rail' && k !== 'open')) expect(rows.filter((r) => r.kind === kind), kind).toHaveLength(1);

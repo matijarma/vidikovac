@@ -15,7 +15,6 @@ const browser = await chromium.launch({ headless: true });
 const records = [];
 try {
   const fixtures = await loader.ssrLoadModule('/e2e/experience-fixtures.ts');
-  const { teaserSubset } = await loader.ssrLoadModule('/worker/feed/registry.ts');
   const snapshots = await fixtures.experienceSnapshots(process.env.REVIEW_STATE ?? 'ready');
   const now = Date.parse(snapshots['zet-rt'].sourceUpdatedAt);
   // What the one-button start makes, and so what the review must look at first:
@@ -95,7 +94,7 @@ try {
   const kiosk = await pageFor({ width: 1920, height: 1080 }, 'kiosk');
   await kiosk.addInitScript(screen => localStorage.setItem('vidikovac-beacon', JSON.stringify({ beaconId: 'ABCDEFGH', secret: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', screen })), CITY_SCREEN);
   // The teaser is the screen's own: stopless for the city window, stop-scoped once a stop is set.
-  await kiosk.route('**/api/teaser*', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ generatedAt: new Date(now).toISOString(), modules: Object.values(snapshots).map(s => teaserSubset(s, screenMeta.stop)) }) }));
+  await kiosk.route('**/api/teaser*', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ generatedAt: new Date(now).toISOString(), modules: Object.values(snapshots).map(s => s) }) }));
   await kiosk.routeWebSocket('**/ws/beacon/**', socket => {
     beacon = socket;
     socket.onMessage(raw => {

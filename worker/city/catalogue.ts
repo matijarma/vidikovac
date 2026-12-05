@@ -1,6 +1,7 @@
 import type { CatalogueChunk, CatalogueEntry, CatalogueManifest } from '../../shared/city/types';
 import { emptyCatalogue } from '../../shared/city/types';
 import type { Env } from '../env';
+import { SITE } from '../../shared/site';
 import { contentHash, normalizeReference, splitCatalogue } from './normalize';
 import { heritageCatalogue } from './heritage';
 import { REFERENCE_SOURCES, type ReferenceSource } from './sources';
@@ -10,7 +11,7 @@ import { TRANSIT_RELEASE_SOURCE_ID } from '../../shared/transit-release';
 export const CITY_PREFIX = 'city/v1/';
 export const MANIFEST_KEY = CITY_PREFIX + 'manifest.json';
 export const catalogueFetch: typeof fetch = (input, init) => fetch(input, { ...init,
-  headers: { 'User-Agent': 'Kajima/1 (zagreb.aningfilm.hr; kontakt@aningfilm.hr)', ...init?.headers },
+  headers: { 'User-Agent': SITE.userAgent, ...init?.headers },
   signal: AbortSignal.timeout(60_000) });
 export function emptyManifest(now = Date.now()): CatalogueManifest {
   return { schema: 1, version: 'empty', generatedAt: new Date(now).toISOString(),

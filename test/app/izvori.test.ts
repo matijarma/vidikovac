@@ -51,7 +51,8 @@ const EXPECTED: Record<string, { url: string; text: string; licence: string }> =
       'plan komunalnih aktivnosti i ZET (Otvorena dozvola), Etnografski muzej; licenca i poveznica navedeni uz svaku stavku prema polju "source"',
     licence: 'Više licenci, vidi izvor uz svaku stavku',
   },
-  // The October 2026 modules (U3): the strings of the plan's Data table, character for character.
+  // The October 2026 modules (U3): the strings of the plan's Data table, character for character. Two of the five,
+  // hak and prekidi, went with the rework of December 2026 (docs/rework-2026-12.md, "Removed").
   'kultura-zg': {
     url: 'https://kultura.zagreb.hr/',
     text: 'Izvor: Guru za kulturu, Grad Zagreb (kultura.zagreb.hr), uz poveznicu na svako događanje',
@@ -66,16 +67,6 @@ const EXPECTED: Record<string, { url: string; text: string; licence: string }> =
     url: 'https://meteo.hr/proizvodi.php?section=podaci&param=xml_korisnici',
     text: 'Izvor: DHMZ, Otvorena dozvola, {vrijeme}',
     licence: 'Otvorena dozvola (NN 67/17)',
-  },
-  hak: {
-    url: 'https://www.hak.hr/info/stanje-na-cestama/',
-    text: 'Izvor: HAK, stanje na cestama, {vrijeme}; neslužbeni prikaz',
-    licence: 'Uvjeti korištenja HAK-a, čl. 8: ograničen izbor uz izvor, vrijeme i poveznicu',
-  },
-  prekidi: {
-    url: 'https://www.hep.hr/ods/bez-struje/19?dp=zagreb',
-    text: 'Izvor: HEP ODS Elektra Zagreb, Vodoopskrba i odvodnja i Gradska plinara Zagreb; neslužbeni prikaz',
-    licence: 'Licenca nije navedena',
   },
   // The more-city modules (R3).
   'dhmz-radar': {
@@ -95,10 +86,29 @@ const EXPECTED: Record<string, { url: string; text: string; licence: string }> =
   },
 };
 
+// The fifteen feed modules after the rework of December 2026 (worker/feed/registry.ts MODULES).
+const MODULE_IDS = [
+  'zet-rt', 'prometnice', 'dhmz-now', 'dhmz-forecast', 'dhmz-cap', 'emsc', 'glasnik', 'ckan-geo', 'dogadanja',
+  'kultura-zg', 'programi', 'dhmz-hourly', 'dhmz-radar', 'dhmz-bio', 'dhmz-waves',
+];
+
 describe('app/src/data/izvori.json', () => {
-  it('lists exactly the seventeen modules, once each', () => {
+  it('lists exactly the fifteen modules, once each', () => {
     const ids = izvori.sources.map((s) => s.module);
+    expect(ids).toHaveLength(15);
+    expect([...ids].sort()).toEqual([...MODULE_IDS].sort());
     expect([...ids].sort()).toEqual(Object.keys(EXPECTED).sort());
+  });
+  // Rework of December 2026: the HAK road-state relay and the planned outages of HEP ODS, VIO and Gradska plinara
+  // are gone, and ckan-geo keeps only the district polygons; the assembly points went with /hitno.
+  it('names none of the removed sources anywhere in the catalogue', () => {
+    const ids = izvori.sources.map((s) => s.module);
+    expect(ids).not.toContain('hak');
+    expect(ids).not.toContain('prekidi');
+    const all = JSON.stringify(izvori);
+    expect(all).not.toMatch(/HAK|hak\.hr|HEP ODS|hep\.hr|Vodoopskrba|vio\.hr|Gradska plinara|plinara-zagreb|zborn|civilne zaštite|civilna-zastita|dežurn|Hitni brojevi|Workers AI/);
+    const ckanGeo = izvori.sources.find((s) => s.module === 'ckan-geo')!;
+    expect(ckanGeo.naziv).toContain('gradske četvrti');
   });
   it('carries the ruling R-08 attribution values verbatim', () => {
     for (const source of izvori.sources) {
@@ -132,25 +142,27 @@ describe.skipIf(registryMissing)('parity with worker/feed/registry.ts', () => {
 describe('renderIzvoriHtml', () => {
   it('renders one article per source with the text, link and licence', () => {
     const html = renderIzvoriHtml();
-    expect((html.match(/<article class="izvor"/g) ?? []).length).toBe(17);
+    expect((html.match(/<article class="izvor"/g) ?? []).length).toBe(15);
+    expect(html).not.toContain('id="izvor-hak"');
+    expect(html).not.toContain('id="izvor-prekidi"');
     expect(html).toContain('Public dataset by ZET provided under Open license');
     expect(html).toContain('href="https://www.seismicportal.eu/"');
     expect(html).toContain('rel="noopener noreferrer"');
   });
-  // The one machine step left is the header sentence (worker/feed/sentences.ts):
-  // Workers AI picks among filled templates and writes no text of its own. The
-  // per-item summaries the ticker read (FeedItem.brief) are retired (WP5 B1), so
-  // the page that names every source says what the model does now, and no more.
-  it('says the model only picks the header sentence among filled templates, and condenses nothing', () => {
+  // The header sentence (app/src/city/sentence.ts) is filled templates only since the rework of December 2026:
+  // Workers AI is gone, so the page says the sentence comes from templates, deterministically, with no model.
+  // The per-item summaries the ticker read (FeedItem.brief) were retired earlier (WP5 B1).
+  it('says the header sentence comes from filled templates with no model, and condenses nothing', () => {
     const html = renderIzvoriHtml();
     expect(html).toContain('izvor-obrada');
     expect(html).toContain(OBRADA.naslov);
-    expect(OBRADA.tekst).toMatch(/Workers AI/);
+    expect(OBRADA.tekst).not.toMatch(/Workers AI/);
     expect(OBRADA.tekst).toMatch(/predložak|predložaka|predloške/);
-    expect(OBRADA.tekst).toMatch(/ne piše slobodan tekst/);
-    expect(`${OBRADA.naslov} ${OBRADA.tekst}`).not.toMatch(/saže|sažim|sažet|traku|traka/i);
-    // Still seventeen source articles: the note is a section, not an eighteenth source.
-    expect((html.match(/<article class="izvor"/g) ?? []).length).toBe(17);
+    expect(OBRADA.tekst).toMatch(/Jezični model ne sudjeluje/);
+    expect(OBRADA.tekst).toMatch(/nema slobodnog teksta/);
+    expect(`${OBRADA.naslov} ${OBRADA.tekst}`).not.toMatch(/saže|sažim|sažet|traku|traka|ljekarn|javnog zaslona/i);
+    // Still fifteen source articles: the note is a section, not a sixteenth source.
+    expect((html.match(/<article class="izvor"/g) ?? []).length).toBe(15);
   });
 
   it('escapes the values instead of trusting the JSON', () => {
@@ -216,8 +228,9 @@ describe('renderIzvoriHtml', () => {
 // it in a section of its own and `sources` stays the feed modules; the opening hours of places (U3) are the second.
 describe('static datasets', () => {
   it('names the ODbL street index and the ODbL opening hours in their own section, not as more sources', () => {
-    expect(izvori.sources.length).toBe(17);
-    expect(STATIC_SOURCES.map((s) => s.id)).toEqual(['streets-geo', 'osm-hours', 'zet-gtfs', 'dezurne-ljekarne', 'hitni-brojevi', 'manrope']);
+    expect(izvori.sources.length).toBe(15);
+    // The hand-kept /hitno lists (dezurne-ljekarne, hitni-brojevi) went with the page in the rework of December 2026.
+    expect(STATIC_SOURCES.map((s) => s.id)).toEqual(['streets-geo', 'osm-hours', 'zet-gtfs', 'manrope']);
     const [streets, hours] = STATIC_SOURCES;
     expect(hours).toMatchObject({
       licence: 'ODbL 1.0',
@@ -232,20 +245,21 @@ describe('static datasets', () => {
     expect(html).toContain('© OpenStreetMap contributors · Protomaps');
     expect(html).toContain('© OpenStreetMap contributors, ODbL 1.0; izvedena baza podataka (radno vrijeme mjesta)');
     expect(html).toContain('ODbL 1.0');
-    expect((html.match(/<article class="izvor"/g) ?? []).length).toBe(17);
+    expect((html.match(/<article class="izvor"/g) ?? []).length).toBe(15);
     const section = html.slice(html.indexOf('static-sources-title'));
     expect(section).not.toContain('<article');
   });
 
-  it('credits ZET\'s derived files with its verbatim attribution, the hand-kept lists as unofficial, and the font under its licence', () => {
+  it('credits ZET\'s derived files with its verbatim attribution and the font under its licence, and no /hitno list', () => {
     const html = renderIzvoriHtml();
     const zetGtfs = STATIC_SOURCES.find((s) => s.id === 'zet-gtfs')!;
     expect(zetGtfs).toMatchObject({ licence: 'Otvorena dozvola (NN 67/17)', text: izvori.sources.find((s) => s.module === 'zet-rt')!.text });
     for (const file of ['zet-routes.json', 'zet-network.json', 'zet-trips.json', 'stops.json', 'lastrun/*.json', 'zet-expect.json']) expect(zetGtfs.opis, file).toContain(file);
-    expect(STATIC_SOURCES.find((s) => s.id === 'dezurne-ljekarne')).toMatchObject({ url: 'https://www.zagreb.hr/dezurne-ljekarne/497', text: 'Izvor: Grad Zagreb, dežurne ljekarne; neslužbeni prikaz' });
-    expect(STATIC_SOURCES.find((s) => s.id === 'hitni-brojevi')).toMatchObject({ url: 'https://civilna-zastita.gov.hr/' });
+    expect(STATIC_SOURCES.find((s) => s.id === 'dezurne-ljekarne')).toBeUndefined();
+    expect(STATIC_SOURCES.find((s) => s.id === 'hitni-brojevi')).toBeUndefined();
     expect(STATIC_SOURCES.find((s) => s.id === 'manrope')).toMatchObject({ licence: 'SIL Open Font License 1.1' });
-    for (const id of ['zet-gtfs', 'dezurne-ljekarne', 'hitni-brojevi', 'manrope']) expect(html, id).toContain(`id="static-source-${id}"`);
+    for (const id of ['zet-gtfs', 'manrope']) expect(html, id).toContain(`id="static-source-${id}"`);
+    for (const id of ['dezurne-ljekarne', 'hitni-brojevi']) expect(html, id).not.toContain(`id="static-source-${id}"`);
   });
 
   it('escapes the static entries too', () => {

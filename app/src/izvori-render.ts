@@ -41,7 +41,7 @@ export interface DogadanjaDroppedEntry {
 /**
  * A dataset the application ships as a built file rather than fetches as a module
  * (docs/izvori.md, "Statički skupovi"): named on the page in its own section, never as
- * one more `sources` article, which stay the nine feed modules.
+ * one more `sources` article, which stay the feed modules.
  */
 export interface StaticSourceEntry {
   id: string;
@@ -96,7 +96,7 @@ export function renderIzvoriHtml(sources: readonly IzvorEntry[] = IZVORI): strin
     )
     .join('\n')+renderObrada()+renderCitySources()+renderStaticSources();
 }
-/** The one machine step on shown text: Workers AI picks the header sentence among filled templates; the page says so, beside the sources. */
+/** How the header sentence is made (filled templates, picked deterministically, no model since the rework of December 2026); the page says so, beside the sources. */
 function renderObrada(): string {
   return `<section class="izvor-obrada" aria-labelledby="izvor-obrada-naslov">
   <h2 id="izvor-obrada-naslov">${escapeHtml(OBRADA.naslov)}</h2>

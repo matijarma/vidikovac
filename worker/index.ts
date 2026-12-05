@@ -9,14 +9,11 @@ import { handleStats } from './routes/stats';
 import { handleSnimka } from './routes/snimka';
 import { handleStatistikaV2 } from './routes/statistika-v2';
 import { handleStatistika } from './routes/statistika';
-import { handleKiosk } from './routes/kiosk';
 import { handleMaps } from './routes/maps';
 import { handleCity } from './routes/city';
 import { handleEngagement } from './routes/engagement';
 import { catalogueStub } from './do/catalogue-do';
-import { warmFeeds } from './feed/cache';
 import { twinStub } from './do/twin-do';
-import { staticWatchDeps, watchStaticFeed } from './feed/static-watch';
 import { logError } from './log';
 
 // Durable Object classes are re-exported from the entry module so the migration
@@ -38,7 +35,7 @@ export type RouteHandler = (
 
 // Order matters only for overlapping prefixes; each handler returns null when
 // the path is not its own. Static assets answer everything the Worker declines.
-const ROUTES: RouteHandler[] = [handleEngagement, handleCity, handleFeed, handleAdmin, handleKiosk, handleMaps, handleOpen, handleStats, handleStatistikaV2, handleStatistika, handleSnimka];
+const ROUTES: RouteHandler[] = [handleEngagement, handleCity, handleFeed, handleAdmin, handleMaps, handleOpen, handleStats, handleStatistikaV2, handleStatistika, handleSnimka];
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -63,13 +60,10 @@ export default {
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     // The twin's alarm chain is self-rearming; the ten-minute cron is only
     // its watchdog, restarting a chain an isolate reset may have dropped.
+    // Feeds are fetched on demand by FeedDO; CatalogueDO also watches ZET's static timetable once an hour.
     await Promise.all([
       catalogueStub(env)?.ensureRunning(),
-      warmFeeds(env, ctx),
       twinStub(env).ensureRunning().catch((error) => logError('twin_watchdog_failed', error)),
-      // Once an hour (its own clock in KV): has ZET published a static GTFS newer than our artefacts?
-      // Its counter, like warmFeeds' source_fetch counters, is held by this invocation's ctx.waitUntil.
-      watchStaticFeed(staticWatchDeps(env, ctx)).catch((error) => logError('static_watch_failed', error)),
     ]);
   },
 } satisfies ExportedHandler<Env>;

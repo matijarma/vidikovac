@@ -29,7 +29,7 @@
       { "name": "TWIN_DO", "class_name": "TwinDO" },
       { "name": "HISTORY_DO", "class_name": "HistoryDO" }, // Zagreb-month observation archive
       { "name": "CATALOGUE_DO", "class_name": "CatalogueDO" }, // serialized reference/schedule ingestion
-      { "name": "FEED_DO", "class_name": "FeedDO" }, // stub (501) until the rework's feed lane
+      { "name": "FEED_DO", "class_name": "FeedDO" }, // every feed module, radar, city live data and /open/; last-good copies
       { "name": "CITY_DO", "class_name": "CityDO" } // stub (501) until the rework's city lane
     ]
   },
@@ -38,19 +38,14 @@
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["TwinDO", "HistoryDO", "MetricsDO", "CatalogueDO", "FeedDO", "CityDO"] }
   ],
-  "kv_namespaces": [
-    { "binding": "FEED", "id": "8cb66336f0424a8ea1246bfc6a4ae29b" } // last-good copy of every feed module (goes in L8)
-  ],
-  // Workers AI: the header sentence's template picker (worker/feed/sentences.ts); goes in L8.
-  "ai": { "binding": "AI" },
   "r2_buckets": [
-    { "binding": "MAPS", "bucket_name": "kajima-maps" },
+    { "binding": "MAPS", "bucket_name": "kajima-maps" }, // map tiles, the city catalogue and FeedDO's large last-good copies (feed/last-good/)
     { "binding": "RECORDINGS", "bucket_name": "kajima-recordings" } // raw ZET frames for replay; the expiry rule is set on the bucket itself
   ],
   "ratelimits": [
     { "name": "RL_OPEN", "namespace_id": "2003", "simple": { "limit": 120, "period": 60 } } // public routes per IP
   ],
-  "triggers": { "crons": ["*/10 * * * *"] }, // the twin's watchdog, catalogue and feed warming
+  "triggers": { "crons": ["*/10 * * * *"] }, // the twin's watchdog and the catalogue (which also watches ZET's static timetable)
   "observability": { "enabled": true, "head_sampling_rate": 0.2 },
   "build": {
     "command": "npm run build",

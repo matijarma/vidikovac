@@ -13,7 +13,7 @@ const ID = /^[0-9A-Za-z_-]{1,32}$/;
 const KEY = /^[0-9a-f]{16}$/;
 const MODULE_IDS: readonly ModuleId[] = [
   'zet-rt', 'prometnice', 'dhmz-now', 'dhmz-forecast', 'dhmz-cap',
-  'emsc', 'glasnik', 'ckan-geo', 'dogadanja', 'kultura-zg', 'programi', 'dhmz-hourly', 'hak', 'prekidi',
+  'emsc', 'glasnik', 'ckan-geo', 'dogadanja', 'kultura-zg', 'programi', 'dhmz-hourly',
   'dhmz-radar', 'dhmz-bio', 'dhmz-waves',
 ];
 

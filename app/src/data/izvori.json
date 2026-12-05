@@ -58,7 +58,7 @@
     },
     {
       "module": "ckan-geo",
-      "naziv": "Grad Zagreb, gradske četvrti (centroidi poligona) i zborna mjesta civilne zaštite (izvorne točke)",
+      "naziv": "Grad Zagreb, gradske četvrti (centroidi poligona)",
       "tier": "open",
       "url": "https://data.zagreb.hr/",
       "text": "Sadrži informacije Grada Zagreba (data.zagreb.hr) u skladu s Otvorenom dozvolom; skup '{naziv}', posljednja izmjena {datum}",
@@ -95,22 +95,6 @@
       "url": "https://meteo.hr/proizvodi.php?section=podaci&param=xml_korisnici",
       "text": "Izvor: DHMZ, Otvorena dozvola, {vrijeme}",
       "licence": "Otvorena dozvola (NN 67/17)"
-    },
-    {
-      "module": "hak",
-      "naziv": "HAK, stanje na cestama (ograničen izbor za zagrebačko područje)",
-      "tier": "session",
-      "url": "https://www.hak.hr/info/stanje-na-cestama/",
-      "text": "Izvor: HAK, stanje na cestama, {vrijeme}; neslužbeni prikaz",
-      "licence": "Uvjeti korištenja HAK-a, čl. 8: ograničen izbor uz izvor, vrijeme i poveznicu"
-    },
-    {
-      "module": "prekidi",
-      "naziv": "HEP ODS, Vodoopskrba i odvodnja i Gradska plinara Zagreb, najavljeni prekidi struje, vode i plina",
-      "tier": "session",
-      "url": "https://www.hep.hr/ods/bez-struje/19?dp=zagreb",
-      "text": "Izvor: HEP ODS Elektra Zagreb, Vodoopskrba i odvodnja i Gradska plinara Zagreb; neslužbeni prikaz",
-      "licence": "Licenca nije navedena"
     },
     {
       "module": "dhmz-radar",
@@ -194,8 +178,8 @@
     }
   ],
   "obrada": {
-    "naslov": "Strojni odabir rečenice na zaslonu",
-    "tekst": "Rečenica u zaglavlju javnog zaslona i na kartici Sada sastavlja se iz odobrenih predložaka popunjenih činjenicama koje zaslon već prikazuje, o polascima, zatvaranjima, vremenu, biciklima, suncu, događanjima i dežurnoj ljekarni. Model Workers AI dobiva samo provjerene ponude, svaku s oznakom činjenice, predloška i vrijednosti (factId, family, slots), i smije samo odabrati neke od ponuda i vratiti ih nepromijenjene; priču o ulici ili zaštićenoj građevini bira samo po oznaci. Model ne piše slobodan tekst: rečenicu uvijek ispisuje aplikacija iz odabranog predloška, a odabir koji se ne slaže s činjenicama odbacuje se. Bez modela prikazuje se predložak. Ova stranica navodi izvore i poveznice na njih, a ne same podatke. Rečenice se ne objavljuju na /open."
+    "naslov": "Rečenica u zaglavlju",
+    "tekst": "Rečenica u zaglavlju kartice Sada sastavlja se iz odobrenih predložaka popunjenih činjenicama koje aplikacija već prikazuje, o polascima, zatvaranjima, vremenu, biciklima, suncu i događanjima. Rečenicu piše sama aplikacija u pregledniku: svaka činjenica ima svoj predložak, a rečenice se izmjenjuju redom. Jezični model ne sudjeluje i nema slobodnog teksta. Ova stranica navodi izvore i poveznice na njih, a ne same podatke. Rečenice se ne objavljuju na /open."
   },
   "staticSources": [
     {
@@ -221,22 +205,6 @@
       "text": "Public dataset by ZET provided under Open license, dataset source http://www.zet.hr/odredbe/datoteke-u-gtfs-formatu/669",
       "licence": "Otvorena dozvola (NN 67/17)",
       "opis": "Datoteke koje se grade iz ZET-ova statičnog GTFS-a i poslužuju kao statički resursi: nazivi linija (zet-routes.json), mrežni artefakt (zet-network.json), indeks vožnji (zet-trips.json), stajališta (stops.json), zadnji polasci po stajalištu (lastrun/*.json) i očekivani broj vozila po petominutnom intervalu (zet-expect.json). Služe za polaske po voznom redu, prvi i zadnji polazak, model kretanja i usporedbu vozila koja se vide s onima koja vozni red predviđa. Shema tramvajskih linija (zet-schema.json) nacrtana je prema ZET-ovu nacrtu, za koji Otvorena dozvola nije potvrđena."
-    },
-    {
-      "id": "dezurne-ljekarne",
-      "naziv": "Dežurne ljekarne Grada Zagreba",
-      "url": "https://www.zagreb.hr/dezurne-ljekarne/497",
-      "text": "Izvor: Grad Zagreb, dežurne ljekarne; neslužbeni prikaz",
-      "licence": "Licenca nije navedena",
-      "opis": "Popis se ručno prepisuje sa stranice Grada Zagreba (worker/hitno/ljekarne.ts, s datumom zadnje provjere); aplikacija ga ne osvježava sama, pa nije potvrda da je ljekarna otvorena u trenutku prikaza."
-    },
-    {
-      "id": "hitni-brojevi",
-      "naziv": "Hitni brojevi",
-      "url": "https://civilna-zastita.gov.hr/",
-      "text": "Ravnateljstvo civilne zaštite, Pozivi za žurnu pomoć",
-      "licence": "Licenca nije navedena",
-      "opis": "Brojevi hitnih službi ručno su upisani prema stranici Ravnateljstva civilne zaštite (worker/hitno/brojevi.ts) i provjeravaju se prije svakog izdanja koje taj popis dira."
     },
     {
       "id": "manrope",

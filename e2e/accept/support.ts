@@ -17,7 +17,6 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ModuleId, ModuleSnapshot } from '../../worker/feed/schema';
-import { teaserSubset } from '../../worker/feed/registry';
 import { SENTENCE_KICKERS } from '../../shared/kiosk/sentence';
 import { FIXTURE_PHARMACY_ADDRESSES, FIXTURE_STOP } from '../experience-fixtures';
 import { PHONE_PROBES } from '../inventory';
@@ -105,26 +104,6 @@ export function restampSnapshots(snapshots: Readonly<Record<ModuleId, ModuleSnap
     };
   }
   return out;
-}
-
-export interface SceneTeaser { generatedAt: string; modules: ModuleSnapshot[] }
-/** /api/teaser as the wall reads it at `at`, from snapshots stamped for `stampedAt`. */
-export function sceneTeaser(snapshots: Readonly<Record<ModuleId, ModuleSnapshot>>, stampedAt: number, at: number): SceneTeaser {
-  const shifted = restampSnapshots(snapshots, stampedAt, at);
-  return { generatedAt: new Date(at).toISOString(), modules: Object.values(shifted).map((s) => teaserSubset(s, FIXTURE_STOP, at)) };
-}
-
-/**
- * Serve /api/teaser stamped for the scene clock, so the feed stays as fresh through the ten
- * minutes as ZET's real one is (without this every vehicle ages with the rotation and the
- * wall slides into its outage path). Registered after installKioskFeedFixture, so it wins.
- */
-export async function routeSceneTeaser(page: Pick<Page, 'route'>, snapshots: Readonly<Record<ModuleId, ModuleSnapshot>>, stampedAt: number, clock: SceneClock): Promise<void> {
-  await page.route('**/api/teaser*', (route) => route.fulfill({
-    status: 200,
-    contentType: 'application/json',
-    body: JSON.stringify(sceneTeaser(snapshots, stampedAt, clock.now())),
-  }));
 }
 
 // --- map tiles -----------------------------------------------------------------------------------

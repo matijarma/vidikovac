@@ -10,7 +10,6 @@
   "scripts": {
     "build:city": "node scripts/city-catalogue.mjs",
     "build:streets": "node scripts/streets-geo.mjs",
-    "build:street-points": "node scripts/street-points.mjs",
     "build:prijava": "node scripts/build-prijava.mjs",
     "build:snimka": "node scripts/snimka/build.mjs",
     "snimka:upload": "node scripts/snimka/upload.mjs",

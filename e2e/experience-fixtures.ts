@@ -5,7 +5,7 @@
 // the public HTTP routes, and these answer them.
 import type { Page } from '@playwright/test';
 import type { ModuleId, ModuleSnapshot } from '../worker/feed/schema';
-import { MODULE_IDS, MODULES, teaserSubset } from '../worker/feed/registry';
+import { MODULE_IDS, MODULES } from '../worker/feed/registry';
 import type { ScreenStop } from '../shared/stop-ref';
 import { FIXTURE_CONTEXTS, FIXTURE_NOW } from '../test/feed/fixture-contexts';
 import type { DepartureBoard } from '../shared/city/types';
@@ -195,10 +195,6 @@ export async function installKioskFeedFixture(page: Page, state: FixtureState = 
     snapshot.validUntil = shift(snapshot.validUntil);
     snapshot.items = snapshot.items.map(item => ({ ...item, at: shift(item.at), until: shift(item.until) }));
   }
-  await page.route('**/api/teaser*', route => route.fulfill({
-    status: 200, contentType: 'application/json',
-    body: JSON.stringify({ generatedAt: new Date(options.now ?? Date.now()).toISOString(), modules: Object.values(snapshots).map(snapshot => teaserSubset(snapshot, FIXTURE_STOP)) }),
-  }));
   await page.route('**/api/data/**', route => {
     const id = new URL(route.request().url()).pathname.split('/').at(-1) as ModuleId;
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(snapshots[id]) });

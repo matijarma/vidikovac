@@ -521,13 +521,6 @@
         "kisa": "rain",
         "jaka": "heavy rain"
       },
-      "cut": {
-        "struja": "no power {from}–{until}",
-        "voda": "no water {from}–{until}",
-        "vodaDay": "no water",
-        "plin": "no gas {from}–{until}",
-        "plinDay": "no gas"
-      },
       "openKind": {
         "ljekarna": "pharmacy",
         "posta": "post office",
