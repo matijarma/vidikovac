@@ -4,7 +4,7 @@
 import type { Env } from '../env';
 import type { ModuleId, ModuleSnapshot } from './schema';
 
-export const FEED_DO_NAME = 'feed-v1';
+export const FEED_DO_NAME = 'feed';
 /** Seconds the edge may keep a FeedDO answer; the router turns it into s-maxage and never forwards it. */
 export const TTL_HEADER = 'x-kajima-ttl';
 /** The origin of a request a caller makes to FeedDO itself (the path is what it reads). */
