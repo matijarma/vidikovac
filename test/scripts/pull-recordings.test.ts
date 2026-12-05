@@ -1,0 +1,252 @@
+// scripts/pull-recordings.mjs against a fake `cf` (test/fixtures/migrate-r2/fake-cf.mjs)
+// first on PATH: the previous UTC day's batches land kept and unpacked with a
+// completion marker, history exports are archived once and checked by hash,
+// only list and get ever run, and a second run fetches nothing.
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { gunzipSync, gzipSync } from 'node:zlib';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { batchKey, encodeRecord, type RecordingEntry } from '../../worker/twin/recording-format';
+import { historyWindow, mirrorDays, parseArgs, selectHistory, UsageError, zagrebDay } from '../../scripts/pull-recordings.mjs';
+
+const ROOT = join(import.meta.dirname, '..', '..');
+const SCRIPT = join(ROOT, 'scripts/pull-recordings.mjs');
+const ACCOUNT = 'c'.repeat(32);
+const BUCKET = 'kajima-recordings';
+const OBJECT_ID = 'e'.repeat(56) + '76543210';
+const FRAME = readFileSync(join(ROOT, 'test/fixtures/frames/2026-09-21-1715-1717-all/151505-1790003705.pb'));
+const NOW = '2026-12-15T03:45:00Z'; // 04:45 in Zagreb
+const DAY = '2026-12-14';
+
+let work = '';
+let cfRoot = '';
+let bin = '';
+let root = '';
+
+beforeEach(() => {
+  work = mkdtempSync(join(tmpdir(), 'pull-recordings-test-'));
+  cfRoot = join(work, 'cf');
+  bin = join(work, 'bin');
+  root = join(work, 'private');
+  for (const dir of [cfRoot, bin]) mkdirSync(dir);
+  copyFileSync(join(ROOT, 'test/fixtures/migrate-r2/fake-cf.mjs'), join(bin, 'cf'));
+  chmodSync(join(bin, 'cf'), 0o755);
+});
+afterEach(() => rmSync(work, { recursive: true, force: true }));
+
+function put(key: string, bytes: Uint8Array | string, meta?: Record<string, unknown>) {
+  const path = join(cfRoot, ACCOUNT, BUCKET, key);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, bytes);
+  if (meta) {
+    const metaPath = join(cfRoot, ACCOUNT, '.meta', BUCKET, `${key}.json`);
+    mkdirSync(dirname(metaPath), { recursive: true });
+    writeFileSync(metaPath, JSON.stringify(meta));
+  }
+}
+const sha = (bytes: Uint8Array | string) => createHash('sha256').update(bytes).digest('hex');
+
+/** One acquisition as the twin records it (see test/scripts/unpack-recordings.test.ts). */
+function record(sequence: number, attemptedAtMs: number, withFrame: boolean): { entry: RecordingEntry; raw: Uint8Array } {
+  const d = new Date(attemptedAtMs);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const base = `zet-rt/capture/${d.getUTCFullYear()}/${pad(d.getUTCMonth() + 1)}/${pad(d.getUTCDate())}/${attemptedAtMs}-${sequence}-${OBJECT_ID}`;
+  const raw = withFrame ? new Uint8Array(FRAME) : new Uint8Array(0);
+  return {
+    entry: {
+      receipt: { version: 1, sourceObjectId: OBJECT_ID, sequence, attemptedAtMs, httpStatus: withFrame ? 200 : 304,
+        rawKey: withFrame ? `${base}.pb` : null, rawBytes: raw.byteLength, rawSha256: withFrame ? sha(raw) : null },
+      processing: { version: 1, outcome: withFrame ? 'accepted' : 'unchanged', processedAtMs: attemptedAtMs + 900 },
+      legacyKey: null,
+    },
+    raw,
+  };
+}
+
+/** Two real 2-minute batches of DAY, keyed as the twin keys them. */
+function seedBatches(day = DAY) {
+  const t0 = Date.parse(`${day}T06:10:00Z`);
+  const keys: string[] = [];
+  for (const [n, at] of [[41, t0 + 1_000], [53, t0 + 121_000]] as const) {
+    const a = record(n, at, true);
+    const b = record(n + 1, at + 10_000, false);
+    const key = batchKey(at, n);
+    put(key, gzipSync(Buffer.concat([encodeRecord(a.entry, a.raw), encodeRecord(b.entry, b.raw)])));
+    keys.push(key);
+  }
+  return keys;
+}
+
+type Call = { account: string; argv: string[] };
+function calls(): Call[] {
+  const path = join(cfRoot, 'calls.ndjson');
+  if (!existsSync(path)) return [];
+  return readFileSync(path, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line) as Call);
+}
+
+function files(dir: string, prefix = ''): string[] {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir).flatMap((name) => {
+    const path = join(dir, name);
+    const key = prefix ? `${prefix}/${name}` : name;
+    return statSync(path).isDirectory() ? files(path, key) : [key];
+  }).sort();
+}
+
+function run(args: string[], env: Record<string, string | undefined> = {}) {
+  const merged: Record<string, string | undefined> = { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_CF_ROOT: cfRoot, ...env };
+  for (const [k, v] of Object.entries(merged)) if (v === undefined) delete merged[k];
+  const result = spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', env: merged as NodeJS.ProcessEnv });
+  const last = result.stdout.trim().split('\n').filter((l) => l.startsWith('{')).at(-1);
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr, json: last ? JSON.parse(last) : null };
+}
+const args = (...extra: string[]) => ['--account', ACCOUNT, '--root', root, '--now', NOW, ...extra];
+
+describe('pull-recordings helpers', () => {
+  it('picks the previous UTC day plus catch-up days and the Zagreb history window', () => {
+    const now = Date.parse(NOW);
+    expect(mirrorDays({ day: null, nowMs: now, catchUp: 2 })).toEqual([
+      { day: '2026-12-14', role: 'target' }, { day: '2026-12-13', role: 'catch-up' }, { day: '2026-12-12', role: 'catch-up' },
+    ]);
+    expect(mirrorDays({ day: '2026-12-01', nowMs: now, catchUp: 0 })).toEqual([{ day: '2026-12-01', role: 'target' }]);
+    expect(zagrebDay(Date.parse('2026-12-14T23:30:00Z'))).toBe('2026-12-15');
+    expect(historyWindow(now, 14)).toEqual({ from: '2026-12-01', to: '2026-12-14' });
+    const item = (key: string) => ({ key, size: 1 });
+    expect(selectHistory([item('private/history/2026-11-30.jsonl.gz'), item('private/history/2026-12-01.jsonl.gz'),
+      item('private/history/2026-12-15.jsonl.gz'), item('private/history/reports/2026-12-02.json')], { from: '2026-12-01', to: '2026-12-14' }).map((s) => s.day))
+      .toEqual(['2026-12-01']);
+  });
+
+  it('needs an account unless it only prints units', () => {
+    expect(() => parseArgs([], {})).toThrow(UsageError);
+    expect(() => parseArgs(['--account', 'ABC'], {})).toThrow(UsageError);
+    expect(() => parseArgs(['--day', '2026-02-30'], { CLOUDFLARE_ACCOUNT_ID: ACCOUNT })).toThrow(UsageError);
+    expect(parseArgs([], { CLOUDFLARE_ACCOUNT_ID: ACCOUNT })).toMatchObject({ account: ACCOUNT, catchUp: 3, historyDays: 14 });
+    expect(parseArgs(['--print-units'], {})).toMatchObject({ account: null, printUnits: true });
+  });
+});
+
+describe('pull-recordings CLI', () => {
+  it('mirrors the previous UTC day and the history window, then a second run fetches nothing', () => {
+    const keys = seedBatches();
+    const e13 = gzipSync('{"day":"2026-12-13"}\n');
+    const e12 = gzipSync('{"day":"2026-12-12"}\n');
+    put('private/history/2026-12-13.jsonl.gz', e13, { custom_metadata: { sha256: sha(e13), day: '2026-12-13', format: 'history-jsonl-v1' } });
+    put('private/history/2026-12-12.jsonl.gz', e12); // no sha256 metadata: size check only
+    put('private/history/2026-11-20.jsonl.gz', 'outside the window');
+    put('private/history/reports/2026-12-13.json', '{}');
+
+    const first = run(args('--catch-up', '1'));
+    expect(first.status, first.stdout + first.stderr).toBe(0);
+    const dayDir = join(root, 'corpus-v2', DAY);
+    const names = keys.map((k) => k.split('/').at(-1)!);
+    expect(files(join(dayDir, 'batches'))).toEqual(names.sort());
+    for (const key of keys) expect(sha(readFileSync(join(dayDir, 'batches', key.split('/').at(-1)!)))).toBe(sha(readFileSync(join(cfRoot, ACCOUNT, BUCKET, key))));
+    const unpacked = files(join(dayDir, 'zet-rt'));
+    expect(unpacked.filter((f) => f.endsWith('.pb'))).toHaveLength(2);
+    expect(unpacked.filter((f) => f.endsWith('.processing.json'))).toHaveLength(4);
+    expect(unpacked.every((f) => f.startsWith('capture/2026/12/14/'))).toBe(true);
+    const marker = JSON.parse(readFileSync(join(dayDir, '.complete.json'), 'utf8'));
+    expect(marker).toMatchObject({ day: DAY, batches: 2, bytes: keys.reduce((n, k) => n + statSync(join(cfRoot, ACCOUNT, BUCKET, k)).size, 0) });
+    expect(typeof marker.mirroredAt).toBe('string');
+    expect(existsSync(join(root, 'corpus-v2', '.staging', DAY))).toBe(false);
+    expect(existsSync(join(root, 'corpus-v2', '2026-12-13'))).toBe(false); // the empty catch-up day
+
+    expect(files(join(root, 'history-archive'))).toEqual(['2026-12-12.jsonl.gz', '2026-12-13.jsonl.gz']);
+    expect(Buffer.compare(readFileSync(join(root, 'history-archive', '2026-12-13.jsonl.gz')), e13)).toBe(0);
+    expect(gunzipSync(readFileSync(join(root, 'history-archive', '2026-12-12.jsonl.gz'))).toString()).toBe('{"day":"2026-12-12"}\n');
+    expect(statSync(join(root, 'history-archive', '2026-12-13.jsonl.gz')).mode & 0o777).toBe(0o600);
+    expect(first.json).toMatchObject({ bucket: BUCKET, account: ACCOUNT, ok: true,
+      days: [{ day: DAY, role: 'target', status: 'mirrored', batches: 2 }, { day: '2026-12-13', role: 'catch-up', status: 'empty' }],
+      history: { from: '2026-12-01', to: '2026-12-14', archived: ['2026-12-12', '2026-12-13'], present: 0, failed: [] } });
+
+    expect(new Set(calls().map((c) => c.argv[2]))).toEqual(new Set(['list', 'get']));
+    expect(calls().every((c) => c.account === ACCOUNT && c.argv[c.argv.indexOf('--bucket-name') + 1] === BUCKET)).toBe(true);
+    expect(calls().filter((c) => c.argv[2] === 'get').map((c) => c.argv[3]).sort())
+      .toEqual([...keys, 'private/history/2026-12-12.jsonl.gz', 'private/history/2026-12-13.jsonl.gz'].sort());
+
+    const snapshot = files(root).map((f) => [f, sha(readFileSync(join(root, f)))]);
+    rmSync(join(cfRoot, 'calls.ndjson'));
+    const second = run(args('--catch-up', '1'));
+    expect(second.status, second.stdout).toBe(0);
+    expect(second.json.days[0]).toMatchObject({ day: DAY, status: 'complete' });
+    expect(second.json.history).toMatchObject({ archived: [], present: 2 });
+    expect(calls().some((c) => c.argv[2] === 'get')).toBe(false);
+    expect(calls().every((c) => c.argv[2] === 'list')).toBe(true);
+    expect(files(root).map((f) => [f, sha(readFileSync(join(root, f)))])).toEqual(snapshot);
+  });
+
+  it('a history export whose bytes miss custom_metadata.sha256 fails and is not written', () => {
+    seedBatches();
+    const good = gzipSync('good\n');
+    put('private/history/2026-12-10.jsonl.gz', good, { custom_metadata: { sha256: sha(good) } });
+    put('private/history/2026-12-11.jsonl.gz', gzipSync('tampered\n'), { custom_metadata: { sha256: sha('something else') } });
+    const result = run(args('--catch-up', '0'));
+    expect(result.status).toBe(1);
+    expect(result.json.ok).toBe(false);
+    expect(result.json.history.failed).toEqual([{ day: '2026-12-11', reason: expect.stringMatching(/SHA-256/) }]);
+    expect(readdirSync(join(root, 'history-archive'))).toEqual(['2026-12-10.jsonl.gz']);
+  });
+
+  it('never replaces an archived export; a size mismatch is reported with exit 1', () => {
+    seedBatches();
+    put('private/history/2026-12-09.jsonl.gz', gzipSync('the bucket copy\n'));
+    mkdirSync(join(root, 'history-archive'), { recursive: true });
+    writeFileSync(join(root, 'history-archive', '2026-12-09.jsonl.gz'), 'local');
+    const result = run(args('--catch-up', '0'));
+    expect(result.status).toBe(1);
+    expect(result.json.history.failed).toEqual([{ day: '2026-12-09', reason: expect.stringMatching(/archive is kept/) }]);
+    expect(readFileSync(join(root, 'history-archive', '2026-12-09.jsonl.gz'), 'utf8')).toBe('local');
+    expect(calls().some((c) => c.argv[2] === 'get' && c.argv[3].startsWith('private/history/'))).toBe(false);
+  });
+
+  it('an empty target day is an alarm with exit 1', () => {
+    seedBatches();
+    const result = run(args('--day', '2026-12-20', '--catch-up', '0'));
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain('ALARM');
+    expect(result.json.days).toEqual([{ day: '2026-12-20', role: 'target', status: 'empty', batches: 0, bytes: 0 }]);
+    expect(existsSync(join(root, 'corpus-v2', '2026-12-20'))).toBe(false);
+    expect(calls().every((c) => c.argv[2] === 'list')).toBe(true);
+  });
+
+  it('a batch whose download is short leaves no day behind', () => {
+    const [key] = seedBatches();
+    const metaPath = join(cfRoot, ACCOUNT, '.meta', BUCKET, `${key}.json`);
+    mkdirSync(dirname(metaPath), { recursive: true });
+    writeFileSync(metaPath, JSON.stringify({ size: 999_999 }));
+    const result = run(args('--catch-up', '0'));
+    expect(result.status).toBe(1);
+    expect(result.json.days[0]).toMatchObject({ status: 'failed', reason: expect.stringMatching(/listing says 999999/) });
+    expect(readdirSync(join(root, 'corpus-v2')).filter((n) => !n.startsWith('.'))).toEqual([]);
+    expect(existsSync(join(root, 'corpus-v2', '.staging', DAY))).toBe(false);
+  });
+
+  it('without an account it exits 2 and calls nothing', () => {
+    const result = run(['--root', root], { CLOUDFLARE_ACCOUNT_ID: undefined });
+    expect(result.status).toBe(2);
+    expect(calls()).toEqual([]);
+  });
+
+  it('--print-units prints the service and the 04:45 Zagreb timer without a cf call', () => {
+    const result = run(['--print-units', '--account', ACCOUNT, '--root', root]);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('OnCalendar=*-*-* 04:45:00 Europe/Zagreb');
+    expect(result.stdout).toContain('Persistent=true');
+    expect(result.stdout).toContain('WantedBy=timers.target');
+    expect(result.stdout).toContain('Type=oneshot');
+    expect(result.stdout).toContain(`Environment=CLOUDFLARE_ACCOUNT_ID=${ACCOUNT}`);
+    expect(result.stdout).toContain(`ExecStart=${process.execPath} ${SCRIPT} --root ${root}`);
+    expect(result.stdout).toContain('UMask=0077');
+    expect(result.stdout).toContain('Nice=10');
+    expect(result.stdout).toContain(`Environment=PATH=${bin}:`);
+    const anonymous = run(['--print-units', '--root', root], { CLOUDFLARE_ACCOUNT_ID: undefined });
+    expect(anonymous.status).toBe(0);
+    expect(anonymous.stdout).not.toContain('CLOUDFLARE_ACCOUNT_ID');
+    expect(calls()).toEqual([]);
+    expect(existsSync(root)).toBe(false);
+  });
+});

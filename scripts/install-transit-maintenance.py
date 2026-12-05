@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Install the transit maintenance runner as a systemd user timer.
 
-    python3 scripts/install-transit-maintenance.py [--state-dir DIR] [--publish] [--access-env FILE] [--enable]
+    python3 scripts/install-transit-maintenance.py [--state-dir DIR] [--publish] [--access-env FILE] [--account-id ID] [--enable]
 
 By default (dry run) it only prints what it would do: the frozen runner path,
 both unit files and the commands. With --enable it first runs every check
@@ -14,9 +14,20 @@ DIR/lib/<sha256>/transit-maintenance.py (read-only; the units run that frozen
 copy, never a mutable workspace), write the user units and enable the timer:
 00:15, 06:15, 12:15 and 18:15 UTC, up to two minutes' random delay, catching
 up on a missed run. Without --publish the installed service only checks and
-builds. It also writes DIR/config.json with the reviewed acceptance command
-(ACCEPTANCE_COMMAND) when no config.json exists; an existing one is never
-touched. Python standard library only; no token or credential is read here.
+builds. It also writes DIR/config.json when none exists: the reviewed
+acceptance command (ACCEPTANCE_COMMAND) and the deployment the runner
+publishes to, the app origin and User-Agent of shared/site.json, the Worker's
+bucket and Workers Builds check (the runner's BUCKET and CHECK_NAME) and, with
+--account-id, the Cloudflare account of every `cf` call. The frozen copy has
+no site.json beside it, so this file is all it knows. An existing config.json
+is never touched; it is refused unless the frozen runner can run on it.
+
+The units are kajima-transit-maintenance.*, with their own state directory.
+The old deployment's runner (vidikovac-transit-maintenance) is never read,
+changed or reused here; --enable only asks systemd whether its timer is still
+enabled and refuses while it is, so two runners never push to main at once
+(cutover step TC 1 disables it). A publishing install needs --account-id.
+Python standard library only; no token or credential is read here.
 """
 from __future__ import annotations
 
@@ -34,8 +45,11 @@ import sys
 import tempfile
 from pathlib import Path
 
-NAME = 'vidikovac-transit-maintenance'
+NAME = 'kajima-transit-maintenance'
+LEGACY_NAME = 'vidikovac-transit-maintenance'  # the old deployment's runner: only asked whether its timer is enabled
 RUNNER = Path(__file__).resolve().with_name('transit-maintenance.py')
+SITE_JSON = Path(__file__).resolve().parents[1] / 'shared' / 'site.json'
+ACCOUNT_ID = re.compile(r'^[a-f0-9]{32}$')
 TOOLS = ('node', 'npm', 'git', 'cf', 'gh')
 SAFE_PATH = re.compile(r'^/[A-Za-z0-9/._@+-]+$')  # nothing systemd would expand, split or quote
 UNIT_TIMEOUT_MIN = 90   # TimeoutStartSec; the runner's RUN_BUDGET + TERM_GRACE must fit inside it
@@ -54,7 +68,7 @@ def render_service(python: str, runner: Path, state: Path, path_env: str, publis
         argv.append('--publish')
     return '\n'.join([
         '[Unit]',
-        f'Description=Vidikovac gated transit release maintenance (runner {digest[:12]})',
+        f'Description=Kaj ima? gated transit release maintenance (runner {digest[:12]})',
         '',
         '[Service]',
         'Type=oneshot',
@@ -76,7 +90,7 @@ def render_service(python: str, runner: Path, state: Path, path_env: str, publis
 def render_timer() -> str:
     return '\n'.join([
         '[Unit]',
-        'Description=Six-hourly Vidikovac transit release maintenance',
+        'Description=Six-hourly Kaj ima? transit release maintenance',
         '',
         '[Timer]',
         'OnCalendar=*-*-* 00,06,12,18:15:00 UTC',
@@ -114,8 +128,48 @@ def load_runner_module():
     return module
 
 
+def target_config(account_id: str | None) -> dict:
+    """The config.json written for a new state directory: everything the frozen runner needs to know."""
+    site = json.loads(SITE_JSON.read_text())
+    runner = load_runner_module()
+    config = {'acceptanceCommand': ACCEPTANCE_COMMAND, 'app': site['origin'], 'bucket': runner.BUCKET,
+              'checkName': runner.CHECK_NAME, 'userAgent': site['userAgent']}
+    if account_id is not None:
+        config['accountId'] = account_id
+    return config
+
+
+def config_problems(state: Path, account_id: str | None) -> list:
+    """An existing config.json, as the frozen runner (no site.json beside it) would read it."""
+    path = state / 'config.json'
+    if not os.path.lexists(path):
+        return []
+    runner = load_runner_module()
+    try:
+        with mock_site(runner):
+            config = runner.load_config(state)
+    except runner.Abort as error:
+        return [f'{path}: {error}; fix or remove it, it is never rewritten here']
+    if account_id is not None and config.get('accountId') != account_id:
+        return [f'{path}: accountId differs from --account-id; fix or remove it']
+    return []
+
+
+class mock_site:
+    """The frozen runner's view: no shared/site.json beside it."""
+
+    def __init__(self, runner):
+        self.runner, self.saved = runner, runner.SITE_JSON
+
+    def __enter__(self):
+        self.runner.SITE_JSON = Path('/nonexistent/shared/site.json')
+
+    def __exit__(self, *exc):
+        self.runner.SITE_JSON = self.saved
+
+
 def preflight(state: Path, path_env: str, missing: list, run, euid: int, access_env: Path | None,
-              frozen: Path | None = None, digest: str | None = None) -> list:
+              frozen: Path | None = None, digest: str | None = None, publish: bool = False, account_id: str | None = None) -> list:
     """What must hold before anything is written or enabled. Writes nothing; returns the problems."""
     problems = []
     if euid == 0:
@@ -128,6 +182,12 @@ def preflight(state: Path, path_env: str, missing: list, run, euid: int, access_
     rc, out = run(['loginctl', 'show-user', getpass.getuser(), '--property=Linger', '--value'])
     if rc != 0 or out.strip() != 'yes':
         problems.append('Linger is not enabled for this user (loginctl enable-linger)')
+    # Read only: the old runner's timer is disabled at cutover (TC 1), never by this script.
+    rc, out = run(['systemctl', '--user', 'is-enabled', f'{LEGACY_NAME}.timer'])
+    if rc == 0 or out.strip() in ('enabled', 'enabled-runtime'):
+        problems.append(f'{LEGACY_NAME}.timer is still enabled: two runners would push to main (disable it first, cutover TC 1)')
+    if publish and account_id is None:
+        problems.append('a publishing runner names the Cloudflare account of its cf calls: --account-id <id>')
     try:
         runner = load_runner_module()
         runner.check_state_root(state, create=False)
@@ -136,6 +196,7 @@ def preflight(state: Path, path_env: str, missing: list, run, euid: int, access_
         if runner.RUN_BUDGET + runner.TERM_GRACE + 120 > UNIT_TIMEOUT_MIN * 60:
             problems.append('the runner budget does not fit the unit timeout')
         problems += [f'runner budget: {p}' for p in runner.budget_problems()]
+        problems += config_problems(state, account_id)
     except Exception as error:  # noqa: BLE001 - reported, nothing enabled
         problems.append(f'state directory: {error}')
     if access_env is not None:  # only its type, owner and mode are checked; the contents are never read here
@@ -179,8 +240,12 @@ def main(argv=None, run=run_command, which=shutil.which, home: Path | None = Non
     parser.add_argument('--state-dir', default=str(home / '.local' / 'state' / NAME))
     parser.add_argument('--publish', action='store_true', help='the installed service publishes (snapshot, R2, push); default check-only')
     parser.add_argument('--access-env', help='Access service-token env file passed to the runner (default: its own)')
+    parser.add_argument('--account-id', help='the Cloudflare account of every cf call (CLOUDFLARE_ACCOUNT_ID); required with --publish')
     parser.add_argument('--enable', action='store_true', help='write the frozen runner and units and enable the timer')
     args = parser.parse_args(argv)
+    if args.account_id is not None and not ACCOUNT_ID.match(args.account_id):
+        print('--account-id: 32 lowercase hex characters', file=sys.stderr)
+        return 2
 
     data = RUNNER.read_bytes()
     compile(data, str(RUNNER), 'exec')
@@ -193,12 +258,13 @@ def main(argv=None, run=run_command, which=shutil.which, home: Path | None = Non
     access_env = Path(args.access_env).absolute() if args.access_env else (home / 'projects' / 'cloudflare.env' if args.publish else None)
     service = render_service(sys.executable, frozen, state, path_env, args.publish, access_env, digest)
     timer = render_timer()
+    config_doc = target_config(args.account_id)
     actions = [
         f'systemd-analyze --user verify <tmp>/{NAME}.service <tmp>/{NAME}.timer (before anything is written)',
         f'copy {RUNNER} -> {frozen} (0400, sha256 {digest})',
         f'write {units / (NAME + ".service")} (0600)',
         f'write {units / (NAME + ".timer")} (0600)',
-        f'write {state / "config.json"} (0600) with acceptanceCommand {ACCEPTANCE_COMMAND}, only if absent',
+        f'write {state / "config.json"} (0600), only if absent: {json.dumps(config_doc)}',
         'systemctl --user daemon-reload',
         f'systemctl --user enable --now {NAME}.timer',
     ]
@@ -208,7 +274,7 @@ def main(argv=None, run=run_command, which=shutil.which, home: Path | None = Non
         print('Dry run: nothing written or enabled. Re-run with --enable after review.')
         return 0
 
-    problems = preflight(state, path_env, missing, run, euid, access_env, frozen, digest)
+    problems = preflight(state, path_env, missing, run, euid, access_env, frozen, digest, args.publish, args.account_id)
     if problems:
         print('Not enabled:\n  ' + '\n  '.join(problems), file=sys.stderr)
         return 1
@@ -230,7 +296,7 @@ def main(argv=None, run=run_command, which=shutil.which, home: Path | None = Non
         write_file(frozen, data, 0o400)
     config = state / 'config.json'
     if not config.exists() and not config.is_symlink():
-        write_file(config, (json.dumps({'acceptanceCommand': ACCEPTANCE_COMMAND}) + '\n').encode(), 0o600)
+        write_file(config, (json.dumps(config_doc, indent=1) + '\n').encode(), 0o600)
     units.mkdir(mode=0o700, parents=True, exist_ok=True)
     for name, text in ((NAME + '.service', service), (NAME + '.timer', timer)):
         write_file(units / name, text.encode(), 0o600)

@@ -1,0 +1,331 @@
+// scripts/migrate-r2.mjs against a fake `cf` (test/fixtures/migrate-r2/fake-cf.mjs)
+// first on PATH: the old account is only ever listed and read, a dry run writes
+// nothing, a real run copies what is missing or different and verifies by hash.
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  allowed, createCf, listAll, migratePrefix, parseArgs, planCopy, PREFIXES, selectKeys, UsageError,
+} from '../../scripts/migrate-r2.mjs';
+
+const ROOT = join(import.meta.dirname, '..', '..');
+const SCRIPT = join(ROOT, 'scripts/migrate-r2.mjs');
+const OLD = 'a'.repeat(32);
+const NEW = 'b'.repeat(32);
+
+let work = '';
+let cfRoot = '';
+let bin = '';
+let tmp = '';
+const savedRoot = process.env.FAKE_CF_ROOT;
+
+beforeEach(() => {
+  work = mkdtempSync(join(tmpdir(), 'migrate-r2-test-'));
+  cfRoot = join(work, 'cf');
+  bin = join(work, 'bin');
+  tmp = join(work, 'tmp');
+  for (const dir of [cfRoot, bin, tmp]) mkdirSync(dir);
+  copyFileSync(join(ROOT, 'test/fixtures/migrate-r2/fake-cf.mjs'), join(bin, 'cf'));
+  chmodSync(join(bin, 'cf'), 0o755);
+});
+afterEach(() => {
+  rmSync(work, { recursive: true, force: true });
+  if (savedRoot === undefined) delete process.env.FAKE_CF_ROOT;
+  else process.env.FAKE_CF_ROOT = savedRoot;
+});
+
+function put(account: string, bucket: string, key: string, bytes: string | Buffer, meta?: Record<string, unknown>) {
+  const path = join(cfRoot, account, bucket, key);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, bytes);
+  if (meta) {
+    const metaPath = join(cfRoot, account, '.meta', bucket, `${key}.json`);
+    mkdirSync(dirname(metaPath), { recursive: true });
+    writeFileSync(metaPath, JSON.stringify(meta));
+  }
+}
+const object = (account: string, bucket: string, key: string) => readFileSync(join(cfRoot, account, bucket, key));
+const has = (account: string, bucket: string, key: string) => existsSync(join(cfRoot, account, bucket, key));
+
+/** Every file under a dir with its SHA-256, for byte-for-byte tree comparisons. */
+function tree(dir: string, prefix = ''): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!existsSync(dir)) return out;
+  for (const name of readdirSync(dir)) {
+    const path = join(dir, name);
+    const key = prefix ? `${prefix}/${name}` : name;
+    if (statSync(path).isDirectory()) Object.assign(out, tree(path, key));
+    else out[key] = createHash('sha256').update(readFileSync(path)).digest('hex');
+  }
+  return out;
+}
+
+type Call = { account: string; argv: string[] };
+function calls(): Call[] {
+  const path = join(cfRoot, 'calls.ndjson');
+  if (!existsSync(path)) return [];
+  return readFileSync(path, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line) as Call);
+}
+const verbs = (account: string) => [...new Set(calls().filter((c) => c.account === account).map((c) => c.argv[2]))].sort();
+
+function run(args: string[], env: Record<string, string> = {}) {
+  const result = spawnSync(process.execPath, [SCRIPT, ...args], {
+    encoding: 'utf8',
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_CF_ROOT: cfRoot, TMPDIR: tmp, ...env },
+  });
+  const json = result.stdout.split('\n').filter((l) => l.startsWith('{')).map((l) => JSON.parse(l));
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr, json };
+}
+const accounts = ['--from-account', OLD, '--to-account', NEW];
+
+describe('migrate-r2 helpers', () => {
+  it('parses arguments and refuses what the table does not allow', () => {
+    expect(parseArgs([...accounts, '--prefix', 'city/v1/', '--prefix', 'transit/', '--jobs', '2'])).toMatchObject({
+      fromAccount: OLD, toAccount: NEW, prefixes: ['city/v1/', 'transit/'], before: null, dryRun: false, jobs: 2,
+    });
+    expect(parseArgs([...accounts, '--prefix', 'private/history/', '--before', '2026-12-14', '--dry-run'])).toMatchObject({ before: '2026-12-14', dryRun: true, jobs: 4 });
+    const refused = [
+      [...accounts, '--prefix', 'city/'],
+      ['--from-account', OLD, '--to-account', OLD, '--prefix', 'transit/'],
+      ['--from-account', OLD.toUpperCase(), '--to-account', NEW, '--prefix', 'transit/'],
+      ['--from-account', 'abc', '--to-account', NEW, '--prefix', 'transit/'],
+      [...accounts, '--prefix', 'private/history/'],
+      [...accounts, '--prefix', 'transit/', '--before', '2026-12-14'],
+      [...accounts, '--prefix', 'private/history/', '--prefix', 'transit/', '--before', '2026-12-14'],
+      [...accounts, '--prefix', 'private/history/', '--before', '2026-13-01'],
+      [...accounts],
+      [...accounts, '--prefix', 'transit/', '--jobs', '0'],
+      [...accounts, '--prefix', 'transit/', '--delete'],
+    ];
+    for (const argv of refused) expect(() => parseArgs(argv), argv.join(' ')).toThrow(UsageError);
+  });
+
+  it('allows the old side list and get only, the new side no delete, a dry run list only', () => {
+    expect(allowed('from', 'list', false)).toBe(true);
+    expect(allowed('from', 'get', false)).toBe(true);
+    expect(allowed('from', 'put', false)).toBe(false);
+    expect(allowed('from', 'delete', false)).toBe(false);
+    expect(allowed('to', 'put', false)).toBe(true);
+    expect(allowed('to', 'delete', false)).toBe(false);
+    expect(allowed('to', 'get', true)).toBe(false);
+    expect(allowed('to', 'put', true)).toBe(false);
+    expect(allowed('from', 'list', true)).toBe(true);
+    expect(allowed('other', 'list', false)).toBe(false);
+  });
+
+  it('selects exact keys, legacy history days and plans by size', () => {
+    const item = (key: string, size = 1) => ({ key, size });
+    expect(selectKeys('zagreb-v1.pmtiles', [item('zagreb-v1.pmtiles'), item('zagreb-v1.pmtiles.bak')], null))
+      .toEqual({ selected: [item('zagreb-v1.pmtiles')], excluded: 1 });
+    const history = selectKeys('private/history/', [
+      item('private/history/2026-12-13.jsonl.gz'), item('private/history/2026-12-14.jsonl.gz'), item('private/history/reports/2026-12-01.json'),
+    ], '2026-12-14');
+    expect(history.selected.map((i) => i.key)).toEqual(['private/history/2026-12-13.jsonl.gz']);
+    expect(history.excluded).toBe(2);
+    const plan = planCopy([item('a', 1), item('b', 2), item('c', 3)], [item('a', 1), item('b', 5)]);
+    expect(plan.present.map((p) => p.src.key)).toEqual(['a']);
+    expect(plan.toCopy.map((p) => [p.src.key, p.dst?.size ?? null])).toEqual([['b', 5], ['c', null]]);
+    expect(Object.keys(PREFIXES).sort()).toEqual(['archive/strike-2026-09/public/', 'city/v1/', 'private/history/', 'transit/', 'zagreb-v1.pmtiles']);
+  });
+
+  it('pages a listing with --start-after and the enforced cf refuses a put on the old side', async () => {
+    process.env.FAKE_CF_ROOT = cfRoot;
+    for (let i = 0; i < 7; i++) put(OLD, 'vidikovac-maps', `transit/f${i}.json`, `{"i":${i}}`);
+    put(OLD, 'vidikovac-maps', 'transitx', 'not under the prefix');
+    const cf = createCf({ accounts: { from: OLD, to: NEW }, dryRun: false, bin: join(bin, 'cf') });
+    const items = await listAll(cf, 'from', 'vidikovac-maps', 'transit/', 2);
+    expect(items.map((i) => i.key)).toEqual(Array.from({ length: 7 }, (_, i) => `transit/f${i}.json`));
+    const lists = calls().filter((c) => c.argv[2] === 'list');
+    expect(lists).toHaveLength(4);
+    expect(lists.map((c) => c.argv[c.argv.indexOf('--start-after') + 1] ?? null).slice(1)).toEqual(['transit/f1.json', 'transit/f3.json', 'transit/f5.json']);
+    await expect(cf('from', 'put', { bucket: 'vidikovac-maps', key: 'transit/x', file: '/dev/null' })).rejects.toThrow(/policy/);
+    await expect(cf('to', 'delete' as 'put', { bucket: 'kajima-maps', key: 'transit/x' })).rejects.toThrow(/policy/);
+    expect(calls().every((c) => c.argv[2] === 'list')).toBe(true);
+  });
+
+  it('copies a paged prefix in process', async () => {
+    process.env.FAKE_CF_ROOT = cfRoot;
+    for (let i = 0; i < 5; i++) put(OLD, 'vidikovac-maps', `city/v1/t${i}.json`, `tile ${i}`);
+    put(NEW, 'kajima-maps', 'city/v1/t0.json', 'tile 0');
+    const cf = createCf({ accounts: { from: OLD, to: NEW }, dryRun: false, bin: join(bin, 'cf') });
+    const lines: string[] = [];
+    const result = await migratePrefix({ cf, prefix: 'city/v1/', accounts: { from: OLD, to: NEW }, before: null, dryRun: false, jobs: 2, tmp, perPage: 2, log: (l: string) => lines.push(l) });
+    expect(result).toMatchObject({ source: { objects: 5 }, present: { objects: 1 }, toCopy: { objects: 4 }, same: { objects: 1 }, copied: { objects: 4 }, failed: [] });
+    for (let i = 0; i < 5; i++) expect(object(NEW, 'kajima-maps', `city/v1/t${i}.json`).toString()).toBe(`tile ${i}`);
+    expect(readdirSync(tmp)).toEqual([]);
+  });
+});
+
+describe('migrate-r2 CLI', () => {
+  it('refuses bad usage with exit 2 and no cf call', () => {
+    for (const args of [
+      [...accounts, '--prefix', 'city/'],
+      ['--from-account', NEW, '--to-account', NEW, '--prefix', 'transit/'],
+      ['--from-account', 'not-an-account', '--to-account', NEW, '--prefix', 'transit/'],
+      [...accounts, '--prefix', 'private/history/'],
+      [...accounts, '--prefix', 'transit/', '--before', '2026-12-14'],
+    ]) {
+      const result = run(args);
+      expect(result.status, args.join(' ')).toBe(2);
+      expect(result.stderr).toContain('usage:');
+    }
+    expect(calls()).toEqual([]);
+  });
+
+  it('a dry run of every table prefix lists, counts and writes nothing', () => {
+    put(OLD, 'vidikovac-maps', 'zagreb-v1.pmtiles', 'PMTILES-v3', { contentType: 'application/vnd.pmtiles' });
+    put(OLD, 'vidikovac-maps', 'zagreb-v1.pmtiles.old', 'old');
+    put(OLD, 'vidikovac-maps', 'city/v1/a.json', 'aaaa');
+    put(OLD, 'vidikovac-maps', 'city/v1/b.json', 'bb');
+    put(NEW, 'kajima-maps', 'city/v1/a.json', 'aaaa');
+    put(NEW, 'kajima-maps', 'city/v1/b.json', 'bbbbbb');
+    put(OLD, 'vidikovac-maps', 'transit/x.json', 'xxx');
+    put(OLD, 'vidikovac-feed', 'archive/strike-2026-09/public/f.pb', 'ffff');
+    put(OLD, 'vidikovac-feed', 'private/history/2026-12-12.jsonl.gz', 'day12');
+    put(OLD, 'vidikovac-feed', 'private/history/2026-12-14.jsonl.gz', 'day14');
+    put(OLD, 'vidikovac-feed', 'private/history/reports/r.json', 'r');
+    put(NEW, 'kajima-recordings', 'private/history/2026-12-14.jsonl.gz', 'new14');
+    const before = { old: tree(join(cfRoot, OLD)), new: tree(join(cfRoot, NEW)) };
+
+    const maps = run([...accounts, '--dry-run', '--prefix', 'zagreb-v1.pmtiles', '--prefix', 'city/v1/', '--prefix', 'transit/', '--prefix', 'archive/strike-2026-09/public/']);
+    expect(maps.status, maps.stderr).toBe(0);
+    const history = run([...accounts, '--dry-run', '--prefix', 'private/history/', '--before', '2026-12-14']);
+    expect(history.status, history.stderr).toBe(0);
+    const byPrefix = Object.fromEntries([...maps.json, ...history.json].map((j) => [j.prefix, j]));
+    expect(Object.keys(byPrefix).sort()).toEqual(Object.keys(PREFIXES).sort());
+    expect(byPrefix['zagreb-v1.pmtiles']).toMatchObject({ dryRun: true, from: { account: OLD, bucket: 'vidikovac-maps' }, to: { account: NEW, bucket: 'kajima-maps' },
+      source: { objects: 1, bytes: 10 }, excluded: 1, toCopy: { objects: 1, bytes: 10 }, present: { objects: 0, bytes: 0 } });
+    expect(byPrefix['city/v1/']).toMatchObject({ source: { objects: 2, bytes: 6 }, present: { objects: 1, bytes: 4 }, toCopy: { objects: 1, bytes: 2 }, copied: { objects: 0 }, same: { objects: 0 }, failed: [] });
+    expect(byPrefix['transit/']).toMatchObject({ source: { objects: 1, bytes: 3 }, toCopy: { objects: 1, bytes: 3 } });
+    expect(byPrefix['archive/strike-2026-09/public/']).toMatchObject({ to: { bucket: 'kajima-recordings' }, source: { objects: 1, bytes: 4 }, toCopy: { objects: 1, bytes: 4 } });
+    expect(byPrefix['private/history/']).toMatchObject({ before: '2026-12-14', source: { objects: 1, bytes: 5 }, excluded: 2, toCopy: { objects: 1, bytes: 5 } });
+    expect(maps.stdout).toContain('would be copied');
+
+    expect(calls().length).toBeGreaterThan(0);
+    expect(calls().every((c) => c.argv[2] === 'list')).toBe(true);
+    expect({ old: tree(join(cfRoot, OLD)), new: tree(join(cfRoot, NEW)) }).toEqual(before);
+    expect(readdirSync(tmp)).toEqual([]);
+  });
+
+  it('keeps destination objects with other bytes unless --overwrite: the new side may have written them', () => {
+    put(OLD, 'vidikovac-maps', 'city/v1/manifest.json', 'old catalogue');
+    put(NEW, 'kajima-maps', 'city/v1/manifest.json', 'new catalogue written by CatalogueDO');
+    put(OLD, 'vidikovac-maps', 'city/v1/same.json', 'AAAA');
+    put(NEW, 'kajima-maps', 'city/v1/same.json', 'BBBB');
+    put(OLD, 'vidikovac-maps', 'city/v1/chunks/c.json', 'chunk');
+    const kept = run([...accounts, '--prefix', 'city/v1/']);
+    expect(kept.status).toBe(1);
+    expect(kept.json[0]).toMatchObject({ overwrite: false, copied: { objects: 1 }, failed: [], otherSize: { objects: 1 } });
+    expect([...kept.json[0].differs].sort()).toEqual(['city/v1/manifest.json', 'city/v1/same.json']);
+    expect(object(NEW, 'kajima-maps', 'city/v1/manifest.json').toString()).toBe('new catalogue written by CatalogueDO');
+    expect(object(NEW, 'kajima-maps', 'city/v1/same.json').toString()).toBe('BBBB');
+    expect(calls().filter((c) => c.argv[2] === 'put').map((c) => c.argv[3])).toEqual(['city/v1/chunks/c.json']);
+    const dry = run([...accounts, '--dry-run', '--prefix', 'city/v1/']);
+    expect(dry.stdout).toContain('only --overwrite replaces them');
+  });
+
+  it('copies missing objects, skips equal ones, with --overwrite re-copies other bytes, reads back', () => {
+    put(OLD, 'vidikovac-maps', 'transit/missing.json', 'missing!', { contentType: 'application/json' });
+    put(OLD, 'vidikovac-maps', 'transit/equal.json', 'equal');
+    put(NEW, 'kajima-maps', 'transit/equal.json', 'equal');
+    put(OLD, 'vidikovac-maps', 'transit/same-size.bin', 'AAAA');
+    put(NEW, 'kajima-maps', 'transit/same-size.bin', 'BBBB');
+    put(OLD, 'vidikovac-maps', 'transit/longer.bin', 'long bytes');
+    put(NEW, 'kajima-maps', 'transit/longer.bin', 'short');
+    put(NEW, 'kajima-maps', 'transit/only-new.json', 'kept');
+
+    const result = run([...accounts, '--prefix', 'transit/', '--jobs', '2', '--overwrite']);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.json[0]).toMatchObject({ dryRun: false, overwrite: true, source: { objects: 4 }, present: { objects: 2 }, toCopy: { objects: 2 },
+      same: { objects: 1, bytes: 5 }, copied: { objects: 3 }, differs: [], failed: [] });
+    expect(object(NEW, 'kajima-maps', 'transit/missing.json').toString()).toBe('missing!');
+    expect(object(NEW, 'kajima-maps', 'transit/same-size.bin').toString()).toBe('AAAA');
+    expect(object(NEW, 'kajima-maps', 'transit/longer.bin').toString()).toBe('long bytes');
+    expect(object(NEW, 'kajima-maps', 'transit/only-new.json').toString()).toBe('kept');
+
+    const puts = calls().filter((c) => c.argv[2] === 'put').map((c) => c.argv[3]).sort();
+    expect(puts).toEqual(['transit/longer.bin', 'transit/missing.json', 'transit/same-size.bin']);
+    const missingPut = calls().find((c) => c.argv[2] === 'put' && c.argv[3] === 'transit/missing.json')!;
+    expect(missingPut.argv[missingPut.argv.indexOf('--content-type') + 1]).toBe('application/json');
+    // Every copied object is read back from the new account.
+    for (const key of puts) expect(calls().filter((c) => c.account === NEW && c.argv[2] === 'get' && c.argv[3] === key).length).toBeGreaterThan(0);
+    expect(verbs(OLD)).toEqual(['get', 'list']);
+    expect(verbs(NEW)).toEqual(['get', 'list', 'put']);
+    expect(calls().every((c) => c.account === OLD || c.account === NEW)).toBe(true);
+    expect(readdirSync(tmp)).toEqual([]);
+
+    // A second run finds everything equal and puts nothing.
+    rmSync(join(cfRoot, 'calls.ndjson'));
+    const again = run([...accounts, '--prefix', 'transit/']);
+    expect(again.status).toBe(0);
+    expect(again.json[0]).toMatchObject({ same: { objects: 4 }, copied: { objects: 0 } });
+    expect(calls().some((c) => c.argv[2] === 'put')).toBe(false);
+  });
+
+  it('private/history/ copies only the legacy days before --before', () => {
+    for (const day of ['2026-12-10', '2026-12-13', '2026-12-14', '2026-12-15'])
+      put(OLD, 'vidikovac-feed', `private/history/${day}.jsonl.gz`, `export ${day}`, { contentType: 'application/x-ndjson', custom_metadata: { sha256: 'x' } });
+    put(OLD, 'vidikovac-feed', 'private/history/reports/2026-12-01.json', '{}');
+    put(OLD, 'vidikovac-feed', 'private/history/2026-12-11.jsonl', 'not gz');
+    put(NEW, 'kajima-recordings', 'private/history/2026-12-14.jsonl.gz', 'the new HistoryDO export');
+
+    const result = run([...accounts, '--prefix', 'private/history/', '--before', '2026-12-14']);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.json[0]).toMatchObject({ from: { bucket: 'vidikovac-feed' }, to: { bucket: 'kajima-recordings' }, before: '2026-12-14',
+      source: { objects: 2 }, excluded: 4, copied: { objects: 2 }, failed: [] });
+    expect(object(NEW, 'kajima-recordings', 'private/history/2026-12-10.jsonl.gz').toString()).toBe('export 2026-12-10');
+    expect(object(NEW, 'kajima-recordings', 'private/history/2026-12-13.jsonl.gz').toString()).toBe('export 2026-12-13');
+    expect(object(NEW, 'kajima-recordings', 'private/history/2026-12-14.jsonl.gz').toString()).toBe('the new HistoryDO export');
+    expect(has(NEW, 'kajima-recordings', 'private/history/2026-12-15.jsonl.gz')).toBe(false);
+    expect(has(NEW, 'kajima-recordings', 'private/history/reports/2026-12-01.json')).toBe(false);
+    expect(has(NEW, 'kajima-recordings', 'private/history/2026-12-11.jsonl')).toBe(false);
+    expect(calls().filter((c) => c.argv[2] !== 'list').every((c) => /^private\/history\/2026-12-1[03]\.jsonl\.gz$/.test(c.argv[3]))).toBe(true);
+    expect(verbs(OLD)).toEqual(['get', 'list']);
+  });
+
+  it('zagreb-v1.pmtiles copies only the exact key, with its content-type', () => {
+    put(OLD, 'vidikovac-maps', 'zagreb-v1.pmtiles', 'PMTiles\x03 archive', { contentType: 'application/vnd.pmtiles' });
+    put(OLD, 'vidikovac-maps', 'zagreb-v1.pmtiles.bak', 'backup');
+    put(OLD, 'vidikovac-maps', 'zagreb-v1.pmtiles-old/x', 'other');
+    put(OLD, 'vidikovac-maps', 'zagreb-v2.pmtiles', 'v2');
+
+    const result = run([...accounts, '--prefix', 'zagreb-v1.pmtiles']);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.json[0]).toMatchObject({ source: { objects: 1 }, excluded: 2, copied: { objects: 1 } });
+    expect(object(NEW, 'kajima-maps', 'zagreb-v1.pmtiles').toString()).toBe('PMTiles\x03 archive');
+    expect(readdirSync(join(cfRoot, NEW, 'kajima-maps'))).toEqual(['zagreb-v1.pmtiles']);
+    const meta = JSON.parse(readFileSync(join(cfRoot, NEW, '.meta', 'kajima-maps', 'zagreb-v1.pmtiles.json'), 'utf8'));
+    expect(meta.contentType).toBe('application/vnd.pmtiles');
+    expect(verbs(OLD)).toEqual(['get', 'list']);
+  });
+
+  it('a bad read-back and an object over the put limit fail with exit 1, the rest still copies', () => {
+    put(OLD, 'vidikovac-feed', 'archive/strike-2026-09/public/a.pb', 'aaa');
+    put(OLD, 'vidikovac-feed', 'archive/strike-2026-09/public/b.pb', 'bbb');
+    put(OLD, 'vidikovac-feed', 'archive/strike-2026-09/public/huge.pb', 'pretends to be big', { size: 400_000_000 });
+    const result = run([...accounts, '--prefix', 'archive/strike-2026-09/public/'], { FAKE_CF_CORRUPT_PUT: 'archive/strike-2026-09/public/a.pb' });
+    expect(result.status).toBe(1);
+    const json = result.json[0];
+    expect(json.copied).toEqual({ objects: 1, bytes: 3 });
+    expect(json.overLimit).toEqual(['archive/strike-2026-09/public/huge.pb']);
+    expect(json.failed.map((f: { key: string }) => f.key).sort()).toEqual(['archive/strike-2026-09/public/a.pb', 'archive/strike-2026-09/public/huge.pb']);
+    expect(json.failed.find((f: { key: string }) => f.key.endsWith('a.pb')).reason).toMatch(/read-back/);
+    expect(json.failed.find((f: { key: string }) => f.key.endsWith('huge.pb')).reason).toMatch(/put limit/);
+    expect(calls().some((c) => c.argv[3]?.endsWith('huge.pb'))).toBe(false);
+    expect(readdirSync(tmp)).toEqual([]);
+  });
+
+  it('a key gone between list and get is a failure with the 10007 reason, not a crash', () => {
+    put(OLD, 'vidikovac-maps', 'transit/gone.json', 'gone');
+    put(OLD, 'vidikovac-maps', 'transit/kept.json', 'kept');
+    const result = run([...accounts, '--prefix', 'transit/'], { FAKE_CF_GET_MISSING: 'transit/gone.json' });
+    expect(result.status).toBe(1);
+    expect(result.json[0].copied).toEqual({ objects: 1, bytes: 4 });
+    expect(result.json[0].failed).toEqual([{ key: 'transit/gone.json', reason: expect.stringMatching(/no such key/) }]);
+    expect(has(NEW, 'kajima-maps', 'transit/gone.json')).toBe(false);
+    expect(readdirSync(tmp)).toEqual([]);
+  });
+});

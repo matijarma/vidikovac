@@ -4,7 +4,7 @@
 
 Nothing here reaches the network, a real git origin, cf, gh or systemd: git,
 node, npm, cf and gh are answered by World, an in-memory origin, R2 bucket,
-served app (manifest, catalogue, chunks, readiness) and snapshot API. Time is a
+served app (manifest, catalogue, chunks, readiness) and twin checkpoint route. Time is a
 fake clock that only moves when the runner sleeps or a fake command or request
 "takes" time.
 """
@@ -35,8 +35,11 @@ ZIP = b'PK\x03\x04 fake ZET archive 000399'
 ZIP_SHA = hashlib.sha256(ZIP).hexdigest()
 LAST_MODIFIED, BUILT_AT = 'Thu, 26 Nov 2026 10:00:00 GMT', '2026-11-26T10:00:00.000Z'
 ACCESS_ID, ACCESS_SECRET, OTHER_TOKEN = 'access-id-SECRET-1', 'access-secret-SECRET-2', 'cf-api-token-SECRET-3'
-SNAPSHOT_ID = '6f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f'
-ROOTS = {'twin': 'ab' * 32, 'metrics': 'cd' * 32}
+ROOT = Path(__file__).resolve().parents[2]
+SITE = json.loads((ROOT / 'shared' / 'site.json').read_text())
+APP, USER_AGENT = SITE['origin'], SITE['userAgent']  # the runner's defaults when config.json names no app or User-Agent
+CHECKPOINT_KEY = 'private/twin/checkpoints/2026-11-27T06:15:00.000Z.json.gz'
+CHECKPOINT_SHA = 'ab' * 32
 CANDIDATE_ID = '000399-0123456789abcdef'
 SECRETS = (ACCESS_ID, ACCESS_SECRET, OTHER_TOKEN)
 BASE, BASE_TREE = 'a' * 40, '1' * 40
@@ -115,7 +118,7 @@ class Clock:
 
 
 class World:
-    """The origin, the bucket, the app and the snapshot API, all in memory."""
+    """The origin, the bucket, the app and the twin checkpoint route, all in memory."""
 
     def __init__(self, state: Path, clock: Clock):
         self.state, self.repo, self.clock = state, state / 'repo', clock
@@ -130,13 +133,9 @@ class World:
         self.calls, self.http_calls, self.pushed, self.pushed_at = [], [], [], []
         self.build_ok, self.validator, self.failing_gate, self.serve_on_success = True, True, None, True
         self.move_main_at_fetch, self.human_push_after_ours, self.corrupt_chunk_put = None, False, False
-        # The recovery API (worker/routes/recovery.ts): steps until exported, verify calls until verified.
-        self.snapshot_steps, self.verify_steps, self.profile = 2, 2, 1
-        self.snapshot_start_error = None   # e.g. 'schema_unknown_table': the 409 a refused capture answers
-        self.captures, self.snapshot_calls, self.steps_taken = {}, [], 0
-        self.kill_after_create, self.kill_after_steps = False, None  # SIGTERM right after the server took that request
-        self.receipt, self.import_roots = None, None
-        self.snapshot_id = None
+        # POST /api/admin/twin/checkpoint (worker/routes/twin-admin.ts): {key, sha256, releaseId}.
+        self.checkpoint_answer = None      # world -> (status, doc); None: the twin's receipt for what it serves
+        self.checkpoint_calls = []
         self.candidate_bytes = None
         self.push_plan = []        # per push: ok | reject | human-then-reject | fail-after-landing | kill-before | kill-after
         self.checks = None         # commit -> list of check runs, or None for a failing gh
@@ -151,7 +150,9 @@ class World:
         self.red_test_files = None  # files a red `npm test` names in its JSON report (None: it writes no report)
         self.delay = None          # argv -> seconds the command takes
         self.kill_on = None        # argv -> True: SIGTERM arrives while this command runs
-        self.app, self.source_url, self.origin = tm.APP, tm.SOURCE_URL, tm.ORIGIN
+        self.app, self.source_url, self.origin = APP, tm.SOURCE_URL, tm.ORIGIN
+        self.bucket_name, self.check_name, self.user_agent = tm.BUCKET, tm.CHECK_NAME, USER_AGENT
+        self.envs = []             # the environment each command saw (run_env), when main builds its own
         self.bypass = None         # a rehearsal: the local Worker's admin bypass instead of the Access service token
 
     # -- commands
@@ -194,8 +195,8 @@ class World:
             assert '--local' in argv
             file = argv[argv.index('--file') + 1]
             if argv[2] == 'put':
-                return self.cf(['cf', 'r2', 'objects', 'put', argv[3], '--bucket-name', tm.BUCKET, '--file', file])
-            rc, out, err = self.cf(['cf', 'r2', 'objects', 'get', argv[3], '--bucket-name', tm.BUCKET])
+                return self.cf(['cf', 'r2', 'objects', 'put', argv[3], '--bucket-name', self.bucket_name, '--file', file])
+            rc, out, err = self.cf(['cf', 'r2', 'objects', 'get', argv[3], '--bucket-name', self.bucket_name])
             if rc == 0:
                 Path(file).write_bytes(out)
             return rc, b'', err
@@ -345,7 +346,7 @@ class World:
     def cf(self, argv):
         """cf 1.0.0-beta.28 as its command metadata and handler define it (and test_cf_cli_contract checks):
         put takes --file; get has no --file and writes the body to stdout; a missing key exits 1 with APIError 10007."""
-        assert argv[1:3] == ['r2', 'objects'] and argv[argv.index('--bucket-name') + 1] == tm.BUCKET
+        assert argv[1:3] == ['r2', 'objects'] and argv[argv.index('--bucket-name') + 1] == self.bucket_name
         key = argv[4]
         if argv[3] == 'put':
             data = Path(argv[argv.index('--file') + 1]).read_bytes()
@@ -365,7 +366,7 @@ class World:
         if self.checks:
             return self.checks(commit)
         ok = self.build_ok if commit.startswith('c') else True
-        return [{'id': 1, 'name': tm.CHECK_NAME, 'status': 'completed', 'conclusion': 'success' if ok else 'failure'}]
+        return [{'id': 1, 'name': self.check_name, 'status': 'completed', 'conclusion': 'success' if ok else 'failure'}]
 
     def gh(self, argv):
         commit = re.search(r'commits/([0-9a-f]{40})/', argv[2]).group(1)
@@ -394,89 +395,15 @@ class World:
             return 200, readiness_doc(self.served_id(), version=f'v{self.version}', versions={'twin': f'v{self.version - 1}'})
         return 200, readiness_doc(self.served_id(), version=f'v{self.version}')
 
-    def recovery(self, method, tail, headers, body):
-        """worker/routes/recovery.ts over SnapshotStore, as the runner sees it: `pair` documents, 202 / 200 / 409 /
-        503, and the store's lock: one unfinished export at a time, refused to any other id (export_conflict with
-        the activeId) until it is stepped to its end. An export of an older profile (Twin only, as lane A finishes
-        one) answers 409 snapshot-profile-mismatch while each step finishes it, and never yields a receipt."""
-        def outcome(job, kind):
-            if job is None or kind not in job['kinds']:
-                return {'ok': False, 'error': 'not_found'}
-            value = {'phase': job['phase'], 'profileVersion': job['profile']}
-            if job['phase'] == 'complete':
-                value['manifestHash'] = ROOTS[kind]
-            return {'ok': True, 'value': value}
-        def pair(sid, job, imports=None, status=200, conflict=None):
-            exports = ({'twin': {'ok': False, 'error': 'export_conflict', 'activeId': conflict}, 'metrics': {'ok': False, 'error': 'not-started'}}
-                       if conflict else {k: outcome(job, k) for k in ('twin', 'metrics')})
-            whole = job is not None and job['phase'] == 'complete' and job['kinds'] == {'twin', 'metrics'} and job['profile'] == self.profile
-            doc = {'snapshotId': sid, 'exported': whole, 'verified': False, 'exports': exports}
-            if whole:
-                doc['receipt'] = self.receipt or {'version': 1, 'profileVersion': job['profile'], 'snapshotId': sid, 'roots': dict(ROOTS)}
-            if job is not None and job['profile'] != self.profile:
-                doc['error'] = 'snapshot-profile-mismatch'
-                status = 409
-            if imports is not None:
-                doc['imports'] = imports
-                doc['verified'] = all(o['ok'] and o['value'].get('verified') for o in imports.values())
-            return status, {}, json.dumps(doc).encode()
-        def active():
-            return next((sid for sid, job in self.captures.items() if job['phase'] == 'exporting'), None)
-        def start(sid):
-            if sid in self.captures:
-                return None
-            holder = active()
-            if holder is not None:
-                return holder
-            self.captures[sid] = {'phase': 'exporting', 'steps': self.snapshot_steps, 'profile': self.profile, 'kinds': {'twin', 'metrics'}}
-            self.snapshot_id = sid
-            return None
-        if method == 'GET':
-            sid = tail[1:]
-            self.snapshot_calls.append(('status', sid))
-            return pair(sid, self.captures.get(sid))
-        if tail == '':
-            sid = headers['Idempotency-Key']
-            assert tm.UUID4.match(sid) and body == {}
-            self.snapshot_calls.append(('create', sid))
-            if self.snapshot_start_error:
-                return 409, {}, json.dumps({'snapshotId': sid, 'exported': False, 'verified': False,
-                                            'exports': {'twin': {'ok': False, 'error': self.snapshot_start_error, 'diagnostic': 'sql-schema'},
-                                                        'metrics': {'ok': False, 'error': 'not-started'}}}).encode()
-            holder = start(sid)
-            if holder is not None:
-                return pair(sid, None, status=409, conflict=holder)
-            if self.kill_after_create:
-                self.kill_after_create = False
-                os.kill(os.getpid(), signal.SIGTERM)
-            return pair(sid, self.captures[sid], status=202)
-        sid, _, action = tail[1:].partition('/')
-        if action == 'step':
-            assert body == {}
-            self.snapshot_calls.append(('step', sid))
-            holder = start(sid)  # a step opens a missing capture too, under the same lock
-            if holder is not None:
-                return pair(sid, None, status=409, conflict=holder)
-            job = self.captures[sid]
-            if job['phase'] == 'exporting':
-                job['steps'] -= 1
-                if job['steps'] <= 0:
-                    job['phase'] = 'complete'
-            self.steps_taken += 1
-            if self.kill_after_steps is not None and self.steps_taken == self.kill_after_steps:
-                self.kill_after_steps = None
-                os.kill(os.getpid(), signal.SIGTERM)
-            return pair(sid, job)
-        assert action == 'verify' and set(body) == {'receipt'} and body['receipt']['snapshotId'] == sid
-        self.snapshot_calls.append(('verify', sid))
-        receipt = body['receipt']
-        job = self.captures.get(sid)
-        self.verify_steps -= 1
-        roots = self.import_roots if self.import_roots is not None else receipt['roots']
-        done = self.verify_steps <= 0
-        imports = {k: {'ok': True, 'value': {'role': 'import', 'kind': k, 'phase': 'verified' if done else 'importing', 'verified': done,
-                                             'manifestHash': roots.get(k), 'profileVersion': receipt['profileVersion']}} for k in ('twin', 'metrics')}
-        return pair(sid, job, imports)
+    def checkpoint(self, method, headers, body):
+        """worker/routes/twin-admin.ts: POST only, Access checked by the caller, the twin's receipt as JSON."""
+        assert method == 'POST' and json.loads(body) == {}
+        self.checkpoint_calls.append(len(self.calls))  # where it fell among the commands: before any staging
+        if self.checkpoint_answer:
+            status, doc = self.checkpoint_answer(self)
+        else:
+            status, doc = 200, {'key': CHECKPOINT_KEY, 'sha256': CHECKPOINT_SHA, 'releaseId': self.served_id()}
+        return status, {}, b'' if doc is None else json.dumps(doc).encode()
 
     def assert_access(self, headers):
         if self.bypass is None:
@@ -486,6 +413,7 @@ class World:
 
     def request(self, method, url, headers, body=None, timeout=60, max_bytes=0, follow=False):
         self.http_calls.append((method, url, dict(headers), follow, self.clock.t))
+        assert headers.get('User-Agent') == self.user_agent, headers
         if self.http_fault:
             fault = self.http_fault(method, url)
             if fault == 'raise':
@@ -510,9 +438,10 @@ class World:
             self.assert_access(headers)
             status, doc = self.readiness_answer()
             return status, {}, b'' if doc is None else json.dumps(doc).encode()
-        if url.startswith(app + tm.SNAPSHOTS_PATH):
+        if url == app + tm.CHECKPOINT_PATH:
             self.assert_access(headers)
-            return self.recovery(method, url[len(app + tm.SNAPSHOTS_PATH):], headers, json.loads(body) if body else None)
+            return self.checkpoint(method, headers, body)
+        assert '/api/admin/recovery/' not in url, url
         raise AssertionError(f'unexpected {method} {url}')
 
 
@@ -685,20 +614,18 @@ class PureDecisions(unittest.TestCase):
         self.assertFalse({'GH_TOKEN', 'GITHUB_TOKEN', 'CLOUDFLARE_API_TOKEN', 'CF_ACCESS_CLIENT_ID', 'CF_ACCESS_CLIENT_SECRET',
                           'AWS_SECRET_ACCESS_KEY', 'SSH_AUTH_SOCK'} & set(env))
 
-    def test_snapshot_receipt_is_exactly_the_versioned_two_root_shape(self):
-        good = {'version': 1, 'profileVersion': 1, 'snapshotId': SNAPSHOT_ID, 'roots': dict(ROOTS)}
-        self.assertEqual(tm.validate_receipt(good, SNAPSHOT_ID), good)
-        # Profile 2 (worker/recovery/store.ts: profile 1 plus the learning tables) is the same shape.
-        self.assertEqual(tm.validate_receipt({**good, 'profileVersion': 2}, SNAPSHOT_ID), {**good, 'profileVersion': 2})
-        self.assertEqual(tm.validate_receipt({**good, 'profileVersion': 3}, SNAPSHOT_ID), {**good, 'profileVersion': 3})
-        for receipt in ({**good, 'extra': 1}, {k: v for k, v in good.items() if k != 'roots'},
-                        {**good, 'version': True}, {**good, 'version': 2}, {**good, 'profileVersion': '1'},
-                        {**good, 'profileVersion': 4}, {**good, 'profileVersion': 0}, {**good, 'profileVersion': True},
-                        {**good, 'snapshotId': '00000000-0000-4000-8000-000000000000'},
-                        {**good, 'roots': {'twin': ROOTS['twin']}}, {**good, 'roots': {**ROOTS, 'graph': 'ef' * 32}},
-                        {**good, 'roots': {**ROOTS, 'metrics': 'CD' * 32}}, {**good, 'roots': {**ROOTS, 'twin': '../etc'}}, 'text'):
+    def test_the_checkpoint_receipt_is_exactly_key_sha256_and_release(self):
+        good = {'key': CHECKPOINT_KEY, 'sha256': CHECKPOINT_SHA, 'releaseId': DEPLOYED['releaseId']}
+        self.assertEqual(tm.validate_checkpoint(good), good)
+        self.assertEqual(tm.validate_checkpoint({**good, 'releaseId': None}), {**good, 'releaseId': None})  # release 0 served
+        for receipt in ({**good, 'extra': 1}, {k: v for k, v in good.items() if k != 'releaseId'},
+                        {**good, 'key': 'private/twin/checkpoint.json.gz'},  # the live checkpoint, not the dated copy
+                        {**good, 'key': 'private/twin/checkpoints/../checkpoint.json.gz'},
+                        {**good, 'key': 'private/recovery/snapshots/x.json.gz'},
+                        {**good, 'sha256': 'AB' * 32}, {**good, 'sha256': 'ab' * 31}, {**good, 'sha256': None},
+                        {**good, 'releaseId': 'not a release'}, {**good, 'releaseId': 7}, 'text', None):
             with self.assertRaises(tm.Abort, msg=receipt):
-                tm.validate_receipt(receipt, SNAPSHOT_ID)
+                tm.validate_checkpoint(receipt)
 
     def test_readiness_contract_is_read_strictly(self):
         rid = CANDIDATE_ID
@@ -753,7 +680,7 @@ class CheckMode(Run):
         self.assertEqual(result['candidate']['releaseId'], CANDIDATE_ID)
         self.assertEqual(self.remote_mutations(), [])
         self.assertFalse(any(c[0] == 'cf' for c in self.world.calls))
-        self.assertFalse(any(h[1] == tm.APP + tm.READINESS_PATH for h in self.world.http_calls))
+        self.assertFalse(any(h[1] == APP + tm.READINESS_PATH for h in self.world.http_calls))
         ran = [c[1:] for c in self.world.calls if c[0] in ('npm', 'node')]
         # The install comes first: the builder itself imports esbuild from node_modules.
         self.assertEqual([c[:2] for c in ran], [['ci', '--no-audit'], [tm.BUILDER, '--zip'], ['run', 'typecheck'],
@@ -869,7 +796,7 @@ class CheckMode(Run):
 
 
 class Publish(Run):
-    def test_publish_snapshots_stages_commits_and_verifies(self):
+    def test_publish_checkpoints_stages_commits_and_verifies(self):
         code, result = self.main('--publish')
         self.assertEqual((code, result['outcome']), (0, 'published'))
         w = self.world
@@ -882,23 +809,30 @@ class Publish(Run):
         self.assertEqual(w.bucket[f'{tm.MANIFESTS_PREFIX}{CANDIDATE_ID}.json'], w.candidate_bytes)
         status = json.loads(w.bucket[tm.STATUS_KEY])
         self.assertEqual((status['outcome'], status['active'], status['candidate']), ('published', CANDIDATE_ID, CANDIDATE_ID))
-        # Readiness precheck before the snapshot, snapshot verified before any object was staged, objects before the push.
-        readiness = [h for h in w.http_calls if h[1] == tm.APP + tm.READINESS_PATH]
-        snapshot = next(h for h in w.http_calls if h[0] == 'POST')
-        self.assertLess(w.http_calls.index(readiness[0]), w.http_calls.index(snapshot))
+        # Readiness precheck before the checkpoint, the one checkpoint before any object was staged, objects before the push.
+        readiness = [h for h in w.http_calls if h[1] == APP + tm.READINESS_PATH]
+        posts = [h for h in w.http_calls if h[0] == 'POST']
+        self.assertEqual([h[1] for h in posts], [APP + '/api/admin/twin/checkpoint'])
+        self.assertLess(w.http_calls.index(readiness[0]), w.http_calls.index(posts[0]))
+        self.assertFalse(any('/api/admin/recovery/' in h[1] for h in w.http_calls))
+        staged = [i for i, c in enumerate(w.calls) if c[0] == 'cf' and c[3] == 'put' and c[4] != tm.STATUS_KEY]
+        self.assertEqual(len(w.checkpoint_calls), 1)
+        self.assertTrue(staged and min(staged) >= w.checkpoint_calls[0])
         order = [i for i, c in enumerate(w.calls) if c[0] == 'cf' and c[3] == 'put' and c[4].startswith(tm.CHUNK_PREFIX)]
         push = next(i for i, c in enumerate(w.calls) if c[0] == 'git' and 'push' in c)
         self.assertLess(max(order), push)
         # Access credentials only ever go to the app origin, never following a redirect.
         for method, url, headers, follow, _ in w.http_calls:
             if 'CF-Access-Client-Id' in headers:
-                self.assertTrue(url.startswith(tm.APP + '/api/admin/'), url)
+                self.assertTrue(url.startswith(APP + '/api/admin/'), url)
                 self.assertFalse(follow)
-        receipts = list((self.state / 'snapshots').iterdir())
-        saved = json.loads(receipts[0].read_text())
-        self.assertEqual(receipts[0].name, f'{w.snapshot_id}.json')
-        self.assertEqual(saved['receipt'], {'version': 1, 'profileVersion': 1, 'snapshotId': w.snapshot_id, 'roots': ROOTS})
-        self.assertIn('verifiedAt', saved)
+        # The receipt is kept in the run's own directory and in the run's result.
+        receipt = {'key': CHECKPOINT_KEY, 'sha256': CHECKPOINT_SHA, 'releaseId': DEPLOYED['releaseId']}
+        saved = json.loads(next(self.state.glob('runs/*/checkpoint.json')).read_text())
+        self.assertEqual({k: saved[k] for k in receipt}, receipt)
+        self.assertEqual(saved['servedReleaseId'], DEPLOYED['releaseId'])
+        self.assertEqual(result['checkpoint'], receipt)
+        self.assertFalse((self.state / 'snapshots').exists())
         self.assertIsNone(self.inflight())
         self.assertEqual(json.loads((self.state / 'last-good.json').read_text())['releaseId'], CANDIDATE_ID)
         self.assertFalse(any('--no-verify' in c for c in w.calls))
@@ -997,22 +931,36 @@ class Publish(Run):
         self.assertEqual(self.world.bucket[key], b'other bytes')
         self.assertEqual(self.world.pushed, [])
 
-    def test_a_refused_snapshot_aborts_before_staging(self):
-        # What the local wrangler dev answered while miniflare's explorer added a table the profile does not know.
-        self.world.snapshot_start_error = 'schema_unknown_table'
-        code, result = self.main('--publish')
-        self.assertEqual((code, result['status']['errors']), (1, ['snapshot-start-refused']))
-        self.assertEqual(self.chunk_puts(), [])
-        self.assertEqual(self.world.pushed, [])
-        log = next(self.state.glob('runs/*/run.log')).read_text()
-        self.assertIn('twin:schema_unknown_table', log)
+    def test_a_failed_or_malformed_checkpoint_aborts_before_staging(self):
+        for answer, error in ((lambda w: (500, {'error': 'internal'}), 'checkpoint-unavailable'),
+                              (lambda w: (503, None), 'checkpoint-unavailable'),
+                              (lambda w: (404, {'error': 'not-found'}), 'checkpoint-http-404'),
+                              (lambda w: (302, None), 'access-denied'),
+                              (lambda w: (200, {'key': CHECKPOINT_KEY, 'sha256': CHECKPOINT_SHA}), 'checkpoint-receipt-invalid'),
+                              (lambda w: (200, {'snapshotId': 'x', 'exported': True}), 'checkpoint-receipt-invalid'),
+                              (lambda w: (200, None), 'checkpoint-response-invalid')):
+            with self.subTest(error=error):
+                self.fresh()
+                self.world.checkpoint_answer = answer
+                code, result = self.main('--publish')
+                self.assertEqual((code, result['outcome'], result['status']['errors']), (1, 'failed', [error]))
+                self.assertEqual(self.chunk_puts(), [])
+                self.assertEqual(self.world.pushed, [])
+                self.assertEqual(list(self.state.glob('runs/*/checkpoint.json')), [])
+                self.assertNotIn(FINGERPRINT, self.failed())  # the twin's trouble is not the candidate's
 
-    def test_a_profile_3_snapshot_is_captured_and_verified(self):
-        self.world.profile = 3
+    def test_a_transient_checkpoint_failure_is_retried_within_the_run(self):
+        answers = [(503, None), (500, None)]
+        self.world.checkpoint_answer = lambda w: answers.pop(0) if answers else (200, {'key': CHECKPOINT_KEY, 'sha256': CHECKPOINT_SHA, 'releaseId': None})
         code, result = self.main('--publish')
         self.assertEqual((code, result['outcome']), (0, 'published'), result['status']['errors'])
-        saved = json.loads(next((self.state / 'snapshots').iterdir()).read_text())
-        self.assertEqual(saved['receipt']['profileVersion'], 3)
+        self.assertEqual(len(self.world.checkpoint_calls), 3)
+        self.assertEqual(result['checkpoint']['releaseId'], None)
+
+    def test_check_mode_never_takes_a_checkpoint(self):
+        code, result = self.main()
+        self.assertEqual((code, result['outcome']), (0, 'candidate-ready'))
+        self.assertEqual(self.world.checkpoint_calls, [])
 
     def test_unknown_evidence_exit_does_not_block_the_recovered_candidate(self):
         self.world.join_exits = [70, 70, 70]
@@ -1021,31 +969,6 @@ class Publish(Run):
         self.assertNotIn(FINGERPRINT, self.failed())
         code, result = self.main()
         self.assertEqual((code, result['outcome']), (0, 'candidate-ready'))
-
-    def test_a_profile_2_snapshot_is_captured_and_verified(self):
-        self.world.profile = 2
-        code, result = self.main('--publish')
-        self.assertEqual((code, result['outcome']), (0, 'published'), result['status']['errors'])
-        saved = json.loads(next((self.state / 'snapshots').iterdir()).read_text())
-        self.assertEqual(saved['receipt']['profileVersion'], 2)
-
-    def test_a_snapshot_whose_verified_roots_differ_aborts_before_staging(self):
-        for roots, receipt, error in (({**ROOTS, 'metrics': 'ee' * 32}, None, 'snapshot-roots-mismatch'),
-                                      ({'twin': ROOTS['twin']}, None, 'snapshot-roots-mismatch'),
-                                      ({}, None, 'snapshot-roots-mismatch'),
-                                      (None, {'version': 1, 'profileVersion': 1, 'snapshotId': SNAPSHOT_ID,
-                                              'roots': dict(ROOTS)}, 'snapshot-receipt-invalid'),
-                                      (None, {'version': 1, 'profileVersion': 1, 'snapshotId': 'self',
-                                              'roots': {'twin': ROOTS['twin']}}, 'snapshot-receipt-invalid'),
-                                      (None, {'snapshotId': SNAPSHOT_ID, 'objects': [{'name': 'twin', 'sha256': 'ab' * 32}]},
-                                       'snapshot-receipt-invalid')):
-            with self.subTest(error=error, roots=roots):
-                self.fresh()
-                self.world.import_roots, self.world.receipt = roots, receipt
-                code, result = self.main('--publish')
-                self.assertEqual((code, result['status']['errors']), (1, [error]))
-                self.assertEqual(self.chunk_puts(), [])
-                self.assertEqual(self.world.pushed, [])
 
     def test_a_group_readable_access_env_is_refused(self):
         os.chmod(self.access, 0o640)
@@ -1100,7 +1023,7 @@ class Activation(Run):
             for fault in ('raise', 503, 429, 'hang'):
                 with self.subTest(endpoint=name, fault=fault):
                     self.fresh()
-                    self.world.http_fault = (lambda p, f: lambda method, url: f if self.world.pushed and (tm.APP + p) in url else None)(path, fault)
+                    self.world.http_fault = (lambda p, f: lambda method, url: f if self.world.pushed and (APP + p) in url else None)(path, fault)
                     code, result = self.main('--publish')
                     self.assert_pending_activation(code, result, expected[name])
                     self.assertLessEqual((self.clock.t - self.run_started).total_seconds(), tm.RUN_BUDGET)
@@ -1436,93 +1359,6 @@ class GateOutcomes(Run):
 FOREIGN = '0b0b0b0b-1c1c-4d4d-8e8e-9f9f9f9f9f9f'
 
 
-class SnapshotRecovery(Run):
-    """Review B3: the server keeps one unfinished export and refuses every other id until it is stepped to its end.
-    An interrupted capture of this runner is finished by the next run (only to release that lock), never used, and
-    a fresh pair is taken; a capture this runner did not open is never touched."""
-
-    def created(self):
-        return [sid for call, sid in self.world.snapshot_calls if call == 'create']
-
-    def assert_resumed(self, first, second):
-        self.assertEqual((first[0], first[1]['outcome'], first[1]['status']['errors']), (1, 'failed', ['interrupted']))
-        self.assertEqual((second[0], second[1]['outcome']), (0, 'published'), second[1]['status']['errors'])
-        self.assertEqual(self.world.pushed, [OURS])  # one publication, by the second run
-        old, new = self.created()
-        self.assertNotEqual(old, new)
-        # The old capture was stepped to its end before the new one was opened, and only the new one was verified.
-        calls = self.world.snapshot_calls
-        self.assertLess(max(i for i, c in enumerate(calls) if c == ('step', old)), calls.index(('create', new)))
-        self.assertEqual(self.world.captures[old]['phase'], 'complete')
-        self.assertNotIn(('verify', old), calls)
-        saved = json.loads((self.state / 'snapshots' / f'{new}.json').read_text())
-        self.assertEqual(saved['receipt']['snapshotId'], new)
-        self.assertIn(json.loads((self.state / 'snapshots' / f'{old}.json').read_text())['released'], ('finished', 'exported'))
-        self.assertFalse((self.state / 'snapshots' / tm.OUTSTANDING_SNAPSHOT).exists())
-
-    def test_an_interruption_right_after_create_is_finished_by_the_next_run(self):
-        self.world.kill_after_create = True
-        first = self.main('--publish')
-        # Between the runs the outstanding record names the capture the server holds the lock for.
-        self.assertEqual(json.loads((self.state / 'snapshots' / tm.OUTSTANDING_SNAPSHOT).read_text())['snapshotId'], self.created()[0])
-        self.assertEqual(self.world.captures[self.created()[0]]['phase'], 'exporting')
-        self.clock.sleep(6 * 3600)
-        second = self.main('--publish')
-        self.assert_resumed(first, second)
-
-    def test_an_interruption_after_each_export_step_is_finished_by_the_next_run(self):
-        for k in (1, 2, 3):  # three steps export the pair: after the first, the second, and once exported
-            with self.subTest(after_step=k):
-                self.fresh()
-                self.world.snapshot_steps, self.world.kill_after_steps = 3, k
-                first = self.main('--publish')
-                self.clock.sleep(6 * 3600)
-                second = self.main('--publish')
-                self.assert_resumed(first, second)
-                released = json.loads((self.state / 'snapshots' / f'{self.created()[0]}.json').read_text())['released']
-                self.assertEqual(released, 'exported')  # stepped to its end, a compatible pair exports; still unused
-
-    def test_the_profile_transition_partial_pair_is_finished_and_never_used(self):
-        # An unfinished Twin-only capture of profile 1, left by this runner before the upgrade to profile 2: the
-        # server answers 409 snapshot-profile-mismatch while each step finishes it, and can never pair it.
-        old = '1a1a1a1a-2b2b-4c3c-8d4d-5e5e5e5e5e5e'
-        self.world.profile = 2
-        self.world.captures[old] = {'phase': 'exporting', 'steps': 2, 'profile': 1, 'kinds': {'twin'}}
-        folder = self.state / 'snapshots'
-        folder.mkdir(mode=0o700)
-        (folder / f'{old}.json').write_text(json.dumps({'snapshotId': old}))
-        (folder / tm.OUTSTANDING_SNAPSHOT).write_text(json.dumps({'schema': 1, 'snapshotId': old, 'createdAt': tm.iso(NOW)}))
-        code, result = self.main('--publish')
-        self.assertEqual((code, result['outcome']), (0, 'published'), result['status']['errors'])
-        self.assertEqual(self.world.captures[old]['phase'], 'complete')
-        self.assertNotIn(('verify', old), self.world.snapshot_calls)
-        new = self.created()[0]
-        self.assertEqual(json.loads((folder / f'{new}.json').read_text())['receipt']['profileVersion'], 2)
-        self.assertEqual(json.loads((folder / f'{old}.json').read_text())['released'], 'finished')
-
-    def test_a_capture_this_runner_did_not_open_is_never_touched(self):
-        self.world.captures[FOREIGN] = {'phase': 'exporting', 'steps': 2, 'profile': 1, 'kinds': {'twin', 'metrics'}}
-        for _ in range(2):
-            code, result = self.main('--publish')
-            self.assertEqual((code, result['outcome'], result['status']['errors']), (1, 'failed', ['snapshot-foreign-capture']))
-            self.clock.sleep(6 * 3600)
-        self.assertFalse(any(sid == FOREIGN for call, sid in self.world.snapshot_calls if call != 'create'))
-        self.assertEqual(self.world.captures[FOREIGN]['phase'], 'exporting')
-        self.assertEqual(self.world.pushed, [])
-        self.assertEqual(self.failed(), [])
-
-    def test_an_own_capture_that_lost_its_outstanding_record_is_finished_once(self):
-        mine = '3c3c3c3c-4d4d-4e5e-8f6f-7a7a7a7a7a7a'
-        self.world.captures[mine] = {'phase': 'exporting', 'steps': 2, 'profile': 1, 'kinds': {'twin', 'metrics'}}
-        folder = self.state / 'snapshots'
-        folder.mkdir(mode=0o700)
-        (folder / f'{mine}.json').write_text(json.dumps({'snapshotId': mine}))
-        code, result = self.main('--publish')
-        self.assertEqual((code, result['outcome']), (0, 'published'), result['status']['errors'])
-        self.assertEqual(self.world.captures[mine]['phase'], 'complete')
-        self.assertNotIn(('verify', mine), self.world.snapshot_calls)
-
-
 CONTRACTS = {name: f for name, f in json.loads((SCRIPT.parents[1] / 'test' / 'fixtures' / 'transit-readiness-contract.json').read_text()).items()
              if not name.startswith('_')}
 
@@ -1844,7 +1680,7 @@ class Rehearsal(Run):
         self.assertIsNone(self.inflight())
 
     def test_a_rehearsal_that_could_reach_production_is_refused(self):
-        bad = [{'app': tm.APP}, {'app': 'http://10.0.0.5:8851'}, {'sourceUrl': tm.SOURCE_URL}, {'origin': tm.ORIGIN},
+        bad = [{'app': APP}, {'app': 'http://10.0.0.5:8851'}, {'sourceUrl': tm.SOURCE_URL}, {'origin': tm.ORIGIN},
                {'origin': 'relative/origin.git'}, {'buildCheck': ['gh', 'api', 'repos/{sha}']}, {'buildCheck': ['node', 'check.mjs']},
                {'r2Get': ['cf', 'r2', 'objects', 'get', '{key}', '--local', '--file', '{file}']},
                {'r2Put': ['npx', 'wrangler', 'r2', 'object', 'put', '{key}', '--file', '{file}']},
@@ -1860,10 +1696,11 @@ class Rehearsal(Run):
             self.assertEqual(tm.main(['--state-dir', str(self.state), '--rehearsal', str(path)], commands=self.world, http=self.world, clock=self.clock), 1)
         self.assertEqual(self.world.calls, [])
 
-    def test_production_is_the_constants_and_nothing_else(self):
-        t = tm.Target()
+    def test_production_is_the_configuration_and_nothing_else(self):
+        t = tm.Target(tm.load_config(self.state))
         self.assertFalse(t.rehearsal)
-        self.assertEqual((t.app, t.origin, t.source_url, t.bucket, t.fault), (tm.APP, tm.ORIGIN, tm.SOURCE_URL, tm.BUCKET, None))
+        self.assertEqual((t.app, t.origin, t.source_url, t.bucket, t.fault), (APP, tm.ORIGIN, tm.SOURCE_URL, tm.BUCKET, None))
+        self.assertEqual((t.check_name, t.user_agent, t.account_id), (tm.CHECK_NAME, USER_AGENT, None))
         self.assertEqual(t.check_argv('a' * 40), ['gh', 'api', f'repos/{tm.PROJECT}/commits/{"a" * 40}/check-runs?per_page=100'])
         self.assertEqual(t.r2_get_argv('k', 'f'), ['cf', 'r2', 'objects', 'get', 'k', '--bucket-name', tm.BUCKET])
         self.assertTrue(t.r2_get_to_stdout)
@@ -1961,3 +1798,112 @@ class R2GetResult(unittest.TestCase):
             self.assertIs(tm.r2_get_result(124, b'', b'timed out', dest, True), tm.R2_ERROR)
             # A file-delivering adapter (the rehearsal's wrangler) that exits 0 without writing is an error.
             self.assertIs(tm.r2_get_result(0, b'', b'', dest, False), tm.R2_ERROR)
+
+
+def jsonc(path: Path):
+    """wrangler.jsonc without its // comments (none of its strings holds //)."""
+    return json.loads(re.sub(r'//[^\n]*', '', path.read_text()))
+
+
+class Configuration(Run):
+    """Where the runner publishes comes from DIR/config.json (written by the installer from shared/site.json), with
+    defaults from shared/site.json and the Worker's own configuration; nothing names the old deployment."""
+
+    def configure(self, **doc):
+        (self.state / 'config.json').write_text(json.dumps({'acceptanceCommand': ['npm', 'run', 'accept'], **doc}))
+
+    def test_the_configured_app_bucket_and_check_name_are_what_the_runner_uses(self):
+        self.configure(app='https://kajima.matijar.info', bucket='kajima-maps', checkName='Workers Builds: kajima')
+        config = tm.load_config(self.state)
+        t = tm.Target(config)
+        self.assertEqual((t.app, t.bucket, t.check_name), ('https://kajima.matijar.info', 'kajima-maps', 'Workers Builds: kajima'))
+        self.assertEqual(t.r2_get_argv('k', 'f'), ['cf', 'r2', 'objects', 'get', 'k', '--bucket-name', 'kajima-maps'])
+        self.assertEqual(t.r2_put_argv('k', 'f')[:7], ['cf', 'r2', 'objects', 'put', 'k', '--bucket-name', 'kajima-maps'])
+        w = self.world
+        w.app, w.bucket_name, w.check_name = 'https://kajima.matijar.info', 'kajima-maps', 'Workers Builds: kajima'
+        code, result = self.main('--publish')
+        self.assertEqual((code, result['outcome']), (0, 'published'), result['status']['errors'])
+        urls = {h[1] for h in w.http_calls}
+        self.assertTrue(all(u.startswith('https://kajima.matijar.info/') or u == tm.SOURCE_URL for u in urls), urls)
+        for path in ('/data/transit-release.json', '/api/city/manifest', tm.READINESS_PATH, '/api/admin/twin/checkpoint'):
+            self.assertIn('https://kajima.matijar.info' + path, urls)
+        self.assertTrue(all(c[c.index('--bucket-name') + 1] == 'kajima-maps' for c in w.calls if c[0] == 'cf'))
+
+    def test_another_configuration_moves_every_target(self):
+        self.configure(app='https://other.example.org', bucket='other-maps', checkName='Workers Builds: other', userAgent='Other/2 (+https://other.example.org)')
+        w = self.world
+        w.app, w.bucket_name, w.check_name, w.user_agent = 'https://other.example.org', 'other-maps', 'Workers Builds: other', 'Other/2 (+https://other.example.org)'
+        code, result = self.main('--publish')
+        self.assertEqual((code, result['outcome']), (0, 'published'), result['status']['errors'])
+        self.assertFalse(any(APP in h[1] for h in w.http_calls))
+        # A check under any other name is no evidence: the build stays unknown and nothing is declared or reverted.
+        self.fresh()
+        self.configure(checkName='Workers Builds: other')
+        code, result = self.main('--publish')
+        self.assertEqual((code, result['outcome']), (3, 'activation-pending'))
+        self.assertEqual(self.reverts(), [])
+
+    def test_missing_keys_default_from_site_json_and_the_worker_configuration(self):
+        config = tm.load_config(self.state)  # setUp's config.json names only the acceptance command
+        self.assertEqual({k: config[k] for k in ('app', 'bucket', 'checkName', 'userAgent')},
+                         {'app': SITE['origin'], 'bucket': 'kajima-maps', 'checkName': 'Workers Builds: kajima', 'userAgent': SITE['userAgent']})
+        self.assertIsNone(config.get('accountId'))
+        wrangler = jsonc(ROOT / 'wrangler.jsonc')
+        self.assertEqual(tm.CHECK_NAME, f'Workers Builds: {wrangler["name"]}')
+        self.assertEqual(tm.BUCKET, next(b['bucket_name'] for b in wrangler['r2_buckets'] if b['binding'] == 'MAPS'))
+        self.assertEqual(tm.SITE_JSON, ROOT / 'shared' / 'site.json')
+
+    def test_a_frozen_copy_without_site_json_needs_every_key_in_config_json(self):
+        with mock.patch.object(tm, 'SITE_JSON', Path(self.tmp.name) / 'lib' / 'shared' / 'site.json'):
+            with self.assertRaises(tm.Abort) as caught:
+                tm.load_config(self.state)
+            self.assertEqual(caught.exception.code, 'config-incomplete')
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(tm.main(['--state-dir', str(self.state)], commands=self.world, http=self.world, clock=self.clock), 1)
+            self.assertEqual((self.world.calls, self.world.http_calls), ([], []))
+            self.configure(app=APP, userAgent=USER_AGENT)
+            self.assertEqual(tm.load_config(self.state)['app'], APP)
+
+    def test_a_malformed_config_is_refused_before_anything_runs(self):
+        for doc in ({'app': 'http://kajima.matijar.info'}, {'app': 'https://kajima.matijar.info/'}, {'app': 'https://kajima.matijar.info/x'},
+                    {'app': 'https://user@kajima.matijar.info'}, {'app': 7}, {'bucket': 'Kajima_Maps'}, {'bucket': ''},
+                    {'checkName': ''}, {'checkName': 'x\ny'}, {'userAgent': 'a\r\nX-Injected: 1'}, {'userAgent': ''},
+                    {'accountId': 'not-an-account'}, {'accountId': 'A' * 32}, {'bukcet': 'kajima-maps'}):
+            with self.subTest(doc=doc):
+                self.configure(**doc)
+                with self.assertRaises(tm.Abort) as caught:
+                    tm.load_config(self.state)
+                self.assertEqual(caught.exception.code, 'config-invalid')
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(tm.main(['--state-dir', str(self.state)], commands=self.world, http=self.world, clock=self.clock), 1)
+                self.assertEqual((self.world.calls, self.world.http_calls), ([], []))
+        (self.state / 'config.json').write_text('{not json')
+        with self.assertRaises(tm.Abort):
+            tm.load_config(self.state)
+
+    def test_the_configured_account_reaches_every_command_and_nothing_else_does(self):
+        envs = []
+
+        class Recording:
+            def __init__(self, env):
+                envs.append(env)
+
+            def run(inner, argv, cwd, timeout):
+                return self.world.run(argv, cwd, timeout)
+        environ = {'PATH': '/usr/bin', 'HOME': '/home/u', 'CLOUDFLARE_ACCOUNT_ID': 'f' * 32, 'CLOUDFLARE_API_TOKEN': OTHER_TOKEN}
+        for account in ('0123456789abcdef0123456789abcdef', None):
+            with self.subTest(account=account):
+                envs.clear()
+                self.fresh()
+                self.configure(**({'accountId': account} if account else {}))
+                with mock.patch.object(tm, 'Commands', Recording), contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(tm.main(['--state-dir', str(self.state)], http=self.world, clock=self.clock, environ=environ), 0)
+                self.assertEqual(len(envs), 1)
+                # The configured account, never one inherited from the caller's environment.
+                self.assertEqual(envs[0].get('CLOUDFLARE_ACCOUNT_ID'), account)
+                self.assertNotIn(OTHER_TOKEN, envs[0].values())
+
+    def test_nothing_in_the_runner_names_the_old_deployment(self):
+        text = tm.__loader__.get_source(tm.__name__) if hasattr(tm.__loader__, 'get_source') else Path(tm.__file__).read_text()
+        for old in ('aningfilm', 'vidikovac-maps', 'vidikovac-feed', 'Workers Builds: vidikovac', '/api/admin/recovery/'):
+            self.assertNotIn(old, text)

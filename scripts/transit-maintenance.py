@@ -29,8 +29,9 @@ One run (bounded by RUN_BUDGET, inside the unit's TimeoutStartSec):
   3. prechecks that the live app answers the readiness contract
      (GET /api/admin/transit/health, Access service token) for the release
      served now, and records what is served as the rollback target.
-  4. captures and verifies a Twin/Metrics recovery snapshot (strict receipt,
-     both roots verified by the server).
+  4. saves the twin's state now (POST /api/admin/twin/checkpoint, a dated
+     copy in private/twin/checkpoints/) and keeps the receipt {key, sha256,
+     releaseId} in the run's directory (runs/<id>/checkpoint.json).
   5. uploads and reads back every staged R2 object, the full release manifest,
      and the retained-release registry (release 0 carried; an absent registry
      is only bootstrapped when no release is known).
@@ -52,10 +53,17 @@ shell, with an allowlisted environment; Access credentials are read from
 --access-env only when the publish path needs them and only ever go into HTTP
 headers to the fixed app origin.
 
+Where it publishes is configuration: DIR/config.json names the app origin,
+the R2 bucket, the Workers Builds check, the User-Agent and the Cloudflare
+account of the `cf` calls (load_config). scripts/install-transit-maintenance.py
+writes every key from shared/site.json; a key it lacks defaults to
+shared/site.json beside this script (a checkout) and the constants below, and
+the frozen copy, which has no site.json beside it, refuses to run without them.
+
 --rehearsal CONFIG.json runs the same flow against a local stand-in for
 production (Target.rehearsal): a local `wrangler dev` app, a local bare git
 origin, a local R2 store and an injected build check, each refused unless it
-is local. Without it every target is the production constant below.
+is local. Without it every target is the configured production.
 """
 from __future__ import annotations
 
@@ -84,12 +92,20 @@ from pathlib import Path
 # ---- fixed project -----------------------------------------------------------
 PROJECT = 'matijarma/vidikovac'
 ORIGIN = 'https://github.com/matijarma/vidikovac.git'
-APP = 'https://zagreb.aningfilm.hr'
-BUCKET = 'vidikovac-maps'
 SOURCE_URL = 'https://www.zet.hr/gtfs-scheduled/latest'  # worker/city/sources.ts zet-schedule
-CHECK_NAME = 'Workers Builds: vidikovac'
 FAILED_CONCLUSIONS = ('failure', 'timed_out', 'startup_failure')  # anything else that is not success is unknown
-USER_AGENT = 'vidikovac-transit-maintenance/1 (+https://zagreb.aningfilm.hr)'
+# ---- the deployment it publishes to: DIR/config.json, these defaults (load_config) -------------------
+SITE_JSON = Path(__file__).resolve().parents[1] / 'shared' / 'site.json'  # app and User-Agent; absent beside the frozen copy
+BUCKET = 'kajima-maps'                  # wrangler.jsonc r2_buckets MAPS
+CHECK_NAME = 'Workers Builds: kajima'   # the Workers Builds check of the Worker wrangler.jsonc names
+CONFIG_KEYS = frozenset({'acceptanceCommand', 'app', 'bucket', 'checkName', 'userAgent', 'accountId'})
+CONFIG_FORMS = {
+    'app': re.compile(r'^https://[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$'),  # an origin, no path
+    'bucket': re.compile(r'^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$'),
+    'checkName': re.compile(r'^[\x20-\x7e]{1,100}$'),
+    'userAgent': re.compile(r'^[\x20-\x7e]{1,200}$'),
+    'accountId': re.compile(r'^[a-f0-9]{32}$'),  # CLOUDFLARE_ACCOUNT_ID of every command (cf has no account flag)
+}
 BOT_NAME = 'Vidikovac transit maintenance'
 BOT_EMAIL = 'transit-maintenance@vidikovac.invalid'
 CLONE_MARKER = 'vidikovac-transit-maintenance.json'  # inside the clone's .git, never tracked
@@ -122,7 +138,9 @@ MANIFESTS_PREFIX = 'transit/releases/manifests/'
 CATALOGUE_KEY = 'city/v1/manifest.json'  # worker/city/catalogue.ts MANIFEST_KEY
 CHUNK_PREFIX = 'city/v1/chunks/'
 RELEASE0_PREFIX = 'legacy-'  # release 0: the legacy catalogue ZET entry, kept forever
-SNAPSHOTS_PATH = '/api/admin/recovery/snapshots'
+CHECKPOINT_PATH = '/api/admin/twin/checkpoint'  # worker/routes/twin-admin.ts: {key, sha256, releaseId}
+CHECKPOINT_KEY = re.compile(r'^private/twin/checkpoints/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\.json\.gz$')  # checkpointCopyKey
+ADMIN_RETRIES = 6
 ACCESS_KEYS = ('CF_ACCESS_CLIENT_ID', 'CF_ACCESS_CLIENT_SECRET')
 
 # ---- readiness contract (GET APP + READINESS_PATH, Access service token, no redirects) -------------
@@ -165,7 +183,6 @@ SHA1 = re.compile(r'^[a-f0-9]{40}$')
 FEED_VERSION = re.compile(r'^[A-Za-z0-9._-]{1,64}$')
 RELEASE_ID = re.compile(r'^[A-Za-z0-9._-]{1,64}-[a-f0-9]{16}$')
 ISO = re.compile(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$')
-UUID4 = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$')
 CODE = re.compile(r'^[a-z0-9][a-z0-9-]{0,63}$')
 PHASE = re.compile(r'^[a-z][a-z-]{0,31}$')
 # cf r2 objects get (cf 1.0.0-beta.28): the object's bytes on stdout, exit 0. A missing key exits 1 with
@@ -234,15 +251,55 @@ def fill(template: list, **values) -> list:
     return out
 
 
+def site_defaults(path: Path) -> dict:
+    """The app origin and User-Agent of shared/site.json, when this script runs from a checkout; {} without it."""
+    try:
+        site = json.loads(Path(path).read_bytes())
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        raise Abort('config-invalid', f'{path} does not decode')
+    if not isinstance(site, dict):
+        raise Abort('config-invalid', f'{path} is not an object')
+    return {k: v for k, v in (('app', site.get('origin')), ('userAgent', site.get('userAgent'))) if v is not None}
+
+
+def load_config(state: Path) -> dict:
+    """DIR/config.json over the defaults: shared/site.json (app, userAgent), then BUCKET and CHECK_NAME. Known keys
+    only, each in its form; an app or User-Agent named nowhere is config-incomplete. Nothing runs on a bad config."""
+    try:
+        doc = read_json(Path(state) / 'config.json', {})
+    except (OSError, ValueError):
+        raise Abort('config-invalid', 'config.json does not decode')
+    return resolve_config(doc)
+
+
+def resolve_config(doc) -> dict:
+    if not isinstance(doc, dict) or set(doc) - CONFIG_KEYS:
+        raise Abort('config-invalid', f'config.json: an object with keys among {", ".join(sorted(CONFIG_KEYS))}')
+    config = {'bucket': BUCKET, 'checkName': CHECK_NAME, **site_defaults(SITE_JSON), **doc}
+    for key, form in CONFIG_FORMS.items():
+        value = config.get(key)
+        if value is None and key == 'accountId':
+            continue
+        if value is None:
+            raise Abort('config-incomplete', f'{key}: name it in config.json (the installer writes it from shared/site.json)')
+        if not (isinstance(value, str) and form.fullmatch(value)):
+            raise Abort('config-invalid', key)
+    return config
+
+
 class Target:
-    """Where one run acts. The default is production and nothing but the constants above. A rehearsal
-    (--rehearsal CONFIG.json, rehearsal_target) replaces the app, the git origin, the source URL, the build
-    check, R2 (local only), the Access headers (the test-only bypass of a local APP_ENV=test Worker), and may
+    """Where one run acts. Production is the configuration (load_config) and the constants above, nothing else. A
+    rehearsal (--rehearsal CONFIG.json, rehearsal_target) replaces the app, the git origin, the source URL, the
+    build check, R2 (local only), the Access headers (the test-only bypass of a local APP_ENV=test Worker), and may
     replace the gates and the join command and inject one crash; it is refused unless every target is local."""
 
-    def __init__(self):
+    def __init__(self, config: dict | None = None):
+        config = config if config is not None else resolve_config({})
         self.rehearsal = False
-        self.app, self.origin, self.source_url, self.bucket = APP, ORIGIN, SOURCE_URL, BUCKET
+        self.app, self.origin, self.source_url, self.bucket = config['app'], ORIGIN, SOURCE_URL, config['bucket']
+        self.check_name, self.user_agent, self.account_id = config['checkName'], config['userAgent'], config.get('accountId')
         self.git_config = list(GIT)
         self.gates = list(GATES)
         self.join = ['node', JOIN_VALIDATOR]
@@ -284,16 +341,17 @@ def _argv(value, what: str, first=None, needs=()) -> list:
     return list(value)
 
 
-def rehearsal_target(path: Path) -> Target:
+def rehearsal_target(path: Path, config: dict | None = None) -> Target:
     """A local stand-in for production, strictly: unknown keys, a remote app, origin or source, a production R2 or
-    GitHub command are refused. Nothing in it can reach the deployed app, its repository or its bucket."""
+    GitHub command are refused. Nothing in it can reach the deployed app, its repository or its bucket. The bucket
+    name (of the local R2), the check name and the User-Agent stay the configured ones."""
     try:
         doc = json.loads(Path(path).read_bytes())
     except (OSError, ValueError):
         raise Abort('rehearsal-config-invalid', 'unreadable')
     if not isinstance(doc, dict) or doc.get('schema') != 1 or set(doc) - REHEARSAL_KEYS:
         raise Abort('rehearsal-config-invalid', 'schema 1 with known keys only')
-    t = Target()
+    t = Target(config)
     t.rehearsal = True
     app, source, origin, access = doc.get('app'), doc.get('sourceUrl'), doc.get('origin'), doc.get('accessEnv')
     if not (isinstance(app, str) and LOCAL_HTTP.match(app)):
@@ -455,10 +513,14 @@ def parse_iso(text) -> dt.datetime | None:
         return None
 
 
-def child_env(environ) -> dict:
-    """The only environment a command sees: no token, Access credential or other secret is forwarded."""
+def child_env(environ, account_id: str | None = None) -> dict:
+    """The only environment a command sees: no token, Access credential or other secret is forwarded. The `cf`
+    calls (R2, and the join gate's recordings) act on the configured account only: CLOUDFLARE_ACCOUNT_ID is the
+    configured one or absent, never inherited from the caller."""
     env = {key: environ[key] for key in ENV_PASS if key in environ}
     env.update(ENV_FIXED)
+    if account_id is not None:
+        env['CLOUDFLARE_ACCOUNT_ID'] = account_id
     return env
 
 
@@ -797,71 +859,19 @@ def access_credentials(path: Path) -> dict:
     return values
 
 
-SNAPSHOT_STEPS_MAX = 2000  # the reviewed driver's limit; the production W0 verify took about 180 steps
-SNAPSHOT_RETRIES = 6
-
-
-def snapshot_errors(doc) -> str:
-    """The error codes a recovery API answer names (exports/imports outcomes), for the log; never free text."""
-    if not isinstance(doc, dict):
-        return ''
-    codes = [doc['error']] if isinstance(doc.get('error'), str) and CODE.match(doc['error'].replace('_', '-')) else []
-    for group in ('exports', 'imports'):
-        outcomes = doc.get(group) if isinstance(doc.get(group), dict) else {}
-        for kind in ('twin', 'metrics'):
-            o = outcomes.get(kind)
-            if isinstance(o, dict) and o.get('ok') is False and isinstance(o.get('error'), str) and CODE.match(o['error'].replace('_', '-')):
-                codes.append(f'{kind}:{o["error"]}')
-    return ','.join(codes)[:200]
-
-
-OUTSTANDING_SNAPSHOT = 'outstanding.json'  # snapshots/: the capture this runner opened and has not seen verified
-
-
-def export_holder(doc) -> str | None:
-    """The id of the export that holds the server's lock, from an export_conflict refusal, or None."""
-    exports = doc.get('exports') if isinstance(doc, dict) and isinstance(doc.get('exports'), dict) else {}
-    for kind in ('twin', 'metrics'):
-        o = exports.get(kind)
-        if isinstance(o, dict) and o.get('error') == 'export_conflict' and isinstance(o.get('activeId'), str) and UUID4.match(o['activeId']):
-            return o['activeId']
-    return None
-
-
-def exporting(doc) -> bool:
-    """Whether any source export of this capture is still unfinished (and so holds the server's lock)."""
-    exports = doc.get('exports') if isinstance(doc, dict) and isinstance(doc.get('exports'), dict) else {}
-    return any(isinstance(o, dict) and o.get('ok') is True and isinstance(o.get('value'), dict) and o['value'].get('phase') == 'exporting'
-               for o in exports.values())
-
-
-def snapshot_roots(value) -> dict:
-    """{twin: sha256, metrics: sha256}, exactly; ValueError otherwise."""
-    if not isinstance(value, dict) or set(value) != {'twin', 'metrics'}:
-        raise ValueError('roots')
-    if not all(isinstance(value[k], str) and HEX64.match(value[k]) for k in ('twin', 'metrics')):
-        raise ValueError('roots')
-    return {'twin': value['twin'], 'metrics': value['metrics']}
-
-
-SNAPSHOT_PROFILES = (1, 2, 3)  # immutable legacy profiles and current observation/forecast profile
-
-
-def validate_receipt(receipt, snapshot_id: str) -> dict:
-    """The export receipt, exactly {version: 1, profileVersion: 1 | 2 | 3, snapshotId: <this uuid>, roots: {twin, metrics}}."""
-    if not isinstance(receipt, dict) or set(receipt) != {'version', 'profileVersion', 'snapshotId', 'roots'}:
-        raise Abort('snapshot-receipt-invalid', 'fields')
-    if type(receipt['version']) is not int or receipt['version'] != 1:
-        raise Abort('snapshot-receipt-invalid', 'version')
-    if type(receipt['profileVersion']) is not int or receipt['profileVersion'] not in SNAPSHOT_PROFILES:
-        raise Abort('snapshot-receipt-invalid', 'profile')
-    if not isinstance(receipt['snapshotId'], str) or not UUID4.match(receipt['snapshotId']) or receipt['snapshotId'] != snapshot_id:
-        raise Abort('snapshot-receipt-invalid', 'names another snapshot')
-    try:
-        roots = snapshot_roots(receipt['roots'])
-    except ValueError:
-        raise Abort('snapshot-receipt-invalid', 'roots')
-    return {'version': 1, 'profileVersion': receipt['profileVersion'], 'snapshotId': snapshot_id, 'roots': roots}
+def validate_checkpoint(doc) -> dict:
+    """The twin's checkpoint receipt, exactly {key: private/twin/checkpoints/<iso>.json.gz, sha256, releaseId}
+    (worker/do/twin-do.ts CheckpointReceipt); releaseId is null while only release 0 is served."""
+    if not isinstance(doc, dict) or set(doc) != {'key', 'sha256', 'releaseId'}:
+        raise Abort('checkpoint-receipt-invalid', 'fields')
+    if not (isinstance(doc['key'], str) and CHECKPOINT_KEY.match(doc['key'])):
+        raise Abort('checkpoint-receipt-invalid', 'key')
+    if not (isinstance(doc['sha256'], str) and HEX64.match(doc['sha256'])):
+        raise Abort('checkpoint-receipt-invalid', 'sha256')
+    rid = doc['releaseId']
+    if not (rid is None or (isinstance(rid, str) and RELEASE_ID.match(rid))):
+        raise Abort('checkpoint-receipt-invalid', 'releaseId')
+    return {'key': doc['key'], 'sha256': doc['sha256'], 'releaseId': rid}
 
 
 def decode_expect(value) -> dict:
@@ -1089,7 +1099,7 @@ class Maintenance:
             if limit < MIN_STEP:
                 raise Abort('budget-exhausted', url)
             try:
-                status, hdrs, body = self.http.request('GET', url, {'User-Agent': USER_AGENT, 'Cache-Control': 'no-cache', **(headers or {})},
+                status, hdrs, body = self.http.request('GET', url, {'User-Agent': self.target.user_agent, 'Cache-Control': 'no-cache', **(headers or {})},
                                                        timeout=min(120, limit), max_bytes=max_bytes, follow=follow)
                 self.log.line(f'GET {url} -> {status} ({len(body)} B)')
                 if status < 500 and status != 429:
@@ -1105,7 +1115,7 @@ class Maintenance:
         if limit < 1:
             return None, b''
         try:
-            status, _, body = self.http.request('GET', url, {'User-Agent': USER_AGENT, 'Cache-Control': 'no-cache',
+            status, _, body = self.http.request('GET', url, {'User-Agent': self.target.user_agent, 'Cache-Control': 'no-cache',
                                                              'Accept': 'application/json', **(headers or {})},
                                                 timeout=limit, max_bytes=max_bytes, follow=False)
         except HttpError as error:
@@ -1348,7 +1358,7 @@ class Maintenance:
 
     def http_head(self, url):
         try:
-            return self.http.request('HEAD', url, {'User-Agent': USER_AGENT}, timeout=min(60, max(1, self.left(self.hold))),
+            return self.http.request('HEAD', url, {'User-Agent': self.target.user_agent}, timeout=min(60, max(1, self.left(self.hold))),
                                      max_bytes=0, follow=True)
         except HttpError:
             return 0, {}, b''
@@ -1551,150 +1561,52 @@ class Maintenance:
             raise Abort('gate-test-infrastructure', f'rerun exit {rc}: not the candidate\'s failure, retried by a later run')
         return rc == 0
 
-    def admin(self, path, body, idempotency=None, method='POST') -> tuple:
-        """One request to the recovery API (worker/routes/recovery.ts): (status, document). 503 and 429 are a step
-        that failed for now and are retried; a redirect, 401 or 403 is the Access gate; any other status is returned."""
-        headers = {'User-Agent': USER_AGENT, 'Accept': 'application/json', **self.access_headers()}
-        if method == 'POST':
-            headers['Content-Type'] = 'application/json'
-        if idempotency:
-            headers['Idempotency-Key'] = idempotency
-        for attempt in range(SNAPSHOT_RETRIES):
+    def admin(self, path, body, what: str) -> tuple:
+        """One POST to an Access-guarded admin route: (status, document). A transport failure, 5xx and 429 are a
+        step that failed for now and are retried (then `<what>-unavailable`); a redirect, 401 or 403 is the Access
+        gate; any other status is returned with its JSON document."""
+        headers = {'User-Agent': self.target.user_agent, 'Accept': 'application/json', 'Content-Type': 'application/json',
+                   **self.access_headers()}
+        for attempt in range(ADMIN_RETRIES):
             limit = self.left(self.hold)
             if limit < MIN_STEP:
                 raise Abort('budget-exhausted', path)
             try:
-                status, _, data = self.http.request(method, self.target.app + path, headers, json.dumps(body).encode() if method == 'POST' else None,
+                status, _, data = self.http.request('POST', self.target.app + path, headers, json.dumps(body).encode(),
                                                     timeout=min(120, limit), max_bytes=1 << 20, follow=False)
             except HttpError as error:
-                self.log.line(f'{method} {path} -> {error}')
+                self.log.line(f'POST {path} -> {error}')
                 status, data = 0, b''
             try:
                 doc = json.loads(data) if data else None
             except ValueError:
                 doc = None
-            self.log.line(f'{method} {path} -> {status}' + (f' ({snapshot_errors(doc)})' if status not in (0, 200, 202) and snapshot_errors(doc) else ''))
+            error = doc.get('error') if isinstance(doc, dict) and isinstance(doc.get('error'), str) else ''
+            self.log.line(f'POST {path} -> {status}' + (f' ({error[:64]})' if error and CODE.match(error[:64]) else ''))
             if status in (301, 302, 303, 307, 308, 401, 403):
                 raise Abort('access-denied')
-            if status in (200, 201, 202, 400, 404, 409, 413):
+            if 200 <= status < 500 and status != 429:
                 if not isinstance(doc, dict):
-                    raise Abort('snapshot-response-invalid', str(status))
+                    raise Abort(f'{what}-response-invalid', str(status))
                 return status, doc
             self.clock.sleep(min(30, 2 ** (attempt + 1)))
-        raise Abort('snapshot-unavailable')
+        raise Abort(f'{what}-unavailable')
 
-    def snapshot(self, release_id) -> dict:
-        """The reviewed recovery protocol (docs/recovery-operations.md): a saved UUIDv4 is the snapshot id and the
-        Idempotency-Key; step until exported, keep the receipt, then verify until both recovery copies say verified
-        against the receipt's roots. Every refusal aborts before anything remote changed.
-
-        The server keeps one unfinished export at a time and refuses every other id until that one is stepped to its
-        end. So the id is recorded as outstanding before it is created, and a later run first finishes its own
-        outstanding capture (only to release the lock: an old or incompatible capture is never used) and then takes a
-        fresh one. A capture this runner did not open is never touched (snapshot-foreign-capture)."""
+    def checkpoint(self, served_release_id) -> dict:
+        """Step 4: the twin saves its state now, as a dated copy it never reads back (worker/twin/checkpoint.ts), so
+        what it learned up to this release is kept whatever the release does. Before anything is staged; any failure
+        stops the run with nothing remote changed. The receipt goes to the run's directory (runs/<id>/checkpoint.json)."""
         self.credentials()
-        folder = private_dir(self.state / 'snapshots')
-        self.release_outstanding(folder)
-        sid = str(uuid.uuid4())
-        record = {'snapshotId': sid, 'releaseId': release_id, 'createdAt': iso(self.now())}
-        write_private(folder / f'{sid}.json', json.dumps(record, indent=1).encode())
-        write_private(folder / OUTSTANDING_SNAPSHOT, json.dumps({'schema': 1, 'snapshotId': sid, 'createdAt': record['createdAt']}).encode())
-
-        def pair(status, doc, path):
-            if doc.get('snapshotId') != sid:
-                raise Abort('snapshot-response-invalid', 'names another snapshot')
-            if doc.get('error') == 'snapshot-profile-mismatch':
-                raise Abort('snapshot-profile-mismatch', 'an incompatible pair never forms a receipt')
-            if status == 409:
-                holder = export_holder(doc)
-                if holder is not None and holder != sid:
-                    refusal = Abort('snapshot-foreign-capture' if not (folder / f'{holder}.json').exists() else 'snapshot-own-capture-active',
-                                    f'{holder} holds the export lock')
-                    refusal.holder = holder
-                    raise refusal
-                raise Abort('snapshot-start-refused', snapshot_errors(doc) or path)
-            if status != 200 and status != 202:
-                raise Abort(f'snapshot-http-{status}', snapshot_errors(doc) or path)
-            return doc
-
-        try:
-            doc = pair(*self.admin(SNAPSHOTS_PATH, {}, idempotency=sid), 'create')
-        except Abort as error:
-            if error.code != 'snapshot-own-capture-active':
-                raise
-            # A capture of ours that the outstanding record no longer names (its record exists): finish it, once.
-            self.finish_capture(error.holder)
-            doc = pair(*self.admin(SNAPSHOTS_PATH, {}, idempotency=sid), 'create')
-        for _ in range(SNAPSHOT_STEPS_MAX):
-            if doc.get('exported') is True:
-                break
-            doc = pair(*self.admin(f'{SNAPSHOTS_PATH}/{sid}/step', {}), 'step')
-        else:
-            raise Abort('snapshot-step-limit')
-        receipt = validate_receipt(doc.get('receipt'), sid)
-        record['receipt'] = receipt
-        write_private(folder / f'{sid}.json', json.dumps(record, indent=1).encode())
-        for _ in range(SNAPSHOT_STEPS_MAX):
-            doc = pair(*self.admin(f'{SNAPSHOTS_PATH}/{sid}/verify', {'receipt': receipt}), 'verify')
-            if doc.get('verified') is True:
-                # The server says verified; the runner checks the two recovery copies say so against the saved roots.
-                imports = doc.get('imports') if isinstance(doc.get('imports'), dict) else {}
-                for kind in ('twin', 'metrics'):
-                    outcome = imports.get(kind) if isinstance(imports.get(kind), dict) else {}
-                    value = outcome.get('value') if isinstance(outcome.get('value'), dict) else {}
-                    if not (outcome.get('ok') is True and value.get('phase') == 'verified' and value.get('verified') is True
-                            and value.get('manifestHash') == receipt['roots'][kind] and value.get('profileVersion') == receipt['profileVersion']):
-                        raise Abort('snapshot-roots-mismatch', f'{kind} recovery copy does not verify the receipt')
-                record['verifiedAt'] = iso(self.now())
-                write_private(folder / f'{sid}.json', json.dumps(record, indent=1).encode())
-                (folder / OUTSTANDING_SNAPSHOT).unlink(missing_ok=True)
-                fsync_dir(folder)
-                return record
-        raise Abort('snapshot-verify-limit')
-
-    def release_outstanding(self, folder: Path):
-        """Finishes the capture an earlier run of this runner opened and did not see verified, so its export lock is
-        released. Its receipt, if it has one, is not used: this run takes a fresh capture."""
-        try:
-            raw = read_json(folder / OUTSTANDING_SNAPSHOT, None)
-        except (OSError, ValueError):
-            raise Abort('snapshot-outstanding-unreadable', 'snapshots/outstanding.json does not decode; inspect, then remove it')
-        if raw is None:
-            return
-        sid = raw.get('snapshotId') if isinstance(raw, dict) else None
-        if not (isinstance(sid, str) and UUID4.match(sid)):
-            raise Abort('snapshot-outstanding-unreadable', 'snapshots/outstanding.json names no snapshot')
-        self.log.line(f'finishing our earlier capture {sid} to release its export lock')
-        ending = self.finish_capture(sid)
-        try:
-            record = read_json(folder / f'{sid}.json', {}) or {}
-        except (OSError, ValueError):
-            record = {}
-        record.update(snapshotId=sid, released=ending, releasedAt=iso(self.now()))
-        write_private(folder / f'{sid}.json', json.dumps(record, indent=1).encode())
-        (folder / OUTSTANDING_SNAPSHOT).unlink(missing_ok=True)
-        fsync_dir(folder)
-
-    def finish_capture(self, sid: str) -> str:
-        """Steps this runner's own capture `sid` until no source export of it is unfinished: 'absent' (the server never
-        opened it), 'finished' (complete, failed, or an incompatible profile stepped to its end) or 'exported'."""
-        status, doc = self.admin(f'{SNAPSHOTS_PATH}/{sid}', None, method='GET')
-        if doc.get('snapshotId') not in (sid, None):
-            raise Abort('snapshot-response-invalid', 'names another snapshot')
-        exports = doc.get('exports') if isinstance(doc.get('exports'), dict) else {}
-        if all(isinstance(exports.get(k), dict) and exports[k].get('error') == 'not_found' for k in ('twin', 'metrics')):
-            return 'absent'
-        for _ in range(SNAPSHOT_STEPS_MAX):
-            if doc.get('exported') is True:
-                return 'exported'
-            if not exporting(doc):
-                return 'finished'
-            status, doc = self.admin(f'{SNAPSHOTS_PATH}/{sid}/step', {})
-            if status == 409 and export_holder(doc) not in (None, sid):
-                raise Abort('snapshot-foreign-capture', f'{export_holder(doc)} holds the export lock')
-            if status == 409 and doc.get('error') != 'snapshot-profile-mismatch':
-                raise Abort('snapshot-start-refused', snapshot_errors(doc) or 'finish')
-        raise Abort('snapshot-step-limit', f'finishing {sid}')
+        status, doc = self.admin(CHECKPOINT_PATH, {}, 'checkpoint')
+        if status != 200:
+            raise Abort(f'checkpoint-http-{status}')
+        receipt = validate_checkpoint(doc)
+        if receipt['releaseId'] != served_release_id:
+            self.log.line(f'checkpoint of release {receipt["releaseId"]} while {served_release_id} is served (kept; noted only)')
+        record = {**receipt, 'servedReleaseId': served_release_id, 'takenAt': iso(self.now())}
+        write_private(self.run_dir / 'checkpoint.json', (json.dumps(record, indent=1) + '\n').encode())
+        self.log.line(f'checkpoint {receipt["key"]} sha256 {receipt["sha256"]}')
+        return receipt
 
     def release0(self, now) -> tuple:
         """The legacy catalogue ZET entry (no coherent manifest served yet), verified chunk by chunk."""
@@ -1930,7 +1842,7 @@ class Maintenance:
         while True:
             state = self.build_conclusion(sha)
             if state in ('success', 'failure') or (until - self.now()).total_seconds() < BUILD_POLL:
-                self.log.line(f'{CHECK_NAME} on {sha}: {state}')
+                self.log.line(f'{self.target.check_name} on {sha}: {state}')
                 return state
             self.clock.sleep(BUILD_POLL)
 
@@ -1946,7 +1858,7 @@ class Maintenance:
         if rc != 0:
             return 'unknown'
         try:
-            runs = [r for r in json.loads(out)['check_runs'] if isinstance(r, dict) and r.get('name') == CHECK_NAME]
+            runs = [r for r in json.loads(out)['check_runs'] if isinstance(r, dict) and r.get('name') == self.target.check_name]
         except (ValueError, TypeError, KeyError):
             return 'unknown'
         if not runs:
@@ -2081,8 +1993,8 @@ class Maintenance:
                 return 'candidate-ready'
             self.phase('precheck')
             previous = self.capture_previous(deployed)
-            self.phase('snapshot')
-            self.result['snapshot'] = {k: v for k, v in self.snapshot(candidate['releaseId']).items() if k != 'receipt'}
+            self.phase('checkpoint')
+            self.result['checkpoint'] = self.checkpoint(previous['releaseId'])
             self.phase('stage')
             self.stage_r2(candidate, deployed, now)
             self.phase('commit')
@@ -2122,7 +2034,7 @@ def prune_runs(state: Path):
 def parse_args(argv):
     parser = argparse.ArgumentParser(description='Gated six-hour ZET transit release maintenance.')
     parser.add_argument('--state-dir', required=True, help='private state root (lock, managed clone, logs)')
-    parser.add_argument('--publish', action='store_true', help='snapshot, upload, commit, push and verify; default: check and build only')
+    parser.add_argument('--publish', action='store_true', help='checkpoint, upload, commit, push and verify; default: check and build only')
     parser.add_argument('--retry-failed', action='store_true', help='retry a candidate whose archive and base tree failed before')
     parser.add_argument('--access-env', default=str(Path.home() / 'projects' / 'cloudflare.env'),
                         help='KEY=VALUE file (0600) with CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET (read with --publish only)')
@@ -2137,7 +2049,8 @@ def main(argv=None, commands=None, http=None, clock=None, environ=None) -> int:
     os.umask(0o077)
     try:
         state = check_state_root(Path(args.state_dir))
-        target = rehearsal_target(Path(args.rehearsal)) if args.rehearsal else Target()
+        config = load_config(state)
+        target = rehearsal_target(Path(args.rehearsal), config) if args.rehearsal else Target(config)
     except Abort as error:
         print(f'transit-maintenance: {error}', file=sys.stderr)
         return 1
@@ -2153,7 +2066,8 @@ def main(argv=None, commands=None, http=None, clock=None, environ=None) -> int:
         previous_handler = signal.signal(signal.SIGTERM, _on_sigterm)
     try:
         try:
-            m = Maintenance(args, commands or Commands(child_env(os.environ if environ is None else environ)), http or Http(), clock or Clock(), target)
+            env = child_env(os.environ if environ is None else environ, target.account_id)
+            m = Maintenance(args, commands or Commands(env), http or Http(), clock or Clock(), target)
         except Abort as error:
             print(f'transit-maintenance: {error}', file=sys.stderr)
             return 1

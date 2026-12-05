@@ -20,7 +20,9 @@ Its runner pushes timetable releases to `main` four times a day, and its seal re
 
 **Steps:**
 1. `git push origin rework/2026-12`. The new account's Workers Builds deploys `kajima` to `kajima.matijar.info`. Verify that the build check is green and that `/api/health` reports the pushed head.
-2. `node scripts/migrate-r2.mjs` for `zagreb-v1.pmtiles`, `archive/strike-2026-09/public/`, `city/v1/` and `transit/`. GET-only on the old account. Verify counts and hashes against the W4 dry run.
+2. `node scripts/migrate-r2.mjs --from-account <old> --to-account <new> --prefix <p>` for `zagreb-v1.pmtiles`, `archive/strike-2026-09/public/`, `city/v1/` and `transit/`. LIST and GET only on the old account; the script refuses anything else.
+   - 2a. First the same command with `--dry-run` (LIST only, writes nothing): record the counts and bytes per prefix in `RUN.md` (W4 task 4, moved here by OD3).
+   - Then the real run. It verifies every copy by SHA-256 read-back. A key the new bucket already holds with other bytes is reported as `differs` and kept (exit 1); only `--overwrite` replaces it.
 3. Set `LEGACY_ORIGIN=https://zagreb.aningfilm.hr` on `kajima`. Chunks of releases the old runner publishes before cutover are then pulled through.
 4. `node scripts/export-learned-state.mjs` from the newest existing verified profile-3 snapshot in the old R2 `private/recovery/snapshots/`; do not trigger a new one. Then `POST /api/admin/twin/import` (Access).
 5. Set HistoryDO `floor` = `2026-12-14`, the first full Zagreb day.
@@ -28,7 +30,7 @@ Its runner pushes timetable releases to `main` four times a day, and its seal re
    - the twin polls with a +5 s phase offset to the old collector;
    - it honours `Retry-After`;
    - on any 429 in either collector: `POST /api/admin/twin/acquisition {"on":false}` and note it in `RUN.md`.
-7. Install `kajima-recordings-mirror.timer` (W4).
+7. Install `kajima-recordings-mirror.timer` (W4): `node scripts/pull-recordings.mjs --account <new> --print-units` from `/data/projects/kajima/rework` prints the service and the timer (04:45 Europe/Zagreb). Write them to `~/.config/systemd/user/`, then `systemctl --user daemon-reload && systemctl --user enable --now kajima-recordings-mirror.timer`. It mirrors `zet-rt/v2/<previous UTC day>/` to `rework-private/corpus-v2/<day>/` and the history exports of the last 14 Zagreb days to `rework-private/history-archive/`.
 8. Daily, at 10:00 UTC: run `node scripts/free-plan-usage.mjs` and check collector freshness, fresh coverage and errors in `RUN.md`.
 
 ## Cutover gate (all required)
@@ -46,15 +48,16 @@ Its runner pushes timetable releases to `main` four times a day, and its seal re
    - the old account's Worker builds move to a branch `legacy/aningfilm` (created at `origin/main`), or are disconnected;
    - the `kajima` production branch becomes `main`.
 3. **Final migration:**
-   - `node scripts/migrate-r2.mjs --prefix private/history/`, then `node scripts/import-history.mjs --from <first exported day> --to 2026-12-13`, in chunks of at most 10 days per call;
+   - `node scripts/migrate-r2.mjs --from-account <old> --to-account <new> --prefix private/history/ --before 2026-12-14` (legacy days before the floor only), then `node scripts/import-history.mjs --from <first exported day> --to 2026-12-13`, in chunks of at most 10 days per call;
    - public engagement rows from the old `/stats/data.json` via `POST /api/admin/metrics/import`;
-   - resync `transit/` and `city/v1/`;
+   - resync `transit/` with `--overwrite` (its registry `retained.json` was written only by the old runner until step 1), and `city/v1/` without it (the new CatalogueDO's `city/v1/manifest.json` is kept; chunks are content-addressed);
    - verify counts and hashes.
 4. Merge `rework/2026-12` into `main` and `git push origin main`. Verify the `Workers Builds: kajima` check and `/api/health`.
 5. Install the retargeted runner:
-   - `python3 scripts/install-transit-maintenance.py --access-env /data/projects/kajima/rework-private/new-account.env`;
-   - one run without `--publish`;
-   - then enable the timer.
+   - `python3 scripts/install-transit-maintenance.py --access-env /data/projects/kajima/rework-private/new-account.env --account-id <new>` (dry run: check the units and the `config.json` it prints);
+   - the same with `--enable`: units `kajima-transit-maintenance.*`, their own state directory `~/.local/state/kajima-transit-maintenance`, check-only. It refuses while `vidikovac-transit-maintenance.timer` is still enabled (step 1);
+   - one run without `--publish`: `systemctl --user start kajima-transit-maintenance.service`, then read `last-run.json`;
+   - then `--enable --publish`. Each publish keeps the twin's checkpoint receipt in `runs/<id>/checkpoint.json`.
 6. **Owner:**
    - remove the `zagreb.aningfilm.hr` custom domain from the old Worker;
    - add a single redirect rule on the `aningfilm.hr` zone: `zagreb.aningfilm.hr/*` → `https://kajima.matijar.info/${1}`, 301, path and query kept.
