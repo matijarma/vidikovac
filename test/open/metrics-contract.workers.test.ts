@@ -1,14 +1,13 @@
-// B6b (R-14, R-29, R-42, R-44): proves the shape Area D's already-merged
-// /stats consumes — METRICS_DO_NAME and MetricsDailyRow importable from
+// The metrics contract: METRICS_DO_NAME and MetricsDailyRow importable from
 // worker/metrics-do.ts, query() answering a Promise, recordMetric returning
-// void, EXPORT_KINDS living only in shared/metric-events.ts — and that B4's batch path
-// (recordMany) is present alongside the single-event record().
+// void, EXPORT_KINDS living only in shared/metric-events.ts, and (rework L9)
+// recordBatch as the only producer write: record() and recordMany() are gone.
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
-import { METRICS_DO_NAME, MetricsDO, type MetricsDailyRow, type MetricsEntry } from '../../worker/metrics-do';
+import { METRICS_DO_NAME, MetricsDO, type MetricsBatchRow, type MetricsDailyRow } from '../../worker/metrics-do';
 import { recordMetric } from '../../worker/metrics';
 import { EXPORT_KINDS } from '../../shared/metric-events';
-import { RETIRED_EVENTS } from '../../worker/metrics';
+import { RETIRED_EVENTS, zagrebDayHour } from '../../worker/metrics';
 import { waitForRows } from './metrics-helpers';
 
 describe('metrics contract (R-14, R-29, R-42, R-44)', () => {
@@ -26,34 +25,20 @@ describe('metrics contract (R-14, R-29, R-42, R-44)', () => {
     expect(await before).toEqual([]);
   });
 
-  it('record() writes one cell that query() returns with the documented row shape', async () => {
+  it('recordBatch writes cells that query() returns with the documented row shape, and drops invalid rows', async () => {
     const id = env.METRICS_DO.idFromName(METRICS_DO_NAME);
     const stub = env.METRICS_DO.get(id) as unknown as DurableObjectStub<MetricsDO>;
-    await stub.record('static_watch', 'current', '');
+    const { day, hour } = zagrebDayHour(new Date());
+    const row = (event: string, dim1: string): MetricsBatchRow => ({ day, hour, event: event as MetricsBatchRow['event'], dim1, dim2: '', count: 1 });
+    expect(await stub.recordBatch([row('twin_order', 'hold'), row('twin_order', 'hold'), row('not_an_event', 'x'), row('panel_open', 'kultura'), row('session_start', 'kiosk')]))
+      .toEqual({ stored: 2, dropped: 3 });
     const rows = await stub.query('2000-01-01');
     expect(rows).toHaveLength(1);
-    const row: MetricsDailyRow = rows[0]!;
-    expect(row).toMatchObject({ event: 'static_watch', dim1: 'current', dim2: '', count: 1 });
-    expect(row.day).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-    expect(row.hour).toBeGreaterThanOrEqual(0);
-    expect(row.hour).toBeLessThanOrEqual(23);
-  });
-
-  it('recordMany writes multiple cells in one call and drops invalid entries', async () => {
-    const id = env.METRICS_DO.idFromName(METRICS_DO_NAME);
-    const stub = env.METRICS_DO.get(id) as unknown as DurableObjectStub<MetricsDO>;
-    const entries: MetricsEntry[] = [
-      { event: 'twin_order', dim1: 'hold' },
-      { event: 'twin_order', dim1: 'hold' },
-      { event: 'not_an_event', dim1: 'x' },
-      { event: 'panel_open', dim1: 'kultura' },
-      { event: 'session_start', dim1: 'kiosk' },
-    ];
-    await stub.recordMany(entries);
-    const rows = await stub.query('2000-01-01');
-    const cell = rows.find((r) => r.event === 'twin_order' && r.dim1 === 'hold');
-    expect(cell?.count).toBe(2);
-    for (const gone of ['not_an_event', 'panel_open', 'session_start']) expect(rows.some((r) => r.event === gone), gone).toBe(false);
+    const cell: MetricsDailyRow = rows[0]!;
+    expect(cell).toEqual({ day, hour, event: 'twin_order', dim1: 'hold', dim2: '', count: 2 });
+    for (const gone of ['record', 'recordMany', 'queryEvents', 'publicCells', 'engagementCells']) {
+      expect(typeof (MetricsDO.prototype as unknown as Record<string, unknown>)[gone], gone).toBe('undefined');
+    }
   });
 
   it('recordMetric returns void and still lands a row', async () => {
@@ -72,7 +57,8 @@ describe('metrics contract (R-14, R-29, R-42, R-44)', () => {
   it('drops unknown, client and session-bound events and keeps EXPORT_KINDS in shared/metric-events.ts', async () => {
     const id = env.METRICS_DO.idFromName(METRICS_DO_NAME);
     await runInDurableObject(env.METRICS_DO.get(id) as unknown as DurableObjectStub<MetricsDO>, async (instance: MetricsDO) => {
-      for (const event of ['not_an_event', 'panel_open', 'export', ...RETIRED_EVENTS]) await instance.record(event, 'x', 'y');
+      const { day, hour } = zagrebDayHour(new Date());
+      await instance.recordBatch(['not_an_event', 'panel_open', 'export', ...RETIRED_EVENTS].map((event) => ({ day, hour, event: event as MetricsBatchRow['event'], dim1: 'x', dim2: 'y', count: 1 })));
       const rows = await instance.query('2000-01-01');
       expect(rows.filter((r) => r.dim1 === 'x')).toEqual([]);
     });

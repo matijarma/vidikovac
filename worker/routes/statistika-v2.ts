@@ -6,10 +6,10 @@ import type { Env } from '../env';
 import { readTransitHistory, readTransitToday } from '../twin/history-reader';
 import { json } from '../http';
 import { logError } from '../log';
-import { metricsStub } from '../metrics';
+import { forwardToMetrics } from '../metrics';
 import { cacheControl, edgeCached, openRateLimited } from '../open/http';
 import { DATA_SECURITY_HEADERS, withSecurityHeaders } from '../security-headers';
-import { buildPublicUsage, publicUsageWindow, unavailablePublicUsage, type EngagementCells } from '../stats/engagement';
+import { publicUsageWindow, unavailablePublicUsage } from '../stats/engagement';
 import { loadTransitCatalogue, transitCatalogueEnvelope } from '../stats/transit-catalogue';
 import { emptyTransitReport, parseTransitQuery, TransitQueryError } from '../stats/transit-query';
 import { buildTransitToday, parseTransitToday } from '../stats/transit-today';
@@ -30,8 +30,8 @@ export interface StatistikaV2Deps {
   history?: (env: Env, query: TransitReportQuery) => Promise<TransitReportEnvelope>;
   today?: (env: Env, selection: BoardingScope, nowMs: number) => Promise<PublicTransitToday>;
   catalogue?: (env: Env) => Promise<Catalogue>;
-  /** The engagement cells folded per cohort on or after sinceDay (MetricsDO.engagementCells). */
-  usage?: (env: Env, sinceDay: string) => Promise<EngagementCells>;
+  /** The usage report's answer; production forwards the canonical request to MetricsDO (forwardToMetrics). */
+  usage?: (env: Env, request: Request) => Promise<Response>;
 }
 
 function unavailableCatalogue(nowMs: number): TransitCatalogueEnvelope {
@@ -181,8 +181,8 @@ async function usageResponse(env: Env, ctx: ExecutionContext, url: URL, now: Dat
   const key = new Request(`${url.origin}${STATISTIKA_V2_USAGE_API}?through=${window.throughDay}&days=${window.days}`);
   const { response } = await edgeCached(ctx, key, async () => {
     try {
-      const cells = await (deps.usage ?? ((e, since) => metricsStub(e).engagementCells(since)))(env, window.fromDay);
-      return await reportResponse(buildPublicUsage(cells, window, now.getTime()));
+      // MetricsDO builds the report next to the rows (worker/stats/serve.ts), for its own today's window.
+      return await (deps.usage ?? forwardToMetrics)(env, new Request(`${url.origin}${STATISTIKA_V2_USAGE_API}?days=${window.days}`));
     } catch (error) {
       logError('statistika-v2-usage-failed', error);
       return reportResponse(unavailablePublicUsage(window, now.getTime()));

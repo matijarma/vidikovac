@@ -14,7 +14,6 @@ import {
   type TransitCatalogueEnvelope,
 } from '../../../shared/statistika-v2';
 import { STATISTIKA_V2_TODAY_PATH, publicTransitTodayProblems, type PublicTransitToday } from '../../../shared/statistika-v2-today';
-import type { PublicStats } from '../../../shared/statistika';
 import type { TransitMode } from '../../../shared/transit-observations';
 import type { Choice, PageState } from './v2-state';
 
@@ -23,10 +22,9 @@ export const REPORT_PATH = '/api/statistika/v2';
 export const ARRIVALS_PATH = '/api/city/arrivals';
 /** Today so far for one selection: provisional, never a waiting estimate. */
 export const TODAY_PATH = STATISTIKA_V2_TODAY_PATH;
-export const USAGE_PATH = '/api/statistika';
-/** Page openings per cohort (anonymous engagement aggregates), completed days only. */
+/** Public page openings per surface (anonymous engagement aggregates), completed days only. */
 export const USAGE_V2_PATH = '/api/statistika/v2/usage';
-/** The usage disclosure reads the v1 report's default window, and the same number of completed days of openings. */
+/** The completed days of openings the usage disclosure reads. */
 export const USAGE_DAYS = PUBLIC_USAGE_DEFAULT_DAYS;
 
 export const HISTORY_TTL_MS = 5 * 60_000;
@@ -174,10 +172,6 @@ export function todayUrl(choice: Choice, mode: TransitMode): string {
   return `${TODAY_PATH}?${q.toString()}`;
 }
 
-export function usageUrl(): string {
-  return `${USAGE_PATH}?dani=${USAGE_DAYS}`;
-}
-
 export function usageV2Url(): string {
   return `${USAGE_V2_PATH}?days=${USAGE_DAYS}`;
 }
@@ -234,10 +228,7 @@ export function isUsageV2(v: unknown): v is PublicUsageReport {
   const w = v.window;
   if (!isObject(w) || typeof w.fromDay !== 'string' || typeof w.throughDay !== 'string' || !isNum(w.days) || !isObject(v.rules) || !Array.isArray(v.cohorts)) return false;
   const measure = (m: unknown): boolean => isObject(m) && (m.total === null || isNum(m.total)) && Array.isArray(m.daily);
-  return v.cohorts.every((c) => isObject(c) && typeof c.cohort === 'string' && measure(c.qualified) && measure(c.interacted));
-}
-
-export function isUsage(v: unknown): v is PublicStats {
-  if (!isObject(v) || v.version !== 1 || !isObject(v.rules) || !isObject(v.venue) || !isObject(v.evaluation) || !isObject(v.hitno)) return false;
-  return isObject((v.venue as Record<string, unknown>).session_start) && isObject((v.evaluation as Record<string, unknown>).session_start);
+  if (!Array.isArray(v.surfaces) || !(v.pausedDay === null || typeof v.pausedDay === 'string')) return false;
+  return v.cohorts.every((c) => isObject(c) && typeof c.cohort === 'string' && measure(c.qualified) && measure(c.interacted))
+    && v.surfaces.every((c) => isObject(c) && typeof c.surface === 'string' && measure(c.qualified) && measure(c.interacted));
 }

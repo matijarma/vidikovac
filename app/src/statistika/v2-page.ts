@@ -22,7 +22,6 @@
 import type { PublicArrivals, PublicUsageReport, TransitCatalogueEnvelope } from '../../../shared/statistika-v2';
 import { STATISTIKA_V2 } from '../../../shared/statistika-v2';
 import { TRANSIT_TODAY_VERSION, type PublicTransitToday } from '../../../shared/statistika-v2-today';
-import type { PublicStats } from '../../../shared/statistika';
 import {
   ARRIVALS_TTL_MS,
   CATALOGUE_PATH,
@@ -36,11 +35,9 @@ import {
   isReport,
   isSuperseded,
   isToday,
-  isUsage,
   isUsageV2,
   reportUrl,
   todayUrl,
-  usageUrl,
   usageV2Url,
   type Loader,
 } from './v2-api';
@@ -170,8 +167,6 @@ export function startStatistikaPage(deps: PageDeps = {}): PageController {
   let tickTimer: ReturnType<typeof setInterval> | null = null;
   let stopped = false;
 
-  let usageData: PublicStats | null = null;
-  let usageError: LoadError | null = null;
   let engagementData: PublicUsageReport | null = null;
   let engagementError: LoadError | null = null;
   let usageStarted = false;
@@ -574,22 +569,16 @@ export function startStatistikaPage(deps: PageDeps = {}): PageController {
   }
 
   // ---- usage disclosure (lazy) ------------------------------------------------------------
-  // Two reads side by side: v1 for sessions on screens and Sigurnost requests,
-  // v2 for page openings per cohort. Either may fail without hiding the other.
+  // One read: public page openings per surface, completed days only.
   async function loadUsage(): Promise<void> {
     if (!usage) return;
     const { seq, signal } = open('usage');
-    const draw = (loading: boolean): void => renderUsage(usage, { stats: usageData, statsError: usageError, engagement: engagementData, engagementError, loading });
+    const draw = (loading: boolean): void => renderUsage(usage, { engagement: engagementData, engagementError, loading });
     draw(true);
-    const [sessions, openings] = await Promise.allSettled([
-      loader.read(usageUrl(), { ttlMs: HISTORY_TTL_MS, version: 1, signal, validate: isUsage }),
+    const [openings] = await Promise.allSettled([
       loader.read(usageV2Url(), { ttlMs: HISTORY_TTL_MS, version: STATISTIKA_V2, signal, validate: isUsageV2 }),
     ]);
     if (!current('usage', seq)) return;
-    if (sessions.status === 'fulfilled') {
-      usageData = sessions.value;
-      usageError = null;
-    } else if (!isSuperseded(sessions.reason)) usageError = asLoadError(sessions.reason);
     if (openings.status === 'fulfilled') {
       engagementData = openings.value;
       engagementError = null;
@@ -674,7 +663,6 @@ export function startStatistikaPage(deps: PageDeps = {}): PageController {
       arrivalsError = null;
       void track(pollArrivals());
     } else if (action === 'retry-usage') {
-      loader.forget(usageUrl());
       loader.forget(usageV2Url());
       void track(loadUsage());
     }

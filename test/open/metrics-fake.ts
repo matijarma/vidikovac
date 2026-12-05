@@ -2,10 +2,13 @@
 // for the routes that hand their counter write to ctx.waitUntil
 // (worker/metrics.ts recordMetric). Plain promises only, so the same fake serves
 // the node unit project and the workerd one. It replaces the METRICS_DO binding,
-// so the code under test runs its real default path down to `stub.record`.
+// so the code under test runs its real default path down to `stub.recordBatch`.
 import type { Env } from '../../worker/env';
 
 export interface PendingWrite {
+  /** The Zagreb day and hour the one-row batch named. */
+  day: string;
+  hour: number;
   event: string;
   dim1: string;
   dim2: string;
@@ -17,20 +20,23 @@ export interface PendingWrite {
   fail(error: unknown): void;
 }
 
-/** A METRICS_DO binding whose `record` answers only when the test says so. */
+/** A METRICS_DO binding whose `recordBatch` answers only when the test says so (one write per one-row batch). */
 export function delayedMetrics(): { binding: Env['METRICS_DO']; writes: PendingWrite[] } {
   const writes: PendingWrite[] = [];
   const stub = {
-    record(event: string, dim1: string, dim2: string): Promise<void> {
-      return new Promise<void>((resolve, reject) => {
+    recordBatch(rows: readonly { day: string; hour: number; event: string; dim1: string; dim2: string; count: number }[]): Promise<{ stored: number; dropped: number }> {
+      const [row] = rows;
+      return new Promise((resolve, reject) => {
         const write: PendingWrite = {
-          event,
-          dim1,
-          dim2,
+          day: row!.day,
+          hour: row!.hour,
+          event: row!.event,
+          dim1: row!.dim1,
+          dim2: row!.dim2,
           committed: false,
           land: () => {
             write.committed = true;
-            resolve();
+            resolve({ stored: 1, dropped: 0 });
           },
           fail: (error) => reject(error),
         };

@@ -6,25 +6,18 @@
 // 'self'` and X-Frame-Options SAMEORIGIN, where every other page, but the four
 // the /dev/ grid frames (worker/routes/dev.ts), says 'none' and DENY.
 //
-// The JSON is public, rate-limited per IP on RL_OPEN like the other open
-// routes, and edge-cached for five minutes per window, so a busy day costs the
-// two singleton objects (MetricsDO, TwinDO) one read per colo per window per
-// five minutes. What it may contain is decided in worker/stats/public.ts; the
-// raw operator view stays on /stats behind Access.
-import type { ForecastAccuracy } from '../../shared/forecast-measurement';
+// The JSON is the system report (sources and the tram model; no person in it),
+// public, rate-limited per IP on RL_OPEN like the other open routes, and
+// edge-cached for five minutes per window. On a miss the request goes to
+// MetricsDO.fetch, which builds it next to the rows (worker/stats/serve.ts) and
+// asks the twin for its live tables. Page openings are /api/statistika/v2/usage.
 import type { Env } from '../env';
-import type { LiveTables } from '../../shared/statistika';
 import { statistikaWindow } from '../../shared/statistika';
-import { twinStub } from '../do/twin-do';
-import { MODULE_IDS } from '../feed/registry';
 import { json } from '../http';
 import { logError } from '../log';
-import { metricsStub } from '../metrics';
-import type { MetricsTotalRow } from '../metrics-rows';
-import { cacheControl, edgeCached, openRateLimited } from '../open/http';
-import { zagrebWindow } from '../open/time';
+import { forwardToMetrics } from '../metrics';
+import { edgeCached, openRateLimited } from '../open/http';
 import { DATA_SECURITY_HEADERS, withSecurityHeaders } from '../security-headers';
-import { PUBLIC_SYSTEM_EVENTS, buildPublicStats, type PublicCells } from '../stats/public';
 
 export const STATISTIKA_API = '/api/statistika';
 export const STATISTIKA_TTL_SECONDS = 300;
@@ -32,41 +25,8 @@ export const STATISTIKA_TTL_SECONDS = 300;
 const CORS = { 'access-control-allow-origin': '*' } as const;
 
 export interface StatistikaDeps {
-  /** Test seams; production reads the MetricsDO singleton and the twin. */
-  loadCells?: (env: Env, sinceDay: string) => Promise<PublicCells>;
-  loadSystem?: (env: Env, sinceDay: string) => Promise<{ totals: MetricsTotalRow[]; tickDaily: MetricsTotalRow[] }>;
-  loadLive?: (env: Env) => Promise<LiveTables | null>;
-  loadTramForecasts?: (env: Env, since: string, until: string) => Promise<ForecastAccuracy | null>;
-  now?: () => Date;
-}
-
-async function defaultLoadCells(env: Env, sinceDay: string): Promise<PublicCells> {
-  return await metricsStub(env).publicCells(sinceDay);
-}
-
-async function defaultLoadSystem(env: Env, sinceDay: string): Promise<{ totals: MetricsTotalRow[]; tickDaily: MetricsTotalRow[] }> {
-  const stub = metricsStub(env);
-  const [totals, tickDaily] = await Promise.all([stub.totals(sinceDay, PUBLIC_SYSTEM_EVENTS, false), stub.totals(sinceDay, ['twin_tick'], true)]);
-  return { totals, tickDaily };
-}
-
-/** A twin that cannot answer leaves the live tables out; the rest of the report stands. */
-async function defaultLoadLive(env: Env): Promise<LiveTables | null> {
-  try {
-    return await twinStub(env).publicLive();
-  } catch (error) {
-    logError('statistika-live-failed', error);
-    return null;
-  }
-}
-
-async function defaultLoadTramForecasts(env: Env, since: string, until: string): Promise<ForecastAccuracy | null> {
-  try {
-    return await twinStub(env).forecastAccuracy('tram', since, until);
-  } catch (error) {
-    logError('statistika-tram-forecasts-failed', error);
-    return null;
-  }
+  /** Test seam; production forwards to the MetricsDO singleton (forwardToMetrics). */
+  forward?: (env: Env, request: Request) => Promise<Response>;
 }
 
 /** A page this site lets itself frame (this one; /kiosk/, /d/ and /s/ in worker/routes/dev.ts): CSP frame-ancestors 'self', X-Frame-Options SAMEORIGIN. */
@@ -84,21 +44,9 @@ async function page(request: Request, env: Env): Promise<Response> {
   return allowSameOriginFrame(response);
 }
 
-async function produce(env: Env, url: URL, deps: StatistikaDeps): Promise<Response> {
-  const days = statistikaWindow(url.searchParams.get('dani'));
-  const now = (deps.now ?? (() => new Date()))();
-  // Calendar days back from today's Zagreb date, never days x 24 h (DST).
-  const { since, today } = zagrebWindow(now, days);
+async function produce(env: Env, key: Request, deps: StatistikaDeps): Promise<Response> {
   try {
-    const [cells, system, live, forecasts] = await Promise.all([
-      (deps.loadCells ?? defaultLoadCells)(env, since),
-      (deps.loadSystem ?? defaultLoadSystem)(env, since),
-      (deps.loadLive ?? defaultLoadLive)(env),
-      (deps.loadTramForecasts ?? defaultLoadTramForecasts)(env, since, today),
-    ]);
-    const body = buildPublicStats({ days, since, today, now, cells, systemTotals: system.totals, tickDaily: system.tickDaily, live, modules: MODULE_IDS });
-    body.system.tramForecastAccuracy = forecasts?.mode === 'tram' ? { ...forecasts, mode: 'tram' } : null;
-    return json(body, 200, { 'cache-control': cacheControl(STATISTIKA_TTL_SECONDS), ...CORS });
+    return await (deps.forward ?? forwardToMetrics)(env, key);
   } catch (error) {
     logError('statistika-failed', error);
     return json({ error: 'unavailable' }, 503, { 'retry-after': '60', ...CORS });
@@ -115,7 +63,7 @@ async function api(request: Request, env: Env, ctx: ExecutionContext, url: URL, 
   // One cache entry per window: `dani=abc`, `dani=31` and no `dani` all share the default's.
   const days = statistikaWindow(url.searchParams.get('dani'));
   const key = new Request(`${url.origin}${STATISTIKA_API}?dani=${days}`, { method: 'GET' });
-  const { response } = await edgeCached(ctx, key, () => produce(env, url, deps));
+  const { response } = await edgeCached(ctx, key, () => produce(env, key, deps));
   return request.method === 'HEAD' ? new Response(null, response) : response;
 }
 

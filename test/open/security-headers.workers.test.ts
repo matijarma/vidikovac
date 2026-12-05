@@ -6,6 +6,7 @@ import { summarizeRows } from '../../worker/metrics-rows';
 import { handleOpen } from '../../worker/routes/open';
 import { handleStats } from '../../worker/routes/stats';
 import { DATA_SECURITY_HEADERS, PAGE_SECURITY_HEADERS, STATS_SECURITY_HEADERS } from '../../worker/security-headers';
+import { serveMetrics, type MetricsSource } from '../../worker/stats/serve';
 
 const testEnv = { ...(env as unknown as Env), RL_OPEN: { limit: async () => ({ success: true }) } } as Env;
 
@@ -70,8 +71,18 @@ describe('security headers on Worker responses', () => {
     const allowed = new Request('https://zagreb.aningfilm.hr/stats?days=7');
     const r200 = await handleStats(allowed, testEnv, createExecutionContext(), new URL(allowed.url), {
       verify: async () => true,
-      loadSummary: async (_env, since, until) => summarizeRows([], since, until),
-      loadTwin: async () => null,
+      // MetricsDO.fetch's own code over an empty store; the evidence reads fail into "nije dostupno".
+      forward: (e, request) => serveMetrics(request, e, {
+        source: {
+          summary: async (since: string, until: string) => summarizeRows([], since, until),
+          observationHours: async () => ({ first: null, hours: [] }),
+          engagementMeter: async () => ({ day: '2026-09-24', rows: 0, pausedDay: null }),
+        } as unknown as MetricsSource,
+        loadTwin: async () => null,
+        loadHealth: async () => null,
+        loadMaintenance: async () => 'absent',
+        loadDepartures: async () => { throw new Error('no catalogue'); },
+      }),
     });
     expect(r200!.status).toBe(200);
     expectHeaders(r200!, STATS_SECURITY_HEADERS);

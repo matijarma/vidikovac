@@ -371,7 +371,9 @@ function createCollector(options: EngagementOptions, env: EngagementEnv): Engage
 
   /**
    * The token has expired. One that never carried an event is dropped and the collector waits for the next foreground
-   * to ask for another (a public surface only, at most ENGAGEMENT_MAX_TOKENS); otherwise the collector ends.
+   * to ask for another (every surface alike, the app at / included, at most ENGAGEMENT_MAX_TOKENS); otherwise the
+   * collector ends. Since the sessions left (December 2026) nothing else bounds a dashboard token, so a tab left hidden
+   * past the token's life still counts once when it is next seen, and never twice.
    */
   function expire(): void {
     disarm('expiry');
@@ -379,7 +381,7 @@ function createCollector(options: EngagementOptions, env: EngagementEnv): Engage
     token = null;
     notBeforeAt = Infinity;
     expiresAt = -Infinity;
-    if (eventSent || surface === 'dashboard' || tokens >= ENGAGEMENT_MAX_TOKENS) { stop(); return; }
+    if (eventSent || tokens >= ENGAGEMENT_MAX_TOKENS) { stop(); return; }
     status = 'waiting';
   }
 

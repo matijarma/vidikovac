@@ -64,8 +64,15 @@ export class HourCounters {
     await this.send(finished, send);
   }
 
-  /** Sends everything counted so far, whatever the hour (an operator's checkpoint, a test). */
-  async flushNow(send: (rows: HourCounterRow[]) => Promise<void>): Promise<void> {
+  /** Sends everything counted so far, whatever the hour (an operator's checkpoint, a test). Counts made before the
+   *  first hourly pass ever named their hour are filed at the Zagreb hour of `nowMs`: MetricsDO files every row at the
+   *  day and hour it names, and refuses a row that names none. */
+  async flushNow(send: (rows: HourCounterRow[]) => Promise<void>, nowMs: number = Date.now()): Promise<void> {
+    if (this.day === null || this.hour === null) {
+      const { day, hour } = zagrebDayHour(new Date(nowMs));
+      this.day = day;
+      this.hour = hour;
+    }
     const rows = [...this.unsent, ...this.rows()];
     this.cells.clear();
     this.unsent = [];

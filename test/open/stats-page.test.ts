@@ -13,19 +13,13 @@ const row = (day: string, hour: number, event: string, dim1: string, dim2: strin
 });
 
 const ROWS: MetricsDailyRow[] = [
-  row('2026-09-10', 10, 'session_start', 'kiosk', 'donji-grad', 23),
-  row('2026-09-10', 10, 'session_start', 'phone', '', 3),
-  row('2026-09-10', 10, 'session_end', 'expired', '10m', 20),
-  row('2026-09-10', 10, 'session_end', 'left', '<1m', 6),
-  row('2026-09-10', 11, 'scan_fail', 'code-expired', '', 2),
-  row('2026-09-10', 12, 'hitno_view', 'page', '', 12),
-  row('2026-09-10', 12, 'kiosk_online', 'donji-grad', '', 1),
+  row('2026-09-10', 10, 'page_visible', 'statistika', 'public', 23),
+  row('2026-09-10', 10, 'page_visible', 'dashboard', 'public', 3),
+  row('2026-09-10', 10, 'page_engaged', 'statistika', 'public', 20),
+  row('2026-09-10', 10, 'page_engaged', 'dashboard', 'public', 2),
   row('2026-09-10', 12, 'source_fetch', 'zet-rt', 'ok', 118),
   row('2026-09-10', 12, 'source_fetch', 'zet-rt', 'stale', 2),
-  row('2026-09-10', 13, 'panel_open', 'u-pokretu', 'kiosk', 9),
-  row('2026-09-10', 13, 'export', 'sigurnost', 'ics', 4),
-  row('2026-09-10', 13, 'over_cap', '', '', 1),
-  row('2026-09-11', 9, 'session_start', 'kiosk', 'donji-grad', 5),
+  row('2026-09-11', 9, 'page_visible', 'statistika', 'public', 5),
   row('2026-09-11', 9, 'twin_tick', 'ok', 'warm', 800),
   row('2026-09-11', 9, 'twin_tick', 'unchanged', 'warm', 60),
   row('2026-09-11', 9, 'twin_tick', 'error', 'cold', 3),
@@ -77,29 +71,26 @@ describe('renderStatsPage', () => {
     expect(html).not.toContain('class="vitals"');
     expect(html).not.toContain('Dohvati izvora u redu'); // a cache-outcome share that read like upstream health
     expect(html).not.toContain('Blizanac u redu'); // a share of ticks that hid thousands of failed fetches
-    // The three kinds of use, each with its own unit, in its own section.
-    expect(html).toContain('U razdoblju: 31 sesija (26 završenih), 2 neuspjela skena'); // 23 + 3 + 5 session_start
-    expect(html).toContain('Zahtjevi /hitno u razdoblju: 12');
-    expect(html).toContain('U razdoblju: 0 kvalificiranih otvaranja');
+    // One kind of use is left: anonymous page openings (rework L9). No sessions, screens, /hitno or City set.
+    expect(html).toContain('U razdoblju: 31 kvalificirano otvaranje, od toga 22 s interakcijom.'); // 23 + 3 + 5 page_visible
+    expect(html).not.toMatch(/sesij|zaslon|hitno|grad\.csv|za Grad|skupin/i);
   });
 
-  it('breaks sessions down by screen type and district, and sources by status', () => {
-    expect(html).toMatch(/Sesije po vrsti prostora i četvrti[\s\S]*?<th scope="row">kiosk<\/th>[\s\S]*?>28</);
+  it('breaks openings down by page, and sources by status', () => {
+    expect(html).toMatch(/Kvalificirana otvaranja po stranici[\s\S]*?<th scope="row">\/statistika<\/th><td class="num">28</);
+    expect(html).toMatch(/Otvaranja s interakcijom po stranici[\s\S]*?<th scope="row">aplikacija \(\/\)<\/th><td class="num">2</);
     expect(html).toMatch(/Izvori[\s\S]*?<th scope="row">zet-rt<\/th>[\s\S]*?>118<[\s\S]*?>2</);
-    expect(html).toContain('Preko kapaciteta');
   });
 
-  it('keeps legacy and filtered-v2 safety request counts distinguishable without rewriting history', () => {
-    const rows = [
-      row('2026-09-10', 12, 'hitno_view', 'page', '', 17),
-      row('2026-09-11', 12, 'hitno_view', 'page', 'filtered-v2', 13),
-    ];
-    const page = renderStatsPage(viewOf(rows));
-    expect(page).toContain('17 stara metoda; 13 filtered-v2');
-    expect(page).toContain('stara metoda: neklasificirano');
-    expect(page).toContain('filtered-v2: filtrirani GET dokumenti');
-    expect(page).toContain('stari zapisi nisu naknadno filtrirani');
-    expect(rows[0].dim2).toBe('');
+  it('shows the day\'s engagement meter against its cap, and says plainly when counting stopped today', () => {
+    expect(html).toContain('Dnevni brojač zapisa otvaranja nije dostupan.');
+    const counting = renderStatsPage({ ...VIEW, engagementMeter: { day: '2026-09-11', rows: 5_000, pausedDay: null } });
+    expect(counting).toContain('Danas (2026-09-11) otvaranja su zapisala 5.000 od najviše 20.000 redaka na dan (25,0 %).');
+    expect(counting).not.toContain('zaustavljeno');
+    const stopped = renderStatsPage({ ...VIEW, engagementMeter: { day: '2026-09-11', rows: 20_003, pausedDay: '2026-09-11' } });
+    expect(stopped).toContain('Brojanje je danas zaustavljeno: dosegnuta je dnevna granica, a nova otvaranja broje se opet od ponoći.');
+    const earlier = renderStatsPage({ ...VIEW, engagementMeter: { day: '2026-09-11', rows: 10, pausedDay: '2026-09-08' } });
+    expect(earlier).toContain('Zadnji dan na kojem je brojanje zaustavljeno: 2026-09-08.');
   });
 
   it('renders every day of the window, newest first; a day with no stored row is unavailable, never zero', () => {
@@ -107,40 +98,40 @@ describe('renderStatsPage', () => {
     expect(dayTable.indexOf('2026-09-11')).toBeLessThan(dayTable.indexOf('2026-09-10'));
     expect(dayTable).toContain('2026-09-05');
     // 09-05..09-09 come before the first stored row of the window: one spanning cell, no numbers.
-    expect(dayTable).toMatch(/<th scope="row"><span class="nw">2026-09-07<\/span><\/th><td class="dim" colspan="10">nedostupno: prije prvog spremljenog retka u razdoblju<\/td>/);
+    expect(dayTable).toMatch(/<th scope="row"><span class="nw">2026-09-07<\/span><\/th><td class="dim" colspan="5">nedostupno: prije prvog spremljenog retka u razdoblju<\/td>/);
     expect(dayTable).not.toMatch(/<th scope="row"><span class="nw">2026-09-07<\/span><\/th><td class="num/);
     expect(dayTable).not.toContain('stvarna nula');
   });
 
   it('says "0 recorded" only on a day that has stored rows, and marks today as still counting', () => {
     const dayTable = html.slice(html.indexOf('<h2 id="po-danu">Uporaba po danu</h2>'));
-    // 09-11 (today) has rows but no session_end: a recorded 0, dimmed, beside its 5 sessions.
+    // 09-11 (today) has rows but no page_engaged: a recorded 0, dimmed, beside its 5 openings.
     expect(dayTable).toMatch(/<th scope="row"><span class="nw">2026-09-11<\/span> <span class="dim">\(u tijeku\)<\/span><\/th><td class="num">5<\/td><td class="num dim">0<\/td>/);
     expect(dayTable).toContain('0 zabilježenih događaja te vrste, a ne dokazanu nulu');
   });
 
   it('tells a gap after the first record from the time before it, and today without rows from both', () => {
-    const rows = [row('2026-09-06', 9, 'hitno_view', 'page', '', 4), row('2026-09-09', 9, 'hitno_view', 'page', '', 2)];
+    const rows = [row('2026-09-06', 9, 'page_visible', 'about', 'public', 4), row('2026-09-09', 9, 'page_visible', 'about', 'public', 2)];
     const page = renderStatsPage(viewOf(rows));
     const dayTable = page.slice(page.indexOf('<h2 id="po-danu">Uporaba po danu</h2>'));
-    expect(dayTable).toMatch(/<th scope="row"><span class="nw">2026-09-05<\/span><\/th><td class="dim" colspan="10">nedostupno: prije prvog spremljenog retka u razdoblju</);
-    expect(dayTable).toMatch(/<th scope="row"><span class="nw">2026-09-07<\/span><\/th><td class="dim" colspan="10">nedostupno: nema spremljenih redaka</);
-    expect(dayTable).toMatch(/<th scope="row"><span class="nw">2026-09-10<\/span><\/th><td class="dim" colspan="10">nedostupno: nema spremljenih redaka</);
-    expect(dayTable).toMatch(/<th scope="row"><span class="nw">2026-09-11<\/span> <span class="dim">\(u tijeku\)<\/span><\/th><td class="dim" colspan="10">nedostupno: danas još nema spremljenih redaka</);
-    // The /hitno requests are the eighth column, after six session columns and screens.
-    expect(dayTable).toMatch(/<th scope="row"><span class="nw">2026-09-09<\/span><\/th>(<td class="num dim">0<\/td>){7}<td class="num">2<\/td>/);
+    expect(dayTable).toMatch(/<th scope="row"><span class="nw">2026-09-05<\/span><\/th><td class="dim" colspan="5">nedostupno: prije prvog spremljenog retka u razdoblju</);
+    expect(dayTable).toMatch(/<th scope="row"><span class="nw">2026-09-07<\/span><\/th><td class="dim" colspan="5">nedostupno: nema spremljenih redaka</);
+    expect(dayTable).toMatch(/<th scope="row"><span class="nw">2026-09-10<\/span><\/th><td class="dim" colspan="5">nedostupno: nema spremljenih redaka</);
+    expect(dayTable).toMatch(/<th scope="row"><span class="nw">2026-09-11<\/span> <span class="dim">\(u tijeku\)<\/span><\/th><td class="dim" colspan="5">nedostupno: danas još nema spremljenih redaka</);
+    // Openings are the first column, then the ones with interaction (none recorded).
+    expect(dayTable).toMatch(/<th scope="row"><span class="nw">2026-09-09<\/span><\/th><td class="num">2<\/td><td class="num dim">0<\/td>/);
   });
 
   it('states the coverage before any number, as evidence of records and not of healthy collectors', () => {
-    expect(html).toContain('Spremljeni retci postoje za 2 od 7 dana razdoblja, od 2026-09-10 do 2026-09-11 (25 satnih redaka).');
+    expect(html).toContain('Spremljeni retci postoje za 2 od 7 dana razdoblja, od 2026-09-10 do 2026-09-11 (19 satnih redaka).');
     expect(html).toContain('ne dokazuje da je svaki sakupljač radio');
     expect(html).toContain('Danas (2026-09-11) i tekući sat (14 h) još se broje.');
     expect(html.indexOf('class="lede coverage"')).toBeLessThan(html.indexOf('<h2 id="prikupljanje">'));
   });
 
   it('renders a 24-row hour table in Zagreb time, the current hour marked as still counting', () => {
-    expect(html).toContain('Uporaba po satu (Europe/Zagreb)');
-    expect(html).toMatch(/<th scope="row">10<\/th><td class="num">26<\/td>/); // 23 + 3 sessions at 10h
+    expect(html).toContain('Otvaranja po satu (Europe/Zagreb)');
+    expect(html).toMatch(/<th scope="row">10<\/th><td class="num">26<\/td><td class="num">22<\/td>/); // 23 + 3 openings at 10h, 20 + 2 with interaction
     expect(html).toMatch(/<th scope="row">23<\/th><td class="num dim">0<\/td>/);
     expect(html).toMatch(/<th scope="row">14 <span class="dim">\(u tijeku\)<\/span><\/th>/);
   });
@@ -151,22 +142,22 @@ describe('renderStatsPage', () => {
     const summary: MetricsSummary = {
       since: '2026-09-05',
       until: '2026-09-11',
-      cells: [{ event: 'session_start', dim1: 'kiosk', dim2: 'trnje', count: 7 }],
-      daily: [{ day: '2026-09-10', event: 'session_start', count: 11 }],
-      hourly: [{ hour: 9, event: 'session_start', count: 13 }],
+      cells: [{ event: 'page_visible', dim1: 'statistika', dim2: 'public', count: 7 }],
+      daily: [{ day: '2026-09-10', event: 'page_visible', count: 11 }],
+      hourly: [{ hour: 9, event: 'page_visible', count: 13 }],
       coverage: { firstDay: '2026-09-10', lastDay: '2026-09-10', days: ['2026-09-10'], dayCount: 1, rowCount: 3 },
     };
     const page = renderStatsPage({ ...VIEW, summary });
-    expect(page).toContain('U razdoblju: 7 sesija');
+    expect(page).toContain('U razdoblju: 7 kvalificiranih otvaranja');
     expect(page).toMatch(/<th scope="row"><span class="nw">2026-09-10<\/span><\/th><td class="num">11<\/td>/);
     expect(page).toMatch(/<th scope="row">9<\/th><td class="num">13<\/td>/);
     // 7 + 11, 7 + 13, 11 + 13, 7 + 11 + 13: no total adds another part in.
-    expect(page).not.toMatch(/U razdoblju: (18|20|24|31) sesij/);
+    expect(page).not.toMatch(/U razdoblju: (18|20|24|31) kvalificiran/);
   });
 
-  it('links the three exports for the same window', () => {
+  it('links the two raw exports for the same window, and no City dataset', () => {
     expect(html).toContain('href="/stats/export.csv?days=7"');
-    expect(html).toContain('href="/stats/grad.csv?days=7"');
+    expect(html).not.toContain('grad.csv');
     expect(html).toContain('href="/stats/data.json?days=7"');
   });
 
@@ -407,20 +398,16 @@ describe('/stats: Stanje sustava and Promatranje po satu', () => {
     expect(legacyOnly).toMatch(/<th scope="row"><span class="nw">2026-09-10<\/span><\/th><td class="num">5<\/td><td class="num dim">0<\/td><td class="num dim">nepoznato<\/td>/);
   });
 
-  it('keeps requests, anonymous openings and sessions in their own sections with their own units', () => {
+  it('keeps anonymous openings in their own section with their own unit, per page, with no cohort column', () => {
     const html = renderStatsPage(view());
-    const traffic = html.slice(html.indexOf('<h2 id="zahtjevi">'), html.indexOf('<h2 id="otvaranja">'));
-    const engagement = html.slice(html.indexOf('<h2 id="otvaranja">'), html.indexOf('<h2 id="sesije">'));
-    const sessions = html.slice(html.indexOf('<h2 id="sesije">'), html.indexOf('<h2 id="izvori">'));
-    expect(traffic).toContain('Jedinica je <em>zahtjev</em>');
+    const engagement = html.slice(html.indexOf('<h2 id="otvaranja">'), html.indexOf('<h2 id="izvori">'));
+    expect(html).not.toContain('<h2 id="zahtjevi">');
+    expect(html).not.toContain('<h2 id="sesije">');
     expect(engagement).toContain('Jedinica je <em>otvaranje dokumenta</em>');
-    expect(engagement).toContain('U razdoblju: 14 kvalificiranih otvaranja, od toga 6 s interakcijom.');
-    expect(engagement).toMatch(/Kvalificirana otvaranja po stranici i skupini[^]*?<th scope="col" class="num">javno<\/th>[^]*?<th scope="row">\/statistika<\/th><td class="num">14<\/td>/);
+    expect(engagement).toContain('U razdoblju: 45 kvalificiranih otvaranja, od toga 28 s interakcijom.');
+    expect(engagement).toMatch(/Kvalificirana otvaranja po stranici[^]*?<th scope="row">\/statistika<\/th><td class="num">42<\/td>/);
+    expect(engagement).not.toContain('javno');
     expect(engagement).not.toContain('session_start');
-    expect(sessions).toContain('Jedinica je <em>sesija</em>');
-    expect(traffic).not.toContain('page_visible');
-    // No line anywhere adds the three units together (12 hitno + 14 openings + 31 sessions).
-    expect(html).not.toMatch(/\b57\b/);
   });
 
   it('escapes whatever a source said before it reaches the page', () => {

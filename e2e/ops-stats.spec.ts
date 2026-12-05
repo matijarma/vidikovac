@@ -135,6 +135,10 @@ test.describe('/stats on the local Worker', () => {
     // The health answer is read in process: the deployment card judges real DO identities, not "nije pročitano".
     await expect(page.locator('#provjera-deployment .headline')).not.toHaveText('Stanje objave nije pročitano.');
     expect(await overflow(page)).toBeLessThanOrEqual(0);
+    // Rework L9: MetricsDO renders the page (on a fresh local store, the empty-window notice); the session, screen,
+    // /hitno and City-dataset blocks are gone either way.
+    await expect(page.locator('main')).not.toContainText(/sesij|zaslon|hitno|grad\.csv/i);
+    expect((await page.request.get('/stats/grad.csv?days=7', { headers: { 'x-e2e-admin-bypass': token! } })).status()).toBe(404);
     await page.screenshot({ path: join(SCREENS, 'local-worker-desktop.png'), fullPage: true });
   });
 });

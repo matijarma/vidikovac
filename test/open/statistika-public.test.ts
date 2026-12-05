@@ -2,36 +2,12 @@ import { describe, expect, it } from 'vitest';
 import type { DwellRow } from '../../shared/motion/dwell';
 import { toPlane } from '../../shared/motion/geo';
 import type { JunctionRow } from '../../shared/motion/junction';
-import { FOLDED_KEY, PEOPLE_EVENTS, type PeopleEvent, type PublicStats } from '../../shared/statistika';
 import { statistikaWindow } from '../../shared/statistika';
-import type { MetricsDailyRow, MetricsTotalRow } from '../../worker/metrics-do';
-import { cityRows } from '../../worker/stats/export';
-import { LIVE_ROWS, SOURCE_ORDER, buildPublicStats, dayList, foldPublic, shapeLive, unwrapEvaluation, type PublicStatsInput } from '../../worker/stats/public';
+import type { MetricsTotalRow } from '../../worker/metrics-do';
+import { LIVE_ROWS, SOURCE_ORDER, buildPublicStats, dayList, shapeLive, type PublicStatsInput } from '../../worker/stats/public';
 import { MODULE_IDS } from '../../worker/feed/registry';
 
-const row = (day: string, hour: number, event: string, dim1: string, dim2: string, count: number): MetricsDailyRow => ({ day, hour, event, dim1, dim2, count });
 const total = (event: string, dim1: string, dim2: string, count: number, day = ''): MetricsTotalRow => ({ day, event, dim1, dim2, count });
-
-const USAGE: MetricsDailyRow[] = [
-  // Venue: one cell over the threshold, two under it on the same day.
-  row('2026-09-20', 10, 'session_start', 'knjiznica', 'donji-grad', 23),
-  row('2026-09-20', 10, 'session_start', 'kafic', 'tresnjevka-sjever', 4),
-  row('2026-09-20', 15, 'session_start', 'phone', '', 7),
-  row('2026-09-21', 9, 'panel_open', 'u-pokretu', 'kiosk', 12),
-  row('2026-09-21', 9, 'panel_open', 'kultura', 'kiosk', 3),
-  // Never public: overflow, and a scan no screen can be tied to.
-  row('2026-09-20', 11, 'over_cap', 'knjiznica', 'donji-grad', 40),
-  row('2026-09-20', 11, 'scan_fail', 'code-unknown', 'unattributed', 30),
-  // The open safety page.
-  row('2026-09-21', 8, 'hitno_view', 'page', '', 11),
-  row('2026-09-21', 20, 'hitno_view', 'page', '', 4),
-  // Temporary screens: unwrapped, folded apart.
-  row('2026-09-20', 18, 'evaluation', 'session_start', 'zagreb', 14),
-  row('2026-09-20', 18, 'evaluation', 'session_start', 'phone', 2),
-  row('2026-09-20', 18, 'evaluation', 'panel_open', 'zrak-i-nebo', 16),
-  row('2026-09-20', 19, 'evaluation', 'over_cap', 'zagreb', 50),
-  row('2026-09-22', 7, 'evaluation', 'kiosk_online', 'maksimir', 3),
-];
 
 const SYSTEM: MetricsTotalRow[] = [
   total('source_fetch', 'zet-rt', 'ok', 8639),
@@ -55,14 +31,13 @@ const TICK_DAILY: MetricsTotalRow[] = [
   total('twin_tick', 'overrides_unreadable', 'warm', 9, '2026-09-21'),
 ];
 
-function input(over: Partial<PublicStatsInput> & { usageRows?: MetricsDailyRow[] } = {}): PublicStatsInput {
-  const { usageRows = USAGE, ...rest } = over;
+function input(over: Partial<PublicStatsInput> = {}): PublicStatsInput {
+  const { ...rest } = over;
   return {
     days: 7,
     since: '2026-09-18',
     today: '2026-09-24',
     now: new Date('2026-09-24T12:00:00Z'),
-    cells: foldPublic(usageRows),
     systemTotals: SYSTEM,
     tickDaily: TICK_DAILY,
     live: null,
@@ -70,99 +45,20 @@ function input(over: Partial<PublicStatsInput> & { usageRows?: MetricsDailyRow[]
   };
 }
 
-function peopleEvents(stats: PublicStats): [string, PeopleEvent][] {
-  return [
-    ...PEOPLE_EVENTS.map((e) => [`venue.${e}`, stats.venue[e]] as [string, PeopleEvent]),
-    ...PEOPLE_EVENTS.map((e) => [`evaluation.${e}`, stats.evaluation[e]] as [string, PeopleEvent]),
-    ['hitno', stats.hitno],
-  ];
-}
-
-describe('the public report: people', () => {
+describe('the system report (GET /api/statistika)', () => {
   const stats = buildPublicStats(input());
 
-  it('shows only folded numbers: every figure a multiple of 5, every published day at least 10', () => {
-    for (const [name, ev] of peopleEvents(stats)) {
-      const figures = [ev.total, ev.wholeDay, ...ev.hours, ...ev.dim1.map((s) => s.count), ...ev.dim2.map((s) => s.count)];
-      for (const n of figures) expect(n % 5, name).toBe(0);
-      for (const d of ev.daily) if (d !== null) expect(d, name).toBeGreaterThanOrEqual(10);
-    }
-  });
-
-  it('venue sums are exactly the City dataset, cell for cell', () => {
-    const city = cityRows(USAGE);
-    for (const e of PEOPLE_EVENTS) {
-      const expected = city.filter((c) => c.event === e).reduce((s, c) => s + c.count, 0);
-      expect(stats.venue[e].total, e).toBe(expected);
-    }
-    // 23 → 25 kept with its dims; 4 + 7 fold to the hour, still < 10 each hour → the day: 11 → 10.
-    expect(stats.venue.session_start.total).toBe(35);
-    expect(stats.venue.session_start.dim1).toEqual([
-      { key: 'knjiznica', count: 25 },
-      { key: FOLDED_KEY, count: 10 },
-    ]);
-    expect(stats.venue.session_start.dim2[0]).toEqual({ key: 'donji-grad', label: 'Donji grad', count: 25 });
-    expect(stats.venue.session_start.wholeDay).toBe(10);
-    expect(stats.venue.session_start.hours[10]).toBe(25);
-  });
-
-  it('never shows overflow or an unattributed scan', () => {
-    const json = JSON.stringify(stats);
-    expect(json).not.toContain('over_cap');
-    expect(stats.venue.scan_fail.total).toBe(0);
-    expect(stats.evaluation.session_start.dim2.some((s) => s.count >= 50)).toBe(false);
-  });
-
-  it('keeps temporary screens apart from venues, unwrapped to their own event', () => {
-    expect(stats.evaluation.session_start.total).toBe(15); // 14 kept (→ 15); phone 2 dropped
-    expect(stats.evaluation.session_start.dim1).toEqual([{ key: 'privremeni', count: 15 }]);
-    expect(stats.evaluation.session_start.dim2).toEqual([{ key: 'zagreb', label: 'Zagreb', count: 15 }]);
-    expect(stats.evaluation.panel_open.dim1).toEqual([{ key: 'zrak-i-nebo', count: 15 }]);
-    expect(stats.evaluation.kiosk_online.total).toBe(0); // 3 cannot be protected
-    // Venue totals are the same with or without the evaluation rows.
-    const without = buildPublicStats(input({ usageRows: USAGE.filter((r) => r.event !== 'evaluation') }));
-    expect(without.venue).toEqual(stats.venue);
-  });
-
-  it('aligns the daily series with the window, null where nothing was published', () => {
-    expect(stats.days).toEqual(['2026-09-18', '2026-09-19', '2026-09-20', '2026-09-21', '2026-09-22', '2026-09-23', '2026-09-24']);
-    expect(stats.venue.session_start.daily).toEqual([null, null, 35, null, null, null, null]);
-    // hitno 11 (hour 8) kept → 10; 4 (hour 20) cannot reach 10 even for the day.
-    expect(stats.hitno.daily).toEqual([null, null, null, 10, null, null, null]);
-  });
-
-  it('tells a venue of type ostalo from the folded part', () => {
-    const own = buildPublicStats(input({ usageRows: [row('2026-09-20', 10, 'session_start', 'ostalo', 'trnje', 12), row('2026-09-20', 11, 'session_start', 'kafic', 'trnje', 6), row('2026-09-20', 12, 'session_start', 'kafic', 'maksimir', 5)] }));
-    expect(own.venue.session_start.dim1).toEqual([
-      { key: 'ostalo', count: 10 },
-      { key: FOLDED_KEY, count: 10 },
-    ]);
-  });
-
-  it('puts the folded part last in every breakdown', () => {
-    for (const [name, ev] of peopleEvents(stats)) {
-      for (const list of [ev.dim1, ev.dim2]) {
-        const i = list.findIndex((s) => s.key === FOLDED_KEY);
-        if (i >= 0) expect(i, name).toBe(list.length - 1);
-      }
-    }
+  it('carries no number about people: no venues, temporary screens, /hitno or publication rule (rework L9)', () => {
+    expect(Object.keys(stats).sort()).toEqual(['days', 'generatedAt', 'legacy', 'system', 'version', 'window']);
+    expect(JSON.stringify(stats)).not.toMatch(/session|kiosk|hitno|evaluation|venue/);
   });
 
   it('is a valid, empty report for a window with nothing in it', () => {
-    const empty = buildPublicStats(input({ usageRows: [], systemTotals: [], tickDaily: [] }));
+    const empty = buildPublicStats(input({ systemTotals: [], tickDaily: [] }));
     expect(empty.days).toHaveLength(7);
-    for (const [, ev] of peopleEvents(empty)) {
-      expect(ev.total).toBe(0);
-      expect(ev.daily.every((d) => d === null)).toBe(true);
-      expect(ev.hours).toHaveLength(24);
-    }
     expect(empty.system.sources).toEqual([]);
-    expect(empty.rules).toEqual({ roundTo: 5, minCell: 10 });
+    expect(empty.system.ticksAll).toEqual([0, 0, 0, 0, 0, 0, 0]);
   });
-});
-
-describe('the public report: system', () => {
-  const stats = buildPublicStats(input());
 
   it('counts sources and ticks exactly', () => {
     expect(stats.system.sources).toEqual([
@@ -200,17 +96,6 @@ describe('the public report: system', () => {
     expect(stats.system.plan.find((p) => p.key === 'floor')!.count).toBe(50);
     expect(stats.system.order.find((p) => p.key === 'swap')!.count).toBe(2);
     expect(stats.system.timetable).toEqual({ current: 71, newer: 0, unknown: 0, error: 0 });
-  });
-});
-
-describe('evaluation rows, unwrapped', () => {
-  it('maps every room and screen event back to its own shape and drops overflow', () => {
-    const at = (dim1: string, dim2: string) => unwrapEvaluation(row('2026-09-20', 9, 'evaluation', dim1, dim2, 1));
-    expect(at('session_start', 'maksimir')).toMatchObject({ event: 'session_start', dim1: 'privremeni', dim2: 'maksimir', hour: '9' });
-    expect(at('session_start', 'phone')).toMatchObject({ event: 'session_start', dim1: 'phone', dim2: '' });
-    expect(at('panel_open', 'kultura')).toMatchObject({ event: 'panel_open', dim1: 'kultura', dim2: '' });
-    expect(at('scan_fail', 'code-expired')).toMatchObject({ event: 'scan_fail', dim1: 'code-expired', dim2: '' });
-    expect(at('over_cap', 'maksimir')).toBeNull();
   });
 });
 

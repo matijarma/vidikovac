@@ -1,25 +1,21 @@
 import { describe, expect, it } from 'vitest';
-import { METRIC_EVENTS } from '../../worker/metrics';
 import { rowKey, summarizeRows, type MetricsDailyRow, type MetricsRowKey, type MetricsRowPage } from '../../worker/metrics-rows';
 import { addCivilDays } from '../../worker/open/time';
+import * as exportModule from '../../worker/stats/export';
 import {
-  CITY_COLUMNS,
-  CITY_EXCLUDED_EVENTS,
   EXPORT_CONSISTENCY,
+  PUBLISH_MIN_CELL,
+  PUBLISH_ROUND_TO,
   RAW_COLUMNS,
-  cityCsv,
-  cityCsvFromCells,
-  cityRows,
   csvField,
   exportHeaders,
+  foldCells,
   rawCsv,
   streamRawCsv,
   streamRawJson,
-  type CityRow,
   type ExportWindow,
   type RowPager,
 } from '../../worker/stats/export';
-import { PUBLIC_USAGE_EVENTS, foldPublic } from '../../worker/stats/public';
 
 const row = (hour: number, event: string, dim1: string, dim2: string, count: number, day = '2026-09-10'): MetricsDailyRow => ({
   day,
@@ -31,14 +27,9 @@ const row = (hour: number, event: string, dim1: string, dim2: string, count: num
 });
 
 const ROWS: MetricsDailyRow[] = [
-  row(10, 'session_start', 'kiosk', 'donji-grad', 23),
-  row(10, 'session_start', 'kiosk', 'tresnjevka', 4),
-  row(10, 'session_start', 'phone', '', 3),
-  row(11, 'session_start', 'phone', '', 6),
-  row(12, 'over_cap', '', '', 50),
+  row(10, 'page_visible', 'statistika', 'public', 23),
+  row(10, 'page_visible', 'about', 'public', 4),
   row(12, 'source_fetch', 'zet-rt', 'ok', 120),
-  row(12, 'hitno_view', 'page', '', 12),
-  row(13, 'scan_fail', 'code-expired', '', 2),
 ];
 
 describe('CSV primitives', () => {
@@ -55,101 +46,39 @@ describe('CSV primitives', () => {
     expect([...RAW_COLUMNS]).toEqual(['day', 'hour', 'event', 'dim1', 'dim2', 'count']);
     expect(csv).toBe(
       'day,hour,event,dim1,dim2,count\r\n' +
-        '2026-09-10,10,session_start,kiosk,donji-grad,23\r\n' +
-        '2026-09-10,10,session_start,kiosk,tresnjevka,4\r\n',
+        '2026-09-10,10,page_visible,statistika,public,23\r\n' +
+        '2026-09-10,10,page_visible,about,public,4\r\n',
     );
   });
 });
 
-describe('City variant (grad.csv)', () => {
-  it('drops over_cap and source_fetch, folds cells under 10 into ostalo, rounds to 5', () => {
-    const out = cityRows(ROWS);
-    expect(out).toEqual([
-      { month: '2026-09', day: '2026-09-10', hour: '10', event: 'session_start', dim1: 'kiosk', dim2: 'donji-grad', count: 25 },
-      { month: '2026-09', day: '2026-09-10', hour: '12', event: 'hitno_view', dim1: 'page', dim2: '', count: 10 },
-      // 4 + 3 (hour 10) and 6 (hour 11) were each under 10; folded to ostalo per hour they were
-      // still under 10, so they fold once more to the whole day: 13, rounded to 15.
-      { month: '2026-09', day: '2026-09-10', hour: '', event: 'session_start', dim1: 'ostalo', dim2: 'ostalo', count: 15 },
+describe('the publication rule (foldCells)', () => {
+  it('folds cells under the threshold into the hour\'s ostalo, then the day\'s, drops the rest and rounds to 5', () => {
+    const cell = (hour: string, dim1: string, count: number, day = '2026-09-10') => ({ day, hour, event: 'page_visible', dim1, dim2: '', count });
+    const out = foldCells([cell('10', 'statistika', 23), cell('10', 'about', 4), cell('10', 'sources', 3), cell('11', 'privacy', 4), cell('12', 'snimka', 2)]);
+    expect(out.map((c) => [c.hour, c.dim1, c.count])).toEqual([
+      ['10', 'statistika', 25],
+      // about 4 + sources 3 = 7 in hour 10: under 10, so with privacy 4 (hour 11) to the day: 11 -> 10; snimka 2 too: 13 -> 15.
+      ['', 'ostalo', 15],
     ]);
-    // scan_fail 2 could not reach 10 even at day level and is gone; nothing under 10 survives.
-    for (const r of out) expect(r.count).toBeGreaterThanOrEqual(10);
-    expect(out.some((r) => r.event === 'scan_fail')).toBe(false);
-    expect(out.some((r) => r.event === 'over_cap')).toBe(false);
-    expect(out.some((r) => r.event === 'source_fetch')).toBe(false);
-  });
-
-  it('leaves the engine and timetable counters out: the City set is about demand', () => {
-    const engine = ['twin_tick', 'twin_hindsight', 'twin_hindsight_sign', 'twin_order', 'twin_plan', 'static_watch'].map((event) =>
-      row(12, event, 'ok', 'warm', 500),
-    );
-    expect(cityRows(engine)).toEqual([]);
+    for (const c of out) {
+      expect(c.count).toBeGreaterThanOrEqual(PUBLISH_MIN_CELL);
+      expect(c.count % PUBLISH_ROUND_TO).toBe(0);
+    }
   });
 
   it('keeps days apart when folding', () => {
-    const out = cityRows([
-      row(9, 'export', 'sigurnost', 'ics', 7, '2026-09-10'),
-      row(9, 'export', 'sigurnost', 'ics', 7, '2026-09-11'),
+    const out = foldCells([
+      { day: '2026-09-10', hour: '', event: 'page_visible', dim1: 'sources', dim2: '', count: 6 },
+      { day: '2026-09-11', hour: '', event: 'page_visible', dim1: 'sources', dim2: '', count: 6 },
     ]);
-    // 7 on each day: never combined across days, so both vanish.
     expect(out).toEqual([]);
   });
 
-  it('writes grad.csv with the month column first', () => {
-    const csv = cityCsv(ROWS);
-    expect([...CITY_COLUMNS]).toEqual(['month', 'day', 'hour', 'event', 'dim1', 'dim2', 'count']);
-    expect(csv.split('\r\n')[0]).toBe('month,day,hour,event,dim1,dim2,count');
-    expect(csv).toContain('2026-09,2026-09-10,10,session_start,kiosk,donji-grad,25\r\n');
-    expect(csv).toContain('2026-09,2026-09-10,,session_start,ostalo,ostalo,15\r\n');
-    expect(csv).not.toContain('23');
-  });
-});
-
-// ---- grad.csv from cells already folded where the rows live --------------------------
-
-describe('grad.csv from MetricsDO.publicCells().city', () => {
-  // Venue rows of every City event, plus what the City set must never carry
-  // (evaluation, engine, overflow, unattributed scans), over two days.
-  const MIXED: MetricsDailyRow[] = [
-    ...ROWS,
-    row(10, 'session_start', 'kiosk', 'donji-grad', 31, '2026-09-11'),
-    row(10, 'session_start', 'kiosk', 'trnje', 6, '2026-09-11'),
-    row(11, 'session_end', 'expired', '10m', 17, '2026-09-11'),
-    row(11, 'kiosk_online', 'donji-grad', '', 12, '2026-09-11'),
-    row(12, 'panel_open', 'u-pokretu', 'kiosk', 44, '2026-09-11'),
-    row(12, 'export', 'sigurnost', 'ics', 9, '2026-09-11'),
-    row(13, 'scan_fail', 'code-expired', 'unattributed', 40, '2026-09-11'),
-    row(13, 'scan_fail', 'code-expired', 'kiosk', 12, '2026-09-11'),
-    row(14, 'evaluation', 'session_start', 'maksimir', 60, '2026-09-11'),
-    row(14, 'twin_tick', 'ok', 'warm', 360, '2026-09-11'),
-    row(14, 'over_cap', '', '', 25, '2026-09-11'),
-  ];
-
-  it('writes exactly what the raw-row fold writes, cell for cell', () => {
-    const cells = foldPublic(MIXED).city;
-    expect(cityCsvFromCells(cells)).toBe(cityCsv(MIXED));
-    expect(cells.some((c) => c.event === 'evaluation' || c.event === 'twin_tick' || c.event === 'over_cap')).toBe(false);
-    expect(cells.some((c) => c.event === 'scan_fail' && c.dim2 === 'unattributed')).toBe(false);
-  });
-
-  it('passes folded cells through untouched: no second fold, no second rounding', () => {
-    const cells = foldPublic(MIXED).city;
-    const lines = cityCsvFromCells(cells).trimEnd().split('\r\n').slice(1);
-    expect(lines).toEqual(cells.map((c) => [c.month, c.day, c.hour, c.event, c.dim1, c.dim2, c.count].join(',')));
-  });
-
-  it('refuses a cell no fold could have published, rather than writing it', () => {
-    const ok: CityRow = { month: '2026-09', day: '2026-09-10', hour: '10', event: 'session_start', dim1: 'kiosk', dim2: 'donji-grad', count: 25 };
-    expect(() => cityCsvFromCells([{ ...ok, count: 23 }])).toThrow(/city-cell-not-folded/); // raw, not rounded
-    expect(() => cityCsvFromCells([{ ...ok, count: 5 }])).toThrow(/city-cell-not-folded/); // under the threshold
-    expect(() => cityCsvFromCells([{ ...ok, event: 'over_cap' }])).toThrow(/city-cell-not-folded/);
-    expect(() => cityCsvFromCells([{ ...ok, event: 'scan_fail', dim2: 'unattributed' }])).toThrow(/city-cell-not-folded/);
-    expect(cityCsvFromCells([])).toBe('month,day,hour,event,dim1,dim2,count\r\n');
-  });
-
-  it('no event MetricsDO still accepts can reach grad.csv: the people events left with the screens', () => {
-    // publicCells keeps reading the retired people events, for the rows stored before December 2026; nothing new joins them.
-    expect(METRIC_EVENTS.filter((e) => !CITY_EXCLUDED_EVENTS.has(e))).toEqual([]);
-    for (const e of PUBLIC_USAGE_EVENTS.filter((x) => !CITY_EXCLUDED_EVENTS.has(x))) expect(METRIC_EVENTS as readonly string[]).not.toContain(e);
+  it('has no City dataset any more: no grad.csv writer, no City columns (rework L9)', () => {
+    for (const gone of ['cityCsv', 'cityCsvFromCells', 'cityRows', 'CITY_COLUMNS', 'CITY_EXCLUDED_EVENTS', 'CITY_MIN_CELL']) {
+      expect(Object.keys(exportModule), gone).not.toContain(gone);
+    }
   });
 });
 
@@ -228,17 +157,6 @@ describe('export.csv and data.json, paged and streamed', () => {
   const N = 23_456;
   const SIZE = 1_000;
   const ALL = makeRows(N);
-
-  it('keeps the request-method marker through the existing City fold when cells are publishable', () => {
-    const rows: MetricsDailyRow[] = [
-      { day: WINDOW.since, hour: 10, event: 'hitno_view', dim1: 'page', dim2: '', count: 14 },
-      { day: WINDOW.since, hour: 10, event: 'hitno_view', dim1: 'page', dim2: 'filtered-v2', count: 17 },
-    ];
-    const cells = foldPublic(rows).city;
-    expect(cells.map((c) => [c.dim2, c.count])).toEqual([['', 15], ['filtered-v2', 15]]);
-    expect(cityCsvFromCells(cells)).toBe(cityCsv(rows));
-    expect(rows[0].dim2).toBe('');
-  });
 
   it('writes every row of a many-page window as CSV, byte for byte what rawCsv writes', async () => {
     const { pager, calls } = pagerOver(ALL, SIZE);

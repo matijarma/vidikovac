@@ -1,44 +1,26 @@
 import type { CollectorHealth } from '../../shared/collector-health';
-// The public report behind /statistika/: counter rows in, the PublicStats
+// The system report behind GET /api/statistika: counter rows in, the PublicStats
 // wire shape out (shared/statistika.ts). Pure, so the unit project pins it.
 //
-// People. The venue scope is the City's own set, cityRows (export.ts), cell
-// for cell: every number here about people is a sum of cells grad.csv would
-// carry. The evaluation scope (temporary screens, which the City's set leaves
-// out) goes through the same foldCells after its rows are unwrapped from
-// `evaluation/<event>/<dim>` back to `<event>/<dim>`, so an "ostalo" keeps its
-// event name and no evaluation cell ever merges with a venue cell. The page
-// never sees a raw usage count: /privatnost/ point 7, "naš javni izvještaj
-// koristi isključivo iste zaokružene i sažete brojeve".
-//
-// System. Source fetches and the tram model's counters carry no person, so
-// they are summed exactly. The model's live tables arrive already shaped by
-// shapeLive, without the owner's override text or unmatched entries: those
-// are operator matters and stay on /stats.
+// Only counters with no person in them: source fetches and the tram model's
+// counters, summed exactly. Page openings, the only numbers about people, are
+// GET /api/statistika/v2/usage (worker/stats/engagement.ts). The model's live
+// tables arrive already shaped by shapeLive, without the owner's override text
+// or unmatched entries: those are operator matters and stay on /stats.
 import { HORIZONS_S, BUCKETS, SIGN_BUCKETS } from '../../shared/motion/hindsight';
 import { PLAN_EVENTS } from '../../shared/motion/plan';
 import type { DwellRow } from '../../shared/motion/dwell';
 import type { JunctionRow } from '../../shared/motion/junction';
 import { toLonLat, type XY } from '../../shared/motion/geo';
 import {
-  FOLDED_KEY,
-  PEOPLE_EVENTS,
   type LiveTables,
-  type PeopleEvent,
-  type PeopleEventName,
   type PublicStats,
   type Share,
   type SourceStats,
   type StatistikaWindow,
   type SystemStats,
-  type UsageScope,
 } from '../../shared/statistika';
-import type { MetricsDailyRow, MetricsTotalRow } from '../metrics-rows';
-import { areaName, isAreaSlug } from '../city/areas';
-import { CITY_MIN_CELL, CITY_ROUND_TO, OSTALO, cityRows, foldCells, type CityRow, type FoldCell } from './export';
-
-/** The hourly events the people part reads (over_cap is never public: overflow is not demand). */
-export const PUBLIC_USAGE_EVENTS = [...PEOPLE_EVENTS, 'hitno_view', 'evaluation'] as const;
+import type { MetricsTotalRow } from '../metrics-rows';
 
 /** The system events, read as sums over hours. */
 export const PUBLIC_SYSTEM_EVENTS = [
@@ -68,19 +50,11 @@ export const LIVE_ROWS = 12;
 /** A crossing is named after the nearest stop this close to it, metres. */
 export const JUNCTION_NAME_RADIUS_M = 250;
 
-/** The person-events after the fold: the City's cells and the evaluation's, apart. */
-export interface PublicCells {
-  city: CityRow[];
-  evaluation: CityRow[];
-}
-
 export interface PublicStatsInput {
   days: StatistikaWindow;
   since: string;
   today: string;
   now: Date;
-  /** PUBLIC_USAGE_EVENTS folded by foldPublic (MetricsDO.publicCells does it where the rows live). */
-  cells: PublicCells;
   /** PUBLIC_SYSTEM_EVENTS summed over the window (day ''). */
   systemTotals: readonly MetricsTotalRow[];
   /** twin_tick summed per day. */
@@ -103,70 +77,6 @@ export function dayList(since: string, today: string): string[] {
     if (day >= today) break;
   }
   return days;
-}
-
-/** An evaluation row back in the shape of the event it stands for, or null
- *  for one that is never public (over_cap). Temporary screens have no venue
- *  type, so a screen scan's first dimension is 'privremeni'; the room's
- *  events lose their second dimension on the way in (worker/do/room-do.ts
- *  metric), so it stays empty here. */
-export function unwrapEvaluation(r: MetricsDailyRow): FoldCell | null {
-  const base = { day: r.day, hour: String(r.hour), count: r.count };
-  switch (r.dim1) {
-    case 'session_start':
-      return r.dim2 === 'phone'
-        ? { ...base, event: 'session_start', dim1: 'phone', dim2: '' }
-        : { ...base, event: 'session_start', dim1: 'privremeni', dim2: r.dim2 };
-    case 'session_end':
-    case 'scan_fail':
-    case 'kiosk_online':
-    case 'panel_open':
-    case 'export':
-      return { ...base, event: r.dim1, dim1: r.dim2, dim2: '' };
-    default:
-      return null;
-  }
-}
-
-/** The fold writes 'ostalo' into both dimensions; a venue of type 'ostalo'
- *  still names its district, so the pair tells the two apart. */
-function isFolded(r: CityRow): boolean {
-  return r.dim1 === OSTALO && r.dim2 === OSTALO;
-}
-
-function shares(rows: readonly CityRow[], dim: 'dim1' | 'dim2'): Share[] {
-  const sums = new Map<string, number>();
-  for (const r of rows) {
-    const key = isFolded(r) ? FOLDED_KEY : r[dim];
-    sums.set(key, (sums.get(key) ?? 0) + r.count);
-  }
-  return [...sums.entries()]
-    .map(([key, count]): Share => (isAreaSlug(key) ? { key, label: areaName(key), count } : { key, count }))
-    .sort((a, b) => Number(a.key === FOLDED_KEY) - Number(b.key === FOLDED_KEY) || b.count - a.count || a.key.localeCompare(b.key, 'hr'));
-}
-
-/** One person-event from folded cells. */
-export function peopleEvent(cells: readonly CityRow[], event: string, days: readonly string[]): PeopleEvent {
-  const own = cells.filter((c) => c.event === event);
-  const index = new Map(days.map((d, i) => [d, i]));
-  const daily: (number | null)[] = days.map(() => null);
-  const hours = Array.from({ length: 24 }, () => 0);
-  let total = 0;
-  let wholeDay = 0;
-  for (const c of own) {
-    total += c.count;
-    const i = index.get(c.day);
-    if (i !== undefined) daily[i] = (daily[i] ?? 0) + c.count;
-    if (c.hour === '') wholeDay += c.count;
-    else hours[Number(c.hour)] += c.count;
-  }
-  return { total, daily, hours, wholeDay, dim1: shares(own, 'dim1'), dim2: shares(own, 'dim2') };
-}
-
-function scope(cells: readonly CityRow[], days: readonly string[]): UsageScope {
-  const out = {} as UsageScope;
-  for (const event of PEOPLE_EVENTS) out[event as PeopleEventName] = peopleEvent(cells, event, days);
-  return out;
 }
 
 function sumWhere(rows: readonly MetricsTotalRow[], pred: (r: MetricsTotalRow) => boolean): number {
@@ -246,38 +156,14 @@ function system(input: PublicStatsInput, days: readonly string[]): SystemStats {
   };
 }
 
-/**
- * The fold the public report stands on, over hourly rows of PUBLIC_USAGE_EVENTS:
- * the venue cells exactly as grad.csv carries them (cityRows), and the
- * evaluation rows unwrapped and folded apart by the same foldCells.
- */
-export function foldPublic(rows: readonly MetricsDailyRow[]): PublicCells {
-  const evaluation: FoldCell[] = [];
-  for (const r of rows) {
-    if (r.event !== 'evaluation') continue;
-    const cell = unwrapEvaluation(r);
-    if (cell) evaluation.push(cell);
-  }
-  return { city: cityRows(rows), evaluation: foldCells(evaluation) };
-}
-
 export function buildPublicStats(input: PublicStatsInput): PublicStats {
   const days = dayList(input.since, input.today);
-
-  const venueCells = input.cells.city.filter((c) => c.event !== 'hitno_view');
-  const hitnoCells = input.cells.city.filter((c) => c.event === 'hitno_view');
-  const evaluationCells = input.cells.evaluation;
-
   return {
     version: 1,
     legacy: true,
     generatedAt: input.now.toISOString(),
     window: { days: input.days, since: input.since, today: input.today, timeZone: 'Europe/Zagreb' },
     days,
-    rules: { roundTo: CITY_ROUND_TO, minCell: CITY_MIN_CELL },
-    venue: scope(venueCells, days),
-    evaluation: scope(evaluationCells, days),
-    hitno: peopleEvent(hitnoCells, 'hitno_view', days),
     system: system(input, days),
   };
 }

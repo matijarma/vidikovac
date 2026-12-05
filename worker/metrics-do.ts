@@ -1,24 +1,25 @@
 // MetricsDO: the aggregate-counter store. One named instance (METRICS_DO_NAME)
 // for the whole deployment. Privacy is structural: a row is
 // (day, hour, event, dim1, dim2) -> count in Europe/Zagreb; there is nowhere
-// to put an identifier. Ported from psdlat worker/src/metrics-do.ts with the
-// `hour` column the City dataset needs and the closed vocabulary from
-// protocol.ts enforced at the write.
+// to put an identifier.
 //
-// The exported shape here (METRICS_DO_NAME, MetricsDailyRow, MetricsDO with
-// record(event, dim1?, dim2?) / recordMany(entries) / query(sinceDay)) is
-// pinned by rulings.md R-14/R-20/R-29/R-42 and already committed against by
-// Area D's task D3 (worker/stats/export.ts, worker/stats/page.ts,
-// worker/routes/stats.ts all import MetricsDailyRow and METRICS_DO_NAME from
-// this module) — see worker/metrics.ts's header comment and task-B6b-report.md
-// for the full reconciliation against the plan text originally handed to
-// task B4.
+// Since December 2026 (rework L9) it takes only two kinds of write:
+// - recordBatch(rows): a producer's counters, each row filed at the Zagreb
+//   {day, hour} it names (the twin sends one batch an hour, L5's HourCounters);
+//   recordMetric (worker/metrics.ts) is a one-row batch of the current hour;
+// - recordEngagement(token, milestone): one page-engagement milestone, at most
+//   ENGAGEMENT_DAY_ROWS_CAP SQL rows a Zagreb day, metered in `meta`.
+// and one operator import, importLegacy (cutover step 3).
+//
+// fetch() serves what reads the store (worker/stats/serve.ts): /stats and its
+// exports, GET /api/statistika, GET /api/statistika/v2/usage and POST
+// /api/admin/metrics/import. The Worker checks Cloudflare Access before it
+// forwards /stats* and /api/admin/*; nothing reaches this object otherwise.
 import { DurableObject } from 'cloudflare:workers';
 import type { Env } from './env';
-import { isMetricEvent, isReadableEvent, zagrebDayHour } from './metrics';
-import { isCivilDay } from './open/time';
-import { PUBLIC_USAGE_EVENTS, foldPublic, type PublicCells } from './stats/public';
-import { ENGAGEMENT_EVENTS, isEngagementMilestone } from '../shared/engagement';
+import { isMetricEvent, zagrebDayHour } from './metrics';
+import { addCivilDays, isCivilDay } from './open/time';
+import { ENGAGEMENT_DAY_ROWS_CAP, ENGAGEMENT_EVENTS, isEngagementMilestone } from '../shared/engagement';
 import {
   ENGAGED_BIT,
   ENGAGEMENT_NONCE_TABLE,
@@ -28,8 +29,11 @@ import {
   engagementTiming,
   verifyEngagementToken,
 } from './engagement';
-import { foldEngagement, type EngagementCells } from './stats/engagement';
-export type { EngagementCells } from './stats/engagement';
+import { foldUsage, type UsageCells } from './stats/engagement';
+import type { LegacyEngagementRow } from './stats/legacy-import';
+import { serveMetrics } from './stats/serve';
+import type { ServerEvent } from '../shared/metric-events';
+export type { UsageCells } from './stats/engagement';
 
 // METRICS_DO_NAME lives in the dependency-free worker/metrics-do-name.ts
 // (fix round 1, R-42 finding), not declared directly here: this file imports
@@ -71,20 +75,29 @@ export type {
   ObservationRecord,
 } from './metrics-rows';
 
-/** One entry of a batched write via {@link MetricsDO.recordMany}; same shape
- *  {@link MetricsDO.record}'s parameters take. */
-export interface MetricsEntry {
-  event: string;
-  dim1?: string;
-  dim2?: string;
-  /** How many of this event the entry stands for; 1 when absent. A producer
-   *  that counts many observations per tick (the twin's hindsight histogram)
-   *  writes one entry per cell instead of one RPC per observation. */
-  count?: number;
+/** One row of a producer's batch ({@link MetricsDO.recordBatch}): a counter cell at the Zagreb day and hour its
+ *  counts happened in, whenever it is delivered. The shape of L5's HourCounterRow. */
+export interface MetricsBatchRow {
+  day: string;
+  hour: number;
+  event: ServerEvent;
+  dim1: string;
+  dim2: string;
+  count: number;
 }
 
-/** A single entry never adds more than this: a runaway producer must not
- *  turn one bad tick into a year of counts. */
+/** What recordBatch did with a batch: rows stored, and rows refused (outside the vocabulary, an engagement event, a
+ *  bad or future day or hour, a day past retention, or past BATCH_MAX_ROWS). */
+export interface MetricsBatchResult {
+  stored: number;
+  dropped: number;
+}
+
+/** The most rows one batch stores: the twin's busiest hour is under a hundred cells. */
+export const BATCH_MAX_ROWS = 2_000;
+
+/** A single row never adds more than this: a runaway producer must not
+ *  turn one bad hour into a year of counts. */
 const COUNT_MAX = 1_000_000;
 
 /** Longest event/dimension string ever stored; a defensive clamp, not a real limit. */
@@ -106,8 +119,8 @@ export const RETENTION_DAYS = 730;
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
-/** Counters only MetricsDO.recordEngagement may write: recordMany drops them, so no other producer (recordMetric, a
- *  room, a route) can add a page view that no signed token stands for. */
+/** Counters only MetricsDO.recordEngagement (and the operator's importLegacy) may write: recordBatch drops them, so no
+ *  producer can add a page view that no signed token stands for. */
 const ENGAGEMENT_EVENT_SET: ReadonlySet<string> = new Set(ENGAGEMENT_EVENTS);
 
 /**
@@ -126,9 +139,10 @@ const ALARM_FLOOR_MS = 1_000;
 
 /**
  * How MetricsDO.recordEngagement answered. `recorded` added at least one counter; `duplicate` was a milestone this
- * token had already reached (nothing changed); the rest added nothing. The route answers recorded and duplicate alike.
+ * token had already reached (nothing changed); `paused` arrived after the day's ENGAGEMENT_DAY_ROWS_CAP was reached
+ * (nothing written); the rest added nothing. The route answers recorded, duplicate and paused alike, with a 204.
  */
-export type EngagementWriteResult = 'recorded' | 'duplicate' | 'too-early' | 'expired' | 'invalid' | 'unavailable';
+export type EngagementWriteResult = 'recorded' | 'duplicate' | 'too-early' | 'expired' | 'invalid' | 'unavailable' | 'paused';
 
 /** The first Zagreb day still kept on `today`: RETENTION_DAYS back, calendar days. */
 export function retentionCutoff(today: string): string {
@@ -136,9 +150,35 @@ export function retentionCutoff(today: string): string {
   return new Date(t).toISOString().slice(0, 10);
 }
 
-/** The events a caller asks for, cleaned: only vocabulary words (retired ones included, for stored rows), each once. */
+/** The events a caller asks for, cleaned: only vocabulary words, each once. */
 function eventList(events: readonly string[]): string[] {
-  return [...new Set(events.filter((e) => isReadableEvent(e)))];
+  return [...new Set(events.filter((e) => isMetricEvent(e)))];
+}
+
+/** The `meta` keys: the engagement meter of the current Zagreb day, and the latest day the cap stopped counting. */
+const META_METER = 'engagementMeter';
+const META_PAUSED = 'engagementPausedDay';
+
+/** The engagement meter: SQL rows engagement has written on one Zagreb day. */
+export interface EngagementMeter {
+  day: string;
+  rows: number;
+  /** The latest Zagreb day on which the cap stopped counting (meta.engagementPausedDay), or null. */
+  pausedDay: string | null;
+}
+
+/** What importLegacy did. */
+export interface LegacyImportResult {
+  /** Public engagement rows in the export. */
+  rows: number;
+  /** Cells whose count moved (new, or grown since an earlier import of the same export). */
+  cellsChanged: number;
+  /** The counts added to the store by this call (0 when the same export is imported again). */
+  countAdded: number;
+  /** Rows refused: past retention, or later than today. */
+  outsideRetention: number;
+  firstDay: string | null;
+  lastDay: string | null;
 }
 
 /** A closed window of real calendar days, or a throw: the callers are the
@@ -172,6 +212,18 @@ function isCursor(after: unknown, sinceDay: string, untilDay: string): after is 
   );
 }
 
+/** A batch row recordBatch stores: a writable non-engagement event, a real day from the retention cutoff to `latest`, an
+ *  hour 0..23, string dimensions and a positive count. */
+function isBatchRow(r: unknown, cutoff: string, latest: string): r is MetricsBatchRow {
+  if (typeof r !== 'object' || r === null) return false;
+  const row = r as Record<string, unknown>;
+  if (!isMetricEvent(row.event) || ENGAGEMENT_EVENT_SET.has(row.event)) return false;
+  if (typeof row.day !== 'string' || !isCivilDay(row.day) || row.day < cutoff || row.day > latest) return false;
+  if (typeof row.hour !== 'number' || !Number.isInteger(row.hour) || row.hour < 0 || row.hour > 23) return false;
+  if (typeof row.dim1 !== 'string' || typeof row.dim2 !== 'string') return false;
+  return typeof row.count === 'number' && Number.isFinite(row.count) && row.count >= 1;
+}
+
 export class MetricsDO extends DurableObject<Env> {
   /** The Zagreb day the retention sweep last ran on, in this instance's life. */
   private prunedDay = '';
@@ -183,8 +235,9 @@ export class MetricsDO extends DurableObject<Env> {
   }
 
   /**
-   * The engagement store's clock (ms): token windows and nonce expiry are judged by it, never by a time a caller
-   * passes. A test seam only: a workers test may replace it through runInDurableObject; RPC cannot reach a field.
+   * This object's clock (ms): token windows, nonce expiry, the engagement meter's day and recordBatch's "today" are
+   * judged by it, never by a time a caller passes. A test seam only: a workers test may replace it through
+   * runInDurableObject; RPC cannot reach a field.
    */
   clock: () => number = () => Date.now();
 
@@ -205,6 +258,8 @@ export class MetricsDO extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {
+      // WITHOUT ROWID: the primary key is the table, so an upsert writes one row, not a row and an index entry (the
+      // budget counts both). The December 2026 deployment starts on empty storage; an older table keeps its shape.
       ctx.storage.sql.exec(
         `CREATE TABLE IF NOT EXISTS metrics_hourly (
            day TEXT NOT NULL,
@@ -214,7 +269,7 @@ export class MetricsDO extends DurableObject<Env> {
            dim2 TEXT NOT NULL DEFAULT '',
            count INTEGER NOT NULL DEFAULT 0,
            PRIMARY KEY (day, hour, event, dim1, dim2)
-         )`,
+         ) WITHOUT ROWID`,
       );
       // One row per live engagement token, and only these three columns (ENGAGEMENT_NONCE_COLUMNS). WITHOUT ROWID: no
       // hidden insertion counter either. Every row is deleted by the alarm once expired.
@@ -226,6 +281,22 @@ export class MetricsDO extends DurableObject<Env> {
          ) WITHOUT ROWID`,
       );
       ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS ${ENGAGEMENT_NONCE_TABLE}_expiry ON ${ENGAGEMENT_NONCE_TABLE} (expires_at)`);
+      // Two small facts that must outlive an eviction: the engagement meter of the day (META_METER, JSON
+      // {day, rows}) and the latest day the cap stopped counting (META_PAUSED, a Zagreb day).
+      ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS meta (key TEXT NOT NULL PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID`);
+      // What importLegacy has already added per cell, so importing the same export twice adds nothing the second
+      // time, and a later export of the same old store adds only what grew.
+      ctx.storage.sql.exec(
+        `CREATE TABLE IF NOT EXISTS legacy_import (
+           day TEXT NOT NULL,
+           hour INTEGER NOT NULL,
+           event TEXT NOT NULL,
+           dim1 TEXT NOT NULL,
+           dim2 TEXT NOT NULL,
+           count INTEGER NOT NULL,
+           PRIMARY KEY (day, hour, event, dim1, dim2)
+         ) WITHOUT ROWID`,
+      );
       // Rows with no alarm (an instance from before the alarm existed, or one an operator restored) get one now. Queued
       // like every other engagement step; an inert instance rearms nothing (checked inside).
       await this.rearmEngagementCleanup();
@@ -233,40 +304,35 @@ export class MetricsDO extends DurableObject<Env> {
   }
 
   /**
-   * Increment one counter cell for the current Zagreb day and hour. An event
-   * outside the closed vocabulary is dropped, never thrown on: a bad write
-   * must not become anyone's error path (recordMetric's whole contract, R-29,
-   * depends on this method never rejecting for ordinary bad input). Delegates
-   * to the same insert path as {@link recordMany} (R-42), as a single-entry batch.
+   * Stores a producer's batch: every row is added to the cell of the Zagreb day and hour it names, so an hour the
+   * twin sends at the start of the next one (or retries hours later) is filed where it happened. A row outside the
+   * closed vocabulary, an engagement event, a malformed hour or day, a day more than one ahead of today, a day past retention and every row
+   * past BATCH_MAX_ROWS is dropped, never thrown on: a bad write must not become anyone's error path. One
+   * transaction, so a batch is stored whole or not at all.
    */
-  async record(event: string, dim1 = '', dim2 = ''): Promise<void> {
-    await this.recordMany([{ event, dim1, dim2 }]);
-  }
-
-  /**
-   * Batched form of `record` (R-29/R-42's "batch method ... never
-   * substituted"): every entry outside the closed vocabulary is dropped, the
-   * rest upsert through the identical (day, hour, event, dim1, dim2) cell
-   * `record` writes to. One Zagreb (day, hour) stamp covers the whole call —
-   * the entries in a single batch are effectively simultaneous.
-   */
-  async recordMany(entries: readonly MetricsEntry[]): Promise<void> {
-    const { day, hour } = zagrebDayHour(new Date());
-    this.prune(day);
-    for (const entry of entries) {
-      if (!isMetricEvent(entry.event) || ENGAGEMENT_EVENT_SET.has(entry.event)) continue;
-      const count = Math.max(1, Math.min(COUNT_MAX, Math.floor(entry.count ?? 1)));
-      this.ctx.storage.sql.exec(
-        `INSERT INTO metrics_hourly (day, hour, event, dim1, dim2, count) VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT (day, hour, event, dim1, dim2) DO UPDATE SET count = count + excluded.count`,
-        day,
-        hour,
-        entry.event,
-        (entry.dim1 ?? '').slice(0, STRING_MAX_CHARS),
-        (entry.dim2 ?? '').slice(0, STRING_MAX_CHARS),
-        count,
-      );
-    }
+  async recordBatch(rows: readonly MetricsBatchRow[]): Promise<MetricsBatchResult> {
+    const today = zagrebDayHour(new Date(this.clock())).day;
+    this.prune(today);
+    const cutoff = retentionCutoff(today);
+    // One day of lead: a producer's clock may stand just past midnight; anything later is a producer's bug.
+    const latest = addCivilDays(today, 1);
+    const kept = (Array.isArray(rows) ? rows : []).slice(0, BATCH_MAX_ROWS).filter((r) => isBatchRow(r, cutoff, latest));
+    const sql = this.ctx.storage.sql;
+    this.ctx.storage.transactionSync(() => {
+      for (const r of kept) {
+        sql.exec(
+          `INSERT INTO metrics_hourly (day, hour, event, dim1, dim2, count) VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT (day, hour, event, dim1, dim2) DO UPDATE SET count = count + excluded.count`,
+          r.day,
+          r.hour,
+          r.event,
+          (r.dim1 ?? '').slice(0, STRING_MAX_CHARS),
+          (r.dim2 ?? '').slice(0, STRING_MAX_CHARS),
+          Math.min(COUNT_MAX, Math.floor(r.count)),
+        );
+      }
+    });
+    return { stored: kept.length, dropped: (Array.isArray(rows) ? rows.length : 0) - kept.length };
   }
 
   /**
@@ -285,26 +351,6 @@ export class MetricsDO extends DurableObject<Env> {
         ORDER BY day DESC, hour DESC, event DESC, dim1 DESC, dim2 DESC
         LIMIT ${QUERY_MAX_ROWS}`,
       [sinceDay],
-    );
-  }
-
-  /**
-   * The hourly rows of the named events only, on or after sinceDay, in the
-   * same order and under the same cap as {@link query}, so it can undercount
-   * a long window just the same. No report reads it any more: grad.csv and the
-   * public report take {@link publicCells}, folded uncapped where the rows
-   * live. Words outside the vocabulary are ignored; none left is an empty answer.
-   */
-  async queryEvents(sinceDay: string, events: readonly string[]): Promise<MetricsDailyRow[]> {
-    if (!DAY_RE.test(sinceDay)) throw new Error('invalid-since-day');
-    const wanted = eventList(events);
-    if (wanted.length === 0) return [];
-    return this.newestFirstCapped(
-      `SELECT day, hour, event, dim1, dim2, count FROM metrics_hourly
-        WHERE day >= ? AND event IN (${wanted.map(() => '?').join(', ')})
-        ORDER BY day DESC, hour DESC, event DESC, dim1 DESC, dim2 DESC
-        LIMIT ${QUERY_MAX_ROWS}`,
-      [sinceDay, ...wanted],
     );
   }
 
@@ -331,27 +377,6 @@ export class MetricsDO extends DurableObject<Env> {
       )
       .toArray();
   }
-
-  /**
-   * The public report's person-events, folded here where the rows live
-   * (worker/stats/public.ts foldPublic): every hourly row of the window is
-   * read, with no cap, and only the folded cells cross the RPC, so a year of
-   * busy screens can neither be cut short nor sent as megabytes of rows.
-   */
-  async publicCells(sinceDay: string): Promise<PublicCells> {
-    if (!DAY_RE.test(sinceDay)) throw new Error('invalid-since-day');
-    const wanted = eventList(PUBLIC_USAGE_EVENTS);
-    const rows = this.ctx.storage.sql
-      .exec<MetricsDailyRow>(
-        `SELECT day, hour, event, dim1, dim2, count FROM metrics_hourly
-          WHERE day >= ? AND event IN (${wanted.map(() => '?').join(', ')})`,
-        sinceDay,
-        ...wanted,
-      )
-      .toArray();
-    return foldPublic(rows);
-  }
-
 
   /**
    * What /stats draws for the window sinceDay..untilDay (inclusive, Zagreb
@@ -493,6 +518,11 @@ export class MetricsDO extends DurableObject<Env> {
    * W0 (engagementInert) is checked at entry, again after the crypto awaits, at the start of the queued step, around
    * the alarm read (lowerCleanupAlarmUnlocked), after the alarm write, and inside the transaction: an instance that
    * turns inert while a call is pending gets no nonce, no counter and no alarm write from it after that point.
+   *
+   * The cap: every SQL row the transaction writes (nonce, counters, the meter itself) is added to the Zagreb day's
+   * meter (this object's clock). Once the meter stands at ENGAGEMENT_DAY_ROWS_CAP or more, a valid milestone answers
+   * `paused` at the start of the queued step and writes nothing: no alarm, no nonce, no counter. The first refusal of
+   * a day stores that day as meta.engagementPausedDay (one row), so the usage report can say counting stopped.
    */
   async recordEngagement(token: string, milestone: string): Promise<EngagementWriteResult> {
     if (this.engagementInert()) return 'unavailable';
@@ -507,12 +537,23 @@ export class MetricsDO extends DurableObject<Env> {
     const { day, hour } = zagrebDayHour(new Date(claims.issuedAt));
     return this.serializeEngagement(async (): Promise<EngagementWriteResult> => {
       if (this.engagementInert()) return 'unavailable';
+      if (this.meterToday().rows >= ENGAGEMENT_DAY_ROWS_CAP) {
+        this.markPaused();
+        return 'paused';
+      }
       if (!(await this.lowerCleanupAlarmUnlocked(claims.expiresAt))) return 'unavailable';
       // Nothing below awaits, so from this check to the end of the transaction no other step can run.
       if (this.engagementInert()) return 'unavailable';
       this.prune(zagrebDayHour(new Date()).day);
       const sql = this.ctx.storage.sql;
-      return this.ctx.storage.transactionSync((): EngagementWriteResult => {
+      let written = 0;
+      const write = (query: string, ...bindings: SqlStorageValue[]): void => {
+        const cursor = sql.exec(query, ...bindings);
+        cursor.toArray();
+        written += cursor.rowsWritten;
+      };
+      const meter = this.meterToday();
+      const result = this.ctx.storage.transactionSync((): EngagementWriteResult => {
         if (this.engagementInert()) return 'unavailable';
         // Judged again inside the transaction, on the clock the alarm deletes by: a row the alarm may already have
         // removed (an expired token) can never be inserted afresh and counted twice.
@@ -524,7 +565,7 @@ export class MetricsDO extends DurableObject<Env> {
         const before = row?.milestone_bits ?? 0;
         const after = before | MILESTONE_BITS[milestone];
         if (after === before) return 'duplicate';
-        sql.exec(
+        write(
           `INSERT INTO ${ENGAGEMENT_NONCE_TABLE} (nonce_hash, milestone_bits, expires_at) VALUES (?, ?, ?)
            ON CONFLICT (nonce_hash) DO UPDATE SET milestone_bits = excluded.milestone_bits`,
           hash,
@@ -533,7 +574,7 @@ export class MetricsDO extends DurableObject<Env> {
         );
         for (const [bit, event] of [[VISIBLE_BIT, 'page_visible'], [ENGAGED_BIT, 'page_engaged']] as const) {
           if ((after & bit) === 0 || (before & bit) !== 0) continue;
-          sql.exec(
+          write(
             `INSERT INTO metrics_hourly (day, hour, event, dim1, dim2, count) VALUES (?, ?, ?, ?, ?, 1)
              ON CONFLICT (day, hour, event, dim1, dim2) DO UPDATE SET count = count + 1`,
             day,
@@ -543,17 +584,26 @@ export class MetricsDO extends DurableObject<Env> {
             claims.cohort,
           );
         }
+        written += this.persistMeter(meter.day, meter.rows + written);
         return 'recorded';
       });
+      // Only once the transaction has committed: a rolled-back write cost nothing.
+      if (result === 'recorded') this.meterCache = { day: meter.day, rows: meter.rows + written };
+      return result;
     });
   }
 
+  /** The engagement meter of the current Zagreb day (this object's clock) and the latest paused day. Read-only. */
+  async engagementMeter(): Promise<EngagementMeter> {
+    return { ...this.meterToday(), pausedDay: this.pausedDay() };
+  }
+
   /**
-   * The engagement counters on or after sinceDay, folded per cohort (worker/stats/engagement.ts): aggregate cells
-   * under the City's threshold and rounding, each cohort apart, days never merged. GET /api/statistika/v2/usage
-   * publishes them for completed days (buildPublicUsage); never the nonce table.
+   * The public engagement counters on or after sinceDay, summed per day and folded per surface under the publication
+   * rule (worker/stats/engagement.ts foldUsage), and the latest paused day. GET /api/statistika/v2/usage publishes
+   * them for completed days (buildPublicUsage); never the nonce table.
    */
-  async engagementCells(sinceDay: string): Promise<EngagementCells> {
+  async usageCells(sinceDay: string): Promise<UsageCells> {
     if (!DAY_RE.test(sinceDay)) throw new Error('invalid-since-day');
     const events = [...ENGAGEMENT_EVENTS];
     const rows = this.ctx.storage.sql
@@ -564,7 +614,75 @@ export class MetricsDO extends DurableObject<Env> {
         ...events,
       )
       .toArray();
-    return foldEngagement(rows);
+    return { cells: foldUsage(rows), pausedDay: this.pausedDay() };
+  }
+
+  /**
+   * Adds the old site's public page openings (worker/stats/legacy-import.ts) to the store, cell by cell, at the day
+   * and hour the old store kept them. Additive, because the two sites counted different visitors on the days both
+   * ran; idempotent, because legacy_import remembers what each cell already received, so the same export imported
+   * again adds nothing and a later export of the same old store adds only what grew. Not under the daily cap: one
+   * operator call at cutover. Rows past retention or later than today are refused. One transaction.
+   */
+  async importLegacy(rows: readonly LegacyEngagementRow[]): Promise<LegacyImportResult> {
+    const today = zagrebDayHour(new Date(this.clock())).day;
+    this.prune(today);
+    const cutoff = retentionCutoff(today);
+    const kept = rows.filter((r) => r.day >= cutoff && r.day <= today);
+    // One cell may appear once per export; sum duplicates so the ledger compares like with like.
+    const cells = new Map<string, LegacyEngagementRow>();
+    for (const r of kept) {
+      const key = `${r.day}|${r.hour}|${r.event}|${r.dim1}|${r.dim2}`;
+      const seen = cells.get(key);
+      if (seen) seen.count += r.count;
+      else cells.set(key, { ...r });
+    }
+    const sql = this.ctx.storage.sql;
+    let cellsChanged = 0;
+    let countAdded = 0;
+    this.ctx.storage.transactionSync(() => {
+      for (const c of cells.values()) {
+        const previous =
+          sql
+            .exec<{ count: number }>(
+              `SELECT count FROM legacy_import WHERE day = ? AND hour = ? AND event = ? AND dim1 = ? AND dim2 = ?`,
+              c.day, c.hour, c.event, c.dim1, c.dim2,
+            )
+            .toArray()[0]?.count ?? 0;
+        const delta = c.count - previous;
+        if (delta === 0) continue;
+        sql.exec(
+          `INSERT INTO metrics_hourly (day, hour, event, dim1, dim2, count) VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT (day, hour, event, dim1, dim2) DO UPDATE SET count = MAX(0, count + excluded.count)`,
+          c.day, c.hour, c.event, c.dim1, c.dim2, delta,
+        );
+        sql.exec(
+          `INSERT INTO legacy_import (day, hour, event, dim1, dim2, count) VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT (day, hour, event, dim1, dim2) DO UPDATE SET count = excluded.count`,
+          c.day, c.hour, c.event, c.dim1, c.dim2, c.count,
+        );
+        cellsChanged += 1;
+        countAdded += delta;
+      }
+    });
+    const days = kept.map((r) => r.day).sort();
+    return {
+      rows: rows.length,
+      cellsChanged,
+      countAdded,
+      outsideRetention: rows.length - kept.length,
+      firstDay: days[0] ?? null,
+      lastDay: days[days.length - 1] ?? null,
+    };
+  }
+
+  /**
+   * What reads the store, over HTTP (worker/stats/serve.ts): /stats and its exports, GET /api/statistika, GET
+   * /api/statistika/v2/usage and POST /api/admin/metrics/import. The Worker has already checked Cloudflare Access for
+   * /stats* and /api/admin/*, rate-limited the public paths and looked in its edge cache.
+   */
+  async fetch(request: Request): Promise<Response> {
+    return serveMetrics(request, this.env, { source: this });
   }
 
   /**
@@ -576,7 +694,16 @@ export class MetricsDO extends DurableObject<Env> {
     await this.serializeEngagement(async () => {
       // W0 recovery seam: an inert instance neither deletes nor rearms; leaving recovery calls rearmEngagementCleanup.
       if (this.engagementInert()) return;
-      this.ctx.storage.sql.exec(`DELETE FROM ${ENGAGEMENT_NONCE_TABLE} WHERE expires_at <= ?`, this.clock());
+      // The cleanup is engagement's cost too: its rows go on the day's meter (the cap never stops a cleanup).
+      const meter = this.meterToday();
+      let written = 0;
+      this.ctx.storage.transactionSync(() => {
+        const cursor = this.ctx.storage.sql.exec(`DELETE FROM ${ENGAGEMENT_NONCE_TABLE} WHERE expires_at <= ?`, this.clock());
+        cursor.toArray();
+        written = cursor.rowsWritten;
+        if (written > 0) written += this.persistMeter(meter.day, meter.rows + written);
+      });
+      if (written > 0) this.meterCache = { day: meter.day, rows: meter.rows + written };
       await this.rearmEngagementCleanupUnlocked();
     });
   }
@@ -634,6 +761,61 @@ export class MetricsDO extends DurableObject<Env> {
     if (this.engagementInert()) return false;
     if (current === null || current > at) await this.ctx.storage.setAlarm(at);
     return true;
+  }
+
+  /** The engagement meter in memory, read from meta once per instance life; null until first needed. */
+  private meterCache: { day: string; rows: number } | null = null;
+
+  /** The meter of the current Zagreb day: the cached one, else meta's when it is today's, else a fresh zero. */
+  private meterToday(): { day: string; rows: number } {
+    const today = zagrebDayHour(new Date(this.clock())).day;
+    if (this.meterCache === null) {
+      const stored = this.ctx.storage.sql
+        .exec<{ value: string }>(`SELECT value FROM meta WHERE key = ?`, META_METER)
+        .toArray()[0]?.value;
+      let parsed: { day?: unknown; rows?: unknown } = {};
+      try {
+        parsed = stored === undefined ? {} : (JSON.parse(stored) as typeof parsed);
+      } catch {
+        parsed = {};
+      }
+      this.meterCache =
+        typeof parsed.day === 'string' && typeof parsed.rows === 'number' && Number.isFinite(parsed.rows)
+          ? { day: parsed.day, rows: parsed.rows }
+          : { day: today, rows: 0 };
+    }
+    if (this.meterCache.day !== today) this.meterCache = { day: today, rows: 0 };
+    return { ...this.meterCache };
+  }
+
+  /** Stores the meter, counting this write itself as one row; returns what the write really cost. */
+  private persistMeter(day: string, rows: number): number {
+    const cursor = this.ctx.storage.sql.exec(
+      `INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+      META_METER,
+      JSON.stringify({ day, rows: rows + 1 }),
+    );
+    cursor.toArray();
+    return cursor.rowsWritten;
+  }
+
+  /** The latest Zagreb day on which the cap stopped counting, or null. */
+  private pausedDay(): string | null {
+    const value = this.ctx.storage.sql.exec<{ value: string }>(`SELECT value FROM meta WHERE key = ?`, META_PAUSED).toArray()[0]?.value;
+    return value !== undefined && isCivilDay(value) ? value : null;
+  }
+
+  /** Records today as paused, once a day; the row it costs goes on the meter (in memory: the day is over its cap). */
+  private markPaused(): void {
+    const meter = this.meterToday();
+    if (this.pausedDay() === meter.day) return;
+    const cursor = this.ctx.storage.sql.exec(
+      `INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+      META_PAUSED,
+      meter.day,
+    );
+    cursor.toArray();
+    this.meterCache = { day: meter.day, rows: meter.rows + cursor.rowsWritten };
   }
 
   /** Runs a newest-first capped select and hands the rows back oldest first. */

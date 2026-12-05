@@ -475,15 +475,27 @@ describe('the token: per document, replaced only while nothing was sent on it', 
     expect(handle.status()).toBe('stopped');
   });
 
-  it('a dashboard token is never replaced', async () => {
+  it('a dashboard token that expired unused is replaced on the next visible start, and the visit counts once', async () => {
     const h = harness({ start: numberedStarts() });
     const handle = h.start({ surface: 'dashboard' });
     await h.advance(1_000);
     h.hide();
+    // The app's tab stays hidden past the token's life: nothing was sent on it.
+    await h.advance(ENGAGEMENT_TOKEN_TTL_MS + 60_000);
+    expect(h.starts()).toHaveLength(1);
+    h.show();
+    await h.flush();
+    expect(h.starts()).toHaveLength(2);
+    expect(h.starts().map((c) => c.body)).toEqual([{ surface: 'dashboard' }, { surface: 'dashboard' }]);
+    await h.advance(ENGAGEMENT_VISIBLE_MS);
+    expect(h.calls.filter((c) => c.url === ENGAGEMENT_EVENT_PATH).map((c) => c.body)).toEqual([{ token: 'tok-2.sig', milestone: 'visible' }]);
+    // Once an event rode on the replacement, a later expiry ends the collector: never a third token, never a second count.
+    h.hide();
     await h.advance(ENGAGEMENT_TOKEN_TTL_MS);
     h.show();
     await h.advance(60_000);
-    expect(h.starts()).toHaveLength(1);
+    expect(h.starts()).toHaveLength(2);
+    expect(h.events()).toEqual(['visible']);
     expect(handle.status()).toBe('stopped');
   });
 

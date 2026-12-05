@@ -39,7 +39,7 @@ import { decodeTripIndex, type TripIndex } from '../../shared/motion/trips';
 import { decodeExpectIndex, type ExpectIndex } from '../../shared/motion/expect';
 import type { ObservationTimetable } from '../../shared/motion/observation-timetable';
 import type { ZetRoutes } from '../../worker/feed/modules/zet-routes';
-import type { MetricsEntry } from '../../worker/metrics-do';
+import type { MetricsBatchRow } from '../../worker/metrics-do';
 import type { HistoryBatch } from '../../worker/twin/history-batch';
 import type { HistoryDelivery } from '../../worker/twin/history-delivery';
 import network000395 from '../fixtures/frames/2026-09-21-1715-1744/artefacts/zet-network.json';
@@ -172,9 +172,9 @@ export function goldenWorld(): GoldenWorld {
 
 /** What the twin sent out of itself during a replay. */
 export interface GoldenSinks {
-  /** recordMany batches, with the clock of the tick that sent them. */
-  metricBatches: { atMs: number; entries: MetricsEntry[] }[];
-  /** Single record() calls. */
+  /** recordBatch batches (rework L9), with the clock of the tick that sent them. */
+  metricBatches: { atMs: number; entries: MetricsBatchRow[] }[];
+  /** Single record() calls (none since rework L9: recordMetric is a one-row batch). */
   metricRecords: { atMs: number; event: string; dim1: string; dim2: string }[];
   /** Per-tick batches of the pre-rewrite history outbox. */
   batches: { atMs: number; batch: HistoryBatch }[];
@@ -247,11 +247,9 @@ export function fakeBucket(sinks: GoldenSinks): R2Bucket {
 export function goldenEnv(base: Env, sinks: GoldenSinks): Env {
   const w = goldenWorld();
   const metrics = fakeNamespace(() => ({
-    recordMany: async (entries: MetricsEntry[]) => {
+    recordBatch: async (entries: MetricsBatchRow[]) => {
       sinks.metricBatches.push({ atMs: clock.ms, entries: structuredClone(entries) });
-    },
-    record: async (event: string, dim1 = '', dim2 = '') => {
-      sinks.metricRecords.push({ atMs: clock.ms, event, dim1, dim2 });
+      return { stored: entries.length, dropped: 0 };
     },
   }));
   const history = fakeNamespace(() => ({

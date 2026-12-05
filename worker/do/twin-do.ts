@@ -471,7 +471,8 @@ export class TwinDO extends DurableObject<Env> {
   }
 
   private async sendCounters(rows: HourCounterRow[]): Promise<void> {
-    await metricsStub(this.env).recordMany(rows.map((row) => ({ event: row.event, dim1: row.dim1, dim2: row.dim2, count: row.count })));
+    // Each row keeps its own Zagreb day and hour: the finished hour is filed where it happened (MetricsDO.recordBatch).
+    await metricsStub(this.env).recordBatch(rows);
   }
 
   /** Writes the learned partitions the pending evidence touched and the forecast rollups that moved. */
@@ -1255,7 +1256,7 @@ export class TwinDO extends DurableObject<Env> {
 
   /** Everything the hour boundary would write, now (a test reading the tables). */
   async flushForTest(): Promise<void> {
-    await this.counters.flushNow((rows) => this.sendCounters(rows));
+    await this.counters.flushNow((rows) => this.sendCounters(rows), this.now());
     this.flushStorage(this.now());
   }
 

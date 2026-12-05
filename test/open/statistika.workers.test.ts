@@ -1,34 +1,54 @@
+// /api/statistika: the system report (sources and the tram model, no person in
+// it). The route rate-limits, edge-caches per window and forwards a miss to
+// MetricsDO.fetch; here its forward is worker/stats/serve.ts serveMetrics over a
+// fake store, except where the whole Worker and the real MetricsDO answer.
 import { SELF, createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
-import { FORECAST_METHOD } from '../../shared/forecast-measurement';
-import type { PublicStats } from '../../shared/statistika';
+import { FORECAST_METHOD, type ForecastAccuracy, type ForecastMode } from '../../shared/forecast-measurement';
+import type { LiveTables, PublicStats } from '../../shared/statistika';
 import type { Env } from '../../worker/env';
-import type { MetricsDailyRow, MetricsTotalRow } from '../../worker/metrics-do';
+import type { MetricsTotalRow } from '../../worker/metrics-rows';
 import { STATISTIKA_TTL_SECONDS, allowSameOriginFrame, handleStatistika, type StatistikaDeps } from '../../worker/routes/statistika';
 import { APP_SECURITY_HEADERS, DATA_SECURITY_HEADERS } from '../../worker/security-headers';
-import { foldPublic } from '../../worker/stats/public';
+import { serveMetrics, type MetricsSource } from '../../worker/stats/serve';
 
 const allowAll = { limit: async () => ({ success: true }) };
 const NOW = () => new Date('2026-09-24T10:00:00Z');
 
-const USAGE: MetricsDailyRow[] = [
-  { day: '2026-09-23', hour: 10, event: 'session_start', dim1: 'knjiznica', dim2: 'donji-grad', count: 23 },
-  { day: '2026-09-23', hour: 11, event: 'session_start', dim1: 'kafic', dim2: 'trnje', count: 3 },
+const SYSTEM: MetricsTotalRow[] = [
+  { day: '', event: 'source_fetch', dim1: 'zet-rt', dim2: 'ok', count: 23 },
+  { day: '', event: 'twin_tick', dim1: 'ok', dim2: 'warm', count: 900 },
 ];
 
-function deps(over: Partial<StatistikaDeps> = {}): StatistikaDeps & { calls: { usage: number } } {
+interface Over {
+  now?: () => Date;
+  totals?: MetricsSource['totals'];
+  loadLive?: (env: Env) => Promise<LiveTables | null>;
+  loadForecastAccuracy?: (env: Env, mode: ForecastMode, since: string, until: string) => Promise<ForecastAccuracy>;
+}
+
+/** The route's forward, answered by serveMetrics over a fake store; `calls.usage` counts store reads. */
+function deps(over: Over = {}): StatistikaDeps & { calls: { usage: number } } {
   const calls = { usage: 0 };
+  const unused = async (): Promise<never> => {
+    throw new Error('not read by /api/statistika');
+  };
+  const source: MetricsSource = {
+    totals: async (since, events, byDay) => {
+      calls.usage += 1;
+      if (over.totals) return over.totals(since, events, byDay);
+      return byDay ? [] : SYSTEM;
+    },
+    summary: unused, page: unused, observationHours: unused, usageCells: unused, engagementMeter: unused, importLegacy: unused,
+  };
   return {
     calls,
-    now: NOW,
-    loadCells: async (_env, since) => {
-      calls.usage += 1;
-      return foldPublic(USAGE.filter((r) => r.day >= since));
-    },
-    loadSystem: async () => ({ totals: [] as MetricsTotalRow[], tickDaily: [] as MetricsTotalRow[] }),
-    loadLive: async () => null,
-    loadTramForecasts: async () => null,
-    ...over,
+    forward: (e, request) => serveMetrics(request, e, {
+      source,
+      now: over.now ?? NOW,
+      loadLive: over.loadLive ?? (async () => null),
+      loadForecastAccuracy: over.loadForecastAccuracy ?? (async () => { throw new Error('no twin'); }),
+    }),
   };
 }
 
@@ -42,7 +62,7 @@ async function call(host: string, path: string, d: StatistikaDeps, init: Request
 }
 
 describe('/api/statistika', () => {
-  it('answers anyone, with the public report, edge-cacheable for five minutes', async () => {
+  it('answers anyone, with the system report alone, edge-cacheable for five minutes', async () => {
     const response = (await call('st-a.test', '/api/statistika?dani=7', deps()))!;
     expect(response.status).toBe(200);
     expect(response.headers.get('cache-control')).toBe(`public, max-age=0, s-maxage=${STATISTIKA_TTL_SECONDS}`);
@@ -50,16 +70,17 @@ describe('/api/statistika', () => {
     for (const [name, value] of Object.entries(DATA_SECURITY_HEADERS)) expect(response.headers.get(name), name).toBe(value);
     const body = (await response.json()) as PublicStats;
     expect(body.window).toEqual({ days: 7, since: '2026-09-18', today: '2026-09-24', timeZone: 'Europe/Zagreb' });
-    expect(body.venue.session_start.total).toBe(25);
-    expect(JSON.stringify(body)).not.toContain('"count":23');
+    expect(body.system.sources).toEqual([{ module: 'zet-rt', ok: 23, partial: 0, stale: 0, error: 0 }]);
+    // No number about people (rework L9): no venues, temporary screens, /hitno or publication rule.
+    expect(Object.keys(body).sort()).toEqual(['days', 'generatedAt', 'legacy', 'system', 'version', 'window']);
   });
 
   it('keeps issued forecasts tram-only and labels the old mixed series separately', async () => {
     for (const mode of ['tram', 'bus'] as const) {
       const response = await call(`st-forecast-${mode}.test`, '/api/statistika', deps({
-        loadTramForecasts: async (_env, sinceDay, untilDay) => ({
+        loadForecastAccuracy: async (_env, _m, sinceDay, untilDay) => ({
           mode, sinceDay, untilDay, measurementVersion: FORECAST_METHOD, daysWithEvidence: [], cells: [],
-        }),
+        }) as unknown as ForecastAccuracy,
       }));
       const body = await response!.json<PublicStats>();
       expect(body.system.hindsightMethod).toBe('legacy-v0-mixed-mode-feed-clock');
@@ -81,7 +102,8 @@ describe('/api/statistika', () => {
     const second = (await (await call('st-b.test', '/api/statistika', d))!.json()) as PublicStats;
     expect(first.window).toEqual({ days: 90, since: '2026-06-27', today: '2026-09-24', timeZone: 'Europe/Zagreb' });
     expect(second.window).toEqual(first.window);
-    expect(d.calls.usage).toBe(1);
+    // One miss: the window's totals and its per-day ticks, two reads of one forward.
+    expect(d.calls.usage).toBe(2);
   });
 
   it('says 429 with Retry-After when the per-IP budget is spent, and never reads the counters', async () => {
@@ -105,9 +127,9 @@ describe('/api/statistika', () => {
   it('says 503 and caches nothing when the counters cannot be read', async () => {
     let fail = true;
     const d = deps({
-      loadCells: async () => {
+      totals: async () => {
         if (fail) throw new Error('storage down');
-        return foldPublic([]);
+        return [];
       },
     });
     const down = (await call('st-e.test', '/api/statistika', d))!;
@@ -117,14 +139,21 @@ describe('/api/statistika', () => {
     expect((await call('st-e.test', '/api/statistika', d))!.status).toBe(200);
   });
 
+  it('says 503 when MetricsDO cannot be reached at all', async () => {
+    const down = (await call('st-h.test', '/api/statistika', { forward: async () => { throw new Error('unreachable'); } }))!;
+    expect(down.status).toBe(503);
+    expect(down.headers.get('cache-control')).toBe('no-store');
+  });
+
   it('keeps the report standing when the twin cannot answer', async () => {
     const body = (await (await call('st-f.test', '/api/statistika', deps({ loadLive: async () => null })))!.json()) as PublicStats;
     expect(body.system.live).toBeNull();
   });
 
-  it('is public through the whole Worker, with no Access header and real, empty counters', async () => {
+  it('is public through the whole Worker and the real MetricsDO, with no Access header, and no router-only header', async () => {
     const response = await SELF.fetch('https://zagreb.aningfilm.hr/api/statistika?dani=7');
     expect(response.status).toBe(200);
+    expect(response.headers.get('x-kajima-ttl')).toBeNull();
     const body = (await response.json()) as PublicStats;
     expect(body.version).toBe(1);
     expect(body.legacy).toBe(true);

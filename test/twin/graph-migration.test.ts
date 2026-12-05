@@ -14,7 +14,7 @@ import type { FeedPayload } from '../../worker/feed/payload';
 import type { TripJoin } from '../../worker/twin/publish';
 
 vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
-vi.mock('../../worker/metrics', () => ({ metricsStub: () => ({ recordMany: async () => {} }), recordMetric: () => {} }));
+vi.mock('../../worker/metrics', () => ({ metricsStub: () => ({ recordBatch: async () => ({ stored: 0, dropped: 0 }) }), recordMetric: () => {} }));
 vi.mock('../../worker/feed/modules/zet-routes', async importOriginal => ({
   ...await importOriginal<typeof import('../../worker/feed/modules/zet-routes')>(),
   loadZetRoutes: async () => ({}),

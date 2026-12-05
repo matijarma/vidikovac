@@ -5,8 +5,12 @@ import { json } from '../http';
 import type { RouteHandler } from '../index';
 import { logError } from '../log';
 import { verifyAccess } from '../access';
+import { forwardToMetrics } from '../metrics';
 import { handleAuthorizedTwin } from './twin-admin';
 import { transitHealthResponse } from './transit-health';
+
+/** POST, behind Access: public page openings from the old site's /stats/data.json (worker/stats/legacy-import.ts). */
+const METRICS_IMPORT_PATH = '/api/admin/metrics/import';
 
 function notFound(): Response {
   // Byte-identical to the dispatcher's answer, on purpose.
@@ -20,6 +24,11 @@ export const handleAdmin: RouteHandler = async (request, env, _ctx, url) => {
     if (!(await verifyAccess(env, request))) return notFound();
     const twin = await handleAuthorizedTwin(request, env, url);
     if (twin !== null) return twin;
+    // Cutover step 3: the old site's /stats/data.json as the body, streamed on to MetricsDO, which parses it.
+    if (url.pathname === METRICS_IMPORT_PATH) {
+      if (request.method !== 'POST') return json({ error: 'method-not-allowed' }, 405, { allow: 'POST', 'cache-control': 'no-store' });
+      return await forwardToMetrics(env, request);
+    }
     if (url.pathname === '/api/admin/transit/health') {
       if (request.method !== 'GET') return json({ error: 'method-not-allowed' }, 405, { allow: 'GET', 'cache-control': 'no-store' });
       // deployment + collector, as before, and the transit readiness contract beside them.

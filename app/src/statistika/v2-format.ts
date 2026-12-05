@@ -18,7 +18,7 @@ import {
   type TransitTimeBand,
 } from '../../../shared/statistika-v2';
 import { TRANSIT_TODAY_STALE_MS, type TransitTodayReason } from '../../../shared/statistika-v2-today';
-import type { EngagementCohort } from '../../../shared/engagement';
+import type { PublicUsageRowKey } from '../../../shared/statistika-v2';
 import { WAIT_PUBLICATION_POLICY } from '../../../shared/passenger-wait';
 
 const ZONE = 'Europe/Zagreb';
@@ -330,7 +330,15 @@ export const STATISTIC_PHRASE: Record<DurationPublicationStatistic, string> = {
   median: 'medijan: polovica prolazaka trajala je kraće, polovica dulje',
 };
 
-/** The usage cohorts, never summed with one another. */
-export const COHORT_LABEL: Record<EngagementCohort, string> = {
-  public: 'Javne stranice',
+/** The usage rows: the pages that were opened, and the small days folded together. */
+export const SURFACE_LABEL: Record<PublicUsageRowKey, string> = {
+  dashboard: 'Aplikacija',
+  about: 'O aplikaciji',
+  statistika: 'Statistika',
+  snimka: 'Snimka štrajka',
+  proposal: 'Prijava',
+  sources: 'Izvori',
+  privacy: 'Privatnost',
+  accessibility: 'Pristupačnost',
+  ostalo: 'Ostalo (spojeni mali brojevi)',
 };

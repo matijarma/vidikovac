@@ -1,12 +1,13 @@
 // GET /api/statistika/v2/usage through the real Worker and a real MetricsDO:
-// page openings per cohort, folded where the rows live, completed Zagreb days
-// only, cacheable for five minutes, and an outage as a typed 503.
+// public page openings per surface, folded where the rows live, completed
+// Zagreb days only, cacheable for five minutes, and an outage as a typed 503.
 import { SELF, createExecutionContext, env, runInDurableObject, waitOnExecutionContext } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { publicUsageReportProblems, publicTransitReportProblems, type PublicTransitReport, type PublicUsageReport } from '../../shared/statistika-v2';
 import type { Env } from '../../worker/env';
 import type { MetricsDO } from '../../worker/metrics-do';
 import { handleStatistikaV2, STATISTIKA_V2_USAGE_API, type StatistikaV2Deps } from '../../worker/routes/statistika-v2';
+import { serveMetrics, type MetricsSource } from '../../worker/stats/serve';
 
 const ENV = env as unknown as Env;
 const now = () => new Date('2026-11-27T12:00:00Z');
@@ -34,6 +35,9 @@ describe('/api/statistika/v2/usage', () => {
     expect(body).toMatchObject({ version: 2, status: 'ready', window: { days: 90, completedDaysOnly: true }, rules: { minCell: 10, roundTo: 5 } });
     expect(body.cohorts.map((c) => c.cohort)).toEqual(['public']);
     expect(body.cohorts.every((c) => c.qualified.total === null && c.interacted.total === null)).toBe(true);
+    expect(body.surfaces.every((c) => c.qualified.total === null && c.interacted.total === null)).toBe(true);
+    expect(body.pausedDay).toBeNull();
+    expect(response.headers.get('x-kajima-ttl')).toBeNull();
   });
 
   it('folds the real public counters, ignores the retired session cohorts, leaves the current day out, and caches with an ETag', async () => {
@@ -49,7 +53,11 @@ describe('/api/statistika/v2/usage', () => {
       put('2026-11-26', 'hitno_view', 'filtered-v2', '', 200);
     });
     let reads = 0;
-    const usage = async (_e: Env, since: string) => { reads++; return stub.engagementCells(since); };
+    // The real object's store, read by MetricsDO.fetch's own code (serveMetrics) on the test's clock.
+    const usage = async (e: Env, request: Request) => {
+      reads++;
+      return serveMetrics(request, e, { source: stub as unknown as MetricsSource, now });
+    };
     const response = await api('usage-cells', '?days=7', { usage });
     expect(response.status).toBe(200);
     expect(response.headers.get('cache-control')).toBe('public, max-age=0, s-maxage=300');
@@ -60,6 +68,9 @@ describe('/api/statistika/v2/usage', () => {
     const [pub] = body.cohorts;
     expect(pub).toMatchObject({ qualified: { total: 40 }, interacted: { total: 15 } });
     expect(pub!.qualified.daily.at(-1)).toBe(40);
+    const statistika = body.surfaces.find((r) => r.surface === 'statistika')!;
+    expect(statistika).toMatchObject({ qualified: { total: 40 }, interacted: { total: 15 } });
+    expect(body.surfaces.find((r) => r.surface === 'dashboard')!.qualified.total).toBeNull();
     expect(JSON.stringify(body)).not.toContain('session-');
     // Request traffic (hitno_view) and today's 90 never enter it.
     expect(JSON.stringify(body)).not.toMatch(/90|200|hitno/);
@@ -81,7 +92,7 @@ describe('/api/statistika/v2/usage', () => {
     expect(down.status).toBe(503);
     expect(down.headers.get('cache-control')).toBe('no-store');
     const body = await down.json<PublicUsageReport>();
-    expect(body).toMatchObject({ status: 'unavailable', reasons: ['usage-unavailable'], cohorts: [] });
+    expect(body).toMatchObject({ status: 'unavailable', reasons: ['usage-unavailable'], cohorts: [], surfaces: [], pausedDay: null });
     expect(publicUsageReportProblems(body)).toEqual([]);
   });
 

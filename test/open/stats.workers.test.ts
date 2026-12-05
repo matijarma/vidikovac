@@ -1,28 +1,48 @@
+// /stats: the Access gate on the route (worker/routes/stats.ts), and what
+// MetricsDO.fetch answers behind it (worker/stats/serve.ts serveMetrics). The
+// cases keep the old seam names (loadSummary, loadPage, ...); call() hands them
+// to serveMetrics in process as its store and evidence reads, and a store read
+// left out goes to the real MetricsDO singleton, as production does.
 import { SELF, createExecutionContext, env, runInDurableObject } from 'cloudflare:test';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { FORECAST_METHOD } from '../../shared/forecast-measurement';
+import { FORECAST_METHOD, type ForecastAccuracy, type ForecastMode } from '../../shared/forecast-measurement';
 import type { Env } from '../../worker/env';
 import { metricsStub } from '../../worker/metrics';
 import type { MetricsDO } from '../../worker/metrics-do';
-import { observationOf, rowKey, summarizeRows, type MetricsDailyRow, type MetricsRowKey } from '../../worker/metrics-rows';
-import { MAINTENANCE_STATUS_KEY, handleStats, type StatsDeps } from '../../worker/routes/stats';
-import { JOIN_FAULT_UNKNOWN_SHARE } from '../../worker/stats/ops';
+import { observationOf, rowKey, summarizeRows, type MetricsDailyRow, type MetricsRowKey, type MetricsRowPage, type MetricsSummary, type ObservationRecord } from '../../worker/metrics-rows';
+import { handleStats } from '../../worker/routes/stats';
+import { JOIN_FAULT_UNKNOWN_SHARE, type DeparturesRead, type MaintenanceRead } from '../../worker/stats/ops';
+import type { TwinTables } from '../../worker/stats/page';
+import { MAINTENANCE_STATUS_KEY, serveMetrics, type MetricsSource } from '../../worker/stats/serve';
 import { STALE_INDEX_SHARE } from '../../worker/do/twin-do';
-import { foldPublic } from '../../worker/stats/public';
 
 const testEnv = env as unknown as Env;
 const NOW = () => new Date('2026-09-11T10:00:00Z');
 
+/** The seams the cases name: the gate, the store reads and the evidence reads. */
+interface StatsDeps {
+  verify?: (env: Env, request: Request) => Promise<boolean>;
+  loadSummary?: (env: Env, since: string, until: string) => Promise<MetricsSummary>;
+  loadPage?: (env: Env, since: string, until: string, after: MetricsRowKey | null) => Promise<MetricsRowPage>;
+  loadObservation?: (env: Env, since: string, until: string) => Promise<ObservationRecord>;
+  loadTwin?: (env: Env) => Promise<TwinTables | null>;
+  loadHealth?: (env: Env) => Promise<{ status: number; body: unknown } | null>;
+  loadMaintenance?: (env: Env) => Promise<MaintenanceRead>;
+  loadDepartures?: (env: Env, nowMs: number) => Promise<DeparturesRead>;
+  loadForecastAccuracy?: (env: Env, mode: ForecastMode, since: string, until: string) => Promise<ForecastAccuracy>;
+  now?: () => Date;
+}
+
 const ROWS: MetricsDailyRow[] = [
-  { day: '2026-09-10', hour: 10, event: 'session_start', dim1: 'kiosk', dim2: 'donji-grad', count: 23 },
-  { day: '2026-09-10', hour: 10, event: 'session_start', dim1: 'phone', dim2: '', count: 3 },
-  { day: '2026-09-10', hour: 12, event: 'over_cap', dim1: '', dim2: '', count: 1 },
+  { day: '2026-09-10', hour: 10, event: 'page_visible', dim1: 'dashboard', dim2: 'public', count: 3 },
+  { day: '2026-09-10', hour: 10, event: 'page_visible', dim1: 'statistika', dim2: 'public', count: 23 },
+  { day: '2026-09-10', hour: 12, event: 'source_fetch', dim1: 'zet-rt', dim2: 'ok', count: 1 },
 ];
 
 const keyText = (k: MetricsRowKey): string => `${k.day}|${String(k.hour).padStart(2, '0')}|${k.event}|${k.dim1}|${k.dim2}`;
 
-/** The three store seams over rows in hand, as MetricsDO answers them; pages of `pageSize`. */
-function seams(rows: readonly MetricsDailyRow[], pageSize = 2): Pick<StatsDeps, 'loadSummary' | 'loadPage' | 'loadCityCells'> {
+/** The two store seams over rows in hand, as MetricsDO answers them; pages of `pageSize`. */
+function seams(rows: readonly MetricsDailyRow[], pageSize = 2): Pick<StatsDeps, 'loadSummary' | 'loadPage'> {
   const sorted = [...rows].sort((a, b) => (keyText(a) < keyText(b) ? -1 : 1));
   return {
     loadSummary: async (_env, since, until) => summarizeRows(rows, since, until),
@@ -32,7 +52,34 @@ function seams(rows: readonly MetricsDailyRow[], pageSize = 2): Pick<StatsDeps, 
       const page = window.slice(start, start + pageSize);
       return { rows: page, next: start + pageSize < window.length ? rowKey(page[page.length - 1]) : null };
     },
-    loadCityCells: async (_env, since) => foldPublic(rows.filter((r) => r.day >= since)).city,
+  };
+}
+
+/** The route's deps for a case: the gate as given, the forward answered by serveMetrics over the case's seams. */
+function routeDeps(d: StatsDeps) {
+  const real = () => metricsStub(testEnv);
+  const source: MetricsSource = {
+    summary: (since, until) => (d.loadSummary ? d.loadSummary(testEnv, since, until) : real().summary(since, until)),
+    page: (since, until, after) => (d.loadPage ? d.loadPage(testEnv, since, until, after) : real().page(since, until, after)),
+    observationHours: (since, until) => (d.loadObservation ? d.loadObservation(testEnv, since, until) : real().observationHours(since, until)),
+    totals: (since, events, byDay) => real().totals(since, events, byDay),
+    usageCells: (since) => real().usageCells(since),
+    engagementMeter: () => real().engagementMeter(),
+    importLegacy: async () => {
+      throw new Error('not under /stats');
+    },
+  };
+  return {
+    verify: d.verify,
+    forward: (e: Env, request: Request) => serveMetrics(request, e, {
+      source,
+      loadTwin: d.loadTwin,
+      loadHealth: d.loadHealth,
+      loadMaintenance: d.loadMaintenance,
+      loadDepartures: d.loadDepartures,
+      loadForecastAccuracy: d.loadForecastAccuracy,
+      now: d.now,
+    }),
   };
 }
 
@@ -42,7 +89,7 @@ const STORE = seams(ROWS);
 
 async function call(path: string, deps: StatsDeps, init: RequestInit = {}) {
   const request = new Request(`https://zagreb.aningfilm.hr${path}`, init);
-  return handleStats(request, testEnv, createExecutionContext(), new URL(request.url), deps);
+  return handleStats(request, testEnv, createExecutionContext(), new URL(request.url), routeDeps(deps));
 }
 
 async function expectNotFound(response: Response | null): Promise<void> {
@@ -64,8 +111,9 @@ describe('/stats access control', () => {
     }
   });
 
-  it('404s unknown paths and non-GET even when verified', async () => {
+  it('404s unknown paths, the retired grad.csv and non-GET even when verified', async () => {
     await expectNotFound(await call('/stats/admin', { verify: allow, ...STORE, now: NOW }));
+    await expectNotFound(await call('/stats/grad.csv?days=30', { verify: allow, ...STORE, now: NOW }));
     await expectNotFound(await call('/stats', { verify: allow, ...STORE, now: NOW }, { method: 'POST' }));
   });
 
@@ -73,7 +121,6 @@ describe('/stats access control', () => {
     await expectNotFound(await call('/stats', { verify: allow, now: NOW, ...STORE, loadSummary: fail, loadTwin: async () => null }));
     await expectNotFound(await call('/stats/data.json', { verify: allow, now: NOW, ...STORE, loadPage: fail }));
     await expectNotFound(await call('/stats/export.csv', { verify: allow, now: NOW, ...STORE, loadPage: fail }));
-    await expectNotFound(await call('/stats/grad.csv', { verify: allow, now: NOW, ...STORE, loadCityCells: fail }));
   });
 
   it('cuts the stream off when a later page fails, instead of ending a partial export cleanly', async () => {
@@ -99,8 +146,25 @@ describe('/stats access control', () => {
     await expect(response.json()).resolves.toEqual({ error: 'not-found' });
   });
 
+  it('404s when MetricsDO cannot be reached, and when it answers anything but 200', async () => {
+    const request = (path: string) => new Request(`https://zagreb.aningfilm.hr${path}`);
+    const unreachable = await handleStats(request('/stats'), testEnv, createExecutionContext(), new URL(request('/stats').url), { verify: allow, forward: fail });
+    await expectNotFound(unreachable);
+    const busy = await handleStats(request('/stats'), testEnv, createExecutionContext(), new URL(request('/stats').url), {
+      verify: allow, forward: async () => new Response('{"error":"unavailable"}', { status: 503 }),
+    });
+    await expectNotFound(busy);
+  });
+
+  it('forwards a verified request to the real MetricsDO.fetch by default', async () => {
+    const request = new Request('https://zagreb.aningfilm.hr/stats/data.json?days=7');
+    const response = await handleStats(request, testEnv, createExecutionContext(), new URL(request.url), { verify: allow });
+    expect(response!.status).toBe(200);
+    await expect(response!.json()).resolves.toMatchObject({ days: 7, complete: true });
+  });
+
   it('returns null for paths outside /stats so the dispatcher moves on', async () => {
-    expect(await call('/hitno', { verify: allow, ...STORE, now: NOW })).toBeNull();
+    expect(await call('/o-aplikaciji/', { verify: allow, ...STORE, now: NOW })).toBeNull();
   });
 });
 
@@ -154,7 +218,7 @@ describe('/stats with a verified caller', () => {
 
   it('offers issued forecasts separately, with tram as the default mode and no mixed option', async () => {
     const deps: StatsDeps = { verify: allow, now: NOW, loadForecastAccuracy: async (_env, mode, sinceDay, untilDay) =>
-      ({ mode, sinceDay, untilDay, measurementVersion: FORECAST_METHOD, daysWithEvidence: [], cells: [] }) };
+      ({ mode, sinceDay, untilDay, measurementVersion: FORECAST_METHOD, daysWithEvidence: [], cells: [] }) as unknown as ForecastAccuracy };
     const tram = await call('/stats/forecasts.json?days=7', deps);
     await expect(tram!.json()).resolves.toMatchObject({ mode: 'tram', sinceDay: '2026-09-05', untilDay: '2026-09-11' });
     const bus = await call('/stats/forecasts.json?mode=bus', deps);
@@ -162,7 +226,7 @@ describe('/stats with a verified caller', () => {
     await expectNotFound(await call('/stats/forecasts.json?mode=all', deps));
   });
 
-  it('serves export.csv raw and grad.csv folded, both as attachments', async () => {
+  it('serves export.csv raw as an attachment', async () => {
     const raw = await call('/stats/export.csv?days=30', { verify: allow, ...STORE, now: NOW });
     expect(raw!.headers.get('content-type')).toBe('text/csv; charset=utf-8');
     expect(raw!.headers.get('content-disposition')).toBe('attachment; filename="vidikovac-brojaci-2026-08-13-2026-09-11.csv"');
@@ -172,23 +236,15 @@ describe('/stats with a verified caller', () => {
     const rawText = await raw!.text();
     expect(rawText).toBe(
       'day,hour,event,dim1,dim2,count\r\n' +
-        '2026-09-10,10,session_start,kiosk,donji-grad,23\r\n' +
-        '2026-09-10,10,session_start,phone,,3\r\n' +
-        '2026-09-10,12,over_cap,,,1\r\n',
+        '2026-09-10,10,page_visible,dashboard,public,3\r\n' +
+        '2026-09-10,10,page_visible,statistika,public,23\r\n' +
+        '2026-09-10,12,source_fetch,zet-rt,ok,1\r\n',
     );
-
-    const city = await call('/stats/grad.csv?days=30', { verify: allow, ...STORE, now: NOW });
-    expect(city!.headers.get('content-disposition')).toBe('attachment; filename="vidikovac-grad-2026-08-13-2026-09-11.csv"');
-    const cityText = await city!.text();
-    expect(cityText).toContain('2026-09,2026-09-10,10,session_start,kiosk,donji-grad,25\r\n');
-    expect(cityText).not.toContain(',23');
-    expect(cityText).not.toContain('over_cap');
-    expect(cityText).not.toContain('phone');
   });
 });
 
 // The production loaders over the real MetricsDO, with more rows than the old
-// 50 000 cap: the oldest day has to reach the page, both raw exports and grad.csv.
+// 50 000 cap: the oldest day has to reach the page and both raw exports.
 describe('/stats over the real store, past the old cap', () => {
   beforeEach(async () => {
     // Each case uses the real singleton; the Worker pool keeps its local
@@ -209,7 +265,7 @@ describe('/stats over the real store, past the old cap', () => {
         `INSERT INTO metrics_hourly (day, hour, event, dim1, dim2, count)
          WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i < ${ROWS_N - 1})
          SELECT date('${FIRST}', '+' || (i / 240) || ' days'), (i / 10) % 24,
-                CASE WHEN i % 2 = 0 THEN 'session_start' ELSE 'source_fetch' END, 'k' || (i % 10), 'trnje', (i % 97) + 1 FROM seq`,
+                CASE WHEN i % 2 = 0 THEN 'page_visible' ELSE 'source_fetch' END, 'k' || (i % 10), 'public', (i % 97) + 1 FROM seq`,
       );
     });
   }
@@ -227,7 +283,7 @@ describe('/stats over the real store, past the old cap', () => {
     const html = await (await call('/stats?days=365', deps))!.text();
     expect(html).toContain(`Spremljeni retci postoje za 250 od 365 dana razdoblja, od ${FIRST} do ${LAST}`);
     expect(html).toMatch(new RegExp(`<th scope="row"><span class="nw">${FIRST}</span></th><td class="num">`));
-    expect(html).toMatch(/<th scope="row"><span class="nw">2024-12-31<\/span><\/th><td class="dim" colspan="10">nedostupno: prije prvog spremljenog retka u razdoblju</);
+    expect(html).toMatch(/<th scope="row"><span class="nw">2024-12-31<\/span><\/th><td class="dim" colspan="5">nedostupno: prije prvog spremljenog retka u razdoblju</);
   });
 
   it('data.json and export.csv carry all of them, oldest first', async () => {
@@ -245,20 +301,11 @@ describe('/stats over the real store, past the old cap', () => {
     expect(lines[1].startsWith(`${FIRST},0,`)).toBe(true);
   });
 
-  it('grad.csv folds the oldest day too', async () => {
-    await write();
-    const csv = await (await call('/stats/grad.csv?days=365', deps))!.text();
-    expect(csv).toContain(`2025-01,${FIRST},`);
-    expect(csv).not.toContain('source_fetch');
-    const sessions = csv.trimEnd().split('\r\n').slice(1).filter((l) => l.split(',')[3] === 'session_start');
-    expect(new Set(sessions.map((l) => l.split(',')[1])).size).toBe(250);
-  });
-
   it('streams SQLite BINARY Unicode key order across one-row pages with unchanged values', async () => {
     const expected = await runInDurableObject(metricsStub(testEnv), (_instance: MetricsDO, state) => {
       for (const [dim1, count] of [['\u{10000}', 17], ['\uE000', 29]] as const) {
         state.storage.sql.exec(
-          `INSERT INTO metrics_hourly (day, hour, event, dim1, dim2, count) VALUES (?, 1, 'hitno_view', ?, '', ?)`,
+          `INSERT INTO metrics_hourly (day, hour, event, dim1, dim2, count) VALUES (?, 1, 'source_fetch', ?, '', ?)`,
           FIRST, dim1, count,
         );
       }
@@ -277,7 +324,7 @@ describe('/stats over the real store, past the old cap', () => {
     expect(body.rows).toEqual(expected.rows);
     expect(body.rows.reduce((sum, r) => sum + r.count, 0)).toBe(expected.total);
     const csv = await (await call('/stats/export.csv?days=365', oneRowPages))!.text();
-    expect(csv).toBe(`day,hour,event,dim1,dim2,count\r\n${FIRST},1,hitno_view,\uE000,,29\r\n${FIRST},1,hitno_view,\u{10000},,17\r\n`);
+    expect(csv).toBe(`day,hour,event,dim1,dim2,count\r\n${FIRST},1,source_fetch,\uE000,,29\r\n${FIRST},1,source_fetch,\u{10000},,17\r\n`);
   });
 });
 
@@ -307,7 +354,7 @@ describe('/stats: Stanje sustava', () => {
       hours.push({ day, hour: h, event: 'twin_processing', dim1: 'accepted', dim2: '', count: 250 });
     }
   }
-  const RECENT = seams([{ day: '2026-11-26', hour: 10, event: 'session_start', dim1: 'kiosk', dim2: 'trnje', count: 4 }]);
+  const RECENT = seams([{ day: '2026-11-26', hour: 10, event: 'page_visible', dim1: 'statistika', dim2: 'public', count: 4 }]);
   const evidence: StatsDeps = {
     verify: allow, ...RECENT, loadTwin: async () => null, now: AT,
     loadHealth: async () => ({ status: 200, body: health }),
@@ -352,7 +399,7 @@ describe('/stats: Stanje sustava', () => {
     expect(html).toContain('Satni zapisi blizanca nisu pročitani, pa se praznine ne mogu prikazati.');
   });
 
-  it('reads the health answer in process from the admin route with the caller\'s own Access headers', async () => {
+  it('reads the transit health contract in process, behind the caller\'s own Access check', async () => {
     const headers = { 'x-e2e-admin-bypass': String((testEnv as unknown as { E2E_ADMIN_BYPASS: string }).E2E_ADMIN_BYPASS) };
     const viaRoute = await call('/stats?days=7', { ...RECENT, loadTwin: async () => null, now: AT, loadMaintenance: async () => 'absent', loadDepartures: async () => ({ kind: 'unreadable', readAtMs: nowMs }) }, { headers });
     const html = await viaRoute!.text();
@@ -406,7 +453,7 @@ describe('MetricsDO.observationHours over the real store', () => {
       { day: '2026-11-26', hour: 9, event: 'twin_acquisition', dim1: 'http_success', dim2: '200', count: 250 },
       { day: '2026-11-26', hour: 9, event: 'twin_processing', dim1: 'accepted', dim2: '', count: 200 },
       { day: '2026-11-26', hour: 9, event: 'twin_processing', dim1: 'unchanged', dim2: '', count: 50 },
-      { day: '2026-11-26', hour: 10, event: 'session_start', dim1: 'kiosk', dim2: 'trnje', count: 3 },
+      { day: '2026-11-26', hour: 10, event: 'page_visible', dim1: 'statistika', dim2: 'public', count: 3 },
       { day: '2026-11-27', hour: 0, event: 'twin_processing', dim1: 'aged', dim2: '', count: 9 },
     ];
     await runInDurableObject(metricsStub(testEnv), (_instance: MetricsDO, state) => {

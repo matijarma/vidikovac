@@ -10,11 +10,10 @@
 //      window's real acquisition attempts, processing outcomes and ticks.
 //   3. Promatranje po satu: which hours the engine observed new data, recorded
 //      a measured zero, or left no record at all (worker/stats/observation.ts).
-//   4. Three kinds of use, never added together: request traffic (/hitno),
-//      anonymous page engagement (page_visible / page_engaged) and signed-in
-//      activity (sessions, screens, evaluation).
+//   4. Anonymous page engagement (page_visible / page_engaged) per surface,
+//      and the day's engagement meter against its cap.
 //   5. City source fetches (cache outcomes), the tram model's legacy
-//      diagnostics and live tables, and the per-day and per-hour usage tables.
+//      diagnostics and live tables, and the per-day and per-hour tables.
 //
 // Counters come from one MetricsSummary (MetricsDO.summary): window totals per
 // (event, dim1, dim2), per-day sums and per-hour sums over every stored row,
@@ -22,11 +21,10 @@
 // know is said as such: a day of the window with no stored row is unavailable,
 // never a zero; a 0 on a day that has rows is "0 recorded"; today and the
 // current hour are still counting. Raw numbers only: rounding and folding
-// happen in the City export (worker/stats/export.ts) and on /statistika/.
+// happen on /statistika/ (worker/stats/engagement.ts).
 import type { MetricsCellTotal, MetricsSummary, ObservationRecord } from '../metrics-rows';
 import { DWELL_PLAN_QUANTILE_LABEL } from '../../shared/motion/dwell';
-import { HITNO_FILTER_METHOD } from '../../shared/statistika';
-import { ENGAGEMENT_COHORTS, ENGAGEMENT_SURFACES } from '../../shared/engagement';
+import { ENGAGEMENT_DAY_ROWS_CAP, ENGAGEMENT_SURFACES } from '../../shared/engagement';
 import type { DwellRow } from '../../shared/motion/dwell';
 import type { JunctionRow } from '../../shared/motion/junction';
 import { escapeHtml } from '../open/html';
@@ -75,7 +73,7 @@ export interface TwinTables {
   collector?: CollectorHealth;
 }
 
-/** The evidence the status section judges, read by the route (worker/routes/stats.ts). */
+/** The evidence the status section judges, read in MetricsDO (worker/stats/serve.ts). */
 export interface OpsView {
   /** The instant the page was made, epoch ms. */
   nowMs: number;
@@ -106,6 +104,8 @@ export interface StatsView {
   twin?: TwinTables | null;
   /** The operations evidence. Absent, every check that needs it is "nije dostupno". */
   ops?: OpsView;
+  /** MetricsDO.engagementMeter: the day's engagement rows against the cap. Absent or null: not read. */
+  engagementMeter?: { day: string; rows: number; pausedDay: string | null } | null;
 }
 
 type Pivot = Map<string, Map<string, number>>;
@@ -411,84 +411,45 @@ function observationSection(view: StatsView): string {
   );
 }
 
-// ---- 4. Promet, otvaranja, sesije -------------------------------------------------------
+// ---- 4. Otvaranja stranica -------------------------------------------------------------
 
 const SURFACE_LABEL: Readonly<Record<string, string>> = {
-  landing: 'naslovnica',
+  dashboard: 'aplikacija (/)',
+  about: '/o-aplikaciji',
   statistika: '/statistika',
   snimka: '/snimka',
-  proposal: 'prijedlog',
-  sources: 'izvori',
-  privacy: 'privatnost',
-  accessibility: 'pristupačnost',
-  'code-entry': 'unos koda',
-  'kiosk-setup': 'postavljanje zaslona',
-  dashboard: 'ploča u sesiji',
-};
-const COHORT_LABEL: Readonly<Record<string, string>> = {
-  public: 'javno',
-  'session-venue': 'sesija na lokaciji',
-  'session-evaluation': 'sesija privremenog zaslona',
+  proposal: '/prijava',
+  sources: '/izvori',
+  privacy: '/privatnost',
+  accessibility: '/pristupacnost',
 };
 
-function trafficSection(rows: readonly MetricsCellTotal[]): string {
-  const hitno = sum(rows, (r) => r.event === 'hitno_view');
-  const hitnoLegacy = sum(rows, (r) => r.event === 'hitno_view' && r.dim2 === '');
-  const hitnoFiltered = sum(rows, (r) => r.event === 'hitno_view' && r.dim2 === HITNO_FILTER_METHOD);
-  const hitnoOther = hitno - hitnoLegacy - hitnoFiltered;
-  const hitnoMethods = rows.filter((r) => r.event === 'hitno_view').map((r) => ({
-    ...r,
-    dim2: r.dim2 === '' ? 'stara metoda: neklasificirano'
-      : r.dim2 === HITNO_FILTER_METHOD ? 'filtered-v2: filtrirani GET dokumenti' : `druga metoda: ${r.dim2}`,
-  }));
+function meterLine(view: StatsView): string {
+  const m = view.engagementMeter;
+  if (m === undefined || m === null) return `<p class="empty">Dnevni brojač zapisa otvaranja nije dostupan.</p>`;
+  const share = pct(m.rows, ENGAGEMENT_DAY_ROWS_CAP);
+  const stopped = m.pausedDay === view.today
+    ? ` <strong class="bad">Brojanje je danas zaustavljeno: dosegnuta je dnevna granica, a nova otvaranja broje se opet od ponoći.</strong>`
+    : m.pausedDay !== null ? ` Zadnji dan na kojem je brojanje zaustavljeno: ${escapeHtml(m.pausedDay)}.` : '';
   return (
-    `<section><h2 id="zahtjevi">Zahtjevi</h2>` +
-    `<p class="lede">Promet bez JavaScripta: dostavljeni dokumenti /hitno. Jedinica je <em>zahtjev</em>, ne osoba ni otvaranje. ` +
-    `Zahtjeve prepoznate kao automatizaciju filtered-v2 ne broji, pa ih ovdje nema ni kao zaseban broj; ukupni promet s robotima vidi se samo u Cloudflareovoj analitici.</p>` +
-    `<p>Zahtjevi /hitno u razdoblju: ${fmt(hitno)} (${fmt(hitnoLegacy)} stara metoda; ${fmt(hitnoFiltered)} filtered-v2${hitnoOther > 0 ? `; ${fmt(hitnoOther)} druge metode` : ''}). Nije broj posjetitelja.</p>` +
-    matrixTable('Zahtjevi /hitno po metodi brojanja', 'Stranica', pivot(hitnoMethods, 'hitno_view', 'dim1', 'dim2'), 'još nema zahtjeva /hitno') +
-    `<p class="lede">Prazna dimenzija metode u starim zapisima ostaje neklasificirana. Novi zapisi nose <code>filtered-v2</code>: uspješni GET dokumenti bez preddohvata i prepoznate automatizacije. Nijedna metoda ne dokazuje da je zahtjev poslala osoba. Datumi zapisa i oznaka metode sačuvani su u sirovim izvozima; stari zapisi nisu naknadno filtrirani.</p>` +
-    `</section>`
+    `<p>Danas (${escapeHtml(m.day)}) otvaranja su zapisala ${fmt(m.rows)} od najviše ${fmt(ENGAGEMENT_DAY_ROWS_CAP)} ` +
+    `${plural(ENGAGEMENT_DAY_ROWS_CAP, 'retka', 'retka', 'redaka')} na dan (${share}).${stopped}</p>`
   );
 }
 
-function engagementSection(rows: readonly MetricsCellTotal[]): string {
+function engagementSection(view: StatsView, rows: readonly MetricsCellTotal[]): string {
   const surfaces = Object.fromEntries(ENGAGEMENT_SURFACES.map((s) => [s, SURFACE_LABEL[s] ?? s]));
-  const cohorts = Object.fromEntries(ENGAGEMENT_COHORTS.map((c) => [c, COHORT_LABEL[c] ?? c]));
   const visible = sum(rows, (r) => r.event === 'page_visible');
   const engaged = sum(rows, (r) => r.event === 'page_engaged');
   return (
     `<section><h2 id="otvaranja">Anonimna otvaranja stranica</h2>` +
     `<p class="lede">Jedinica je <em>otvaranje dokumenta</em>: kvalificirano nakon deset sekundi u prvom planu, s interakcijom nakon stvarnog dodira ili klika, ` +
-    `svako najviše jednom po dokumentu. Nije osoba ni jedinstveni posjetitelj, ne nosi trajni identifikator, a operatori, DEV, ugrađene kopije i zasloni ne broje se. ` +
-    `Otvaranje s interakcijom ubraja se i među kvalificirana, pa se dvije tablice ne zbrajaju; ni s zahtjevima ni sa sesijama.</p>` +
+    `svako najviše jednom po dokumentu. Nije osoba ni jedinstveni posjetitelj, ne nosi trajni identifikator, a operatori, DEV i ugrađene kopije ne broje se. ` +
+    `Otvaranje s interakcijom ubraja se i među kvalificirana, pa se dvije tablice ne zbrajaju.</p>` +
     `<p>U razdoblju: ${fmt(visible)} ${plural(visible, 'kvalificirano otvaranje', 'kvalificirana otvaranja', 'kvalificiranih otvaranja')}, od toga ${fmt(engaged)} s interakcijom.</p>` +
-    matrixTable('Kvalificirana otvaranja po stranici i skupini', 'Stranica', relabel(pivot(rows, 'page_visible', 'dim1', 'dim2'), surfaces, cohorts), 'još nema kvalificiranih otvaranja') +
-    matrixTable('Otvaranja s interakcijom po stranici i skupini', 'Stranica', relabel(pivot(rows, 'page_engaged', 'dim1', 'dim2'), surfaces, cohorts), 'još nema otvaranja s interakcijom') +
-    `</section>`
-  );
-}
-
-function sessionsSection(rows: readonly MetricsCellTotal[]): string {
-  const sessions = sum(rows, (r) => r.event === 'session_start');
-  const ended = sum(rows, (r) => r.event === 'session_end');
-  const scanFails = sum(rows, (r) => r.event === 'scan_fail');
-  const overCap = sum(rows, (r) => r.event === 'over_cap');
-  return (
-    `<section><h2 id="sesije">Prijavljene sesije i zasloni</h2>` +
-    `<p class="lede">Otključavanja zaslona i ono što se u njima radi. Jedinica je <em>sesija</em>. Brojevi su sirovi; zaokruživanje i sažimanje primjenjuju se samo u grad.csv.</p>` +
-    `<p>U razdoblju: ${fmt(sessions)} ${plural(sessions, 'sesija', 'sesije', 'sesija')} (${fmt(ended)} ${plural(ended, 'završena', 'završene', 'završenih')}), ` +
-    `${fmt(scanFails)} ${plural(scanFails, 'neuspjeli sken', 'neuspjela skena', 'neuspjelih skenova')} (${pct(scanFails, scanFails + sessions)} pokušaja).</p>` +
-    matrixTable('Sesije po vrsti prostora i četvrti', 'Vrsta prostora', pivot(rows, 'session_start', 'dim1', 'dim2'), 'još nema sesija') +
-    matrixTable('Kraj sesije po razlogu i trajanju', 'Razlog', pivot(rows, 'session_end', 'dim1', 'dim2'), 'još nema završenih sesija') +
-    matrixTable('Neuspjeli skenovi po razlogu', 'Razlog', pivot(rows, 'scan_fail', 'dim1', null), 'nema neuspjelih skenova') +
-    `<h3>Preko kapaciteta</h3><p>${fmt(overCap)} sesija iznad ograničenja po zaslonu (30 na sat, 200 na dan); isključene iz skupa za Grad.</p>` +
-    `<p class="lede">Klijentski događaji stižu samo autenticiranom utičnicom sobe, najviše 60 po sesiji.</p>` +
-    matrixTable('Otvoreni paneli po sloju i vrsti zaslona', 'Sloj', pivot(rows, 'panel_open', 'dim1', 'dim2'), 'još nema otvorenih panela') +
-    matrixTable('Izvozi po sloju i vrsti', 'Sloj', pivot(rows, 'export', 'dim1', 'dim2'), 'još nema izvoza') +
-    matrixTable('Zasloni online po četvrti', 'Četvrt', pivot(rows, 'kiosk_online', 'dim1', null), 'nijedan zaslon se još nije prijavio') +
-    `<h3>Evaluacija prototipa</h3><p class="lede">Privremeni zasloni i njihove sesije. Ovi brojevi ostaju odvojeni od korištenja na lokacijama i ne ulaze u grad.csv.</p>` +
-    matrixTable('Aktivnosti privremenih zaslona', 'Aktivnost', pivot(rows, 'evaluation', 'dim1', 'dim2'), 'još nema evaluacijskih aktivnosti') +
+    meterLine(view) +
+    matrixTable('Kvalificirana otvaranja po stranici', 'Stranica', relabel(pivot(rows, 'page_visible', 'dim1', null), surfaces, {}), 'još nema kvalificiranih otvaranja') +
+    matrixTable('Otvaranja s interakcijom po stranici', 'Stranica', relabel(pivot(rows, 'page_engaged', 'dim1', null), surfaces, {}), 'još nema otvaranja s interakcijom') +
     `</section>`
   );
 }
@@ -681,23 +642,16 @@ function modelSection(view: StatsView, rows: readonly MetricsCellTotal[]): strin
 }
 
 const DAY_COLUMNS: readonly { event: string; label: string }[] = [
-  { event: 'session_start', label: 'Sesije' },
-  { event: 'session_end', label: 'Završene' },
-  { event: 'scan_fail', label: 'Neuspjeli skenovi' },
-  { event: 'panel_open', label: 'Paneli' },
-  { event: 'export', label: 'Izvozi' },
-  { event: 'over_cap', label: 'Preko kapaciteta' },
-  { event: 'kiosk_online', label: 'Zasloni' },
-  { event: 'hitno_view', label: 'Zahtjevi /hitno' },
   { event: 'page_visible', label: 'Otvaranja (10 s)' },
   { event: 'page_engaged', label: 'S interakcijom' },
+  { event: 'twin_acquisition', label: 'Zahtjevi ZET-u' },
+  { event: 'twin_tick', label: 'Otkucaji modela' },
+  { event: 'source_fetch', label: 'Dohvati izvora' },
 ];
 
 const HOUR_COLUMNS: readonly { event: string; label: string }[] = [
-  { event: 'session_start', label: 'Sesije' },
-  { event: 'scan_fail', label: 'Neuspjeli skenovi' },
-  { event: 'hitno_view', label: 'Zahtjevi /hitno' },
   { event: 'page_visible', label: 'Otvaranja (10 s)' },
+  { event: 'page_engaged', label: 'S interakcijom' },
 ];
 
 /** Every Zagreb day of the window, oldest first. */
@@ -730,7 +684,7 @@ function dayTable(view: StatsView): string {
   return (
     `<h2 id="po-danu">Uporaba po danu</h2><p class="lede">Svaki dan razdoblja je u tablici. Dan bez ijednog spremljenog retka je <em>nedostupan</em>, ne nula: ` +
     `prije prvog zapisa, praznina u zapisu ili dan na kojem nijedan brojač nije zapisan. Na danu sa spremljenim retcima 0 znači ` +
-    `0 zabilježenih događaja te vrste, a ne dokazanu nulu. Današnji dan još se broji. Stupci imaju različite jedinice (sesije, zahtjevi, otvaranja) i ne zbrajaju se.</p>` +
+    `0 zabilježenih događaja te vrste, a ne dokazanu nulu. Današnji dan još se broji. Stupci imaju različite jedinice (otvaranja, zahtjevi, otkucaji, dohvati) i ne zbrajaju se.</p>` +
     `<div class="scroll" tabindex="0" role="region" aria-label="Uporaba po danu"><table class="tbl"><thead><tr><th scope="col">Dan</th>` +
     DAY_COLUMNS.map((c) => `<th scope="col" class="num">${escapeHtml(c.label)}</th>`).join('') +
     `</tr></thead><tbody>` +
@@ -763,9 +717,9 @@ function hourTable(view: StatsView): string {
     });
   }
   return (
-    `<h2 id="po-satu">Uporaba po satu (Europe/Zagreb)</h2><p class="lede">Zbroj spremljenih dana razdoblja po satu u danu; pokazuje kada su zasloni i /hitno u uporabi. ` +
+    `<h2 id="po-satu">Otvaranja po satu (Europe/Zagreb)</h2><p class="lede">Zbroj spremljenih dana razdoblja po satu u danu; pokazuje kada se stranice otvaraju. ` +
     `0 znači 0 zabilježenih, a dani bez spremljenih redaka ne ulaze u zbroj. Sat ${view.hour} današnjeg dana još se broji.</p>` +
-    `<div class="scroll" tabindex="0" role="region" aria-label="Uporaba po satu"><table class="tbl"><thead><tr><th scope="col">Sat</th>` +
+    `<div class="scroll" tabindex="0" role="region" aria-label="Otvaranja po satu"><table class="tbl"><thead><tr><th scope="col">Sat</th>` +
     HOUR_COLUMNS.map((c) => `<th scope="col" class="num">${escapeHtml(c.label)}</th>`).join('') +
     `</tr></thead><tbody>` +
     byHour
@@ -794,9 +748,7 @@ const TOC: readonly { id: string; label: string }[] = [
   { id: 'stanje', label: 'Stanje' },
   { id: 'prikupljanje', label: 'Prikupljanje' },
   { id: 'promatranje', label: 'Po satu' },
-  { id: 'zahtjevi', label: 'Zahtjevi' },
   { id: 'otvaranja', label: 'Otvaranja' },
-  { id: 'sesije', label: 'Sesije' },
   { id: 'izvori', label: 'Izvori' },
   { id: 'model', label: 'Model' },
   { id: 'po-danu', label: 'Po danu' },
@@ -913,7 +865,7 @@ function shell(view: StatsView, titlePrefix: string, body: string): string {
 <h1>Kaj ima? <span>/ Stanje i statistika</span></h1>
 <p class="window">${view.days} dana do ${escapeHtml(view.today)} · od ${escapeHtml(view.since)} · Europe/Zagreb</p>
 ${rangeSwitcher(view.days)}
-<p class="exports"><a href="/stats/export.csv?days=${view.days}">export.csv</a> · <a href="/stats/grad.csv?days=${view.days}">grad.csv (za Grad, zaokruženo)</a> · <a href="/stats/data.json?days=${view.days}">data.json</a></p>
+<p class="exports"><a href="/stats/export.csv?days=${view.days}">export.csv</a> · <a href="/stats/data.json?days=${view.days}">data.json</a></p>
 </header>
 <main id="sadrzaj" tabindex="-1">
 ${body}
@@ -975,9 +927,7 @@ export function renderStatsPage(view: StatsView): string {
     coverageLine(view) +
     acquisitionSection(view, rows, ops.nowMs) +
     observationSection({ ...view, ops }) +
-    trafficSection(rows) +
-    engagementSection(rows) +
-    sessionsSection(rows) +
+    engagementSection(view, rows) +
     sourcesSection(rows) +
     modelSection(view, rows) +
     `<section>${dayTable(view)}</section>` +
