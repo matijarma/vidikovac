@@ -1,7 +1,9 @@
 // Page entry for /dev/, the owner's review grid: the app at / with ?DEV, on the phone at 390 x 844
 // and at the desk at 1440 x 900, side by side, each drawn at its own size and scaled to its cell
-// (ui/dev.css fits them to the window). The frames carry ?DEV themselves; the grid adds nothing else.
+// (ui/dev.css fits them to the window). The frames carry ?DEV themselves; the grid's own header carries the DEV
+// mark ("Kaj ima?dev", OD13), whose × leaves for /.
 import { bootPage } from '../boot';
+import { devMarkSlot, showDev, turnDevOn } from '../core/dev-mode';
 import { escapeAttribute, escapeHtml } from '../ui/dom/escape';
 import '../ui/tokens.css';
 import '../ui/base.css';
@@ -15,6 +17,8 @@ const FRAMES = [
 type FrameId = (typeof FRAMES)[number]['id'];
 
 const { i18n } = bootPage({ page: 'dev' });
+try { turnDevOn(window.sessionStorage); } catch { /* storage disabled: the frames carry ?DEV all the same */ }
+void showDev(i18n, 'all', { offHref: '/' });
 
 // The frames' aspect ratios, which ui/dev.css turns into the row's height and the two columns.
 const ratio = (id: FrameId): string => {
@@ -28,7 +32,7 @@ const stem = name.endsWith('?') ? name.slice(0, -1) : name;
 const head = document.createElement('header');
 head.className = 'dev-head';
 head.dataset.testid = 'dev-head';
-head.innerHTML = `<a class="dev-brand" href="/">${escapeHtml(stem)}${name.endsWith('?') ? '<span class="dev-brand-mark">?</span>' : ''}</a>`;
+head.innerHTML = `<a class="dev-brand" href="/">${escapeHtml(stem)}${name.endsWith('?') ? '<span class="dev-brand-mark">?</span>' : ''}</a>${devMarkSlot()}`;
 document.body.prepend(head);
 
 const root = document.querySelector<HTMLElement>('#dev-grid')!;

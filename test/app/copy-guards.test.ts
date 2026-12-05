@@ -172,15 +172,6 @@ describe('the word "zid": never the screen, while a proper name keeps it [O-66]'
 });
 
 describe('canonical sentences', () => {
-  it('the /hitno link says one label everywhere it stands (common.links.hitno is canonical)', () => {
-    // shared.safetyOpen had no reader and is gone (WP5 A1); the labels it pinned still agree.
-    // landing.pages.hitno ("Sigurnost, otvorena svima") is a page description in a list of them, not this label.
-    expect(hr.common.links.hitno).toBe('Sigurnost, bez skeniranja');
-    for (const twin of ['landing.actions.safety']) {
-      expect(leaf(HR, twin), `${twin} (hr)`).toBe(hr.common.links.hitno);
-      expect(leaf(EN, twin), `${twin} (en)`).toBe(en.common.links.hitno);
-    }
-  });
   // §13 #13: the register caveat is said once, on /izvori, never on the wall [O-27]; the owner's words, byte-exact (WP5 B1).
   it('/izvori says the city catalogue\'s register sentence once, in the owner\'s words, and no other page or catalogue repeats it', () => {
     const REGISTER = 'Podaci gradskog kataloga (kultura, baština, voda, WC, tržnice …) su iz registara, ne provjera uživo; obuhvat zaštite baštine označava zaštićeno područje, ne ulaz.';
@@ -222,11 +213,9 @@ describe('theme words', () => {
 });
 
 describe('hostname', () => {
-  it('never appears in a catalogue; the share sentence carries a {host} slot', () => {
+  it('never appears in a catalogue', () => {
     expect(JSON.stringify(hr)).not.toContain('zagreb.aningfilm.hr');
     expect(JSON.stringify(en)).not.toContain('zagreb.aningfilm.hr');
-    expect(hr.session.shareBody).toContain('{host}/s');
-    expect(en.session.shareBody).toContain('{host}/s');
   });
 });
 
@@ -269,7 +258,7 @@ describe('an arrival time is never bare (WP5)', () => {
   ];
   const sheet = (locale: 'hr' | 'en'): string => stopDetailMarkup(createDefaultI18n(locale), {
     stop: STOP, routes: [{ id: '11', short: '11', long: 'Črnomerec - Dubec', type: 0 }], counts: new Map(), delays: new Map(),
-    kiosk: false, arrivals: ROWS, arrivalsStatus: 'live',
+    arrivals: ROWS, arrivalsStatus: 'live',
   });
   /** Every row of the stop's list: its first three (arrival-rows), then the rest under "Vozni red" (timetable-rows). */
   const arrivalRows = (html: string): string[] => {

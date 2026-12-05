@@ -96,7 +96,6 @@ function fakeMaps(initial: FakeState = {}) {
 interface CtxOptions {
   maps?: MapSlots;
   selection?: PublicSelection | null;
-  kiosk?: boolean;
   lightweight?: boolean;
   snapshots?: Partial<Record<ModuleSnapshot['module'], ModuleSnapshot>>;
   locale?: 'hr' | 'en';
@@ -119,11 +118,10 @@ function ctx(o: CtxOptions = {}) {
     snapshots: o.snapshots ?? { 'zet-rt': ZET, prometnice: PROMETNICE, dogadanja: DOGADANJA },
     now: NOW,
     maps: o.maps,
-    kiosk: o.kiosk,
     lightweight: o.lightweight,
     view: { layer: 'u-pokretu', selection: o.selection ?? null, filters: {} },
     navigate,
-    mapView: o.kiosk ? undefined : { full: false, toggle },
+    mapView: { full: false, toggle },
     screen: { surface: 'phone', locale: o.locale ?? 'hr', theme: 'light', themePreference: 'light', lightweight: false, reducedMotion: false },
     saved: { list: () => savedList, has: (kind, id) => savedList.some((ref) => ref.kind === kind && ref.id === id) },
     nearby: o.nearby === null ? undefined : o.nearby ?? NEARBY,
@@ -286,15 +284,13 @@ describe('the transport workspace', () => {
     // flipped would announce the off state as "Cijela mreža na karti, off".
     expect(off.getAttribute('aria-checked')).toBe('false');
     expect(text(off)).toBe('Samo ova linija na karti');
-    // A vehicle detail carries the same row; a public screen carries none.
+    // A vehicle detail carries the same row.
     last().options.onSelect!({ kind: 'vehicle', id: 'vehicle:1' });
     expect(q<HTMLButtonElement>('[data-action=toggle-line-focus]').getAttribute('aria-checked')).toBe('false');
     stop();
     // No device store to write to (the lightweight path, a unit context): no
     // switch is offered at all, the way the map-mode button is not.
     render(ctx({ maps, selection: { kind: 'route', id: '6' } }).context);
-    expect(document.querySelector('[data-action=toggle-line-focus]')).toBeNull();
-    render(ctx({ maps, kiosk: true, selection: { kind: 'route', id: '6' } }).context);
     expect(document.querySelector('[data-action=toggle-line-focus]')).toBeNull();
   });
 
@@ -576,23 +572,11 @@ describe('the map, the paired screen and the feed', () => {
     expect(text(q('[data-testid=closure-window]'))).toBe('do 12. 9. 00:00'); // one end named: the sentence names that end only
   });
 
-  it('a stale feed holds the map’s vehicles where they are; a kiosk gets a still map, bigger symbols, trams first, no controls and an open sheet', () => {
+  it('a stale feed holds the map’s vehicles where they are', () => {
     const { maps, last } = fakeMaps({ vehicles: VEHICLES, net: NET });
     const stale = { ...ZET, status: 'stale' as const, sourceUpdatedAt: new Date(NOW - 400_000).toISOString() };
     render(ctx({ maps, snapshots: { 'zet-rt': stale, prometnice: PROMETNICE } }).context);
     expect(last().setFeedState).toHaveBeenLastCalledWith('stale');
-    const kiosk = fakeMaps({ vehicles: VEHICLES, net: NET });
-    const board = ctx({ maps: kiosk.maps, kiosk: true }).context;
-    board.mapMode = createMapModeStore({ storage: memoryStorage().storage });
-    render(board);
-    expect(kiosk.last().options).toMatchObject({ interactive: false, symbolScale: 1.35, attributionCompact: false });
-    expect([...(kiosk.last().options.modes ?? [])]).toEqual([0]); // the board keeps trams first
-    expect(q<HTMLElement>('[data-testid=transport-toolbar]').hidden).toBe(true);
-    expect(q<HTMLElement>('[data-testid=map-mode-toggle]').hidden).toBe(true); // a public screen has no finger for the switch
-    expect(q<HTMLElement>('[data-testid=transport-workspace]').dataset).toMatchObject({ kiosk: 'true', sheet: 'open' });
-    // A public display prints no caveat under its sheet (companion brief §12); the phone keeps the note.
-    expect(q<HTMLElement>('[data-testid=transport-note]').hidden).toBe(true);
-    expect(text(q('[data-testid=transport-note]'))).toBe('');
   });
 });
 
@@ -836,12 +820,6 @@ describe('the detail head’s save toggle and cast button (T2.7, D5, B.3 saved-s
     render(ctx({ maps, selection: { kind: 'route', id: '11' } }).context);
     expect(document.querySelector('[data-testid=detail-cast]')).toBeNull();
     expect(q('[data-testid=route-title]').textContent).toContain('11');
-  });
-  it('kiosk carries neither: a public screen has no finger to press them', () => {
-    const { maps } = fakeMaps({ vehicles: VEHICLES, net: NET });
-    render(ctx({ maps, kiosk: true, selection: { kind: 'route', id: '11' } }).context);
-    expect(document.querySelector('.t-save')).toBeNull();
-    expect(document.querySelector('[data-testid=detail-cast]')).toBeNull();
   });
   it('save, unsave and cast bubble past the workspace to whatever wraps it (no stopPropagation on its own delegated handler)', () => {
     const { maps } = fakeMaps({ vehicles: VEHICLES, net: NET });
@@ -1202,7 +1180,7 @@ describe('the frame: Karta opens on the place', () => {
     expect(none.last().options.stop).toBeNull();
   });
 
-  it('draws every mode on the phone, trams alone on the schema, and trams first only on the kiosk board', () => {
+  it('draws every mode on the phone and trams alone on the schema', () => {
     const { maps, last } = fakeMaps({ vehicles: VEHICLES, net: NET });
     const phone = ctx({ maps }).context;
     phone.mapMode = createMapModeStore({ storage: memoryStorage().storage });
@@ -1211,12 +1189,9 @@ describe('the frame: Karta opens on the place', () => {
     phone.mapMode.set('schema');
     render(phone);
     expect([...(last().options.modes ?? [])]).toEqual([0]);
-    const board = fakeMaps({ vehicles: VEHICLES, net: NET });
-    render(ctx({ maps: board.maps, kiosk: true }).context);
-    expect([...(board.last().options.modes ?? [])]).toEqual([0]);
   });
 
-  it('hands the map the City\'s cycle paths when it is made and again when the city data brings new ones, and asks for them; the kiosk board draws none (owner, 29 Sep)', () => {
+  it('hands the map the City\'s cycle paths when it is made and again when the city data brings new ones, and asks for them (owner, 29 Sep)', () => {
     const SAVSKA: CityPath = { id: 'cp-savska', name: 'Savska cesta', kind: 'cycle', sourceId: 'cycle-paths',
       lines: [[[15.966, 45.803], [15.9665, 45.799]], [[15.9665, 45.799], [15.967, 45.795]]] };
     const VUKOVAR: CityPath = { id: 'cp-vukovar', name: 'Ulica grada Vukovara', kind: 'cycle', sourceId: 'cycle-paths', lines: [[[15.95, 45.8], [15.99, 45.8]]] };
@@ -1243,15 +1218,6 @@ describe('the frame: Karta opens on the place', () => {
     render(context);
     expect(last().setCityPaths).toHaveBeenCalledTimes(2);
     expect((spy(last().setCityPaths).mock.lastCall?.[0] as MapLine[]).map((line) => line.id)).toEqual(['cp-savska-0', 'cp-savska-1', 'cp-vukovar-0']);
-    // The kiosk board keeps the wall's contract: no paths drawn, none asked for.
-    const board = fakeMaps({ vehicles: VEHICLES, net: NET });
-    const kiosk = ctx({ maps: board.maps, kiosk: true }).context;
-    const boardEnsure = vi.fn();
-    kiosk.ensureCity = boardEnsure;
-    kiosk.city = { ...emptyCity(), paths: [SAVSKA] };
-    render(kiosk);
-    expect(board.last().setCityPaths).not.toHaveBeenCalled();
-    expect(boardEnsure.mock.calls.flat(2)).not.toContain('cycle-paths');
   });
 
   it('by default draws the cycle paths only while a BAJS station is selected, and always once the Još switch says so (owner, 30 Sep)', () => {

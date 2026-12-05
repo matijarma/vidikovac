@@ -66,15 +66,6 @@ function ctx(over: Partial<LayerContext> = {}): LayerContext {
 }
 const text = (el: Element | null): string => (el?.textContent ?? '').replace(/\s+/g, ' ').trim();
 
-// The screen this phone is paired to, the same stop the e2e fixture serves, so
-// the overview's stop branch (the place line, six lines on the board) is the
-// one a person in the café actually sees.
-const STOP = { id: '106_1', name: 'Trg bana J. Jelačića', lon: 15.97726, lat: 45.81286, routes: ['6', '11', '12', '13', '14', '17'] };
-const atStop = (over: Partial<LayerContext> = {}): LayerContext => ctx({
-  screen: { surface: 'phone', locale: 'hr', theme: 'light', themePreference: 'light', lightweight: false, reducedMotion: false, stop: STOP },
-  ...over,
-});
-
 // Fixtures with more rows than a single default page, for T1.4's paging tests.
 // Real shapes (module, kind, data) match the single-item SNAPSHOTS above.
 const MANY_ACTS: ModuleSnapshot = base(

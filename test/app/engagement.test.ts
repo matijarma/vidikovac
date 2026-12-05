@@ -719,10 +719,10 @@ describe('the entries that carry the count', () => {
   it('no entry imports the collector itself: it always arrives through the hooks, after the page', () => {
     for (const file of ['static.ts', 'statistika.ts', 'snimka.ts', 'prijava.ts', 'dashboard.ts']) {
       const source = read(`app/src/entries/${file}`);
-      expect(source, file).toMatch(/from '\.\.\/engagement-(?:hooks|session)'/);
+      expect(source, file).toMatch(/from '\.\.\/engagement-hooks'/);
       expect(source, file).not.toMatch(/from '\.\.\/engagement'/);
     }
-    for (const file of ['engagement-hooks.ts', 'engagement-session.ts']) {
+    for (const file of ['engagement-hooks.ts']) {
       expect(read(`app/src/${file}`), file).not.toMatch(/^import (?!type )[^;]*from '\.\/engagement';/m);
     }
   });

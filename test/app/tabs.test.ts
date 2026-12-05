@@ -37,7 +37,7 @@ describe('the map has one word: Karta', () => {
     desk.innerHTML = statusLineMarkup(i18n, shell({ surface: 'desktop' }));
     expect(desk.querySelector('[data-testid=desk-karta], [data-key=karta]')).toBeNull();
     expect(desk.textContent).not.toContain(TRANSPORT_TAB_WORD);
-    expect(i18n.t('session.documentTitle', { app: i18n.t('common.appName'), layer: i18n.t('layers.u-pokretu') })).toBe(`Kaj ima? · ${TRANSPORT_TAB_WORD}`);
+    expect(i18n.t('shell.documentTitle', { app: i18n.t('common.appName'), layer: i18n.t('layers.u-pokretu') })).toBe(`Kaj ima? · ${TRANSPORT_TAB_WORD}`);
   });
   it('tabs are Sada and Karta, and Događanja leads Još', () => {
     expect(PHONE_TABS.map((t) => t.layer)).toEqual(['grad-sada', 'u-pokretu']);

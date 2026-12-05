@@ -235,10 +235,8 @@ function saveButton(i18n: I18n, save: SavedRef & { on: boolean; name?: string })
   return `<button type="button" class="btn-quiet icon-btn t-save" data-action="${save.on ? 'unsave' : 'save'}" data-kind="${attr(save.kind)}" data-id="${attr(save.id)}" aria-pressed="${save.on ? 'true' : 'false'}" aria-label="${attr(label)}">${iconMarkup('star')}</button>`;
 }
 
-/** Every detail opens the same way: the way back, the save toggle (route and stop), then the title.
- *  A public screen has no finger to press any of them. */
-function detailHead(i18n: I18n, title: string, kiosk: boolean, extras?: DetailHeadExtras): string {
-  if (kiosk) return title;
+/** Every detail opens the same way: the way back, the save toggle (route and stop), then the title. */
+function detailHead(i18n: I18n, title: string, extras?: DetailHeadExtras): string {
   const buttons = [back(i18n)];
   if (extras?.save) buttons.push(saveButton(i18n, extras.save));
   // Presentation lives in the shared header on every workspace.
@@ -266,7 +264,6 @@ export interface VehicleDetailData {
   ahead?: string | null;
   delay: number | undefined;
   following: boolean;
-  kiosk: boolean;
   /** Whether the map is showing this line alone (core/line-focus-store.ts);
    *  null where there is no device store to write the choice to, and the
    *  switch is then not offered at all. */
@@ -284,27 +281,25 @@ export function vehicleDetailMarkup(i18n: I18n, d: VehicleDetailData): string {
   const nextStop = d.nextStop ? vetExternal('title', d.nextStop, 'row') : null;
   const ahead = d.ahead ? vetExternal('title', d.ahead, 'row') : null;
   const state = vehicleState(i18n, v);
-  const follow = d.kiosk
-    ? ''
-    : button({
-        action: d.following ? 'unfollow' : 'follow',
-        label: tr(i18n, d.following ? 'unfollow' : 'follow'),
-        id: 't-follow',
-        data: { id: v.id },
-        pressed: d.following,
-        className: d.following ? 'btn-ghost t-action' : 'btn btn-primary',
-      });
+  const follow = button({
+    action: d.following ? 'unfollow' : 'follow',
+    label: tr(i18n, d.following ? 'unfollow' : 'follow'),
+    id: 't-follow',
+    data: { id: v.id },
+    pressed: d.following,
+    className: d.following ? 'btn-ghost t-action' : 'btn btn-primary',
+  });
   // A pull-in is no longer its line (shared/city/depot-run.ts): no "Prikaži liniju", no line-only switch.
   const route = d.route && !v.depot ? button({ action: 'select-route', label: tr(i18n, 'showRoute'), data: { id: d.route.id } }) : '';
   return (
-    detailHead(i18n, `<h3 class="t-title" data-testid="vehicle-title">${badge(v.short, v.type, 'l')}<span>${esc(vehicleTitle(i18n, v))}</span></h3>`, d.kiosk) +
+    detailHead(i18n, `<h3 class="t-title" data-testid="vehicle-title">${badge(v.short, v.type, 'l')}<span>${esc(vehicleTitle(i18n, v))}</span></h3>`) +
     `<p class="t-lead" data-testid="vehicle-direction">${esc(capital(direction, locale))}</p>` +
     (nextStop ? `<p class="t-meta" data-testid="vehicle-next-stop">${esc(capital(nextStop, locale))}</p>` : '') +
     (ahead ? `<p class="t-meta" data-testid="vehicle-ahead">${esc(capital(ahead, locale))}</p>` : '') +
     `<p class="t-meta">${esc(line)}</p>` +
     (state ? `<p class="t-meta">${esc(capital(state, locale))}</p>` : '') +
-    (d.kiosk ? '' : actions([follow, route])) +
-    (d.kiosk || d.lineFocus === null || v.depot ? '' : lineFocusSwitch(i18n, d.lineFocus)) +
+    actions([follow, route]) +
+    (d.lineFocus === null || v.depot ? '' : lineFocusSwitch(i18n, d.lineFocus)) +
     (d.following ? `<p class="t-hint" data-testid="following-note">${esc(tr(i18n, 'followingNote'))}</p>` : '')
   );
 }
@@ -318,7 +313,6 @@ export interface RouteDetailData {
   stops: RouteStop[];
   /** The network artefact is in: an empty stop list means the route has none, not "still loading". */
   hasNetwork: boolean;
-  kiosk: boolean;
   /** The stop-sequence fold is open: every stop shown. */
   stopsOpen: boolean;
   /** Whether the map is showing this line alone (core/line-focus-store.ts);
@@ -364,10 +358,10 @@ export function routeDetailMarkup(i18n: I18n, d: RouteDetailData): string {
       ? `<ol class="t-list t-stops" id="${listId('stops')}" data-testid="route-stops">${stopRows}</ol>${stopsFold}`
       : `<p class="t-empty">${esc(i18n.t(d.hasNetwork ? 'status.empty' : 'status.loading'))}</p>`;
   return (
-    detailHead(i18n, `<h3 class="t-title" data-testid="route-title">${badge(route.short, route.type, 'l')}<span>${esc(vetExternal('name', route.long, 'row') || tr(i18n, 'routeTitle', { short: vetExternal('headsign', route.short, 'row') ?? '' }))}</span></h3>`, d.kiosk, { save: { kind: 'route', id: route.id, on: d.saved ?? false } }) +
+    detailHead(i18n, `<h3 class="t-title" data-testid="route-title">${badge(route.short, route.type, 'l')}<span>${esc(vetExternal('name', route.long, 'row') || tr(i18n, 'routeTitle', { short: vetExternal('headsign', route.short, 'row') ?? '' }))}</span></h3>`, { save: { kind: 'route', id: route.id, on: d.saved ?? false } }) +
     `<p class="t-lead" data-testid="route-meta">${esc(meta)}</p>` +
-    (d.kiosk ? '' : actions([showOnMap(i18n)])) +
-    (d.kiosk || d.lineFocus === null ? '' : lineFocusSwitch(i18n, d.lineFocus)) +
+    actions([showOnMap(i18n)]) +
+    (d.lineFocus === null ? '' : lineFocusSwitch(i18n, d.lineFocus)) +
     `<section class="t-block">${sectionHead(tr(i18n, 'routeVehicles'), 4)}${vehicles}</section>` +
     `<section class="t-block">${sectionHead(tr(i18n, 'routeStops'), 4)}${stops}</section>`
   );
@@ -378,7 +372,6 @@ export interface StopDetailData {
   routes: RouteEntry[];
   counts: ReadonlyMap<string, number>;
   delays: ReadonlyMap<string, number>;
-  kiosk: boolean;
   /** Whether this stop is in the reader's saved-store list; the head's save toggle reflects it. */
   saved?: boolean;
   /** What comes next here, already merged across the stop's platforms and
@@ -399,7 +392,7 @@ export interface StopDetailData {
   timetable?: readonly ArrivalRow[];
   /** Lines whose departures ZET cancelled with a no-service alert and that this
    *  sheet therefore leaves out (arrivalsAt's `cancelledRoutes`, at most three):
-   *  one note each. The sheet says it; the wall never does. */
+   *  one note each. */
   cancelledRoutes?: readonly string[];
   /** While ZET's fleet deviates (upgrade U2): the note under the rows in place of arrivals.note, with the two
    *  numbers and that the times are the timetable's (arrivals.noteReduced, filled by transport/workspace.ts). */
@@ -529,11 +522,11 @@ export function stopDetailMarkup(i18n: I18n, d: StopDetailData): string {
   const name = vetExternal('name', d.stop.name, 'row') ?? '';
   return (
     `<div class="t-stop-board" data-testid="stop-board">` +
-    detailHead(i18n, `<h3 class="t-title" data-testid="stop-title">${esc(name)}</h3>`, d.kiosk, { save: { kind: 'stop', id: d.stop.id, name, on: d.saved ?? false } }) +
+    detailHead(i18n, `<h3 class="t-title" data-testid="stop-title">${esc(name)}</h3>`, { save: { kind: 'stop', id: d.stop.id, name, on: d.saved ?? false } }) +
     arrivalsSection(i18n, d) +
     '</div>' +
     `<p class="t-meta" data-testid="stop-meta">${esc(meta)}</p>` +
-    (d.kiosk ? '' : actions([showOnMap(i18n)])) +
+    actions([showOnMap(i18n)]) +
     `<section class="t-block">${sectionHead(tr(i18n, 'stopRoutes'), 4)}${lead}<ul class="t-list" data-testid="stop-routes">${rows}</ul></section>`
   );
 }
@@ -576,14 +569,14 @@ function closureDescription(item: FeedItem): string {
 /** One closure: the mark and the street at title, the type words at body, the window as one sentence, then the
  *  description as prose when the module has one (closureDescription). `now` decides whether the end is a fact
  *  (closureEndKnown). */
-export function closureDetailMarkup(i18n: I18n, item: FeedItem, kiosk: boolean, now: number): string {
+export function closureDetailMarkup(i18n: I18n, item: FeedItem, now: number): string {
   const window = closureWindow(i18n, item, now);
   const description = closureDescription(item);
   return (
-    detailHead(i18n, `<h3 class="t-title" data-testid="closure-title">${closureMark()}<span>${esc(vetExternal('name', item.title, 'row') ?? '')}</span></h3>`, kiosk) +
+    detailHead(i18n, `<h3 class="t-title" data-testid="closure-title">${closureMark()}<span>${esc(vetExternal('name', item.title, 'row') ?? '')}</span></h3>`) +
     `<p class="t-lead">${esc(closureWords(i18n, item))}</p>` +
     (window ? `<p class="t-meta" data-testid="closure-window">${esc(window)}</p>` : '') +
     (description ? `<p class="t-prose">${esc(description)}</p>` : '') +
-    (kiosk ? '' : actions([showOnMap(i18n)]))
+    actions([showOnMap(i18n)])
   );
 }

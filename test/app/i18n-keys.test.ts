@@ -105,7 +105,7 @@ function missingIn(sources: Record<string, string>): string[] {
 describe('the missing-key check', () => {
   it('names the two keys that reached the page raw before WP0', () => {
     expect(missingIn({
-      'app/src/dashboard.ts': "i18n.t('kiosk.qrLabel', { code }); i18n.t('kiosk.invite.qrLabel', { code });",
+      'app/src/dashboard.ts': "i18n.t('kiosk.qrLabel', { code }); i18n.t('arrivals.now');",
       'app/src/layers/grad-teaser.ts': "i18n.t('kiosk.teaserPublished', { time }); i18n.t('kiosk.say.today');",
     })).toEqual([
       'en: kiosk.qrLabel (app/src/dashboard.ts:1)',

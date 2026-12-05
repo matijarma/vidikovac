@@ -139,16 +139,6 @@ describe('catalogs', () => {
     expect('Više grada.').not.toMatch(formal);
     expect('Vi možete nastaviti.').toMatch(formal);
   });
-  it('carries the approved copy verbatim', () => {
-    expect(hr.session.unlocked).toBe('Otključano · {label} · do {time}');
-    // The end clears the content (WP4 step 11), so the minute's warning promises nothing about what stays.
-    expect(hr.session.expiring60).toBe('Još minuta.');
-    expect(en.session.expiring60).toBe('One minute left.');
-    // The end of the ten minutes [O-59], [O-62] (WP4 step 11): the owner's three sentences, verbatim.
-    expect(hr.session.expired).toBe('Deset minuta je prošlo. Zaslon u blizini otključava novih 10 minuta.');
-    expect(hr.session.expiredHint).toBe('Sigurnost ostaje otvorena na /hitno.');
-    expect(hr.session.expiredCta).toBe('Skeniraj za novih 10 minuta');
-  });
 });
 
 describe('createDefaultI18n', () => {
@@ -156,7 +146,7 @@ describe('createDefaultI18n', () => {
     const i18n = createDefaultI18n();
     expect(DEFAULT_LOCALE).toBe('hr');
     expect(SUPPORTED_LOCALES).toEqual(['hr', 'en']);
-    expect(i18n.t('session.unlocked', { label: 'kafić', time: '14:32' })).toBe('Otključano · kafić · do 14:32');
+    expect(i18n.t('shell.weatherLabel', { weather: '21 °C' })).toBe('21 °C. Otvori Vrijeme.');
     expect(i18n.setLocale('en')).toBe('en');
     expect(i18n.t('common.copy')).toBe('Copy');
     expect(i18n.t('nonexistent.key')).toBe('nonexistent.key');

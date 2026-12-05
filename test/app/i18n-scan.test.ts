@@ -126,8 +126,7 @@ describe('i18n-scan on app/src', () => {
   });
 
   it('knows the reference forms the plan names', () => {
-    expect(scan.keys.has('presentation.takeover')).toBe(true);
-    expect(scan.keys.has('kiosk.invite.qrLabel')).toBe(true);
+    expect(scan.keys.has('shell.weatherLabel')).toBe(true);
     expect(scan.keys.has('shell.skip')).toBe(true);
     expect(scan.keys.has('arrivals.now')).toBe(true);
     expect(scan.plurals.has('transport.platforms')).toBe(true);

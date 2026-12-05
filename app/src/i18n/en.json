@@ -5,7 +5,6 @@
     "share": "Share",
     "close": "Close",
     "back": "Back",
-    "unavailable": "Unavailable",
     "dismiss": "Dismiss notification",
     "openSource": "Open the original",
     "language": "Language",
@@ -18,12 +17,9 @@
     },
     "showMore": "Show {count} more",
     "links": {
-      "hitno": "Safety, no scan needed",
       "izvori": "Data sources",
       "privatnost": "Privacy",
-      "pristupacnost": "Accessibility",
-      "scan": "Type a code",
-      "home": "Home"
+      "pristupacnost": "Accessibility"
     }
   },
   "freshness": {
@@ -64,7 +60,6 @@
     "moreTitle": "More"
   },
   "shell": {
-    "remaining": "{time} left",
     "paused": "Refreshing is paused; the view holds the data as of {time}.",
     "wordmarkLabel": "Kaj ima?, home page",
     "wordmarkSada": "Kaj ima?, back to Now",
@@ -95,27 +90,6 @@
   },
   "weatherStatus": {
     "sunset": "sunset {time}"
-  },
-  "timeband": {
-    "sada": "now",
-    "today": "today",
-    "afternoon": "afternoon",
-    "tonight": "tonight",
-    "night": "overnight",
-    "tomorrow": "tomorrow",
-    "week": "this week",
-    "seg": {
-      "sada": "now",
-      "today": "today",
-      "afternoon": "p.m.",
-      "tonight": "tonight",
-      "night": "night",
-      "tomorrow": "tomorrow",
-      "week": "week"
-    },
-    "headUntil": "until {time}",
-    "headFrom": "from {time}",
-    "headUntilDate": "until {date}"
   },
   "weather": {
     "now": "Now",
@@ -289,7 +263,6 @@
     "live": "live",
     "note": "Estimated from ZET’s own vehicle data; the rest follow the timetable.",
     "none": "No announced departures.",
-    "frozen": "The session ended before the timetable arrived.",
     "down": "The timetable is unavailable right now.",
     "timetable": "Timetable",
     "cancelledRoute": "Line {route}: ZET reports cancelled departures.",
@@ -324,7 +297,6 @@
     "vehiclesNow_few": "{count} vehicles moving",
     "vehiclesNow_other": "{count} vehicles moving",
     "noVehiclesNow": "No vehicle of this route is moving right now.",
-    "screenStop": "This screen’s stop",
     "mapLoading": "Loading the map",
     "tilesFailed": "The base map is unavailable right now; routes, stops and vehicles are still shown.",
     "mapUnavailable": "The map is not available in this browser. Search, routes and stops work without it.",
@@ -366,14 +338,6 @@
     "notifyOn_other": "{count} alerts on",
     "notifyOff": "off"
   },
-  "cast": {
-    "target": "Screen: {label}",
-    "targetStop": "Screen: {label} · stop {stop}",
-    "noScreen": "This session has no screen.",
-    "peer": "The screen follows the phone that scanned the code.",
-    "frozen": "The session has ended; the screen no longer receives the view.",
-    "connecting": "Connecting to the screen"
-  },
   "notify": {
     "title": "In-app highlights",
     "delays": "Delays over 5 min on saved lines",
@@ -410,52 +374,6 @@
     "languageAction": "Change the language to {name}.",
     "languageCurrent": "Currently: {name}",
     "about": "About the app"
-  },
-  "session": {
-    "unlocked": "Unlocked · {label} · until {time}",
-    "unlockedAnnounce": "Unlocked until {time}",
-    "pillLabel": "Unlocked until {time}, open session details",
-    "joinedPeer": "Five minutes from the person beside you · until {time}",
-    "labelScreen": "screen",
-    "expiring60": "One minute left.",
-    "expiring20": "Twenty seconds left.",
-    "expired": "Ten minutes have passed. A nearby screen unlocks another 10 minutes.",
-    "expiredTitle": "The session has ended",
-    "expiredHint": "Safety stays open at /hitno.",
-    "expiredCta": "Scan for another 10 minutes",
-    "revoked": "The screen was switched off and the session ended.",
-    "revokedCta": "Scan another screen",
-    "connecting": "Connecting",
-    "disconnected": "The connection was lost and is being restored.",
-    "reconnectingVisible": "Reconnecting. The countdown continues.",
-    "noTicket": "The session cannot resume in this browser. Scan the code again.",
-    "accessDenied": "Access to the data was refused. Close the page and open it again.",
-    "resumeRefresh": "Resume refreshing",
-    "refreshNow": "Refresh now",
-    "share": "Share the city",
-    "shareTitle": "Share the city",
-    "shareToPhone": "To a phone",
-    "shareBody": "Another person scans this code or types the letters at {host}/s. They get their own five minutes; your time does not change. The code changes every 30 seconds.",
-    "shareUnavailable": "This session came from another person and cannot be shared further.",
-    "shareTooLate": "Too little time left to share.",
-    "shareHint": "Five minutes for the person beside you, once.",
-    "shareRotates": "New code in {seconds} s",
-    "shareReadAloud": "Read aloud: {spelled}",
-    "shareCopy": "Copy the code",
-    "shareCopied": "The code is copied.",
-    "sharePeerJoined": "Another device has joined.",
-    "documentTitle": "{app} · {layer}",
-    "sheetTitle": "Unlocked until {time}",
-    "sheetScreen": "From the screen {label}, stop {stop}.",
-    "sheetScreenOnly": "From the screen {label}.",
-    "sheetStop": "From the screen at stop {stop}.",
-    "sheetScreenNearby": "From a screen nearby.",
-    "sheetDevices_one": "There is {count} device on this view.",
-    "sheetDevices_other": "There are {count} devices on this view.",
-    "sheetPeer": "Five minutes from the person beside you.",
-    "sheetTemporary": "The screen is valid until {when}.",
-    "frozenBadge": "expired",
-    "snapshotAt": "data from {time}"
   },
   "export": {
     "copied": "Copied with the source line.",
@@ -507,106 +425,7 @@
     "from": "from {time}",
     "ongoing": "ongoing"
   },
-  "landing": {
-    "quickNav": "Quick access",
-    "titleScreen": "Less screen time.",
-    "titleCity": "More city.",
-    "location": "Zagreb, at hand.",
-    "lead": "Your tram. Tonight’s plans. What’s changing in your neighbourhood. Find what you need, then go on your way.",
-    "intro": "Kaj ima? brings the city’s open data to a public screen and into your hand.",
-    "actions": {
-      "scan": "Scan or type a code",
-      "safety": "Safety, no scan needed",
-      "kiosk": "Open the city screen",
-      "story": "See how it works",
-      "try": "Try it",
-      "scanShort": "Enter a code",
-      "proposal": "Read the project proposal",
-      "stats": "See the statistics",
-      "snimka": "Three days without trams",
-      "newTab": "Opens in a new tab"
-    },
-    "captureCaption": "Actual application captures. Data in these images is not the current state.",
-    "captureShort": "Application capture",
-    "story": {
-      "label": "From a screen to an encounter",
-      "title": "Come by. Find out. Move on.",
-      "intro": "Access begins in a real place. And ends with more time for it.",
-      "approachTitle": "Come by.",
-      "approachBody": "In a café, library or district office: a window onto what’s happening around you. The screen is useful even without a phone.",
-      "approachNote": "A public screen. Useful on its own.",
-      "takeTitle": "Take it.",
-      "takeBody": "Scan a code and the city is on your device for ten minutes. No account or installation. Browse privately, then use Screen to show something you choose on the public display.",
-      "takeNote": "Ten minutes for what you need.",
-      "shareTitle": "Share it.",
-      "shareBody": "The person next to you scans your code and gets five minutes of their own. Your time stays the same. A small reason to meet.",
-      "shareNote": "Five minutes for another person, once.",
-      "leaveTitle": "Move on.",
-      "leaveBody": "Ten minutes later, the content clears from your phone. What remains is a button to scan again and Safety at /hitno. Nothing calls you back.",
-      "leaveNote": "The city is waiting.",
-      "safety": "Safety is always open, without a code or a time limit."
-    },
-    "evidence": {
-      "label": "One city, different views",
-      "title": "What does the city have to tell you?",
-      "intro": "No hunting through municipal websites. Each view starts with what is useful to you.",
-      "transitTitle": "Your route, on the map.",
-      "transitBody": "ZET vehicles, stop search and route status. A route’s delay is not an arrival prediction.",
-      "dayTitle": "Now. Tonight. Tomorrow.",
-      "dayBody": "Transport and changes in your neighbourhood beside what is coming up: events, announcements and City decisions, each with its own time and source.",
-      "eventsTitle": "Beyond the last tram.",
-      "eventsBody": "The city’s programme with a date, a place and an original source. Save an event to your calendar.",
-      "domains": "Now · Map · Weather · Safety · City · Events"
-    },
-    "liveTitle": "Zagreb now",
-    "liveWeather": "Weather · Maksimir",
-    "liveSafety": "Warnings · DHMZ",
-    "liveTransit": "Transport · ZET",
-    "liveSources": "These are source data, not screenshots. A timestamp beside a reading belongs to its source; availability checks are shown separately.",
-    "live": {
-      "idle": "Data loads with JavaScript enabled.",
-      "retry": "Refresh data"
-    },
-    "trial": {
-      "label": "Try the working prototype",
-      "title": "Over to you.",
-      "intro": "No public screen nearby? Set one up in your browser to try it.",
-      "screenTitle": "First, open a screen.",
-      "screenBody": "Type an address or a stop, or leave the field empty for the whole city, then press Start. Place, frame and the rest change later, with a long press on “Kaj ima?” on the screen. If a screen is already set up, its existing setup will open.",
-      "phoneTitle": "Then take the city with you.",
-      "phoneBody": "Keep the screen open and scan its code with your phone. On a single device, open code entry in a second tab.",
-      "sameDevice": "Enter a code in another tab",
-      "validity": "A temporary screen lasts 24 hours. Scanning opens a normal ten-minute session.",
-      "haveCode": "Already have a code?",
-      "noPhone": "No phone? The screen still shows the city, and Safety is open to everyone."
-    },
-    "purpose": {
-      "label": "A public service, on a human scale",
-      "title": "For people who live the city.",
-      "presenceTitle": "Presence, not attention.",
-      "presenceBody": "Nobody pays anything, in money or attention. No ads, accounts or personal tracking within the product.",
-      "screensTitle": "Places that already exist.",
-      "screensBody": "A café. A library. A district office. The vision is a network of useful screens on devices these places already have.",
-      "openTitle": "Sources in plain sight.",
-      "openBody": "Every view names its source. The code is open, and derived datasets are available to download under their respective terms.",
-      "countTitle": "We count events, not people.",
-      "countBody": "What the app counts, and what Zagreb gets from it, is public and live, without a single piece of personal data.",
-      "proposal": "A working prototype for an application to the City of Zagreb. A pilot in city venues is proposed through funding and partnership with the City."
-    },
-    "pagesNav": "Pages",
-    "pages": {
-      "hitno": "Safety, open to everyone",
-      "izvori": "Data sources and licences",
-      "open": "Open data to download"
-    },
-    "footerCode": "Source code on GitHub",
-    "footerLicence": "AGPL-3.0-or-later · Aning Film · Zagreb, 2026.",
-    "footerClosing": "See you in the city."
-  },
   "kiosk": {
-    "invite": {
-      "qrLabel": "QR code to unlock. Code: {code}"
-    },
     "weather": {
       "humidity": "humidity {value} %",
       "wind": "wind {dir} {speed} m/s",
@@ -681,9 +500,6 @@
       "dryUntil": "Dry until {time}.",
       "hourlyTemp": "Around {time} {temp} °C."
     },
-    "session": {
-      "selectedStop": "Stop {stop}"
-    },
     "nearby": {
       "title": "Nearby",
       "pill": "{km} km · ~{min} min",
@@ -738,39 +554,6 @@
     "paired": {
       "serviceLine": "ZET: {seen} moving, about {expected} by the timetable"
     }
-  },
-  "presentation": {
-    "title": "On the public screen",
-    "present": "Show this view",
-    "stop": "Return to city overview",
-    "current": "Currently on screen",
-    "next": "This view",
-    "overview": "City overview",
-    "self": "You control the screen",
-    "other": "Another visitor controls the screen",
-    "ready": "The screen is ready",
-    "pending": "Waiting for the screen to confirm",
-    "displayed": "Displayed on the screen.",
-    "notConfirmed": "Display not confirmed. Check the screen or try again.",
-    "offline": "The screen is offline. Your own view still works.",
-    "unsupported": "Refresh the public screen before presenting.",
-    "replaced": "This screen is open in another tab. Refresh this page to bring it back here.",
-    "districtEmpty": "No active works or closures are assigned to this district in the available data.",
-    "quakeSummary": "Earthquakes · 72 h · 150 km",
-    "pharmacySummary": "On-duty pharmacy",
-    "pharmacyChecked": "City of Zagreb · checked {date}",
-    "unavailable": "The selected content is no longer available.",
-    "changed": "The public view has changed. Check what is now showing.",
-    "takeover": "Take over and show",
-    "confirm": "This will replace the other visitor’s presentation. Their personal session stays open.",
-    "cancel": "Keep the current presentation",
-    "private": "Browsing stays on your device. Only this selected view goes to the screen.",
-    "connected": "The view is open on your device.",
-    "showing": "On screen: {name}",
-    "until": "until {time}",
-    "notAllowed": "This session cannot control that screen.",
-    "tooMany": "Too many presentation changes. Continue browsing on your device.",
-    "retry": "Try again"
   },
   "motion": {
     "note": "Each position is computed from that vehicle’s own reports, the track geometry and the timetable; ZET publishes neither heading nor speed.",
@@ -906,10 +689,8 @@
     "chip": "dev",
     "menu": "Developer mode",
     "off": "Turn developer mode off",
-    "screen": "Screen",
     "phone": "Phone",
     "desktop": "Computer",
-    "hitno": "Emergency",
     "all": "All together"
   }
 }

@@ -36,9 +36,9 @@ const root = document.querySelector<HTMLElement>('#dash')!;
 // before anything reads it, and the layer and the selection stay.
 const legacy = mapLegacyFragment(location.hash);
 if (legacy !== location.hash) history.replaceState(null, '', `${location.pathname}${location.search}${legacy}`);
-// DEV (core/dev-mode.ts): the query flag alone; the same app, never counted.
+// DEV (core/dev-mode.ts): the query flag alone; the same app with the "Kaj ima?dev" mark (OD13), never counted.
 const dev = readDevMode(location.search);
-if (dev) void showDev();
+if (dev) void showDev(i18n, globalThis.matchMedia?.('(min-width: 60rem)').matches ? 'desktop' : 'phone');
 // The optional engagement count (engagement-hooks.ts): the app's surface, from the first moment, outside DEV.
 else engage({ surface: 'dashboard' });
 
