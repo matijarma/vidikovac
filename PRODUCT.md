@@ -44,7 +44,7 @@ WCAG AA rendered contrast, visible keyboard focus, 44px minimum targets, 48px pr
 ## Approval
 
 On 22 September 2026 the owner approved the companion round
-(`docs/companion-2026-09-22.md` §10 to §13). It supersedes, in the approvals
+(`docs/history/companion-2026-09-22.md` §10 to §13). It supersedes, in the approvals
 below: the one map-linked highlight held for 20 seconds and its pause control;
 the whole-city window as every screen's default; the one-button start and the
 header gear; tap-to-explore and the 90-second reset; the frozen attributed
@@ -99,7 +99,7 @@ follows the cleared screen is that people keep whatever data they need
 real-time ZET tracking "can perhaps be offered to remain pinned so that a
 person can easily walk with it without pressure until they catch the tram or
 bus". The owner calls it a whole layer and a development effort of its own
-(`docs/companion-2026-09-22.md` §14 and §17, Q25).
+(`docs/history/companion-2026-09-22.md` §14 and §17, Q25).
 
 The approvals below are kept as the product's history. Where the 22 September
 round replaced a rule, the sentence that states it begins

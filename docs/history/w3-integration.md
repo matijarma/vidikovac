@@ -36,7 +36,7 @@ The month archive keeps 90-day working evidence and hourly detail, plus
 730-day civil-day/band rollups. Every closed day is exported independently to
 private R2, using bounded compressed staging and a conditional immutable put.
 PITR and the sealed qualification corpus provide the other recovery paths.
-See [operations](recovery-operations.md).
+See [operations](../recovery-operations.md).
 
 ## Integration points
 
@@ -53,8 +53,8 @@ See [operations](recovery-operations.md).
    generated asset. `loadObservationRelease` verifies both motion hashes and
    its source hash. B may supply its verified release identity through this
    single adapter. The forecast `transitReleaseId()` seam is still B's to wire.
-4. Merge F/X3a and apply [the reader patch](integration/history-reader.patch)
-   and [the coverage/compaction patch](integration/history-report.patch) to
+4. Merge F/X3a and apply [the reader patch](../integration/history-reader.patch)
+   and [the coverage/compaction patch](../integration/history-report.patch) to
    X3a's producer. Keep X3a's method metadata, duration publication metadata
    and row ordering. Its 160-group rejection must not reintroduce M-2 for the
    default broad report; the new reader already indexes and compacts cells.
