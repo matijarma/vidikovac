@@ -6,7 +6,6 @@ import type { ExperienceActions } from '../core/contracts';
 import type { LineFocusStore } from '../core/line-focus-store';
 import type { BikeLanesStore } from '../core/bike-lanes-store';
 import type { MapModeStore } from '../core/map-mode-store';
-import type { Role } from '../../../worker/protocol';
 import type { ThemePreference } from '../ui/theme';
 
 export type ExportKind = 'ics' | 'geojson' | 'print';
@@ -14,10 +13,9 @@ export type ExportKind = 'ics' | 'geojson' | 'print';
 /**
  * Everything a layer renderer is allowed to know. No fetching, no timers.
  *
- * `ExperienceActions` (extended below) also carries the cast, saved and notify
- * state (B.3, D9): `saved` for what is starred in Promet, `notify` for the alert
- * switches, `cast` for whether "Na zaslon" can fire and why not when it can't, and
- * `stops` for the fetched stop catalogue. A layer reads them exactly as it reads
+ * `ExperienceActions` (extended below) also carries the saved and notify state
+ * (B.3, D9): `saved` for what is starred in Promet, `notify` for the alert
+ * switches, and `stops` for the fetched stop catalogue. A layer reads them exactly as it reads
  * `i18n` or `now`; none of them is fetched or owned here.
  */
 export interface LayerContext extends ExperienceActions {
@@ -48,8 +46,7 @@ export interface LayerContext extends ExperienceActions {
   schematic?: SchematicHost;
   /**
    * The page's full-map view mode (T10): a CSS state on the dashboard, never
-   * the Fullscreen API, so the session meander stays above the map by
-   * construction. `full` is the current state; the layer renders one button
+   * the Fullscreen API, so the shell stays above the map by construction. `full` is the current state; the layer renders one button
    * labelled for the state `toggle()` leads to. Absent on the kiosk and in
    * unit contexts, and the layer then renders no button.
    */
@@ -67,19 +64,9 @@ export interface LayerContext extends ExperienceActions {
   lightweight?: boolean;
   /** Kiosk layout: bigger type, no action buttons (no touch). */
   kiosk?: boolean;
-  /**
-   * The moment the view froze (the session's end), when it has. Every time
-   * line then reads "podaci od 13:57" and every live badge "snimka 13:57"
-   * (chrome.ts's snapshotLine builds the sentence). Absent while live.
-   */
-  frozenAt?: number;
-  /** The session as the shell knows it, for the views that name it (the directory's session row). */
-  /** The session's end and state; `live` false while the page polls nothing (before the join, a refused ticket, the end).
-   *  `role` and `label` say where it came from, as the session sheet does (experience/session-sheet.ts originSentence). */
-  session?: { expiresAt: number | null; frozen: boolean; live?: boolean; role?: Role | null; label?: string | null };
   /** The page's settings Još lists under "Osobne postavke" (experience/directory.ts): the theme preference while the page
-   *  has a theme controller, whether refreshing is paused and whether the header hides the countdown. Absent on the kiosk. */
-  settings?: { theme: ThemePreference | null; paused: boolean; countdownAlways: boolean };
+   *  has a theme controller, and whether refreshing is paused. Absent on the kiosk. */
+  settings?: { theme: ThemePreference | null; paused: boolean };
 }
 
 export type LayerRenderer = (ctx: LayerContext) => HTMLElement;

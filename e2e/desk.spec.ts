@@ -8,7 +8,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import { analyzeAtRest } from './axe-at-rest';
-import { experienceSnapshots, FIXTURE_DASHBOARD, installExperienceFixture } from './experience-fixtures';
+import { appReady, experienceSnapshots, FIXTURE_DASHBOARD, installExperienceFixture } from './experience-fixtures';
 import { DESKTOP_MIN_PX } from './lib';
 
 const WINDOWS = [{ width: 1440, height: 900 }, { width: 1920, height: 1080 }] as const;
@@ -23,7 +23,7 @@ const MAP_MIN_SHARE_OF_COLUMN = 0.7;
 async function open(page: Page): Promise<void> {
   await installExperienceFixture(page, await experienceSnapshots());
   await page.goto(FIXTURE_DASHBOARD);
-  await expect(page.getByTestId('session-label')).toBeVisible();
+  await appReady(page);
   await expect(page.getByTestId('sada-place')).toBeVisible();
 }
 
@@ -77,24 +77,6 @@ for (const window of WINDOWS) for (const zoom of ZOOMS) {
 
 test.describe('desk 1440×900 keyboard', () => {
   test.use({ viewport: { width: 1440, height: 900 }, locale: 'hr-HR' });
-
-  test('Escape closes the share sheet with its screen part and gives the focus back to the share button (F6, 5 Oct 2026)', async ({ page }) => {
-    await open(page);
-    const control = page.getByTestId('share-city');
-    await control.click();
-    const panel = page.getByTestId('presentation-panel');
-    await expect(panel).toBeVisible();
-    await expect(panel).toContainText('Ovaj pogled');
-    await expect(page.getByTestId('share-dialog')).toContainText('Na telefon');
-    await page.keyboard.press('Escape');
-    await expect(panel).toHaveCount(0);
-    await expect(page.getByTestId('share-dialog')).toHaveCount(0);
-    await expect(control).toBeFocused();
-    await control.click();
-    await expect(panel).toBeVisible();
-    await page.locator('[data-testid=share-dialog] [data-dialog-close]').click();
-    await expect(panel).toHaveCount(0);
-  });
 
   test('a stop chosen from the search with the keyboard keeps the focus on its board, and the list scrolls by keyboard (F7)', async ({ page }) => {
     await open(page);

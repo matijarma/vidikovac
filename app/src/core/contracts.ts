@@ -12,7 +12,7 @@ import type { CityState } from '../../../shared/city/types';
 import type { LocationContext } from '../city/location';
 import type { PlaceContext } from '../city/place';
 import type { BoardCache } from '../city/boards';
-import type { Frame, FrameLine } from '../../../shared/city/frame';
+import type { FrameLine } from '../../../shared/city/frame';
 import type { WrittenSentence } from '../../../shared/kiosk/sentence';
 import type { ExternalTextKind } from '../../../shared/kiosk/external-text';
 
@@ -34,24 +34,10 @@ export interface ScreenContext {
   themePreference: ThemePreference;
   lightweight: boolean;
   reducedMotion: boolean;
-  stop?: ScreenStop;
 }
 
 export type FeedSnapshots = Partial<Record<ModuleId, ModuleSnapshot>>;
 export type FeedErrors = Partial<Record<ModuleId, string>>;
-
-/** Why the cast button is disabled, when it is (D5): no screen on the session, a one-hop
- *  peer (never the driver), the session frozen, or the socket still connecting. */
-export type CastReason = 'no-screen' | 'peer' | 'frozen' | 'connecting' | 'screen-offline' | 'unsupported';
-
-/** The cast button's state, computed once by the dashboard and read by the presentation
- *  panel and the transport detail head alike (D5). */
-export interface CastState {
-  can: boolean;
-  reason: CastReason | null;
-  screenLabel: string | null;
-  stopName: string | null;
-}
 
 /** The place's "U blizini" list as a personal surface prints it (§12, probe §15.6): WP1's rows for
  *  `place` (city/nearby.ts selectNearby over city/feed.ts nearbyInput) in the shared nearby markup. */
@@ -80,8 +66,8 @@ export interface NearbyMark {
 /** Additive controller hooks used by all new surfaces; no global browser dependency. */
 export interface ExperienceActions {
   location?: LocationContext;
-  /** The phone's place (city/place.ts resolvePlace): the screen's place or stop, a saved stop, the stop
-   *  nearest the reference, or Trg bana J. Jelačića; titles Sada and names the stop its departures come from. */
+  /** The phone's place (city/place.ts resolvePlace): a saved stop, the stop nearest the reference, or
+   *  Trg bana J. Jelačića; titles Sada and names the stop its departures come from. */
   place?: PlaceContext;
   /** The place's "U blizini" list, at most `cap` rows, the same rows Sada lists; the Karta sheet shows
    *  it while nothing is typed or selected. Supplied by the page; null while the rows are not in hand
@@ -110,8 +96,7 @@ export interface ExperienceActions {
   notify?: NotifyFlags;
   /** Read-only: a layer only checks and lists what is saved, it never mutates the store directly. */
   saved?: Pick<SavedStore, 'list' | 'has'>;
-  cast?: CastState;
-  /** The stop catalogue (`loadStops`), fetched once per session: the place and its departures stop are resolved from it (D16). */
+  /** The stop catalogue (`loadStops`), fetched once per page: the place and its departures stop are resolved from it (D16). */
   stops?: readonly ScreenStop[];
   /** The stop catalogue's last load failed (the page asks again a bounded number of times); absent or false while it loads or once it is in hand. */
   stopsDown?: boolean;
@@ -121,16 +106,13 @@ export interface ExperienceActions {
   parking?: MobilitySnapshot;
   /** The city's waste pickups (plan T3.2, D7): undefined until FEED_WASTE turns on. */
   waste?: WasteSnapshot;
-  /** The screen stop's last scheduled departures per line (T3.1, behind FEED_LASTRUN): loaded once per
-   *  session from GTFS static, null until it answers or without a stop; never read from zet-rt. */
+  /** The place's stop's last scheduled departures per line (T3.1, behind FEED_LASTRUN): loaded once per
+   *  stop from GTFS static, null until it answers or without a stop; never read from zet-rt. */
   lastRun?: LastRunSnapshot | null;
   /** Sada's sentence card (seam S6, the page's rotation of fetchSentences / templateSentences): null says there is none
    *  to show; 'busy' holds the card while the city's fleet is on its way (its state decides the first sentence);
    *  absent, Sada writes the first template sentence of its own facts (city/feed.ts). */
   sentence?: WrittenSentence | 'busy' | null;
-  /** The screen's Kadar (ScreenMetadata.frame): how many stops around the place the circle counts; the whole city or
-   *  an absent Kadar count the default's stops (shared/city/frame.ts frameStopsOf). */
-  frame?: Frame;
   /** The tram lines in call order (shared/city/frame.ts frameLinesOf, from the network the map loads), so the phone's
    *  circle is measured along the lines as the wall's is; absent, frameRadiusM answers its fallback among trams. */
   frameLines?: readonly FrameLine[];

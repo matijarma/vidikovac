@@ -1,12 +1,13 @@
 import { expect, test, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import { analyzeAtRest } from './axe-at-rest';
-import { experienceSnapshots, FIXTURE_DASHBOARD, installExperienceFixture } from './experience-fixtures';
+import { appReady, experienceSnapshots, FIXTURE_DASHBOARD, fixtureUrl, installExperienceFixture } from './experience-fixtures';
 import type { LayerId } from '../shared/layers';
 import { FIXTURE_NOW } from '../test/feed/fixture-contexts';
 import { DESKTOP_MIN_PX } from './lib';
 
-const LAYERS: LayerId[] = ['grad-sada', 'u-pokretu', 'zrak-i-nebo', 'sigurnost', 'uprava-i-pravo', 'kultura'];
+/** Every workspace the app keeps (rework 2026-12: the Sigurnost layer goes; DHMZ warnings and EMSC stay under Zrak i nebo). */
+const LAYERS: LayerId[] = ['grad-sada', 'u-pokretu', 'zrak-i-nebo', 'uprava-i-pravo', 'kultura'];
 /** The desk's pair (WP4 step 8): Sada's feed and Karta's map side by side, in this order. */
 const DESK_PAIR: readonly LayerId[] = ['grad-sada', 'u-pokretu'];
 /** Sada's promise at 390×844: the three departures at the chosen stop are on the first screen without a scroll, above the tab bar (WP4). */
@@ -38,11 +39,11 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 1000
   test.describe(`Kaj ima? ${viewport.width}px`, () => {
     test.use({ viewport, locale: 'hr-HR' });
 
-    test('all six workspaces are discoverable, not six simultaneous columns', async ({ page }) => {
+    test('every workspace is discoverable, not all of them as simultaneous columns, and the app asks nothing of a session', async ({ page }) => {
       const snapshots = await experienceSnapshots();
-      await installExperienceFixture(page, snapshots);
+      const app = await installExperienceFixture(page, snapshots);
       await page.goto(FIXTURE_DASHBOARD);
-      await expect(page.getByTestId('session-label')).toBeVisible();
+      await appReady(page);
       await expect(page.getByTestId('sada-place')).toBeVisible();
       for (const layer of LAYERS) {
         await openLayer(page, layer);
@@ -61,6 +62,9 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 1000
         await expect(page.getByTestId('dash-view')).not.toContainText('[object Object]');
       }
       await expect(page.locator('canvas[data-testid="panorama"], [data-testid="meander-legend"]')).toHaveCount(0);
+      // Nothing of a session is left in the shell (rework 2026-12), and no request went to a retired route.
+      await expect(page.locator('[data-testid=session-label], [data-testid=share-city], [data-testid=safety-shortcut], [data-testid=session-ended]')).toHaveCount(0);
+      expect(app.forbidden).toEqual([]);
     });
 
     test('Sada reads the place, one sentence, the departures and U blizini in that order, with no time filters and no date line', async ({ page }) => {
@@ -90,35 +94,14 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 1000
     test('source outages never claim no warnings and retain usable navigation', async ({ page }) => {
       await installExperienceFixture(page, await experienceSnapshots('down'));
       await page.goto(FIXTURE_DASHBOARD);
-      await expect(page.getByTestId('session-label')).toBeVisible();
-      await openLayer(page, 'sigurnost');
+      await appReady(page);
+      // DHMZ's warnings live under Zrak i nebo (rework 2026-12: the Sigurnost layer goes).
+      await openLayer(page, 'zrak-i-nebo');
       const surface = page.getByTestId('dash-view');
       await expect(surface).not.toContainText('Nema hitnih upozorenja');
       await expect(surface).not.toContainText('Nema upozorenja DHMZ-a za Zagreb.');
-      await expect(surface.locator('a[href="tel:112"]')).toBeVisible();
       await openLayer(page, 'kultura');
       await expect(page.getByTestId('dash-view')).toContainText(/nedostup|nepozn|ne odgovar|potvrđen/);
-    });
-
-    test('expiry clears the content to the scan invitation and leaves safety and the renewal path available', async ({ page }) => {
-      const fixture = await installExperienceFixture(page, await experienceSnapshots());
-      await page.goto(FIXTURE_DASHBOARD);
-      await expect(page.getByTestId('sada-place')).toBeVisible();
-      fixture.expire();
-      // The end of the ten minutes (WP4 step 11): the content is gone, the card holds the way to a new session and /hitno.
-      const ended = page.getByTestId('session-ended');
-      await expect(ended).toBeVisible();
-      await expect(page.getByTestId('sada-place')).toHaveCount(0);
-      await expect(page.locator('[data-testid=dash-view] .layer')).toHaveCount(0);
-      await expect(page.locator('[data-action=copy-item], [data-action=share-item], [data-action=export]')).toHaveCount(0);
-      const requestsAfterExpiry = fixture.requests.length;
-      await page.clock.runFor(31_000);
-      expect(fixture.requests.length).toBe(requestsAfterExpiry);
-      await expect(ended.locator('a[href^="/s/"]')).toBeVisible();
-      await expect(ended.locator('a[href="/hitno"]')).toBeVisible();
-      await page.locator('[data-layer=sigurnost][href="/hitno"]:visible').first().click();
-      await expect(page).toHaveURL(/\/hitno\/?$/);
-      await expect(page.locator('a[href="tel:112"]')).toBeVisible();
     });
 
     test('a stale expired warning never becomes a freshly confirmed all-clear', async ({ page }) => {
@@ -132,9 +115,13 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 1000
       }];
       await installExperienceFixture(page, snapshots);
       await page.goto(FIXTURE_DASHBOARD);
-      await expect(page.getByTestId('session-label')).toBeVisible();
-      await openLayer(page, 'sigurnost');
-      await expect(page.locator('[data-testid="dash-view"] [data-status="stale"]').first()).toBeVisible();
+      await appReady(page);
+      await openLayer(page, 'zrak-i-nebo');
+      // With no warning in force Vrijeme folds the warnings section into "Više" (layers/zrak-i-nebo.ts); opened the way a
+      // reader opens it, the section itself says its source is stale.
+      await page.locator('[data-testid="dash-view"] details.wx-reference > summary').click();
+      const warnings = page.locator('[data-testid="dash-view"] section:has(#wx-warnings-title)');
+      await expect(warnings.locator('[data-status="stale"]:visible, .state[data-kind="stale"]:visible').first()).toBeVisible();
       await expect(page.getByTestId('dash-view')).not.toContainText('Nema hitnih upozorenja');
       await expect(page.getByTestId('dash-view')).not.toContainText('Nema upozorenja DHMZ-a za Zagreb.');
     });
@@ -177,16 +164,9 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 1000
         expect((await uncovered()).width).toBeGreaterThanOrEqual(before.width - 1);
       }
       expect(await canvas!.evaluate((el) => el === document.querySelector('[data-testid=map-canvas] canvas'))).toBe(true);
-      await expect(page.getByTestId('session-label')).toBeVisible();
-      if (phone) await expect(page.getByTestId('safety-shortcut')).toBeVisible();
-      fixture.expire();
-      // The end of the ten minutes (WP4 step 11): the map and its board leave with the content; the closing card's
-      // way to a new session is in view, the page's map view is over and the session chrome stays.
-      await expect(page.getByTestId('session-ended')).toBeVisible();
-      await expect(page.getByTestId('session-ended').locator('a[href^="/s/"]')).toBeInViewport();
-      await expect(page.getByTestId('transport-workspace')).toHaveCount(0);
-      await expect(page.locator('.ki')).toHaveAttribute('data-view', 'layers');
-      await expect(page.getByTestId('session-label')).toBeVisible();
+      // The shell stays: the status line with its wordmark above the map.
+      await expect(page.getByTestId('status-line').locator('.ki-wordmark')).toBeVisible();
+      expect(fixture.forbidden).toEqual([]);
     });
   });
 }
@@ -241,7 +221,7 @@ test('without WebGL the transport search still opens a real stop and its routes'
   await installExperienceFixture(page, await experienceSnapshots());
   // Explicit full mode exercises the in-workspace fallback. Automatic mode
   // would correctly choose the separate lightweight route list instead.
-  await page.goto(FIXTURE_DASHBOARD.replace('/d/', '/d/?lagano=0'));
+  await page.goto(fixtureUrl('lagano=0'));
   await openLayer(page, 'u-pokretu');
   await expect(page.getByTestId('map-canvas')).toHaveAttribute('data-map-status', 'unavailable', { timeout: 30_000 });
   await expect(page.getByTestId('map-status')).toContainText('Pretraga, linije i stajališta rade i bez karte.');
@@ -281,39 +261,3 @@ test('printing selected civic metadata retains provenance even when its disclosu
   await page.evaluate(() => window.dispatchEvent(new Event('afterprint')));
   expect(await provenance.getAttribute('open')).toBeNull();
 });
-
-test('dark-mode safety printing keeps emergency numbers legible without filled backgrounds', async ({ page }) => {
-  await page.emulateMedia({ colorScheme: 'dark' });
-  await installExperienceFixture(page, await experienceSnapshots());
-  await page.goto(FIXTURE_DASHBOARD);
-  await openLayer(page, 'sigurnost');
-  await page.evaluate(() => window.dispatchEvent(new Event('beforeprint')));
-  await page.emulateMedia({ media: 'print', colorScheme: 'dark' });
-  const number = page.locator('.sf-number-primary');
-  await expect(number).toContainText('112');
-  const colours = await number.evaluate((el) => {
-    const style = getComputedStyle(el);
-    return { colour: style.color, background: style.backgroundColor, border: style.borderTopStyle };
-  });
-  expect(colours).toEqual({ colour: 'rgb(0, 0, 0)', background: 'rgba(0, 0, 0, 0)', border: 'solid' });
-  const level = await page.locator('.sf-level').evaluate((el) => ({
-    colour: getComputedStyle(el).color, background: getComputedStyle(el).backgroundColor,
-  }));
-  expect(level).toEqual({ colour: 'rgb(0, 0, 0)', background: 'rgba(0, 0, 0, 0)' });
-});
-
-for (const colorScheme of ['light', 'dark'] as const) {
-  test(`safety is readable without JavaScript (${colorScheme})`, async ({ browser, baseURL }) => {
-    const context = await browser.newContext({
-      javaScriptEnabled: false, viewport: { width: 390, height: 844 }, colorScheme,
-    });
-    try {
-      const page = await context.newPage();
-      const response = await page.goto(`${baseURL}/hitno`);
-      expect(response?.status()).toBe(200);
-      await expect(page.locator('h1')).toBeVisible();
-      await expect(page.locator('a[href="tel:112"]')).toBeVisible();
-      expect(await page.locator('body').evaluate((el) => el.scrollWidth)).toBeLessThanOrEqual(390);
-    } finally { await context.close(); }
-  });
-}

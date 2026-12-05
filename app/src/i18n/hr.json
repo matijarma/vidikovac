@@ -61,20 +61,18 @@
   "nav": {
     "label": "Domene",
     "more": "Još",
-    "moreTitle": "Još",
-    "safety": "Sigurnost"
+    "moreTitle": "Još"
   },
   "shell": {
-    "session": "Sesija",
     "remaining": "Preostalo {time}",
     "paused": "Osvježavanje je zaustavljeno; prikazani su podaci od {time}.",
     "wordmarkLabel": "Kaj ima?, početna stranica",
     "wordmarkSada": "Kaj ima?, natrag na Sada",
     "skip": "Prijeđi na sadržaj",
     "detailBack": "Natrag na popis",
-    "emptyTitle": "Ovdje se otključava Zagreb",
-    "emptyLead": "Skeniraj kod sa zaslona u prostoru ili upiši osam slova; deset minuta grada je na tvom uređaju.",
-    "weatherLabel": "{weather}. Otvori Vrijeme."
+    "weatherLabel": "{weather}. Otvori Vrijeme.",
+    "documentTitle": "{app} · {layer}",
+    "resumeRefresh": "Nastavi osvježavanje"
   },
   "time": {
     "justNow": "upravo sada",
@@ -394,8 +392,6 @@
   },
   "directory": {
     "domains": "Domene",
-    "sessionSub": "Pojedinosti o sesiji",
-    "sessionFrozen": "Sesija je završila",
     "pages": "Stranice",
     "weatherSummary": "{temp} °C, {condition}",
     "safetySummaryUnknown": "Stanje nije potvrđeno",
@@ -417,12 +413,10 @@
     "refresh": "Osvježavanje podataka",
     "refreshOn": "Uključeno",
     "refreshOff": "Zaustavljeno",
-    "countdown": "Odbrojavanje uvijek u zaglavlju",
-    "countdownOn": "Uvijek",
-    "countdownOff": "Zadnjih pet minuta",
     "languageName": "hrvatski",
     "languageAction": "Promijeni jezik u {name}.",
-    "languageCurrent": "Trenutno: {name}"
+    "languageCurrent": "Trenutno: {name}",
+    "about": "O aplikaciji"
   },
   "session": {
     "unlocked": "Otključano · {label} · do {time}",

@@ -9,7 +9,7 @@ for(const light of [false,true])test(`city discovery: accessible venue, event, h
   await page.setViewportSize({width:390,height:844});
   await page.addInitScript(light=>{localStorage.setItem('vidikovac-theme','light');localStorage.setItem('vidikovac-lagano',light?'1':'0');},light);
   const snapshots=await experienceSnapshots();cityEvents(snapshots.dogadanja);
-  const session=await installExperienceFixture(page,snapshots);await installCityFixture(page);
+  const app=await installExperienceFixture(page,snapshots);await installCityFixture(page);
   await page.route('**/maps/**',route=>fulfillPublicMap(route));
   await page.goto(FIXTURE_DASHBOARD);
   await page.locator('.ki-tab[data-layer=u-pokretu]').first().click();
@@ -19,7 +19,6 @@ for(const light of [false,true])test(`city discovery: accessible venue, event, h
   await expect(page.getByTestId('city-detail')).toContainText('Gavella');
   await page.locator('.city-event').getByText('Večer u Gavelli').click();
   await expect(page.getByTestId('event-detail')).toContainText('Večer u Gavelli');
-  expect(session.events.filter(e=>e.t==='present')).toEqual([]);
   await page.locator('.ki-tab[data-layer=u-pokretu]').first().click();
   await search.fill('Ilica');await page.locator('[data-action=select-street]').first().click();
   await expect(page.getByTestId('street-story')).toContainText('Opis imena iz izvornog registra.');
@@ -34,12 +33,13 @@ for(const light of [false,true])test(`city discovery: accessible venue, event, h
   expect(violations.filter(v=>v.impact==='serious'||v.impact==='critical').map(v=>({id:v.id,targets:v.nodes.map(n=>n.target)}))).toEqual([]);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   if(light)expect(await page.locator('canvas').count()).toBe(0);
+  expect(app.forbidden).toEqual([]);
 });
 
-test('a saved city selection survives refresh and is presented only explicitly',async({page})=>{
+test('a saved city selection survives the polls, and nothing about it leaves the page',async({page})=>{
   await page.setViewportSize({width:1440,height:900});
   const snapshots=await experienceSnapshots();cityEvents(snapshots.dogadanja);
-  const session=await installExperienceFixture(page,snapshots);await installCityFixture(page);
+  const app=await installExperienceFixture(page,snapshots);await installCityFixture(page);
   await page.route('**/maps/**',route=>fulfillPublicMap(route));
   await page.goto(FIXTURE_DASHBOARD);
   // No domain bar at the desk (WP4): Karta stands beside Sada on the page, its search field in the first view.
@@ -48,10 +48,8 @@ test('a saved city selection survives refresh and is presented only explicitly',
   await expect(page.locator('[data-action=city-save]')).toHaveText('Spremljeno');
   await page.clock.fastForward(65_000);
   await expect(page.getByTestId('city-detail')).toContainText('Gavella');
-  expect(session.events.filter(e=>e.t==='present')).toEqual([]);
-  await page.getByTestId('share-city').click();await page.getByTestId('present-view').click();
-  await expect.poll(()=>session.events.filter(e=>e.t==='present').length).toBe(1);
-  expect(session.events.find(e=>e.t==='present')).toMatchObject({command:{target:{layer:'u-pokretu',selection:{kind:'place',id:CITY_VENUE.id}}}});
-  session.acknowledgePresentation();await expect(page.getByTestId('presentation-feedback')).toContainText('Prikazano');
-  session.expire();await expect(page.getByTestId('session-label')).toHaveAttribute('data-state','frozen');
+  await expect(page.locator('[data-action=city-save]')).toHaveText('Spremljeno');
+  // There is no screen to present on any more (rework 2026-12), and the saved place stays on this device.
+  await expect(page.locator('[data-testid=share-city], [data-testid=present-view]')).toHaveCount(0);
+  expect(app.forbidden).toEqual([]);
 });

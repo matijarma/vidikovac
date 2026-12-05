@@ -5,15 +5,13 @@
 // open pages. Not a layer: a view of the shell.
 //
 // "Osobne postavke" is the one place of every personal setting (owner, 30 Sep
-// 2026): language, theme, in-app highlighting, cycle paths, refresh, countdown,
-// then the session row into the session sheet. Every row is the same shape: an
-// icon, the setting's name, its current state as the sub-line, and a tap that
-// moves to the next state. A two-state setting is a switch; language and theme
+// 2026): language, theme, in-app highlighting, cycle paths and refresh. Every
+// row is the same shape: an icon, the setting's name, its current state as the
+// sub-line, and a tap that moves to the next state. A two-state setting is a switch; language and theme
 // cycle through their values, and their accessible name says what a tap does.
 import type { ModuleId } from '../../../worker/feed/schema';
 import type { LayerId } from '../../../shared/layers';
 import { activeCount, NOTIFY_KEYS } from '../core/notify-store';
-import { zagrebTime } from '../format';
 import { SUPPORTED_LOCALES, catalogueLocale, createDefaultI18n, type SupportedLocale } from '../i18n/create-default-i18n';
 import type { I18n, LocaleCode } from '../i18n/i18n';
 import { LAYER_MODULES } from '../layers';
@@ -25,7 +23,6 @@ import { iconMarkup, type IconName } from '../ui/icons';
 import { THEME_PREFERENCES, type ThemePreference } from '../ui/theme';
 import { LAYER_ICONS, MORE_LAYERS, type Surface } from './chrome';
 import { unusable } from './status';
-import { originSentence } from './session-origin';
 import { conditionText } from './text';
 import { sourceForPlaceId, dynamicPlaces } from '../city/discovery';
 import { routeEntry } from '../transport/catalogue';
@@ -121,7 +118,7 @@ function cycleRow(r: SettingRow, label: string, langs?: { to: string; sub: strin
   return `<li class="row row-dir" data-key="${r.key}"><button type="button" class="dir-item" data-action="${r.action}" data-testid="${r.testid}" aria-label="${escapeAttribute(label)}"${langAttr(langs?.to)}>${iconMarkup(r.icon, undefined, 'icon dir-icon')}${rowText(r.title, r.sub, subAttrs, langAttr(langs?.to))}</button></li>`;
 }
 
-/** A row that opens a sheet (the alert switches, the session): the chevron at the end, and a name that says so. */
+/** A row that opens a sheet (the alert switches): the chevron at the end, and a name that says so. */
 function sheetRow(r: SettingRow, chevron: string): string {
   return `<li class="row row-dir" data-key="${r.key}"><button type="button" class="dir-item" data-action="${r.action}" data-testid="${r.testid}" aria-haspopup="dialog">${iconMarkup(r.icon, undefined, 'icon dir-icon')}${rowText(r.title, r.sub)}${chevron}</button></li>`;
 }
@@ -152,18 +149,6 @@ export function renderDirectory(ctx: LayerContext): HTMLElement {
     const testid = events ? EVENTS_ROW.testid : `dir-${layer}`;
     return `<li class="row row-dir" data-key="${layer}"><a class="dir-item" href="#layer=${layer}" data-action="nav" data-layer="${layer}" data-testid="${testid}">${iconMarkup(LAYER_ICONS[layer], undefined, 'icon dir-icon')}<span class="row-main"><span class="row-title">${escapeHtml(title)}</span><span class="row-sub">${escapeHtml(line)}</span></span>${chevron}</a></li>`;
   }).join('');
-  // The session row tells the truth (T4.1, the T2.4 follow-up): the real expiry while unlocked,
-  // the end once frozen, connecting before the join. The pill and the sheet this row opens read
-  // the same shell state, so the three never disagree. Its sub-line is where the session came
-  // from, said short (the screen's label, else its stop); before the join, what the row opens.
-  const live = ctx.session;
-  const sessionTitle = live?.frozen
-    ? i18n.t('directory.sessionFrozen')
-    : live?.expiresAt != null
-      ? i18n.t('session.unlockedAnnounce', { time: zagrebTime(live.expiresAt) })
-      : i18n.t('session.connecting');
-  const origin = originSentence(i18n, { role: live?.role ?? null, label: live?.label ?? null, stop: ctx.screen?.stop?.name ?? null }, true);
-  const sessionRow = sheetRow({ key: 'session', action: 'session', testid: 'dir-session', icon: 'clock', title: sessionTitle, sub: origin || i18n.t('directory.sessionSub') }, chevron);
   // The language row speaks the language a tap moves to (owner, 30 Sep 2026): a reader who does not understand the
   // page finds "Language: English" in their own words. The word and the name come from that language's catalogue
   // (common.language, directory.languageName), so a new locale brings its own; the name adds what a tap does, in
@@ -194,20 +179,19 @@ export function renderDirectory(ctx: LayerContext): HTMLElement {
   // Karta's cycle paths: drawn while a BAJS station is selected, or always when this switch is on.
   const lanesAlways = ctx.bikeLanes?.snapshot() === 'always';
   const bikeLanesRow = ctx.bikeLanes ? switchRow({ key: 'bike-lanes', action: 'bike-lanes-toggle', testid: 'dir-bike-lanes', icon: 'bike', title: i18n.t('directory.bikeLanes'), sub: i18n.t(lanesAlways ? 'directory.bikeLanesAlways' : 'directory.bikeLanesBajs') }, lanesAlways) : '';
-  // Refreshing and the header's countdown (off: the pill says "Sesija" until the last five minutes; on: the time always), this page's own two switches, while the session lasts.
+  // Refreshing, this page's own switch: off holds every feed where it is until it is switched on again.
   const settings = ctx.settings;
-  const running = settings && !live?.frozen;
-  const refreshRow = running ? switchRow({ key: 'refresh', action: 'refresh-toggle', testid: 'dir-refresh', icon: 'refresh-cw', title: i18n.t('directory.refresh'), sub: i18n.t(settings.paused ? 'directory.refreshOff' : 'directory.refreshOn') }, !settings.paused) : '';
-  const countdownRow = running ? switchRow({ key: 'countdown', action: 'countdown-toggle', testid: 'dir-countdown', icon: 'eye', title: i18n.t('directory.countdown'), sub: i18n.t(settings.countdownAlways ? 'directory.countdownOn' : 'directory.countdownOff') }, settings.countdownAlways) : '';
+  const refreshRow = settings ? switchRow({ key: 'refresh', action: 'refresh-toggle', testid: 'dir-refresh', icon: 'refresh-cw', title: i18n.t('directory.refresh'), sub: i18n.t(settings.paused ? 'directory.refreshOff' : 'directory.refreshOn') }, !settings.paused) : '';
+  // The open pages: what the app is and who makes it first, then the sources, privacy and accessibility.
   const pages: [string, string][] = [
-    ['/hitno', i18n.t('common.links.hitno')], ['/izvori/', i18n.t('common.links.izvori')],
+    ['/o-aplikaciji/', i18n.t('directory.about')], ['/izvori/', i18n.t('common.links.izvori')],
     ['/privatnost/', i18n.t('common.links.privatnost')], ['/pristupacnost/', i18n.t('common.links.pristupacnost')],
   ];
   return createElementFromHTML(`<section class="layer ws ws-directory" id="layer-directory" data-layer="directory" data-reconcile aria-labelledby="layer-title-directory">
 <header class="ws-head"><h2 class="layer-title visually-hidden" id="layer-title-directory" tabindex="-1">${escapeHtml(i18n.t('nav.moreTitle'))}</h2></header>
 ${savedSection}
 ${items?`<section><h3>${escapeHtml(i18n.t('directory.destinations'))}</h3><ul class="dir-list rows" role="list" aria-label="${escapeAttribute(i18n.t('directory.domains'))}">${items}</ul></section>`:''}
-<section><h3>${escapeHtml(i18n.t('directory.preferences'))}</h3><ul class="dir-list rows" role="list">${languageRow}${themeRow}${notifyRow}${bikeLanesRow}${refreshRow}${countdownRow}${sessionRow}</ul></section>
+<section><h3>${escapeHtml(i18n.t('directory.preferences'))}</h3><ul class="dir-list rows" role="list">${languageRow}${themeRow}${notifyRow}${bikeLanesRow}${refreshRow}</ul></section>
 <nav class="dir-pages" aria-label="${escapeAttribute(i18n.t('directory.pages'))}">${pages.map(([href, label]) => `<a href="${escapeAttribute(href)}">${escapeHtml(label)}</a>`).join('')}</nav>
 </section>`);
 }

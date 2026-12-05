@@ -64,7 +64,7 @@ const VI = /(?<![\p{L}\p{N}_])(?:Vi|Vam)(?![\p{L}\p{N}_])|(?<![\p{L}\p{N}_])Vaš
 
 describe('punctuation: no em dash and no double hyphen in copy', () => {
   it('covers the catalogues, the two worker pages and every static HTML entry', () => {
-    expect(staticHtml()).toEqual(['app/d/index.html', 'app/dev/index.html', 'app/index.html', 'app/izvori/index.html', 'app/prijava/index.html', 'app/pristupacnost/index.html', 'app/privatnost/index.html', 'app/snimka/index.html', 'app/statistika/index.html']);
+    expect(staticHtml()).toEqual(['app/dev/index.html', 'app/index.html', 'app/izvori/index.html', 'app/prijava/index.html', 'app/pristupacnost/index.html', 'app/privatnost/index.html', 'app/snimka/index.html', 'app/statistika/index.html']);
   });
   it.each(PUNCTUATION_FILES)('%s carries no U+2014 and no " -- "', (file) => {
     const text = read(file);
@@ -267,9 +267,9 @@ describe('an arrival time is never bare (WP5)', () => {
     { tripId: 'c', routeId: '11', routeName: '11', headsign: 'Dubec', atMs: NOW + 14 * 60_000, live: true, minutes: null },
     { tripId: 'd', routeId: '11', routeName: '11', headsign: 'Dubec', atMs: NOW + 18 * 60_000, live: false, minutes: null },
   ];
-  const sheet = (locale: 'hr' | 'en', frozenAt?: number): string => stopDetailMarkup(createDefaultI18n(locale), {
+  const sheet = (locale: 'hr' | 'en'): string => stopDetailMarkup(createDefaultI18n(locale), {
     stop: STOP, routes: [{ id: '11', short: '11', long: 'Črnomerec - Dubec', type: 0 }], counts: new Map(), delays: new Map(),
-    isScreenStop: false, kiosk: false, arrivals: ROWS, arrivalsStatus: 'live', frozenAt,
+    kiosk: false, arrivals: ROWS, arrivalsStatus: 'live',
   });
   /** Every row of the stop's list: its first three (arrival-rows), then the rest under "Vozni red" (timetable-rows). */
   const arrivalRows = (html: string): string[] => {
@@ -298,16 +298,6 @@ describe('an arrival time is never bare (WP5)', () => {
     expect(html.split(leaf(catalogue, 'arrivals.note')!).length - 1).toBe(1);
     // The live word names the dot for a screen reader; it is never text on the sheet.
     expect(html.replace(/<[^>]*>/g, ' ')).not.toContain(leaf(catalogue, 'arrivals.live')!);
-  });
-
-  it('a frozen sheet keeps the marker but never says the live word', () => {
-    const html = sheet('hr', Date.parse('2026-09-19T10:02:00Z'));
-    arrivalRows(html).forEach((row, i) => {
-      expect(row.includes('class="t-live"'), row).toBe(ROWS[i]!.live);
-      expect(row, row).not.toContain('data-live="true"');
-    });
-    expect(html).not.toContain(leaf(HR, 'arrivals.live'));
-    expect(html).toContain(leaf(HR, 'session.snapshotAt')!.replace('{time}', '12:02'));
   });
 
   it('neither catalogue still says ZET publishes no arrivals', () => {

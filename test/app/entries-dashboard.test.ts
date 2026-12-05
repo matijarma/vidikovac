@@ -1,32 +1,13 @@
 // @vitest-environment happy-dom
-// The /d/ entry without a room in the fragment: the composed empty state is the
-// page's main landmark and the skip link's target, so a bookmarked or shared
-// /d/ is as reachable as a running session (Lighthouse: landmark-one-main, skip-link).
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+// The app's entry at / (rework 2026-12): it mounts at once, with no code, no room and no socket. An old /d/ or
+// /s/ link is redirected here with its fragment, and the entry reads that fragment once, through
+// core/legacy-fragment.ts, before anything else does.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mountDashboard } from '../../app/src/dashboard';
 import type { CityMapHandle, CityMapOptions, MapFactory } from '../../app/src/map/city-map';
-import { LOCALE_STORAGE_KEY } from '../../app/src/i18n/create-default-i18n';
-import { rememberScreenLabel, SCREEN_LABEL_KEY } from '../../app/src/core/screen-label';
-import { createSessionClient } from '../../app/src/session';
 import { ENGAGEMENT_START_PATH } from '../../shared/engagement';
-import { stubLocalStorage } from './helpers';
-
-const read = (...parts: string[]): string => readFileSync(join(import.meta.dirname, '..', '..', 'app', ...parts), 'utf8');
-
-describe('the /d/ no-room state', () => {
-  const ENTRY = read('src', 'entries', 'dashboard.ts');
-  const PAGE = read('d', 'index.html');
-  it('composes the empty state as <main id="ki-main">, the element the page skip link points at', () => {
-    expect(ENTRY).toContain("document.createElement('main')");
-    expect(ENTRY).toContain("empty.className = 'ki-empty'");
-    expect(ENTRY).toContain("empty.id = 'ki-main'");
-    expect(ENTRY).toContain('empty.tabIndex = -1');
-    expect(PAGE).toContain('<a class="skip-link" href="#ki-main"');
-  });
-});
-
+import { fakeCityStore } from '../city/fake-store';
+import { stubLocalStorage, stubSessionStorage } from './helpers';
 // T2.6, revised (lane/v-perf): the MapLibre chunk is 278 kB gzipped and 1.5 to 1.8 s of script on a 4x
 // throttled phone, so /d/ no longer fetches it on the first idle moment, in front of Sada's first answer. It
 // is asked for when Karta is likely: a pointer over or down on anything that opens Karta (its tab, Sada's map
@@ -37,23 +18,11 @@ describe('the /d/ no-room state', () => {
 // away, rather than by reading its source.
 stubLocalStorage();
 
-vi.mock('../../app/src/dashboard', () => ({
-  mountDashboard: vi.fn(() => ({ activeLayer: () => 'grad-sada' })),
-  // A stand-in with the same contract as the real parseSessionHash (room
-  // required, ticket/label optional) -- the real mountDashboard is mocked
-  // out below it, so importing the real module here would cost this test
-  // its whole transitive graph (feed-store, chrome, layers, motion/*...)
-  // for a function four lines long.
-  parseSessionHash(hash: string) {
-    const params = new URLSearchParams(hash.replace(/^#/, ''));
-    const roomId = params.get('room');
-    if (!roomId) return null;
-    return { roomId, ticket: params.get('ticket'), label: params.get('label') };
-  },
-}));
-vi.mock('../../app/src/session', () => ({
-  createSessionClient: vi.fn(() => ({ connect: vi.fn(), event: vi.fn() })),
-}));
+stubSessionStorage();
+
+/** The mounted dashboard is a stand-in for the MapLibre tests; the test of the real mount unmocks it. */
+const dashboardStandIn = vi.hoisted(() => () => ({ mountDashboard: vi.fn(() => ({ activeLayer: () => 'grad-sada', restore: () => {} })) }));
+vi.mock('../../app/src/dashboard', dashboardStandIn);
 // The heavy MapLibre + worker module: this test only needs to see whether the
 // entry asks for it, never its real contents (a CSS import, WebGL, a worker).
 // Re-registered before every run of the entry (vi.doMock below), so each run counts its own loads.
@@ -63,7 +32,7 @@ vi.mock('../../app/src/map/maplibre-entry', () => ({}));
 /** A fresh #dash and location, then a fresh copy of the entry module (it runs
  *  entirely at import time, so vi.resetModules() plus a dynamic import is how
  *  it is re-run, exactly as test/app/boot.test.ts re-runs entries/theme-init). */
-async function importDashboardEntry(search: string, hash = '#room=r1&ticket=t1'): Promise<void> {
+async function importDashboardEntry(search: string, hash = ''): Promise<void> {
   document.body.innerHTML = '<div id="dash"></div>';
   location.search = search;
   location.hash = hash;
@@ -132,123 +101,119 @@ describe('MapLibre is asked for when Karta is likely, not on the first idle mome
   });
 });
 
-// T5: /s/ hands /d/ the screen's label once, in the fragment; the entry drops it
-// from the address, so a reload used to name the screen "zaslon". The label now
-// stays with the tab, per room.
-describe('a reload keeps the screen label (T5)', () => {
-  beforeEach(() => sessionStorage.removeItem(SCREEN_LABEL_KEY));
-  afterEach(() => { sessionStorage.removeItem(SCREEN_LABEL_KEY); vi.restoreAllMocks(); });
-  const mountedLabel = (): string | null | undefined => vi.mocked(mountDashboard).mock.lastCall?.[1].label;
+/** The real dashboard on a stub network: every request is recorded and answered 404, and no WebSocket may be made. */
+function stubNetwork() {
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{"error":"not-found"}', { status: 404, headers: { 'content-type': 'application/json' } }));
+  const sockets = vi.fn();
+  const original = globalThis.WebSocket;
+  globalThis.WebSocket = class { constructor(...args: unknown[]) { sockets(...args); throw new Error('no socket in the app'); } } as unknown as typeof WebSocket;
+  const urls = (): string[] => fetchSpy.mock.calls.map(([input]) => String(input instanceof Request ? input.url : input));
+  const headers = (): Headers[] => fetchSpy.mock.calls.map(([input, init]) => new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)));
+  return { fetchSpy, sockets, urls, headers, restore: () => { globalThis.WebSocket = original; } };
+}
 
-  it('mounts with the fragment’s label, drops it from the address, and mounts the same label again after a reload of that room', async () => {
-    await importDashboardEntry('?lagano=1', '#room=r1&ticket=t1&label=Kavana%20Velebit');
-    expect(mountedLabel()).toBe('Kavana Velebit');
-    expect(location.hash).not.toContain('label=');
-    expect(location.hash).not.toContain('ticket=');
-    await importDashboardEntry('?lagano=1', location.hash);
-    expect(mountedLabel()).toBe('Kavana Velebit');
-  });
-  it('never lends one room’s label to another room', async () => {
-    await importDashboardEntry('?lagano=1', '#room=r1&ticket=t1&label=Kavana%20Velebit');
-    await importDashboardEntry('?lagano=1', '#room=r2');
-    expect(mountedLabel()).toBeNull();
-  });
-  it('rememberScreenLabel prefers the fragment, reads only its own room back, and survives storage that throws or holds junk', () => {
-    const store = new Map<string, string>();
-    const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, v); } };
-    expect(rememberScreenLabel(storage, 'r1', null)).toBeNull();
-    expect(rememberScreenLabel(storage, 'r1', 'Kaj ima? · Kvaternikov trg')).toBe('Kaj ima? · Kvaternikov trg');
-    expect(rememberScreenLabel(storage, 'r1', null)).toBe('Kaj ima? · Kvaternikov trg');
-    expect(rememberScreenLabel(storage, 'r2', null)).toBeNull();
-    store.set(SCREEN_LABEL_KEY, '{not json');
-    expect(rememberScreenLabel(storage, 'r1', null)).toBeNull();
-    const denied = { getItem: () => { throw new Error('denied'); }, setItem: () => { throw new Error('denied'); } };
-    expect(rememberScreenLabel(denied, 'r1', 'Kavana Velebit')).toBe('Kavana Velebit');
-    expect(rememberScreenLabel(denied, 'r1', null)).toBeNull();
-    expect(rememberScreenLabel(null, 'r1', null)).toBeNull();
-  });
-});
+/** The entry with the real mountDashboard and a city store whose start is counted. */
+async function importRealEntry(hash: string, search = '?lagano=1') {
+  const city = fakeCityStore();
+  const start = vi.spyOn(city, 'start');
+  document.body.innerHTML = '<div id="dash"></div>';
+  location.search = search;
+  location.hash = hash;
+  vi.resetModules();
+  vi.doUnmock('../../app/src/dashboard');
+  vi.doMock('../../app/src/core/city-store', async (importOriginal) => ({ ...(await importOriginal<typeof import('../../app/src/core/city-store')>()), createCityStore: () => city }));
+  vi.doMock('../../app/src/map/maplibre-entry', () => ({}));
+  await import('../../app/src/entries/dashboard');
+  return { city, start };
+}
 
-// T4.4 (plan "Entry"): /d/ without a room is a composed page in the shell's
-// roles, not a bare alert: wordmark, the display h1, one sentence, the primary
-// way in (48 px) and the open safety page (44 px). The kiosk is not offered
-// here; a bookmark or a stray share landed a person, not an evaluator.
-describe('the composed no-room page', () => {
-  const CSS = read('src', 'ui', 'dashboard.css');
+describe('the app opens at once, with no code (rework 2026-12)', () => {
+  let net: ReturnType<typeof stubNetwork>;
+  beforeEach(() => { net = stubNetwork(); });
   afterEach(() => {
-    localStorage.removeItem(LOCALE_STORAGE_KEY);
+    net.restore();
+    vi.doUnmock('../../app/src/core/city-store');
+    vi.doMock('../../app/src/dashboard', dashboardStandIn);
     vi.restoreAllMocks();
   });
-  it('composes the wordmark with its peacock mark, the h1, the lead and exactly two actions, scan first, in the shell namespace', async () => {
-    // happy-dom reports an English browser; the stored choice is how a Croatian reader boots here.
-    localStorage.setItem(LOCALE_STORAGE_KEY, 'hr');
-    await importDashboardEntry('?lagano=1', '');
-    const main = document.querySelector<HTMLElement>('main#ki-main.ki-empty');
-    expect(main).not.toBeNull();
-    expect(main!.tabIndex).toBe(-1);
-    expect(main!.querySelector('.ki-wordmark .ki-wordmark-mark')?.textContent).toBe('?');
-    const h1 = main!.querySelector('h1.ki-empty-title')!;
-    expect(h1.textContent).toBe('Ovdje se otključava Zagreb');
-    expect(h1.hasAttribute('role')).toBe(false);
-    expect(main!.querySelector('.ki-empty-lead')?.textContent).toBe('Skeniraj kod sa zaslona u prostoru ili upiši osam slova; deset minuta grada je na tvom uređaju.');
-    const links = [...main!.querySelectorAll('a')].map((a) => ({ href: a.getAttribute('href'), cls: a.className, text: a.textContent }));
-    expect(links).toEqual([
-      { href: '/', cls: 'ki-wordmark', text: 'Kaj ima?' },
-      { href: '/s/', cls: 'btn btn-primary', text: 'Skeniraj ili upiši kod' },
-      { href: '/hitno', cls: 'btn-ghost', text: 'Sigurnost, bez skeniranja' },
-    ]);
-    expect(document.querySelectorAll('h1')).toHaveLength(1);
-    expect(document.documentElement.getAttribute('data-page')).toBe('dashboard');
+  const settle = async (): Promise<void> => { for (let i = 0; i < 20; i += 1) await new Promise((done) => setTimeout(done, 0)); };
+
+  it('an empty fragment mounts Sada on Trg bana J. Jelačića, opens no socket, asks nothing of /api/scan and starts the city store once', async () => {
+    const { start } = await importRealEntry('');
+    await settle();
+    expect(document.querySelector('[data-testid=dash]')).not.toBeNull();
+    // The title is ZET's text, vetted once the lazily loaded text policy is in hand (city/feed.ts externalTextReady).
+    await vi.waitFor(() => expect(document.querySelector('[data-testid=sada-place]')?.textContent).toBe('Trg bana J. Jelačića'), { timeout: 10_000 });
+    expect(document.querySelector('.ki-empty')).toBeNull();
+    expect(net.sockets).not.toHaveBeenCalled();
+    expect(net.urls().some((url) => url.includes('/api/scan'))).toBe(false);
+    expect(net.urls().some((url) => url.includes('/api/dev/'))).toBe(false);
+    expect(start).toHaveBeenCalledTimes(1);
   });
-  it('speaks English when the stored locale is en', async () => {
-    localStorage.setItem(LOCALE_STORAGE_KEY, 'en');
-    await importDashboardEntry('?lagano=1', '');
-    expect(document.querySelector('h1.ki-empty-title')?.textContent).toBe('This is where Zagreb unlocks');
-    expect(document.querySelector('.ki-empty-actions a.btn-primary')?.textContent).toBe('Scan or type a code');
+
+  it('asks the data API with no Authorization header and never a teaser or a sentence route', async () => {
+    await importRealEntry('');
+    await settle();
+    const data = net.urls().filter((url) => url.includes('/api/data/'));
+    expect(data.length).toBeGreaterThan(0);
+    expect(net.headers().some((h) => h.has('authorization'))).toBe(false);
+    expect(net.urls().some((url) => url.includes('/api/teaser') || url.includes('/api/kiosk/'))).toBe(false);
   });
-  it('dashboard.css sets the title at the display role and stacks the actions full width on a phone, a row from 40rem', () => {
-    expect(CSS).toMatch(/\.ki-empty-title \{[^}]*font-size: var\(--type-display\)/);
-    expect(CSS).toMatch(/\.ki-empty-lead \{[^}]*font-size: var\(--type-head\)/);
-    expect(CSS).toMatch(/\.ki-empty-actions \{ display: grid; gap: var\(--sp-3\); \}/);
-    expect(CSS).toMatch(/@media \(min-width: 40rem\) \{[^}]*\.ki-empty-actions \{[^}]*display: flex/);
-    expect(CSS).not.toContain('.ki-empty .actions');
+
+  it('?DEV opens the same app with no code and no DEV session request', async () => {
+    await importRealEntry('', '?lagano=1&DEV');
+    await settle();
+    await vi.waitFor(() => expect(document.querySelector('[data-testid=sada-place]')?.textContent).toBe('Trg bana J. Jelačića'), { timeout: 10_000 });
+    expect(document.documentElement.dataset.dev).toBe('1');
+    expect(net.urls().some((url) => url.includes('/api/dev/'))).toBe(false);
+    delete document.documentElement.dataset.dev;
   });
 });
 
-// The optional engagement count (app/src/engagement-hooks.ts) starts on /d/ only once the room has joined this tab, with
-// the data token the session already holds. happy-dom reports an automated browser (navigator.webdriver), which the
-// collector excludes; this test presents an ordinary one.
-describe('the optional engagement count waits for a joined session', () => {
+describe('an old link opens the right view (review focus 1)', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('drops the room, the ticket and the label from a /d/ fragment before the dashboard reads it, keeping the layer and the selection', async () => {
+    const replace = vi.spyOn(history, 'replaceState');
+    await importDashboardEntry('?lagano=1', '#room=AB&ticket=x&label=Kavana&layer=kultura&kind=event&id=7');
+    expect(location.hash).toBe('#layer=kultura&kind=event&id=7');
+    expect(replace).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(mountDashboard).mock.lastCall?.[1].location?.hash).toBe('#layer=kultura&kind=event&id=7');
+  });
+
+  it('opens Sada for the retired Sigurnost layer, and leaves a current fragment and the address alone', async () => {
+    await importDashboardEntry('?lagano=1', '#layer=sigurnost');
+    expect(location.hash).toBe('#layer=grad-sada');
+    const replace = vi.spyOn(history, 'replaceState');
+    await importDashboardEntry('?lagano=1', '#layer=zrak-i-nebo');
+    expect(location.hash).toBe('#layer=zrak-i-nebo');
+    expect(replace).not.toHaveBeenCalled();
+  });
+});
+
+// The optional engagement count (app/src/engagement-hooks.ts) starts at boot for the app's surface, with no
+// bearer: nothing about it waits for a session any more. happy-dom reports an automated browser
+// (navigator.webdriver), which the collector excludes; this test presents an ordinary one.
+describe('the optional engagement count', () => {
   beforeEach(() => { Object.defineProperty(navigator, 'webdriver', { configurable: true, get: () => false }); });
   afterEach(() => { delete (navigator as { webdriver?: boolean }).webdriver; vi.restoreAllMocks(); });
 
-  it('asks nothing on the no-room page or before the room joins, then starts once with the data token', async () => {
+  it('starts once at boot as the dashboard surface, with no Authorization header', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise<Response>(() => {}));
     const starts = () => fetchSpy.mock.calls.filter(([url]) => url === ENGAGEMENT_START_PATH);
-    await importDashboardEntry('?lagano=1', '');
-    expect(starts()).toHaveLength(0);
-    type Joined = (snapshot: { phase: string; dataToken: string | null }) => void;
-    const joined = new Set<Joined>();
-    let phase = 'connecting';
-    const session = {
-      connect: vi.fn(), event: vi.fn(), snapshot: () => ({ phase }),
-      onJoined: (listener: Joined) => { joined.add(listener); return () => { joined.delete(listener); }; },
-      onClose: () => () => {}, onExpired: () => () => {}, onError: () => () => {},
-    };
-    vi.mocked(createSessionClient).mockReturnValueOnce(session as never);
     await importDashboardEntry('?lagano=1');
-    expect(session.connect).toHaveBeenCalled();
-    expect(starts()).toHaveLength(0);
-    phase = 'live';
-    for (const listener of [...joined]) listener({ phase, dataToken: 'data-token-1' });
-    // A reconnect joins again: the same collector, no second start.
-    for (const listener of [...joined]) listener({ phase, dataToken: 'data-token-2' });
-    // The collector arrives with a dynamic import after the join, and asks then.
     await vi.waitFor(() => expect(starts()).toHaveLength(1));
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(starts()).toHaveLength(1);
-    expect(starts()[0]![1]!.headers).toEqual({ 'content-type': 'application/json', authorization: 'Bearer data-token-1' });
-    expect(JSON.parse(String(starts()[0]![1]!.body))).toEqual({ surface: 'dashboard' });
+    const init = starts()[0]![1]!;
+    expect(new Headers(init.headers).has('authorization')).toBe(false);
+    expect(JSON.parse(String(init.body))).toEqual({ surface: 'dashboard' });
+  });
+
+  it('never starts under ?DEV', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise<Response>(() => {}));
+    await importDashboardEntry('?lagano=1&DEV');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(fetchSpy.mock.calls.filter(([url]) => url === ENGAGEMENT_START_PATH)).toHaveLength(0);
+    delete document.documentElement.dataset.dev;
   });
 });
 

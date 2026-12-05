@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { ModuleSnapshot } from '../../worker/feed/schema';
 import { closureWords } from '../../worker/feed/modules/prometnice';
-import { publicItemKey, type CastState, type PublicSelection } from '../../app/src/core/contracts';
+import { publicItemKey, type PublicSelection } from '../../app/src/core/contracts';
 import { emptyCity, type CityPath, type Place } from '../../shared/city/types';
 import { createMapModeStore } from '../../app/src/core/map-mode-store';
 import { createBikeLanesStore } from '../../app/src/core/bike-lanes-store';
@@ -100,9 +100,9 @@ interface CtxOptions {
   lightweight?: boolean;
   snapshots?: Partial<Record<ModuleSnapshot['module'], ModuleSnapshot>>;
   locale?: 'hr' | 'en';
+  /** The page's place as one stop (city/place.ts, a saved stop): titles the sheet and rings the map's own stop. */
   stop?: { id: string; name: string; lon: number; lat: number; routes: string[] };
   saved?: readonly SavedRef[];
-  cast?: CastState;
   /** The page's nearby list; the fixed NEARBY by default, null for a page that has none. */
   nearby?: LayerContext['nearby'] | null;
   place?: PlaceContext;
@@ -124,11 +124,10 @@ function ctx(o: CtxOptions = {}) {
     view: { layer: 'u-pokretu', selection: o.selection ?? null, filters: {} },
     navigate,
     mapView: o.kiosk ? undefined : { full: false, toggle },
-    screen: { surface: 'phone', locale: o.locale ?? 'hr', theme: 'light', themePreference: 'light', lightweight: false, reducedMotion: false, stop: o.stop },
+    screen: { surface: 'phone', locale: o.locale ?? 'hr', theme: 'light', themePreference: 'light', lightweight: false, reducedMotion: false },
     saved: { list: () => savedList, has: (kind, id) => savedList.some((ref) => ref.kind === kind && ref.id === id) },
-    cast: o.cast,
     nearby: o.nearby === null ? undefined : o.nearby ?? NEARBY,
-    place: o.place,
+    place: o.place ?? (o.stop ? { name: o.stop.name, lon: o.stop.lon, lat: o.stop.lat, kind: 'saved', stop: o.stop, departuresStop: o.stop } : undefined),
     pair: o.pair,
   };
   return { context, navigate, toggle };
@@ -338,7 +337,7 @@ describe('the sheet', () => {
     expect(last().options).toMatchObject({ interactive: true, symbolScale: 1, closures: true, locale: 'hr', theme: 'light' });
     expect(last().options.stop).toMatchObject({ id: '106_1' });
     const peek = q<HTMLElement>('[data-testid=transport-peek]');
-    // The screen's stop is the place (city/place.ts), its name the peek's title; the pill is the list's own circle.
+    // The place's stop (city/place.ts) names the peek's title; the pill is the list's own circle.
     expect(text(peek.querySelector('strong'))).toBe('Trg bana J. Jelačića');
     expect(text(peek.querySelector('.t-peek-pill'))).toBe('2 km · ~15 min');
     expect(peek.querySelector('.line, .t-peek-count, .t-peek-more, button')).toBeNull();
@@ -796,12 +795,10 @@ describe('one workspace node for the page’s life', () => {
 });
 
 describe('the detail head’s save toggle and cast button (T2.7, D5, B.3 saved-store)', () => {
-  const CAN_CAST: CastState = { can: true, reason: null, screenLabel: 'Kavana Velebit', stopName: 'Trg bana J. Jelačića' };
-  const NO_SCREEN: CastState = { can: false, reason: 'no-screen', screenLabel: null, stopName: null };
 
   it('a route detail carries the save toggle, unpressed and offering to save it, when it is not in the saved list', () => {
     const { maps } = fakeMaps({ vehicles: VEHICLES, net: NET });
-    render(ctx({ maps, selection: { kind: 'route', id: '11' }, cast: CAN_CAST }).context);
+    render(ctx({ maps, selection: { kind: 'route', id: '11' } }).context);
     const save = q<HTMLButtonElement>('.t-save');
     expect(save.dataset.action).toBe('save');
     expect(save.dataset.kind).toBe('route');
@@ -836,25 +833,19 @@ describe('the detail head’s save toggle and cast button (T2.7, D5, B.3 saved-s
   });
   it('details leave presentation to the shared header instead of duplicating the control', () => {
     const { maps } = fakeMaps({ vehicles: VEHICLES, net: NET });
-    render(ctx({ maps, selection: { kind: 'route', id: '11' }, cast: CAN_CAST }).context);
-    expect(document.querySelector('[data-testid=detail-cast]')).toBeNull();
-    expect(q('[data-testid=route-title]').textContent).toContain('11');
-  });
-  it('a no-screen session keeps useful details without a dead presentation button', () => {
-    const { maps } = fakeMaps({ vehicles: VEHICLES, net: NET });
-    render(ctx({ maps, selection: { kind: 'route', id: '11' }, cast: NO_SCREEN }).context);
+    render(ctx({ maps, selection: { kind: 'route', id: '11' } }).context);
     expect(document.querySelector('[data-testid=detail-cast]')).toBeNull();
     expect(q('[data-testid=route-title]').textContent).toContain('11');
   });
   it('kiosk carries neither: a public screen has no finger to press them', () => {
     const { maps } = fakeMaps({ vehicles: VEHICLES, net: NET });
-    render(ctx({ maps, kiosk: true, selection: { kind: 'route', id: '11' }, cast: CAN_CAST }).context);
+    render(ctx({ maps, kiosk: true, selection: { kind: 'route', id: '11' } }).context);
     expect(document.querySelector('.t-save')).toBeNull();
     expect(document.querySelector('[data-testid=detail-cast]')).toBeNull();
   });
   it('save, unsave and cast bubble past the workspace to whatever wraps it (no stopPropagation on its own delegated handler)', () => {
     const { maps } = fakeMaps({ vehicles: VEHICLES, net: NET });
-    const { context } = ctx({ maps, selection: { kind: 'route', id: '11' }, cast: CAN_CAST });
+    const { context } = ctx({ maps, selection: { kind: 'route', id: '11' } });
     const shell = document.createElement('div');
     document.body.replaceChildren(shell);
     shell.appendChild(renderLayer('u-pokretu', context));
@@ -1051,17 +1042,16 @@ describe('what comes next at a stop', () => {
     expect(first.compareDocumentPosition(q('[data-testid=timetable-rows]')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it('puts no live time on a row while the feed is down or its last word is older than the twin keeps a fix, and none once the session flag says frozen (WP4 review)', () => {
+  it('puts no live time on a row while the feed is down or its last word is older than the twin keeps a fix (WP4 review)', () => {
     const tracked = vehicle('vehicle:9', '6', 0, { tripId: 'trip-live', delaySeconds: 60 });
     const stop = { id: '106_1', name: 'Črnomerec', lon: 15.87, lat: 45.82, routes: ['6', '11'] };
     // The stop's board is already in the page's hands: the sheet draws its rows on the first render.
     const held = { operator: 'zet', stopId: '106_1', stopName: stop.name, status: 'live', generatedAt: at(0), departures: [departure('trip-live', '6', 'Sopot', 4), departure('trip-plan', '11', 'Dubec', 26)] };
     const cache = { ensure: vi.fn(), get: () => held, destroy: vi.fn() };
-    const open = (snapshots: LayerContext['snapshots'], session?: LayerContext['session']): HTMLElement => {
+    const open = (snapshots: LayerContext['snapshots']): HTMLElement => {
       const { maps } = fakeMaps({ vehicles: [...VEHICLES, tracked], net: NET });
       const { context } = ctx({ maps, snapshots, selection: { kind: 'stop', id: '106_1' }, stop });
       context.boards = cache as never;
-      if (session) context.session = session;
       render(context);
       return q<HTMLElement>('[data-testid=stop-arrivals]');
     };
@@ -1080,13 +1070,6 @@ describe('what comes next at a stop', () => {
     // The feed answers, but its last word is five minutes old: every fix has outlived the twin's eviction.
     const stale = open({ ...feed, 'zet-rt': { ...ZET, fetchedAt: new Date(NOW - 5 * 60_000).toISOString(), sourceUpdatedAt: new Date(NOW - 5 * 60_000).toISOString() } });
     expect(stale.querySelectorAll('[data-live="true"]')).toHaveLength(0);
-    // The session flag alone, with the rows still in hand: no row says live and nothing is asked for.
-    cache.ensure.mockClear();
-    const frozen = open(feed, { expiresAt: null, frozen: true });
-    expect(frozen.querySelectorAll('[data-testid=arrival-rows] li').length).toBeGreaterThan(0);
-    expect(frozen.querySelectorAll('[data-live="true"]')).toHaveLength(0);
-    expect(frozen.textContent).not.toContain('uživo');
-    expect(cache.ensure).not.toHaveBeenCalled();
   });
 
   it('says the timetable is unavailable when every platform is down, and never invents a row', async () => {
@@ -1200,10 +1183,10 @@ describe('the frame: Karta opens on the place', () => {
     expect(last().setMarkZoom).toHaveBeenLastCalledWith(null);
   });
 
-  it('rings the place\'s departures stop as the map\'s own stop when the session has no screen stop, so the place carries a ring to tap; a screen stop keeps its own', () => {
+  it('rings the place\'s departures stop as the map\'s own stop, so the place carries a ring to tap', () => {
     const trg = { id: '106_1', name: 'Trg bana J. Jelačića', lon: 15.97726, lat: 45.81286, routes: ['6', '11'] };
     const place: PlaceContext = { ...JELACIC, kind: 'city', departuresStop: trg };
-    // No screen (a screenless session, the default place Trg bana J. Jelačića): the departures stop, as Sada's band.
+    // The default place Trg bana J. Jelačića: the departures stop, as Sada's band.
     const bare = fakeMaps({ vehicles: VEHICLES, net: NET });
     const { context } = ctx({ maps: bare.maps, place });
     render(context);
@@ -1213,11 +1196,6 @@ describe('the frame: Karta opens on the place', () => {
     context.place = { ...KVATERNIKOV, departuresStop: kvaternikov };
     render(context);
     expect(bare.last().setStop).toHaveBeenLastCalledWith(kvaternikov);
-    // A screen stop is the screen's anchor and stays the ring.
-    const screen = { id: '1849_23', name: 'Glavni kolodvor', lon: 15.978, lat: 45.805, routes: ['2'] };
-    const paired = fakeMaps({ vehicles: VEHICLES, net: NET });
-    render(ctx({ maps: paired.maps, place, stop: screen }).context);
-    expect(paired.last().options.stop).toEqual(screen);
     // Neither: no ring.
     const none = fakeMaps({ vehicles: VEHICLES, net: NET });
     render(ctx({ maps: none.maps, place: KVATERNIKOV }).context);
@@ -1342,11 +1320,11 @@ describe('the map under the sheet (round 3, phone A)', () => {
     expect(desk.last().pause).not.toHaveBeenCalled();
   });
 
-  it('never resumes the motion with nothing live behind the page: a refused ticket, a feed gone quiet; the next live render resumes it (review N2)', () => {
+  it('never resumes the motion with nothing live behind the page: a feed gone quiet; the next live render resumes it (review N2)', () => {
     const { maps, last } = fakeMaps({ vehicles: VEHICLES, net: NET });
     const { context } = ctx({ maps });
-    // The room refused the ticket: the page paused the map and polls nothing.
-    context.session = { expiresAt: null, frozen: false, live: false };
+    // The feed is down: nothing live to move on.
+    context.snapshots = { ...context.snapshots, 'zet-rt': { ...ZET, status: 'down' } };
     render(context);
     const handle = last();
     const input = q<HTMLInputElement>('[data-testid=transport-search]');
@@ -1357,9 +1335,6 @@ describe('the map under the sheet (round 3, phone A)', () => {
     q<HTMLElement>('[data-testid=transport-detail]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     expect(q<HTMLElement>('[data-testid=transport-workspace]').dataset.sheet).not.toBe('open');
     expect(handle.resume, 'no feed behind the page: the vehicles are not extrapolated').not.toHaveBeenCalled();
-    // A live page whose feed is down: the same.
-    context.session = { expiresAt: null, frozen: false, live: true };
-    context.snapshots = { ...context.snapshots, 'zet-rt': { ...ZET, status: 'down' } };
     render(context);
     expect(handle.resume).not.toHaveBeenCalled();
     // The feed is back and the page polls: the render resumes it.

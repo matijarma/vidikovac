@@ -117,6 +117,9 @@ export interface EngagementEnv {
 
 export interface EngagementOptions {
   surface: EngagementSurface;
+  /** Never accepted (rework 2026-12: every surface is public, the app's included): a caller that passes a credential
+   *  is excluded, so no request of the count ever carries one. */
+  bearer?: string | null;
   /** Whether the surface counts from the start (default true). */
   active?: boolean;
   /**
@@ -163,6 +166,8 @@ export function startEngagement(options: EngagementOptions, env: EngagementEnv |
 
 function excluded(options: EngagementOptions, env: EngagementEnv): boolean {
   if (!isEngagementSurface(options.surface)) return true;
+  // Every surface is public and sends no credential of its own (the app at / included, rework 2026-12).
+  if (options.bearer != null) return true;
   const { window: win, document: doc } = env;
   if (typeof doc.visibilityState !== 'string') return true;
   const protocol = win.location?.protocol;
@@ -379,7 +384,7 @@ function createCollector(options: EngagementOptions, env: EngagementEnv): Engage
     token = null;
     notBeforeAt = Infinity;
     expiresAt = -Infinity;
-    if (eventSent || surface === 'dashboard' || tokens >= ENGAGEMENT_MAX_TOKENS) { stop(); return; }
+    if (eventSent || tokens >= ENGAGEMENT_MAX_TOKENS) { stop(); return; }
     status = 'waiting';
   }
 

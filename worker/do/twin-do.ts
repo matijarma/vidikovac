@@ -591,7 +591,7 @@ export class TwinDO extends DurableObject<Env> {
     let status: number | null = null;
     try {
       this.requestActive = true;
-      response = await twinUpstream()(etag);
+      response = await twinUpstream(this.env)(etag);
       responseAt = this.now();
       status = response.status;
       if (!response.ok && status !== 304) throw new UpstreamError(`upstream ${status} ${response.statusText}`, {

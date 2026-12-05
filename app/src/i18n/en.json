@@ -61,20 +61,18 @@
   "nav": {
     "label": "Domains",
     "more": "More",
-    "moreTitle": "More",
-    "safety": "Safety"
+    "moreTitle": "More"
   },
   "shell": {
-    "session": "Session",
     "remaining": "{time} left",
     "paused": "Refreshing is paused; the view holds the data as of {time}.",
     "wordmarkLabel": "Kaj ima?, home page",
     "wordmarkSada": "Kaj ima?, back to Now",
     "skip": "Skip to content",
     "detailBack": "Back to the list",
-    "emptyTitle": "This is where Zagreb unlocks",
-    "emptyLead": "Scan the code from a screen in the venue or type the eight letters; ten minutes of the city are on your device.",
-    "weatherLabel": "{weather}. Open Weather."
+    "weatherLabel": "{weather}. Open Weather.",
+    "documentTitle": "{app} · {layer}",
+    "resumeRefresh": "Resume refreshing"
   },
   "time": {
     "justNow": "just now",
@@ -387,8 +385,6 @@
   },
   "directory": {
     "domains": "Domains",
-    "sessionSub": "Session details",
-    "sessionFrozen": "The session has ended",
     "pages": "Pages",
     "weatherSummary": "{temp} °C, {condition}",
     "safetySummaryUnknown": "Status not confirmed",
@@ -410,12 +406,10 @@
     "refresh": "Data refresh",
     "refreshOn": "On",
     "refreshOff": "Paused",
-    "countdown": "Countdown always in the header",
-    "countdownOn": "Always",
-    "countdownOff": "Last five minutes",
     "languageName": "English",
     "languageAction": "Change the language to {name}.",
-    "languageCurrent": "Currently: {name}"
+    "languageCurrent": "Currently: {name}",
+    "about": "About the app"
   },
   "session": {
     "unlocked": "Unlocked · {label} · until {time}",

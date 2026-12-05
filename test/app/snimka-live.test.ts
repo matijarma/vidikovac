@@ -8,22 +8,17 @@
 import { Window } from 'happy-dom';
 import { describe, expect, it, vi } from 'vitest';
 import type { SeriesFile } from '../../shared/snimka';
-import { LIVE_TIMEOUT_MS, MONDAY_MS, TEASER_URL, fetchLive, liveLines, mondayLine, mountLive, readLive, type FetchLike } from '../../app/src/snimka/live';
+import { LIVE_TIMEOUT_MS, LIVE_URL, MONDAY_MS, fetchLive, liveLines, mondayLine, mountLive, readLive, type FetchLike } from '../../app/src/snimka/live';
 
 const NOW = Date.parse('2026-10-02T12:00:30.000Z');
 const FRESH = '2026-10-02T12:00:00.000Z';
 
 type Service = { state: string; seen: unknown; expected: unknown };
-function teaser(service: Service | null, o: { status?: string; sourceAt?: string; module?: string } = {}): unknown {
+/** One answer of /api/data/zet-rt: the transit snapshot with its service verdict, as shared/city/service-state.ts reads it. */
+function teaser(service: Service | null, o: { status?: string; sourceAt?: string; module?: string } = {}): Record<string, unknown> {
   return {
-    generatedAt: FRESH,
-    modules: [
-      { module: 'dhmz-now', tier: 'open', status: 'live', fetchedAt: FRESH, items: [] },
-      {
-        module: o.module ?? 'zet-rt', tier: 'live', status: o.status ?? 'live', fetchedAt: FRESH, sourceUpdatedAt: o.sourceAt ?? FRESH, items: [],
-        sources: service ? { zet: { status: 'live', sourceUpdatedAt: o.sourceAt ?? FRESH, service: { since: '2026-10-02T05:00:00.000Z', ratio: 0.9, confidence: 0.9, baseline: 'declared', byMode: { tram: [1, 1], bus: [1, 1] }, ...service } } } : {},
-      },
-    ],
+    module: o.module ?? 'zet-rt', tier: 'live', status: o.status ?? 'live', fetchedAt: FRESH, sourceUpdatedAt: o.sourceAt ?? FRESH, items: [],
+    sources: service ? { zet: { status: 'live', sourceUpdatedAt: o.sourceAt ?? FRESH, service: { since: '2026-10-02T05:00:00.000Z', ratio: 0.9, confidence: 0.9, baseline: 'declared', byMode: { tram: [1, 1], bus: [1, 1] }, ...service } } } : {},
   };
 }
 
@@ -50,13 +45,13 @@ describe('readLive', () => {
     }
   });
   it('malformed answers are unavailable, never a throw', () => {
-    for (const json of [null, 'x', 42, [], {}, { modules: 'x' }, { modules: [null, 1, 'x'] }, { modules: [{ module: 'zet-rt' }] }]) {
+    for (const json of [null, 'x', 42, [], {}, { modules: 'x' }, { modules: [teaser({ state: 'normal', seen: 380, expected: 400 })] }, { module: 'zet-rt' }, { module: 'dhmz-now', status: 'live' }]) {
       expect(readLive(json, NOW)).toEqual({ kind: 'unavailable' });
     }
   });
   it('a summary without any source time still gives the numbers, without an age', () => {
-    const json = teaser({ state: 'normal', seen: 300, expected: 330 }) as { modules: Record<string, unknown>[] };
-    const zet = json.modules[1]!;
+    const json = teaser({ state: 'normal', seen: 300, expected: 330 });
+    const zet = json;
     delete zet.sourceUpdatedAt;
     delete ((zet.sources as Record<string, Record<string, unknown>>).zet).sourceUpdatedAt;
     expect(readLive(json, NOW)).toEqual({ kind: 'numbers', seen: 300, expected: 330, state: 'normal', ageS: null });
@@ -94,11 +89,13 @@ describe('mondayLine', () => {
 const ok = (body: string, status = 200): Response => new Response(body, { status, headers: { 'content-type': 'application/json' } });
 
 describe('fetchLive', () => {
-  it('reads /api/teaser once with a four-second signal', async () => {
+  it('reads /api/data/zet-rt once with a four-second signal, with no credential', async () => {
     const fetchImpl = vi.fn<FetchLike>(async () => ok(JSON.stringify(teaser({ state: 'normal', seen: 380, expected: 400 }))));
     expect(await fetchLive(fetchImpl, () => NOW)).toMatchObject({ kind: 'numbers', seen: 380 });
     expect(fetchImpl).toHaveBeenCalledTimes(1);
-    expect(fetchImpl.mock.calls[0]![0]).toBe(TEASER_URL);
+    expect(fetchImpl.mock.calls[0]![0]).toBe(LIVE_URL);
+    expect(LIVE_URL).toBe('/api/data/zet-rt');
+    expect(new Headers(fetchImpl.mock.calls[0]![1]!.headers).has('authorization')).toBe(false);
     expect(fetchImpl.mock.calls[0]![1]!.signal).toBeInstanceOf(AbortSignal);
     expect(LIVE_TIMEOUT_MS).toBe(4000);
   });

@@ -102,7 +102,7 @@ const bandWanted = (ctx: LayerContext): boolean => ctx.screen?.surface === 'phon
 
 function mapBand(ctx: LayerContext, place: PlaceContext, radiusM: number): HTMLElement | null {
   if (!bandWanted(ctx) || !ctx.maps || !ctx.screen) return null;
-  const now = ctx.frozenAt ?? ctx.now;
+  const now = ctx.now;
   const camera = frameView(place, radiusM, SADA_MAP_BAND.width, SADA_MAP_BAND.height);
   const container = ctx.maps.slot({
     id: SADA_MAP_SLOT_ID,
@@ -144,7 +144,7 @@ function mapBand(ctx: LayerContext, place: PlaceContext, radiusM: number): HTMLE
 export function renderGradSada(ctx: LayerContext): HTMLElement {
   const { i18n } = ctx;
   const place = feedPlace(ctx);
-  const now = ctx.frozenAt ?? ctx.now;
+  const now = ctx.now;
   const desk = ctx.screen?.surface === 'desktop';
   const feed = sadaFeed(ctx.onLocalData);
   // The trains' boards and the opening hours the list reads besides the page's feeds (city/feed.ts askNearby).

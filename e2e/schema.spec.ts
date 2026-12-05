@@ -1,17 +1,17 @@
 import { expect, test } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import { FIXTURE_NOW } from '../test/feed/fixture-contexts';
-import { experienceSnapshots, FIXTURE_DASHBOARD, installExperienceFixture } from './experience-fixtures';
-import { APP_URL, provisionKiosk } from './helpers';
+import { appReady, experienceSnapshots, fixtureUrl, installExperienceFixture } from './experience-fixtures';
 import { coincidentTramSnapshot, denseTramSnapshot, schemaSnapshot, TWO_TRAM_PATH_ROUTE, twoTramSnapshot } from './schema-fixtures';
 
 test('the transport switch draws moving trams on the SVG diagram and restores the city map', async ({ page }) => {
   const snapshots = await experienceSnapshots();
   snapshots['zet-rt'] = schemaSnapshot(FIXTURE_NOW.getTime());
-  await installExperienceFixture(page, snapshots);
+  const app = await installExperienceFixture(page, snapshots);
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
-  await page.goto(FIXTURE_DASHBOARD);
+  await page.goto(fixtureUrl());
+  await appReady(page);
   await page.locator('[data-action=nav][data-layer=u-pokretu]:visible').first().click();
   // Every vehicle is drawn at once (WP4): no group to pick. The switch sits in the sheet's head [O-72], in reach at
   // every detent, so the phone lowers its sheet to the peek to leave the diagram the stage.
@@ -72,6 +72,7 @@ test('the transport switch draws moving trams on the SVG diagram and restores th
   await expect(canvas).toHaveCount(0);
   await expect(page.locator('.transport-map .maplibregl-canvas')).toHaveCount(1);
   expect(errors).toEqual([]);
+  expect(app.forbidden).toEqual([]);
 });
 
 test('schema preference loads directly without the transport map, and lightweight mode does not fetch it', async ({ page }) => {
@@ -81,37 +82,15 @@ test('schema preference loads directly without the transport map, and lightweigh
   await page.addInitScript(() => localStorage.setItem('kajima:map-mode:v1', 'schema'));
   const requested: string[] = [];
   page.on('request', req => requested.push(req.url()));
-  await page.goto(FIXTURE_DASHBOARD.replace('#', '#layer=u-pokretu&kind=route&id=6&'));
+  await page.goto(fixtureUrl('', 'layer=u-pokretu&kind=route&id=6'));
   await expect(page.getByTestId('schema-vehicles')).toBeVisible();
   if (test.info().project.name === 'mobile') expect(requested.some(u => /maplibre-(entry|gl-worker)/.test(u))).toBe(false);
   requested.length = 0;
-  await page.goto(FIXTURE_DASHBOARD.replace('/d/', '/d/?lagano=1').replace('#', '#layer=u-pokretu&kind=route&id=6&'));
+  await page.goto(fixtureUrl('lagano=1', 'layer=u-pokretu&kind=route&id=6'));
   await page.clock.runFor(3000);
   await expect(page.getByTestId('map-mode-toggle')).toBeHidden();
   await expect(page.getByTestId('schema-vehicles')).toHaveCount(0);
   expect(requested.some(u => /zet-schema\.json|schema-map-/.test(u))).toBe(false);
-});
-
-test('a kiosk keeps the schema setting through provisioning URL cleanup', async ({ page, request }) => {
-  const requested: string[] = [];
-  page.on('request', req => requested.push(req.url()));
-  await page.route('**/api/teaser', route => route.fulfill({
-    status: 200, contentType: 'application/json', body: JSON.stringify({ modules: [schemaSnapshot(Date.now())] }),
-  }));
-  const { kioskUrl } = await provisionKiosk(request, APP_URL, { stopId: '106_1' });
-  const url = new URL(kioskUrl);
-  url.searchParams.set('prikaz', 'shema');
-  await page.goto(url.href);
-  await expect(page.getByTestId('schema-vehicles')).toBeVisible();
-  await expect(page.getByTestId('kiosk-map')).toHaveAttribute('data-map-status', 'ready');
-  // A wall's schema is the whole network without zoom [O-72], and it names that network: the
-  // artwork's own names at the walk-up tier, as many as the collision pass has room for
-  // (terminals, then the stops the most lines call at). A handheld frames its stop and names it.
-  await expect(page.getByTestId('schema-map')).toHaveAttribute('data-labels', 'true');
-  await expect.poll(async () => Number(await page.getByTestId('schema-map').getAttribute('data-names'))).toBeGreaterThan(0);
-  expect(new URL(page.url()).searchParams.get('prikaz')).toBe('shema');
-  expect(new URL(page.url()).hash).toBe('');
-  expect(requested.some(u => /maplibre-(entry|gl-worker)/.test(u))).toBe(false);
 });
 
 test('the diagram paints compact trams, names that give way and come back, and terminal chips', async ({ page }) => {
@@ -124,7 +103,7 @@ test('the diagram paints compact trams, names that give way and come back, and t
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.addInitScript(() => localStorage.setItem('kajima:map-mode:v1', 'schema'));
-  await page.goto(FIXTURE_DASHBOARD.replace('#', '#layer=u-pokretu&'));
+  await page.goto(fixtureUrl('', 'layer=u-pokretu'));
   const canvas = page.getByTestId('schema-vehicles');
   const diagram = page.getByTestId('schema-map');
   await expect(canvas).toBeVisible();
@@ -178,7 +157,7 @@ test('dense schema keeps all 180 vehicles at full-network fit', async ({ page })
   expect(snapshots['zet-rt'].items).toHaveLength(180);
   await installExperienceFixture(page, snapshots);
   await page.addInitScript(() => localStorage.setItem('kajima:map-mode:v1', 'schema'));
-  await page.goto(FIXTURE_DASHBOARD.replace('#', '#layer=u-pokretu&'));
+  await page.goto(fixtureUrl('', 'layer=u-pokretu'));
   const diagram = page.getByTestId('schema-map');
   await expect(diagram).toHaveAttribute('data-markers', '180');
   await expect(diagram.locator('[data-testid=vehicle-list] button')).toHaveCount(180);
@@ -200,7 +179,7 @@ for (const fallback of [false, true]) test(`overlapping trams open a dismissible
   await installExperienceFixture(page, snapshots);
   if (fallback) await page.addInitScript(() => { Reflect.deleteProperty(HTMLElement.prototype, 'popover'); });
   await page.addInitScript(() => localStorage.setItem('kajima:map-mode:v1', 'schema'));
-  await page.goto(FIXTURE_DASHBOARD.replace('#', '#layer=u-pokretu&'));
+  await page.goto(fixtureUrl('', 'layer=u-pokretu'));
   const canvas = page.getByTestId('schema-vehicles'), diagram = page.getByTestId('schema-map');
   await expect(diagram).toHaveAttribute('data-markers', '2');
   if (test.info().project.name === 'mobile') {

@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { experienceSnapshots, FIXTURE_DASHBOARD, installExperienceFixture } from './experience-fixtures';
+import { experienceSnapshots, fixtureUrl, installExperienceFixture } from './experience-fixtures';
 
 for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 1000 }]) {
   test(`initial vector map at ${viewport.width}px stays same-origin and below the 1.5 MB tile budget`, async ({ page, baseURL }) => {
@@ -18,8 +18,8 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 1000
         return { url: request.url(), bytes: size.responseBodySize, status: response?.status() ?? 0 };
       })());
     });
-    await installExperienceFixture(page, await experienceSnapshots());
-    await page.goto(`${FIXTURE_DASHBOARD}&layer=u-pokretu`);
+    const app = await installExperienceFixture(page, await experienceSnapshots());
+    await page.goto(fixtureUrl('', 'layer=u-pokretu'));
     await expect(page.getByTestId('map-canvas')).toHaveAttribute('data-map-status', 'ready', { timeout: 30_000 });
     await page.waitForLoadState('networkidle');
     const tiles = await Promise.all(completed);
@@ -29,6 +29,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 1000
     expect(total, 'initial received tile bodies').toBeLessThan(1_500_000);
     expect(total).toBeGreaterThan(0);
     expect([...foreign], 'map, fonts, scripts and fixture API calls remain same-origin').toEqual([]);
+    expect(app.forbidden, 'no socket and no retired route').toEqual([]);
     console.log(`[map budget] ${viewport.width}px: ${tiles.length} tile responses, ${total} transferred bytes`);
   });
 }
