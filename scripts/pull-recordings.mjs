@@ -27,7 +27,8 @@
 //
 // History exports: private/history/<day>.jsonl.gz, Zagreb days, written by
 // HistoryDO after 06:00 on the next day and deleted by R2 after 120 days. Every
-// export of the last --history-days (default 14) Zagreb days before today that
+// export of the --history-days (default 14) Zagreb days up to the newest
+// export-eligible one (the day before the Zagreb date of now - 6 h) that
 // is not yet in <root>/history-archive/ is downloaded, checked against the
 // listing's size and custom_metadata.sha256 (when present), and linked into
 // place as <day>.jsonl.gz, mode 0600. An archived file is never replaced; one
@@ -125,9 +126,14 @@ export function mirrorDays({ day, nowMs, catchUp }) {
 
 /** The Zagreb days whose exports are mirrored: the last `days` before today, inclusive.
  * @param {number} nowMs @param {number} days */
+/** worker/do/history-do.ts exportDay: day D is exported once D < the Zagreb date of now - 6 h. */
+export const EXPORT_DELAY_MS = 6 * 3_600_000;
+
+/** The newest export-eligible Zagreb day and the `days` before it, inclusive (not counted from yesterday: at
+ * 04:45 yesterday's export does not exist yet, and counting from it would lose the oldest day of the window). */
 export function historyWindow(nowMs, days) {
-  const today = zagrebDay(nowMs);
-  return { from: addDays(today, -days), to: addDays(today, -1) };
+  const latest = addDays(zagrebDay(nowMs - EXPORT_DELAY_MS), -1);
+  return { from: addDays(latest, -(days - 1)), to: latest };
 }
 
 /** The history exports of the window, by day.

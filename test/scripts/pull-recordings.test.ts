@@ -113,7 +113,11 @@ describe('pull-recordings helpers', () => {
     ]);
     expect(mirrorDays({ day: '2026-12-01', nowMs: now, catchUp: 0 })).toEqual([{ day: '2026-12-01', role: 'target' }]);
     expect(zagrebDay(Date.parse('2026-12-14T23:30:00Z'))).toBe('2026-12-15');
-    expect(historyWindow(now, 14)).toEqual({ from: '2026-12-01', to: '2026-12-14' });
+    // HistoryDO exports day D once D < the Zagreb date of now - 6 h: at 04:45 Zagreb on the 15th the newest
+    // export-eligible day is the 13th, and the 14-day window counts back from it (worker/do/history-do.ts exportDay).
+    expect(historyWindow(now, 14)).toEqual({ from: '2026-11-30', to: '2026-12-13' });
+    expect(historyWindow(Date.parse('2026-12-15T05:30:00Z'), 14)).toEqual({ from: '2026-12-01', to: '2026-12-14' });  // 06:30 Zagreb
+    expect(historyWindow(Date.parse('2026-12-15T04:59:00Z'), 1)).toEqual({ from: '2026-12-13', to: '2026-12-13' });  // 05:59 Zagreb
     const item = (key: string) => ({ key, size: 1 });
     expect(selectHistory([item('private/history/2026-11-30.jsonl.gz'), item('private/history/2026-12-01.jsonl.gz'),
       item('private/history/2026-12-15.jsonl.gz'), item('private/history/reports/2026-12-02.json')], { from: '2026-12-01', to: '2026-12-14' }).map((s) => s.day))
@@ -161,7 +165,7 @@ describe('pull-recordings CLI', () => {
     expect(statSync(join(root, 'history-archive', '2026-12-13.jsonl.gz')).mode & 0o777).toBe(0o600);
     expect(first.json).toMatchObject({ bucket: BUCKET, account: ACCOUNT, ok: true,
       days: [{ day: DAY, role: 'target', status: 'mirrored', batches: 2 }, { day: '2026-12-13', role: 'catch-up', status: 'empty' }],
-      history: { from: '2026-12-01', to: '2026-12-14', archived: ['2026-12-12', '2026-12-13'], present: 0, failed: [] } });
+      history: { from: '2026-11-30', to: '2026-12-13', archived: ['2026-12-12', '2026-12-13'], present: 0, failed: [] } });
 
     expect(new Set(calls().map((c) => c.argv[2]))).toEqual(new Set(['list', 'get']));
     expect(calls().every((c) => c.account === ACCOUNT && c.argv[c.argv.indexOf('--bucket-name') + 1] === BUCKET)).toBe(true);
