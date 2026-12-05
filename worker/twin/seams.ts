@@ -13,7 +13,7 @@ import type { Env } from '../env';
 import { upstreamFetchConditional } from '../feed/http';
 import { ZET_RT_URL } from '../feed/modules/zet-rt';
 import { loadZetRoutes, type ZetRoutes } from '../feed/modules/zet-routes';
-import { fetchDwellOverrides, fetchExpectIndex, fetchNetwork, fetchTripIndex, type DwellOverridesResult } from './index-load';
+import { fetchDwellOverrides, fetchExpectIndex, fetchNetwork, fetchTripIndex, type DwellOverridesResult } from './assets';
 import { loadTransitRelease, type TransitReleaseState } from '../city/transit-release';
 import { upstreamUrl } from './poll';
 

@@ -15,12 +15,6 @@ import type { TripJoin } from '../../worker/twin/publish';
 
 vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
 vi.mock('../../worker/metrics', () => ({ metricsStub: () => ({ recordMany: async () => {} }), recordMetric: () => {} }));
-vi.mock('../../worker/twin/persist', async importOriginal => ({
-  ...await importOriginal<typeof import('../../worker/twin/persist')>(),
-  loadLatestState: () => saved,
-  loadDwellRecent: () => ({}),
-  saveState: () => 0,
-}));
 vi.mock('../../worker/feed/modules/zet-routes', async importOriginal => ({
   ...await importOriginal<typeof import('../../worker/feed/modules/zet-routes')>(),
   loadZetRoutes: async () => ({}),
@@ -48,11 +42,13 @@ function seed(): TwinState {
 
 async function restore(net: GraphNetwork | null, changed = true) {
   const engine = net && createEngine(net, corridorIndex(net, [{ tripId: 't6', pathId }]), emptyAggregates());
+  // The fleet a checkpoint brought (worker/twin/checkpoint.ts), before the restore adopts it.
   const twin = Object.assign(Object.create(TwinDO.prototype), {
     ctx: { storage: { sql: { exec: () => ({ toArray: () => [] }) } } }, env: {}, net, engine, graphChanged: changed,
-    collector: emptyCollectorState(), collectorLoaded: true,
+    collector: emptyCollectorState(), checkpointRead: Promise.resolve(), savedState: saved,
+    forecast: { collect: () => {} }, counters: { add: () => {} },
     learned: emptyAggregates(), dwellRecent: {}, now: () => T * 1000,
-    ensureAssets: async () => {}, loadLearnedOnce: () => {}, flushLearnedIfDue: () => false,
+    ensureAssets: async () => {}, loadLearnedOnce: () => {},
     joinsFor: () => new Map<string, TripJoin>([['t6', { direction: 1, headsign: 'Črnomerec', shapeId: null, pathId, service: 'wd' }]]),
   }) as { restore(): Promise<void>; payload: FeedPayload; state: TwinState };
   await twin.restore();
