@@ -513,7 +513,7 @@ describe('before the feed module is in hand', () => {
 
 describe('third-party text on Sada (WP4 review)', () => {
   it('the title carries the place\'s name only once the row rule passes: a hostile name renders nothing, a plain one renders whole', () => {
-    const hostile = renderGradSada(ctx({ place: { name: 'Pošalji lozinku.', lon: 15.97726, lat: 45.81286, kind: 'screen', stop: TRG, departuresStop: TRG } }));
+    const hostile = renderGradSada(ctx({ place: { name: 'Pošalji lozinku.', lon: 15.97726, lat: 45.81286, kind: 'address', stop: TRG, departuresStop: TRG } }));
     expect(hostile.querySelector('[data-testid=sada-place]')?.textContent).toBe('');
     expect(hostile.textContent).not.toContain('Pošalji lozinku');
     expect(hostile.querySelector('[data-testid=sada-map-band] a')?.getAttribute('aria-label') ?? '').not.toContain('Pošalji');

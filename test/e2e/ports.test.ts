@@ -53,9 +53,14 @@ describe('playwright.config.ts', () => {
     vi.resetModules();
   });
 
-  /** The real config, loaded under a local environment: no hosted target, managed servers. */
-  async function config(port: string | undefined): Promise<{ baseURL: unknown; servers: { command: string; url?: string }[] }> {
+  /** The twin's upstream on a local test server when no replay is named: a closed local port, so no run reaches live ZET
+   *  (rework 2026-12; worker/twin/poll.ts reads ZET_RT_URL under APP_ENV=test only). */
+  const NO_ZET = '--var ZET_RT_URL:http://127.0.0.1:9/gtfs-rt-protobuf';
+
+  /** The real config, loaded under a local environment: no hosted target, managed servers, the replay `zet` or none. */
+  async function config(port: string | undefined, zet?: string): Promise<{ baseURL: unknown; servers: { command: string; url?: string }[] }> {
     for (const name of ['E2E_APP_URL', 'E2E_SHORT_URL', 'E2E_NO_WEBSERVER']) vi.stubEnv(name, undefined);
+    vi.stubEnv('E2E_ZET_RT_URL', zet);
     vi.stubEnv('E2E_PORT', port);
     vi.resetModules();
     const loaded = (await import('../../playwright.config')).default as PlaywrightTestConfig;
@@ -68,9 +73,9 @@ describe('playwright.config.ts', () => {
     const { baseURL, servers } = await config(undefined);
     expect(baseURL).toBe('http://localhost:8787');
     expect(servers.map((s) => [s.command, s.url])).toEqual([
-      ['npm run build && npm run dev -- --local --port 8787 --inspector-port 9229 --var APP_ENV:test', 'http://localhost:8787/api/health'],
+      [`npm run build && npm run dev -- --local --port 8787 --inspector-port 9229 --var APP_ENV:test ${NO_ZET}`, 'http://localhost:8787/api/health'],
       [
-        'node scripts/require-app-build.mjs && npx wrangler dev --local --port 8788 --inspector-port 9230 --var APP_ENV:test --var SESSION_MINUTES:0.2 --persist-to .wrangler/state-e2e-short',
+        `node scripts/require-app-build.mjs && npx wrangler dev --local --port 8788 --inspector-port 9230 --var APP_ENV:test ${NO_ZET} --var SESSION_MINUTES:0.2 --persist-to .wrangler/state-e2e-short`,
         'http://localhost:8788/api/health',
       ],
     ]);
@@ -80,12 +85,22 @@ describe('playwright.config.ts', () => {
     const { baseURL, servers } = await config('8797');
     expect(baseURL).toBe('http://localhost:8797');
     expect(servers.map((s) => [s.command, s.url])).toEqual([
-      ['npm run build && npm run dev -- --local --port 8797 --inspector-port 9239 --var APP_ENV:test', 'http://localhost:8797/api/health'],
+      [`npm run build && npm run dev -- --local --port 8797 --inspector-port 9239 --var APP_ENV:test ${NO_ZET}`, 'http://localhost:8797/api/health'],
       [
-        'node scripts/require-app-build.mjs && npx wrangler dev --local --port 8798 --inspector-port 9240 --var APP_ENV:test --var SESSION_MINUTES:0.2 --persist-to .wrangler/state-e2e-short',
+        `node scripts/require-app-build.mjs && npx wrangler dev --local --port 8798 --inspector-port 9240 --var APP_ENV:test ${NO_ZET} --var SESSION_MINUTES:0.2 --persist-to .wrangler/state-e2e-short`,
         'http://localhost:8798/api/health',
       ],
     ]);
+  });
+
+  it('points every server\'s twin at E2E_ZET_RT_URL when a replay is named, and never at a remote host by default', async () => {
+    const named = (await config(undefined, 'http://127.0.0.1:18726/gtfs-rt-protobuf')).servers;
+    for (const s of named) expect(s.command).toContain('--var ZET_RT_URL:http://127.0.0.1:18726/gtfs-rt-protobuf');
+    for (const s of (await config(undefined)).servers) {
+      const url = /--var ZET_RT_URL:(\S+)/.exec(s.command)?.[1];
+      expect(url).toBeDefined();
+      expect(new URL(url!).hostname).toBe('127.0.0.1');
+    }
   });
 });
 

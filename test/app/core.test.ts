@@ -29,7 +29,7 @@ describe('public selection', () => {
 describe('feed store', () => {
   it('keeps last-good data but makes failures explicit and clears them on recovery', async () => {
     const fetchData = vi.fn().mockResolvedValueOnce(weather).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(weather);
-    const store = createFeedStore({ fetchData, token: () => 'test', now: () => 1 });
+    const store = createFeedStore({ fetchData, now: () => 1 });
     store.setModules(['dhmz-now']);
     await store.refresh();
     expect(store.snapshot().snapshots['dhmz-now']?.status).toBe('live');
@@ -42,7 +42,7 @@ describe('feed store', () => {
   });
   it('does not repaint a paused or expired view with a late response', async () => {
     let resolve!: (v: ModuleSnapshot) => void;
-    const store = createFeedStore({ token: () => 'test', fetchData: () => new Promise((r) => { resolve = r; }) });
+    const store = createFeedStore({ fetchData: () => new Promise((r) => { resolve = r; }) });
     const request = store.refresh(['dhmz-now']);
     store.pause(true);
     resolve(weather);
@@ -54,7 +54,7 @@ describe('feed store', () => {
     const fetchData = vi.fn()
       .mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }))
       .mockResolvedValueOnce({ ...weather, fetchedAt: '2026-09-12T12:01:00Z' });
-    const store = createFeedStore({ token: () => 'test', fetchData });
+    const store = createFeedStore({ fetchData });
     const obsolete = store.refresh(['dhmz-now']);
     store.pause(true);
     store.pause(false);
@@ -68,7 +68,6 @@ describe('feed store', () => {
   it('marks previously successful subsources stale after the whole client request fails', async () => {
     const composite = { ...weather, sources: { observation: { status: 'live' as const, itemCount: 0, fetchedAt: weather.fetchedAt } } };
     const store = createFeedStore({
-      token: () => 'test',
       fetchData: vi.fn().mockResolvedValueOnce(composite).mockRejectedValueOnce(new Error('offline')),
     });
     await store.refresh(['dhmz-now']);

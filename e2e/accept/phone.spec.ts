@@ -1,6 +1,6 @@
-// The phone's and the desktop's acceptance (brief §16.4, WP6 step 7): the ten-minute
-// visit on a Pixel 7 (Sada first, then Karta, Još, the header's share button, the end
-// of the session) and the desktop at 1440×900 with Sada and Karta side by side.
+// The phone's and the desktop's acceptance (brief §16.4, WP6 step 7): the visit on a
+// Pixel 7 (Sada first, then Karta and Još, with no session chrome in the header since
+// the December 2026 rework) and the desktop at 1440×900 with Sada and Karta side by side.
 //
 // Red by design until WP4 lands (D3). A red row is a finding, never skipped: every
 // check is a soft assertion whose message names the probe and the target, and no
@@ -8,8 +8,8 @@
 // assertion that names it, never on a selector timeout). The two stop-board rows
 // (the canvas tap and the search path) run since D3.
 //
-// Fixtures: the session spine of e2e/experience-fixtures.ts (a routed room socket and
-// /api/data, the fake clock at FIXTURE_NOW, the screen stop 106_1), the departures
+// Fixtures: e2e/experience-fixtures.ts (the app at / with /api/data and /api/city routed,
+// the fake clock at FIXTURE_NOW, the stop 106_1), the departures
 // board and last-run file of e2e/departures-fixture.ts at that clock, map tiles 404
 // (ACCEPT_TILES=public bridges them). Selectors come from PHONE_PROBES
 // (e2e/inventory.ts), the one place the phone's probe names live.
@@ -17,12 +17,11 @@ import AxeBuilder from '@axe-core/playwright';
 import { devices, expect, test, type Page } from '@playwright/test';
 import { FIXTURE_NOW } from '../../test/feed/fixture-contexts';
 import { isolateLocalNetwork } from '../helpers';
-import { CODE_RE } from '../lib';
 import { appReady, experienceSnapshots, FIXTURE_DASHBOARD, FIXTURE_STOP, installExperienceFixture, type FixtureApp } from '../experience-fixtures';
 import { installCityFixture } from '../city-fixtures';
 import { departuresBoard, lastRunSnapshot, serviceDays } from '../departures-fixture';
 import {
-  EXPIRY_READ_IN_PAGE, EXPIRY_SPEC, expiryFailures, firstViewport, firstViewportFailures, KARTA_PILLS_WITHIN_MS, PHONE_CONTENT_ROWS, PHONE_DEPARTURES,
+  firstViewport, firstViewportFailures, KARTA_PILLS_WITHIN_MS, PHONE_CONTENT_ROWS, PHONE_DEPARTURES,
   PHONE_PROBES, PHONE_SLOP_RE, SEARCH_TAPS_MAX, SHARE_CITY_LABEL, STOP_SEARCH_QUERY, TAB_LABELS, WEEK_EVENTS_LABEL,
 } from '../inventory';
 import { pillFailures, pillLabels, PLUS_PILL_RE } from '../wall';
@@ -32,14 +31,12 @@ import {
   phoneDepartures, phoneSentenceFailures, phoneSentenceText, routeTiles, sceneClock, textOf, visibleOf, writeArtefact,
 } from './support';
 
-/** How long the session may take to join and paint (harness: the routed socket, /api/data and the clock). */
+/** How long the app may take to paint (harness: the routed /api/data and /api/city, and the clock). */
 const JOIN_MS = 30_000;
-/** How long a WP4 surface may take to appear once the session is up. */
+/** How long a WP4 surface may take to appear once the app has painted. */
 const PAINT_MS = 15_000;
 /** How long the Karta map may take to reach data-map-status=ready. */
 const MAP_MS = 30_000;
-/** Past the shell's 30 s data poll: no request may follow once the session has ended. */
-const AFTER_EXPIRY_MS = 31_000;
 
 const softly = expect.configure({ soft: true });
 /** Pixel 7: touch, mobile layout and its device scale; the browser type is the project's own. */

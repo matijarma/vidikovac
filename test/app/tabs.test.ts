@@ -13,10 +13,7 @@ import { MORE_LAYERS, PHONE_TABS, statusLineMarkup, tabbarMarkup, type ShellStat
 export const TRANSPORT_TAB_WORD = 'Karta';
 
 const shell = (over: Partial<ShellState> = {}): ShellState => ({
-  layer: 'grad-sada', directory: false, phase: 'live', frozen: false, reconnecting: false, secondsLeft: 600, totalSeconds: 600,
-  expiresAt: null, countdownShown: false, paused: false, loading: false, canShare: true, canScreen: false, weather: null, label: null, role: 'scanner',
-  participants: 1, error: null, lastRefresh: null, mapFull: false, notice: null, surface: 'phone',
-  stopName: null, hasScreen: false, canCast: false, castReason: null, castSent: false,
+  layer: 'grad-sada', directory: false, paused: false, loading: false, weather: null, lastRefresh: null, mapFull: false, surface: 'phone',
   notify: {} as ShellState['notify'], notifyActive: 0, notifyKeys: [],
   ...over,
 });
