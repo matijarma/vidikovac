@@ -192,6 +192,9 @@ export function emptySinks(): GoldenSinks {
 /** The replay's clock, read by the twin's `now()` and by every fake. */
 export const clock = { ms: 0 };
 
+/** The phase of the replay's tick grid (set by installSeams from the fixture's first tick). */
+export const replayPhase = { ms: AVAILABLE_AFTER_MS };
+
 /** Answers the history object's acknowledgement; a test may make it fail. */
 export const historyBehaviour: { fail: boolean } = { fail: false };
 
@@ -283,6 +286,8 @@ export function goldenEnv(base: Env, sinks: GoldenSinks): Env {
     ASSETS: assets,
     RECORDINGS: fakeBucket(sinks),
     CF_VERSION_METADATA: { id: GOLDEN_DEPLOYMENT, tag: '', timestamp: '' },
+    // The twin's poll phase on the replay's own tick grid, so its alarms and validUntil fall on the ticks.
+    ZET_POLL_PHASE_MS: String(replayPhase.ms),
   } as Env;
 }
 
@@ -291,6 +296,7 @@ export function goldenEnv(base: Env, sinks: GoldenSinks): Env {
 /** Installs every module seam for a replay of `frames`; returns the upstream's call count. */
 export function installSeams(frames: ReplayFrame[], sinks: GoldenSinks): { calls: () => number } {
   const w = goldenWorld();
+  replayPhase.ms = (frames[0].headerTs * 1000 + AVAILABLE_AFTER_MS) % TICK_MS;
   const deployed: TransitReleaseState = { mode: 'release', release: w.release };
   setDeployedTransitReleaseForTest(deployed);
   setTwinTransitReleaseForTest(async () => deployed);

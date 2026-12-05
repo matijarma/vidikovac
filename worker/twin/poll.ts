@@ -11,6 +11,39 @@ export const AGE_INTERVAL_MS = 10_000;
 export const BACKOFF_BASE_MS = 30_000;
 export const BACKOFF_MAX_MS = 900_000;
 export const BACKOFF_JITTER_SHARE = 0.1;
+/** The default phase of the poll on the 10-second grid (rework L5, cutover
+ *  step 6): every fetch and every ageing alarm falls on epoch % 10 000 ===
+ *  phase, 5 s after the old collector's, so two collectors polling ZET in
+ *  parallel never ask in the same second. */
+export const DEFAULT_POLL_PHASE_MS = 5_000;
+
+/** ZET_POLL_PHASE_MS as the twin uses it: an integer in [0, 10 000), else the default. */
+export function pollPhaseMs(raw: unknown): number {
+  const value = typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : typeof raw === 'number' ? raw : Number.NaN;
+  return Number.isInteger(value) && value >= 0 && value < MIN_FETCH_INTERVAL_MS ? value : DEFAULT_POLL_PHASE_MS;
+}
+
+/** The latest instant on the phased grid at or before `atMs`. */
+export function phaseSlotStart(atMs: number, phaseMs: number): number {
+  const offset = (((atMs - phaseMs) % MIN_FETCH_INTERVAL_MS) + MIN_FETCH_INTERVAL_MS) % MIN_FETCH_INTERVAL_MS;
+  return atMs - offset;
+}
+
+/** The earliest instant on the phased grid at or after `atMs`. */
+export function phaseAlignUp(atMs: number, phaseMs: number): number {
+  const start = phaseSlotStart(atMs, phaseMs);
+  return start === atMs ? atMs : start + MIN_FETCH_INTERVAL_MS;
+}
+
+/** The fetch floor: 10 s after the request start, or with a phase, the next slot after the request's own. */
+function floorAfter(startedAtMs: number, phaseMs?: number): number {
+  return phaseMs === undefined ? startedAtMs + MIN_FETCH_INTERVAL_MS : phaseSlotStart(startedAtMs, phaseMs) + MIN_FETCH_INTERVAL_MS;
+}
+
+/** A deadline as the collector keeps it: as is, or with a phase, on the grid (never earlier). */
+function onGrid(atMs: number, phaseMs?: number): number {
+  return phaseMs === undefined ? atMs : phaseAlignUp(atMs, phaseMs);
+}
 
 export type PollOutcome =
   | 'never'
@@ -95,7 +128,9 @@ export function parsePollState(value: unknown): PollState | null {
   if (!stamp(v.lastAttemptAtMs) || !stamp(v.lastResponseAtMs) || !stamp(v.lastHttpSuccessAtMs)) return null;
   if (!stamp(v.backoffUntilMs) || !stamp(v.retryAfterAtMs) || !httpStatus(v.lastHttpStatus)) return null;
   if (typeof v.lastOutcome !== 'string' || !OUTCOMES.includes(v.lastOutcome as PollOutcome)) return null;
-  if (typeof v.lastAttemptAtMs === 'number' && v.nextFetchAtMs < v.lastAttemptAtMs + MIN_FETCH_INTERVAL_MS) return null;
+  // With a phase the floor is the next slot after the attempt's own, so the
+  // next fetch may be under 10 s after it; never at or before it.
+  if (typeof v.lastAttemptAtMs === 'number' && v.nextFetchAtMs <= v.lastAttemptAtMs) return null;
   return {
     version: 1,
     sequence: v.sequence,
@@ -116,14 +151,14 @@ export function pollDue(state: PollState, nowMs: number): boolean {
 }
 
 /** Claims the next fetch. Persist the result synchronously, then fetch with no await in between. */
-export function beginPoll(state: PollState, nowMs: number): PollState {
+export function beginPoll(state: PollState, nowMs: number, phaseMs?: number): PollState {
   if (!pollDue(state, nowMs)) throw new Error('poll-not-due');
   return {
     ...state,
     sequence: state.sequence + 1,
     lastAttemptAtMs: nowMs,
     lastOutcome: 'in_flight',
-    nextFetchAtMs: Math.max(state.nextFetchAtMs, nowMs + MIN_FETCH_INTERVAL_MS),
+    nextFetchAtMs: Math.max(state.nextFetchAtMs, floorAfter(nowMs, phaseMs)),
   };
 }
 
@@ -133,7 +168,7 @@ function attemptStart(state: PollState): number {
 }
 
 /** A 2xx or 304 answer: clears failures and backoff; next fetch stays 10 s after request start. */
-export function pollSucceeded(state: PollState, status: number, receivedAtMs: number): PollState {
+export function pollSucceeded(state: PollState, status: number, receivedAtMs: number, phaseMs?: number): PollState {
   if (!(Number.isInteger(status) && ((status >= 200 && status <= 299) || status === 304))) {
     throw new Error('poll-status-not-success');
   }
@@ -145,7 +180,7 @@ export function pollSucceeded(state: PollState, status: number, receivedAtMs: nu
     lastHttpStatus: status,
     lastOutcome: status === 304 ? 'not_modified' : 'http_success',
     consecutiveFailures: 0,
-    nextFetchAtMs: Math.max(startedAtMs + MIN_FETCH_INTERVAL_MS, receivedAtMs),
+    nextFetchAtMs: Math.max(floorAfter(startedAtMs, phaseMs), onGrid(receivedAtMs, phaseMs)),
     backoffUntilMs: null,
     retryAfterAtMs: null,
   };
@@ -170,6 +205,7 @@ export function pollFailed(
   status: number | null,
   retryAfterAtMs: number | null,
   jitterUnit: number,
+  phaseMs?: number,
 ): PollState {
   if (!FAILURES.includes(outcome)) throw new Error('poll-outcome-not-failure');
   const answered = outcome === 'rate_limited' || outcome === 'http_error';
@@ -184,7 +220,7 @@ export function pollFailed(
     lastHttpStatus: answered ? status : state.lastHttpStatus,
     lastOutcome: outcome,
     consecutiveFailures: failures,
-    nextFetchAtMs: Math.max(startedAtMs + MIN_FETCH_INTERVAL_MS, backoffUntilMs, retryAt ?? 0),
+    nextFetchAtMs: onGrid(Math.max(floorAfter(startedAtMs, phaseMs), backoffUntilMs, retryAt ?? 0), phaseMs),
     backoffUntilMs,
     retryAfterAtMs: retryAt,
   };
@@ -196,8 +232,8 @@ export function pollFailed(
  * window. An already-due fetch is handled inline by the current tick, so it
  * does not pull the alarm to `now` (no busy alarms).
  */
-export function nextCollectorWakeAt(state: PollState, nowMs: number): number {
-  const ageAt = nowMs + AGE_INTERVAL_MS;
+export function nextCollectorWakeAt(state: PollState, nowMs: number, phaseMs?: number): number {
+  const ageAt = phaseMs === undefined ? nowMs + AGE_INTERVAL_MS : phaseSlotStart(nowMs, phaseMs) + AGE_INTERVAL_MS;
   const fetchAt = state.nextFetchAtMs;
   if (fetchAt > nowMs && fetchAt < ageAt) return Math.max(fetchAt, nowMs + 1);
   return ageAt;

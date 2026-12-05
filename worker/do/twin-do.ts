@@ -58,7 +58,7 @@ import { RECORDING_PUT_TIMEOUT_MS, RecordingBatch } from '../twin/recording-batc
 import { UpstreamError, makeFetchContext, parseRetryAfter } from '../feed/http';
 import { moduleSpec } from '../feed/registry';
 import type { ModuleSnapshot } from '../feed/schema';
-import { AGE_INTERVAL_MS, beginPoll, nextCollectorWakeAt, pollDue, pollFailed, pollSucceeded } from '../twin/poll';
+import { AGE_INTERVAL_MS, beginPoll, nextCollectorWakeAt, pollDue, pollFailed, pollPhaseMs, pollSucceeded } from '../twin/poll';
 import { collectorHealth, emptyCollectorState, parseCollectorState, type CollectorState, type ProcessingOutcome } from '../twin/collector-state';
 import type { CollectorHealth } from '../../shared/collector-health';
 import { FEED_VERSION } from '../../app/src/motion/network-meta';
@@ -314,6 +314,11 @@ export class TwinDO extends DurableObject<Env> {
       ensureSchema(ctx.storage.sql);
       this.acquisitionOn = metaGet(ctx.storage.sql, ACQUISITION_KEY) !== 'off';
     });
+  }
+
+  /** Where on ZET's 10-second grid this twin polls (ZET_POLL_PHASE_MS, default 5000). */
+  private get phaseMs(): number {
+    return pollPhaseMs(this.env.ZET_POLL_PHASE_MS);
   }
 
   /** Wall clock; a method so tests can pin it with vi.spyOn. */
@@ -625,14 +630,14 @@ export class TwinDO extends DurableObject<Env> {
     } catch (error) {
       logError('twin_alarm_unreadable', error);
     }
-    await this.arm(nextCollectorWakeAt(this.collector.poll, now));
+    await this.arm(nextCollectorWakeAt(this.collector.poll, now, this.phaseMs));
   }
 
   async alarm(): Promise<void> {
     await this.loadCheckpointOnce();
     const entry = this.now();
     this.lastAlarmAtMs = entry;
-    const armedAt = nextCollectorWakeAt(this.collector.poll, entry);
+    const armedAt = nextCollectorWakeAt(this.collector.poll, entry, this.phaseMs);
     await this.arm(armedAt);
     try {
       await this.flushRecording(entry);
@@ -647,7 +652,7 @@ export class TwinDO extends DurableObject<Env> {
       logError('twin_tick_failed', error);
     }
     // Only a backoff deadline earlier than the armed alarm re-arms.
-    const wake = nextCollectorWakeAt(this.collector.poll, this.now());
+    const wake = nextCollectorWakeAt(this.collector.poll, this.now(), this.phaseMs);
     if (this.armedAtMs !== null && wake < this.armedAtMs) await this.arm(wake);
     await this.persistBoundary(this.now());
   }
@@ -690,7 +695,7 @@ export class TwinDO extends DurableObject<Env> {
 
   private emptyPayload(): void {
     const now = this.now();
-    this.payload = { items: [], validUntil: new Date(nextCollectorWakeAt(this.collector.poll, now)).toISOString(),
+    this.payload = { items: [], validUntil: new Date(nextCollectorWakeAt(this.collector.poll, now, this.phaseMs)).toISOString(),
       ...(this.collector.lastAcceptedHeaderSec === null ? {} : { sourceUpdatedAt: new Date(this.collector.lastAcceptedHeaderSec * 1000).toISOString() }),
       sources: { zet: { status: 'down', itemCount: 0 } } };
     this.collector.lastPublishedAtMs = now;
@@ -750,7 +755,7 @@ export class TwinDO extends DurableObject<Env> {
     // Asset loading/model restore happens AFTER acquisition, so a broken engine cannot stop the archive.
     const etag = this.collector.forceUnconditional ? null : (this.state ?? this.savedState)?.etag ?? null;
     const attemptedAt = this.now();
-    this.collector.poll = beginPoll(this.collector.poll, attemptedAt);
+    this.collector.poll = beginPoll(this.collector.poll, attemptedAt, this.phaseMs);
     let response: Response;
     let bytes: Uint8Array | undefined;
     let responseAt: number | null = null;
@@ -771,7 +776,7 @@ export class TwinDO extends DurableObject<Env> {
         receivedAt = this.now();
         this.collector.lastReceivedAtMs = receivedAt;
       }
-      this.collector.poll = pollSucceeded(this.collector.poll, status, receivedAt ?? responseAt);
+      this.collector.poll = pollSucceeded(this.collector.poll, status, receivedAt ?? responseAt, this.phaseMs);
       this.requestActive = false;
     } catch (error) {
       this.requestActive = false;
@@ -780,8 +785,10 @@ export class TwinDO extends DurableObject<Env> {
       const outcome = failure?.kind === 'http' ? failure.status === 429 ? 'rate_limited' : 'http_error'
         : failure?.kind === 'timeout' || (error instanceof Error && error.name === 'TimeoutError') ? 'timeout' : 'network_error';
       const httpStatus = failure?.kind === 'http' ? failure.status : null;
-      this.collector.poll = pollFailed(this.collector.poll, outcome, at, httpStatus, failure?.retryAfterAtMs ?? null, Math.random());
+      this.collector.poll = pollFailed(this.collector.poll, outcome, at, httpStatus, failure?.retryAfterAtMs ?? null, Math.random(), this.phaseMs);
       this.count('twin_acquisition', outcome, String(httpStatus ?? status ?? 'none'));
+      // ZET asked for a pause: the next fetch waits it out (pollFailed), and it is counted.
+      if ((httpStatus === 429 || httpStatus === 503) && failure?.retryAfterAtMs != null) this.count('twin_poll_backoff', String(httpStatus));
       this.capture({ version: 1, sourceObjectId: this.ctx.id.toString(), sequence: this.collector.poll.sequence,
         attemptedAtMs: attemptedAt, responseAtMs: httpStatus === null ? responseAt : at, receivedAtMs: null, httpStatus: httpStatus ?? status,
         outcome, nextFetchAtMs: this.collector.poll.nextFetchAtMs, retryAfterAtMs: this.collector.poll.retryAfterAtMs, artifactFeedVersion: FEED_VERSION });
@@ -901,7 +908,7 @@ export class TwinDO extends DurableObject<Env> {
       }
       prev = { ...prev, tracks, published: {}, pendingLearned: { ...emptyAggregates(), stops: prev.pendingLearned.stops } };
     }
-    const result = runTick({ state: prev, feed, nowMs, joins, routes, engine: this.engine, validUntilMs: nextCollectorWakeAt(this.collector.poll, nowMs), expect: this.expect,
+    const result = runTick({ state: prev, feed, nowMs, joins, routes, engine: this.engine, validUntilMs: nextCollectorWakeAt(this.collector.poll, nowMs, this.phaseMs), expect: this.expect,
       releaseId: vehicleReleaseId(this.transitRelease, this.index, this.net) });
     // Reports stamped a day ahead (ZET's midnight defect) are a feed fault,
     // not a planner decision, so they stay out of `twin_plan` and its public

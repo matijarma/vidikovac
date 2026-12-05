@@ -43,7 +43,9 @@ function tram(vehicleId: string, tripId: string, routeId: string, x: number, at:
 // A day ahead of the real clock: the alarms the twin arms around T0 are then
 // always in the future, so miniflare never fires one on its own mid-test;
 // runDurableObjectAlarm fires them by hand where a test wants that.
-const T0 = Math.floor(Date.now() / 1000) + 86_400;
+// T0 ends in 3 (seconds), so the ticks the tests pin at T0 + 2 s, T0 + 12 s ... fall on the twin's
+// default poll grid (worker/twin/poll.ts DEFAULT_POLL_PHASE_MS: epoch % 10 000 === 5 000).
+const T0 = Math.floor((Date.now() / 1000 + 86_400) / 10) * 10 + 3;
 
 // One object per test: the production singleton would carry memory and an
 // alarm from one test into the next.
@@ -266,7 +268,8 @@ describe('TwinDO', () => {
     expect(await armedAlarm(idle)).toBeNull();
     await idle.ensureRunning();
     const first = await armedAlarm(idle);
-    expect(first).toBe(T0 * 1000 + AGE_INTERVAL_MS);
+    // From an instant off the grid, the next instant on it (phase 5 000): 2 s later.
+    expect(first).toBe(T0 * 1000 + 2_000);
     await pinClock(idle, T0 * 1000 + 5_000);
     await idle.ensureRunning();
     expect(await armedAlarm(idle)).toBe(first);

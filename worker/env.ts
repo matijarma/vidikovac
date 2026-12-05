@@ -30,6 +30,8 @@ export interface Env {
   AI?: Ai;
   /** Unset means production. Test bypasses require exactly "test". */
   APP_ENV?: string;
+  /** The twin's phase on ZET's 10-second grid, ms (worker/twin/poll.ts pollPhaseMs); default 5000. */
+  ZET_POLL_PHASE_MS?: string;
   /** "off" pauses optional engagement ingestion; nonce cleanup remains active. */
   ENGAGEMENT_ENABLED?: string;
   // Runtime values, all optional: code falls back to the defaults in config.ts.

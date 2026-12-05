@@ -52,6 +52,9 @@ export const SERVER_EVENTS = [
   // than HISTORY_UNACKED_CAP were waiting for the history object (dim1 the
   // month of its shard).
   'twin_history_dropped',
+  // Rework L5: a 429 or 503 from ZET carrying Retry-After, which the next
+  // fetch waits out (dim1 the status).
+  'twin_poll_backoff',
   // R-TE18: the hourly HEAD of ZET's static GTFS against the artefacts' build
   // time (dim1 current|newer|unknown|error); "newer" is the call to rebuild.
   'static_watch',
