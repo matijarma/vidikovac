@@ -11,12 +11,18 @@ export interface Env {
   CATALOGUE_DO?: DurableObjectNamespace;
   /** Every feed module, radar, city live data and /open/ (worker/do/feed-do.ts). */
   FEED_DO: DurableObjectNamespace;
-  /** Stub until the rework's city lane (worker/do/city-do.ts). */
+  /** Manifest, departures, arrivals, the statistics catalogue and readiness (worker/do/city-do.ts). */
   CITY_DO?: DurableObjectNamespace;
   RL_OPEN: RateLimiter;
+  /** Map tile misses per IP (worker/routes/maps.ts), a larger budget than RL_OPEN's: one map view loads many tiles.
+   *  Optional: without it the tile route charges RL_OPEN under its own key. */
+  RL_TILES?: RateLimiter;
   MAPS?: R2Bucket;
   /** Raw ZET realtime frames for replay (worker/twin/record.ts); absent in a worktree without the bucket. */
   RECORDINGS?: R2Bucket;
+  /** Before cutover only (decision OD6): the old deployment's origin, from which CityDO pulls a city chunk that is
+   *  neither in R2 MAPS nor in ASSETS. Removed at cutover; unset means no pull-through. */
+  LEGACY_ORIGIN?: string;
   /** Unset means production. Test bypasses require exactly "test". */
   APP_ENV?: string;
   /** The twin's phase on ZET's 10-second grid, ms (worker/twin/poll.ts pollPhaseMs); default 5000. */

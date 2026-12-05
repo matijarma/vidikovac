@@ -5,7 +5,7 @@ import { addCivilDays, zagrebDay } from '../open/time';
 
 const HOUR_MS = 3_600_000;
 const HOUR = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Zagreb', hour: '2-digit', hourCycle: 'h23' });
-const PARAMS = ['days', 'day', 'band', 'platform', 'route', 'direction', 'proxy', 'mode', 'crossing'];
+export const TRANSIT_QUERY_PARAMS = ['days', 'day', 'band', 'platform', 'route', 'direction', 'proxy', 'mode', 'crossing'];
 
 export class TransitQueryError extends Error {}
 
@@ -27,7 +27,7 @@ export function parseTransitQuery(url: URL, now: Date) {
   if (url.search.length > 1_024) throw new TransitQueryError('query-too-large');
   const p = url.searchParams;
   for (const key of p.keys()) {
-    if (!PARAMS.includes(key)) throw new TransitQueryError('unknown-parameter');
+    if (!TRANSIT_QUERY_PARAMS.includes(key)) throw new TransitQueryError('unknown-parameter');
     if (p.getAll(key).length > 1) throw new TransitQueryError(`duplicate-${key}`);
   }
   const days = TRANSIT_REPORT_DAYS.find((d) => String(d) === (p.get('days') ?? String(TRANSIT_DEFAULT_DAYS)));

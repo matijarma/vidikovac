@@ -1,0 +1,397 @@
+import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
+import { describe, expect, it } from 'vitest';
+import type { Env } from '../../worker/env';
+import { CITY_PREFIX } from '../../worker/city/catalogue';
+import { STATS_SECURITY_HEADERS } from '../../worker/security-headers';
+import { handleFetch, ROUTES, zagrebMonth } from '../../worker/router';
+
+// The thin Worker's request budget (docs/rework-2026-12.md, "Architecture"): an edge hit costs no Durable Object
+// call, a miss exactly one, and nothing a client adds to the URL or the headers reaches an object or the cache.
+// Every Durable Object here is a fake namespace that counts its calls; each test reads through its own named cache.
+
+const base = env as unknown as Env;
+const ORIGIN = 'https://kajima.test';
+const BYPASS = String(base.E2E_ADMIN_BYPASS);
+
+interface FakeDo { namespace: DurableObjectNamespace; calls: Request[]; names: string[] }
+
+function fakeDo(answer: (request: Request) => Response | Promise<Response>, rpc: Record<string, (...args: never[]) => unknown> = {}): FakeDo {
+  const calls: Request[] = [];
+  const names: string[] = [];
+  const namespace = {
+    idFromName: (name: string) => {
+      names.push(name);
+      return { name, toString: () => name };
+    },
+    get: () => ({
+      fetch: async (input: RequestInfo, init?: RequestInit) => {
+        const request = new Request(input, init);
+        calls.push(request);
+        return answer(request);
+      },
+      ...rpc,
+    }),
+  } as unknown as DurableObjectNamespace;
+  return { namespace, calls, names };
+}
+
+function limiter(allow: number) {
+  let used = 0;
+  return { used: () => used, binding: { limit: async () => ({ success: ++used <= allow }) } };
+}
+
+const feedBody = (request: Request) => new Response(JSON.stringify({ path: new URL(request.url).pathname }), {
+  headers: { 'content-type': 'application/json; charset=utf-8', 'x-kajima-ttl': '60' },
+});
+
+async function harness(over: Partial<Env> = {}) {
+  const cache = await caches.open(`router-${crypto.randomUUID()}`);
+  const testEnv = { ...base, RL_OPEN: limiter(Number.MAX_SAFE_INTEGER).binding, ...over } as Env;
+  const get = async (path: string, init?: RequestInit, envOver: Partial<Env> = {}) => {
+    const ctx = createExecutionContext();
+    const response = await handleFetch(new Request(ORIGIN + path, init), { ...testEnv, ...envOver } as Env, ctx, { cache });
+    await waitOnExecutionContext(ctx);
+    return response;
+  };
+  return { get, cache };
+}
+
+describe('the edge cache in front of every Durable Object', () => {
+  it('a miss makes exactly 1 DO call, with the canonical URL and none of the client headers', async () => {
+    const feed = fakeDo(feedBody);
+    const { get } = await harness({ FEED_DO: feed.namespace });
+    const response = await get('/api/data/dhmz-now', { headers: { cookie: 'a=b', authorization: 'Bearer x', 'cf-access-jwt-assertion': 'jwt' } });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ path: '/api/data/dhmz-now' });
+    expect(feed.calls).toHaveLength(1);
+    const forwarded = feed.calls[0]!;
+    expect(forwarded.method).toBe('GET');
+    expect(new URL(forwarded.url).search).toBe('');
+    for (const name of ['cookie', 'authorization', 'cf-access-jwt-assertion']) expect(forwarded.headers.get(name), name).toBeNull();
+  });
+
+  it('an edge hit makes 0 DO calls', async () => {
+    const feed = fakeDo(feedBody);
+    const { get } = await harness({ FEED_DO: feed.namespace });
+    await (await get('/api/data/dhmz-now')).arrayBuffer();
+    for (let i = 0; i < 3; i++) {
+      const hit = await get('/api/data/dhmz-now');
+      expect(hit.status).toBe(200);
+      expect(await hit.json()).toEqual({ path: '/api/data/dhmz-now' });
+    }
+    expect(feed.calls).toHaveLength(1);
+  });
+
+  it('query noise does not reach a DO: ?x=<random> on /api/data/dhmz-now uses the same key and makes no second DO call', async () => {
+    const feed = fakeDo(feedBody);
+    const { get } = await harness({ FEED_DO: feed.namespace });
+    for (let i = 0; i < 5; i++) {
+      const response = await get(`/api/data/dhmz-now?x=${crypto.randomUUID()}`);
+      expect(response.status).toBe(200);
+      await response.arrayBuffer();
+    }
+    expect(feed.calls).toHaveLength(1);
+    expect(new URL(feed.calls[0]!.url).search).toBe('');
+  });
+
+  it('keys every public route on its path and its own parameters only', () => {
+    const samples = [
+      '/api/data/zet-rt', '/api/data/dhmz-now', '/api/radar/zagreb.png', '/api/city/live', '/api/city/air?station=158',
+      '/open', '/open/', '/open/catalog.json', '/api/city/manifest', '/api/city/departures?operator=zet&stop=106_1',
+      '/api/city/arrivals?platform=106_1&route=6&direction=0', '/api/statistika/v2/catalogue', '/api/statistika/v2?days=7&route=6',
+      '/api/statistika/v2/today?platform=106_1&route=6&direction=0&proxy=arrival&mode=tram', '/api/statistika?dani=30',
+      '/api/statistika/v2/usage?days=90', `/api/city/chunks/${'a'.repeat(64)}.json`,
+    ];
+    for (const sample of samples) {
+      const clean = new URL(ORIGIN + sample);
+      const noisy = new URL(ORIGIN + sample);
+      noisy.searchParams.set('x', crypto.randomUUID());
+      noisy.searchParams.set('_', '1');
+      const route = ROUTES.find((r) => r.match(clean));
+      expect(route, sample).toBeDefined();
+      expect(route!.ttl, sample).not.toBe(0);
+      expect(route!.key(noisy), sample).toBe(route!.key(clean));
+      // Parameter order does not make a second copy either.
+      const reordered = new URL(ORIGIN + clean.pathname);
+      for (const [k, v] of [...clean.searchParams].reverse()) reordered.searchParams.append(k, v);
+      expect(route!.key(reordered), sample).toBe(route!.key(clean));
+    }
+  });
+
+  it('x-kajima-ttl never reaches the client; it becomes the edge s-maxage', async () => {
+    const feed = fakeDo(feedBody);
+    const { get } = await harness({ FEED_DO: feed.namespace });
+    const miss = await get('/api/city/live');
+    const hit = await get('/api/city/live');
+    for (const response of [miss, hit]) {
+      expect(response.headers.get('x-kajima-ttl')).toBeNull();
+      expect(response.headers.get('cache-control')).toBe('public, max-age=0, s-maxage=60');
+      await response.arrayBuffer();
+    }
+    expect(feed.calls).toHaveLength(1);
+  });
+
+  it('does not cache a DO answer without a ttl, nor an error, and strips what a DO must not hand to a browser', async () => {
+    let status = 503;
+    const feed = fakeDo(() => new Response('{}', { status, headers: { 'content-type': 'application/json', 'x-kajima-ttl': '60', 'set-cookie': 'leak=1', 'x-kajima-debug': 'internal' } }));
+    const { get } = await harness({ FEED_DO: feed.namespace });
+    expect((await get('/api/data/emsc')).status).toBe(503);
+    expect((await get('/api/data/emsc')).status).toBe(503);
+    expect(feed.calls).toHaveLength(2);
+    status = 200;
+    const fresh = await get('/api/data/emsc');
+    const cached = await get('/api/data/emsc');
+    for (const response of [fresh, cached]) {
+      expect(response.headers.get('set-cookie')).toBeNull();
+      expect(response.headers.get('x-kajima-debug')).toBeNull();
+      await response.arrayBuffer();
+    }
+    expect(feed.calls).toHaveLength(3);
+    const untimed = fakeDo(() => new Response('{}', { headers: { 'content-type': 'application/json' } }));
+    const second = await harness({ FEED_DO: untimed.namespace });
+    await (await second.get('/api/data/glasnik')).arrayBuffer();
+    await (await second.get('/api/data/glasnik')).arrayBuffer();
+    expect(untimed.calls).toHaveLength(2);
+  });
+
+  it('never caches a no-store or private answer, whatever x-kajima-ttl or the route says', async () => {
+    for (const directive of ['no-store', 'private, max-age=60']) {
+      const feed = fakeDo(() => new Response('{}', { headers: { 'content-type': 'application/json', 'x-kajima-ttl': '60', 'cache-control': directive } }));
+      const city = fakeDo(() => new Response('{}', { headers: { 'content-type': 'application/json', 'cache-control': directive } }));
+      const { get } = await harness({ FEED_DO: feed.namespace, CITY_DO: city.namespace });
+      for (let i = 0; i < 2; i++) {
+        for (const path of ['/api/data/emsc', '/api/city/manifest']) {
+          const response = await get(path);
+          expect(response.status, path).toBe(200);
+          expect(response.headers.get('cache-control'), `${directive} ${path}`).toBe('no-store');
+          await response.arrayBuffer();
+        }
+      }
+      expect(feed.calls, directive).toHaveLength(2);
+      expect(city.calls, directive).toHaveLength(2);
+    }
+  });
+
+  it('replaces an unexpected upstream 5xx body with a generic one, and keeps a deliberate typed 503', async () => {
+    let answer = () => new Response('Error: boom at FeedDO.secret (feed-do.ts:42)', { status: 500, headers: { 'content-type': 'text/plain', 'x-kajima-ttl': '60' } });
+    const feed = fakeDo(() => answer());
+    const { get } = await harness({ FEED_DO: feed.namespace });
+    for (const make of [
+      answer,
+      () => new Response('{"stack":"secret"}', { status: 500, headers: { 'content-type': 'application/json' } }),
+      () => new Response('Not Implemented', { status: 501 }),
+      () => new Response('<html>secret</html>', { status: 503, headers: { 'content-type': 'text/html' } }),
+    ]) {
+      answer = make;
+      const response = await get('/api/data/emsc');
+      expect(response.status).toBe(503);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      const text = await response.text();
+      expect(text).toBe('{"error":"unavailable"}');
+    }
+    answer = () => Response.json({ status: 'unavailable', reasons: ['history-unavailable'] }, { status: 503, headers: { 'retry-after': '60' } });
+    const typed = await get('/api/data/emsc');
+    expect(typed.status).toBe(503);
+    expect(await typed.json()).toEqual({ status: 'unavailable', reasons: ['history-unavailable'] });
+  });
+
+  it('answers HEAD and a matching If-None-Match from the edge copy', async () => {
+    const city = fakeDo(() => new Response('{"a":1}', { headers: { 'content-type': 'application/json', etag: 'W/"abc"' } }));
+    const { get } = await harness({ CITY_DO: city.namespace });
+    await (await get('/api/statistika/v2/catalogue')).arrayBuffer();
+    const head = await get('/api/statistika/v2/catalogue', { method: 'HEAD' });
+    expect(head.status).toBe(200);
+    expect(await head.text()).toBe('');
+    const conditional = await get('/api/statistika/v2/catalogue', { headers: { 'if-none-match': 'W/"abc"' } });
+    expect(conditional.status).toBe(304);
+    expect(city.calls).toHaveLength(1);
+    expect((await get('/api/statistika/v2/catalogue', { method: 'POST' })).status).toBe(405);
+    expect(city.calls).toHaveLength(1);
+  });
+});
+
+describe('the rate limit, charged on a miss only', () => {
+  it('a cold-cache burst beyond the limit gets 429 and makes no extra DO call', async () => {
+    const city = fakeDo(() => Response.json({ ok: true }));
+    const rl = limiter(3);
+    const { get } = await harness({ CITY_DO: city.namespace, RL_OPEN: rl.binding });
+    const statuses: number[] = [];
+    for (let i = 0; i < 6; i++) {
+      const response = await get(`/api/city/departures?operator=zet&stop=s${i}`);
+      statuses.push(response.status);
+      if (response.status === 429) {
+        expect(response.headers.get('retry-after')).toBe('60');
+        expect(response.headers.get('cache-control')).toBe('no-store');
+      }
+      await response.arrayBuffer();
+    }
+    expect(statuses).toEqual([200, 200, 200, 429, 429, 429]);
+    expect(city.calls).toHaveLength(3);
+  });
+
+  it('a hit never consumes the limit', async () => {
+    const city = fakeDo(() => Response.json({ ok: true }));
+    const { get } = await harness({ CITY_DO: city.namespace });
+    await (await get('/api/city/manifest')).arrayBuffer();
+    const closed = limiter(0);
+    for (let i = 0; i < 10; i++) {
+      const response = await get(`/api/city/manifest?bust=${i}`, undefined, { RL_OPEN: closed.binding });
+      expect(response.status).toBe(200);
+      await response.arrayBuffer();
+    }
+    expect(closed.used()).toBe(0);
+    expect(city.calls).toHaveLength(1);
+  });
+});
+
+describe('Cloudflare Access in front of /stats and /api/admin', () => {
+  it('/stats without an Access JWT returns 404 with no DO call', async () => {
+    const metrics = fakeDo(() => new Response('<p>stats</p>', { headers: { 'content-type': 'text/html; charset=utf-8' } }));
+    const city = fakeDo(() => Response.json({ ready: true }));
+    const { get } = await harness({ METRICS_DO: metrics.namespace, CITY_DO: city.namespace });
+    for (const path of ['/stats', '/stats/data.json', '/stats/export.csv', '/stats/x']) {
+      const response = await get(path, { headers: { 'cf-access-jwt-assertion': 'not.a.jwt' } });
+      expect(response.status, path).toBe(404);
+      expect(await response.json()).toEqual({ error: 'not-found' });
+      for (const [k, v] of Object.entries(STATS_SECURITY_HEADERS)) expect(response.headers.get(k), `${path} ${k}`).toBe(v);
+    }
+    for (const path of ['/api/admin/transit/health', '/api/admin/metrics/import', '/api/admin/nepoznato']) {
+      const response = await get(path);
+      expect(response.status, path).toBe(404);
+      expect(await response.json()).toEqual({ error: 'not-found' });
+    }
+    expect(metrics.calls).toHaveLength(0);
+    expect(city.calls).toHaveLength(0);
+    // The control: past the gate, the owning object answers, uncached.
+    const allowed = await get('/stats', { headers: { 'x-e2e-admin-bypass': BYPASS } });
+    expect(allowed.status).toBe(200);
+    expect(allowed.headers.get('cache-control')).toBe('no-store');
+    await allowed.arrayBuffer();
+    await (await get('/stats', { headers: { 'x-e2e-admin-bypass': BYPASS } })).arrayBuffer();
+    expect(metrics.calls).toHaveLength(2);
+    const health = await get('/api/admin/transit/health', { headers: { 'x-e2e-admin-bypass': BYPASS, 'x-kajima-front-deployment': 'forged' } });
+    expect(health.status).toBe(200);
+    expect(city.calls).toHaveLength(1);
+    expect(city.calls[0]!.headers.get('x-kajima-front-deployment')).not.toBe('forged');
+  });
+});
+
+describe('one header filter on every way out', () => {
+  const leaky = (body: BodyInit | null, init: ResponseInit = {}) => {
+    const headers = new Headers(init.headers);
+    headers.append('set-cookie', 'session=leak');
+    headers.set('x-kajima-ttl', '60');
+    headers.set('x-kajima-internal', 'secret');
+    return new Response(body, { ...init, headers });
+  };
+  const clean = async (response: Response) => {
+    expect(response.headers.get('set-cookie')).toBeNull();
+    expect([...response.headers.keys()].filter((name) => name.startsWith('x-kajima-'))).toEqual([]);
+    await response.arrayBuffer();
+  };
+
+  it('strips Set-Cookie and x-kajima-* behind Access, on zero-TTL routes, from ASSETS, on 304s and on errors', async () => {
+    const metrics = fakeDo(() => leaky('<p>stats</p>', { headers: { 'content-type': 'text/html; charset=utf-8' } }));
+    const city = fakeDo(() => leaky('{"ready":false}', { status: 503, headers: { 'content-type': 'application/json' } }));
+    const feed = fakeDo(() => leaky('{}', { headers: { 'content-type': 'application/json', etag: '"t"' } }));
+    const assets = { fetch: async () => leaky('<!doctype html>', { headers: { 'content-type': 'text/html' } }) } as unknown as Fetcher;
+    const { get } = await harness({ METRICS_DO: metrics.namespace, CITY_DO: city.namespace, FEED_DO: feed.namespace, ASSETS: assets });
+    const admin = { headers: { 'x-e2e-admin-bypass': BYPASS } };
+    await clean(await get('/stats', admin));
+    const readiness = await get('/api/admin/transit/health', admin);
+    expect(readiness.status).toBe(503);
+    expect(await readiness.clone().json()).toEqual({ ready: false });
+    await clean(readiness);
+    await clean(await get('/maps/fonts/Noto%20Sans%20Regular/0-255.pbf'));
+    await clean(await get('/o-aplikaciji/'));
+    await clean(await get('/api/data/emsc'));
+    const notModified = await get('/api/data/emsc', { headers: { 'if-none-match': '"t"' } });
+    expect(notModified.status).toBe(304);
+    await clean(notModified);
+    const failing = fakeDo(() => leaky('boom', { status: 500 }));
+    await clean(await (await harness({ FEED_DO: failing.namespace })).get('/api/data/emsc'));
+  });
+});
+
+describe('the targets', () => {
+  it('serves /api/data/zet-rt from TwinDO.publishBytes until its validUntil, at most 60 s', async () => {
+    let publishes = 0;
+    let validUntilMs = Date.now() + 20_000;
+    const twin = fakeDo(() => new Response(null, { status: 500 }), {
+      publishBytes: async () => {
+        publishes++;
+        return { body: new TextEncoder().encode('{"module":"zet-rt"}'), validUntilMs };
+      },
+    });
+    const { get } = await harness({ TWIN_DO: twin.namespace });
+    const first = await get('/api/data/zet-rt?t=1');
+    expect(first.status).toBe(200);
+    expect(first.headers.get('content-type')).toBe('application/json; charset=utf-8');
+    const maxAge = Number(/s-maxage=(\d+)/.exec(first.headers.get('cache-control') ?? '')?.[1]);
+    expect(maxAge).toBeGreaterThanOrEqual(18);
+    expect(maxAge).toBeLessThanOrEqual(20);
+    expect(await first.text()).toBe('{"module":"zet-rt"}');
+    await (await get('/api/data/zet-rt?t=2')).arrayBuffer();
+    expect(publishes).toBe(1);
+    expect(twin.calls).toHaveLength(0);
+    validUntilMs = Date.now() + 600_000;
+    const other = await harness({ TWIN_DO: twin.namespace });
+    expect((await other.get('/api/data/zet-rt')).headers.get('cache-control')).toBe('public, max-age=0, s-maxage=60');
+  });
+
+  it('routes the report and today to the current Zagreb month\'s HistoryDO with only their own parameters', async () => {
+    const history = fakeDo(() => Response.json({ ok: true }, { headers: { 'cache-control': 'public, max-age=0, s-maxage=300' } }));
+    const { get } = await harness({ HISTORY_DO: history.namespace });
+    await (await get('/api/statistika/v2?route=6&days=7&x=1')).arrayBuffer();
+    await (await get('/api/statistika/v2/today?mode=tram&platform=106_1&route=6&direction=0&proxy=arrival&days=7')).arrayBuffer();
+    expect(history.names).toEqual([`history:${zagrebMonth(Date.now())}`, `history:${zagrebMonth(Date.now())}`]);
+    expect(history.calls.map((r) => { const u = new URL(r.url); return u.pathname + u.search; })).toEqual([
+      '/api/statistika/v2?days=7&route=6',
+      '/api/statistika/v2/today?platform=106_1&route=6&direction=0&proxy=arrival&mode=tram',
+    ]);
+  });
+
+  it('streams a stored city chunk from R2 with no limiter charge and no DO call; only a missing one reaches CityDO', async () => {
+    const city = fakeDo(() => Response.json({ error: 'not-found' }, { status: 404 }));
+    const rl = limiter(Number.MAX_SAFE_INTEGER);
+    const { get } = await harness({ CITY_DO: city.namespace, RL_OPEN: rl.binding });
+    const stored = 'd'.repeat(64);
+    await base.MAPS!.put(`${CITY_PREFIX}chunks/${stored}.json`, '{"schema":1}');
+    for (const path of [`/api/city/chunks/${stored}.json`, `/api/city/chunks/${stored}`, `/api/city/chunks/${stored}.json?v=2`]) {
+      const response = await get(path);
+      expect(response.status, path).toBe(200);
+      expect(response.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
+      expect(await response.text()).toBe('{"schema":1}');
+    }
+    expect(rl.used()).toBe(0);
+    expect(city.calls).toHaveLength(0);
+    const missing = 'e'.repeat(64);
+    expect((await get(`/api/city/chunks/${missing}.json`)).status).toBe(404);
+    expect(rl.used()).toBe(1);
+    expect(city.calls.map((r) => new URL(r.url).pathname)).toEqual([`/api/city/chunks/${missing}.json`]);
+    expect((await get('/api/city/chunks/not-a-hash.json')).status).toBe(404);
+    expect(city.calls).toHaveLength(1);
+  });
+
+  it('answers unknown API paths and malformed IDs itself, with no DO call', async () => {
+    const feed = fakeDo(feedBody);
+    const city = fakeDo(feedBody);
+    const { get } = await harness({ FEED_DO: feed.namespace, CITY_DO: city.namespace });
+    for (const path of ['/api/nothing', '/api/data', '/api/data/', '/api/data/a%2Fb', '/api/data/UPPER', '/api/kiosk/sentences',
+      '/api/city/nepoznato', '/open/a/b/c', '/open/.hidden']) {
+      const response = await get(path);
+      expect(response.status, path).toBe(404);
+      await response.arrayBuffer();
+    }
+    expect(feed.calls).toHaveLength(0);
+    expect(city.calls).toHaveLength(0);
+  });
+
+  it('answers /api/health inline', async () => {
+    const { get } = await harness();
+    const response = await get('/api/health');
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toMatchObject({ ok: true });
+  });
+});
