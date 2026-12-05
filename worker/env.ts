@@ -15,6 +15,9 @@ export interface Env {
   /** Manifest, departures, arrivals, the statistics catalogue and readiness (worker/do/city-do.ts). */
   CITY_DO?: DurableObjectNamespace;
   RL_OPEN: RateLimiter;
+  /** Map tile misses per IP (worker/routes/maps.ts), a larger budget than RL_OPEN's: one map view loads many tiles.
+   *  Optional: without it the tile route charges RL_OPEN under its own key. */
+  RL_TILES?: RateLimiter;
   MAPS?: R2Bucket;
   /** Raw ZET realtime frames for replay (worker/twin/record.ts); absent in a worktree without the bucket. */
   RECORDINGS?: R2Bucket;

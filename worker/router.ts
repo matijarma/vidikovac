@@ -6,8 +6,9 @@
 //   3. one Durable Object call, or one R2 stream, that returns finished bytes. A public object is asked with a fresh
 //      GET of exactly the keyed URL and none of the client's headers, so what is cached cannot depend on who asked;
 //   4. a cache write. The edge lifetime is the route's own, or for `ttl: 'header'` the object's `x-kajima-ttl`
-//      (seconds), written as `Cache-Control: public, max-age=<browser>, s-maxage=<ttl>`. Every `x-kajima-*` header and
-//      any Set-Cookie are stripped before a response is stored or reaches the browser.
+//      (seconds), written as `Cache-Control: public, max-age=<browser>, s-maxage=<ttl>`; a `no-store` or `private`
+//      answer is never cached. One filter (sanitize) strips every `x-kajima-*` header and any Set-Cookie before a
+//      response is stored and on every way out, and replaces an unexpected 5xx body with a generic one.
 // `/stats*` and `/api/admin/*` pass verifyAccess first (no Access JWT: the uniform 404, no object called) and are
 // never cached. The Worker parses no body: test/architecture/thin-worker.test.ts builds this module and fails if it
 // reaches a parser, a feed module, the timetable or a report builder.
@@ -224,21 +225,44 @@ function browserMaxAge(cacheControl: string, ttl: number): number {
   return own ? Math.min(ttl, Number(own[1])) : 0;
 }
 
-/** The target's answer as the browser and the cache may see it: internal headers out, the edge lifetime in. */
+/** A 5xx a target meant to send: 502, 503 or 504 with a typed JSON body (an unavailable report, the readiness
+ *  contract while a deploy settles). Any other 5xx is unexpected and its body never leaves the Worker. */
+function deliberateError(response: Response): boolean {
+  const type = (response.headers.get('content-type') ?? '').split(';', 1)[0]!.trim().toLowerCase();
+  return (response.status === 502 || response.status === 503 || response.status === 504)
+    && (type === 'application/json' || type.endsWith('+json'));
+}
+
+/** The one filter every Worker response passes, before any cache write and on every way out (errors, 304s, the
+ *  Access-gated and zero-TTL routes, ASSETS): no `x-kajima-*` header and no Set-Cookie reaches a browser or the
+ *  cache, and an unexpected 5xx becomes the generic `{"error":"unavailable"}`. Idempotent. */
+export function sanitize(response: Response): Response {
+  if (response.status >= 500 && !deliberateError(response)) {
+    response.body?.cancel().catch(() => undefined);
+    return json({ error: 'unavailable' }, 503, { 'retry-after': '60' });
+  }
+  const names = [...response.headers.keys()].filter((name) => name === 'set-cookie' || name.startsWith('x-kajima-'));
+  if (names.length === 0) return response;
+  const headers = new Headers(response.headers);
+  for (const name of names) headers.delete(name);
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
+
+/** The target's answer as the browser and the cache may see it: sanitized, the edge lifetime in. `no-store` and
+ *  `private` win over any lifetime, the route's own or the object's `x-kajima-ttl`. */
 function prepare(route: Route, answer: Response): { response: Response; cacheable: boolean } {
-  const headers = new Headers(answer.headers);
-  const declared = headers.get(TTL_HEADER);
-  for (const name of [...headers.keys()]) if (name.startsWith('x-kajima-')) headers.delete(name);
-  headers.delete('set-cookie');
+  const declared = answer.headers.get(TTL_HEADER);
+  const clean = sanitize(answer);
+  const headers = new Headers(clean.headers);
   const own = headers.get('cache-control') ?? '';
-  let ttl: number;
-  if (route.ttl === 'header') ttl = declared !== null && /^\d{1,8}$/.test(declared) ? Number(declared) : 0;
-  else ttl = /\b(?:no-store|private)\b/i.test(own) ? 0 : route.ttl;
-  const cacheable = ttl > 0 && (answer.status === 200 || answer.status === 204);
+  const ttl = /\b(?:no-store|private)\b/i.test(own) ? 0
+    : route.ttl === 'header' ? (declared !== null && /^\d{1,8}$/.test(declared) ? Number(declared) : 0)
+    : route.ttl;
+  const cacheable = ttl > 0 && (clean.status === 200 || clean.status === 204);
   // What the edge does not keep, the browser does not keep either.
   headers.set('cache-control', !cacheable ? 'no-store'
     : ttl >= IMMUTABLE_TTL ? IMMUTABLE : `public, max-age=${browserMaxAge(own, ttl)}, s-maxage=${ttl}`);
-  return { response: new Response(answer.body, { status: answer.status, statusText: answer.statusText, headers }), cacheable };
+  return { response: new Response(clean.body, { status: clean.status, statusText: clean.statusText, headers }), cacheable };
 }
 
 /** A matching If-None-Match is a 304; HEAD gets the headers only. */
@@ -289,14 +313,18 @@ async function gated(route: Route, request: Request, env: Env, ctx: ExecutionCon
     logError('router-gated-failed', error, { route: stats ? 'stats' : 'admin' });
     return refuse();
   }
-  const headers = new Headers(answer.headers);
-  for (const name of [...headers.keys()]) if (name.startsWith('x-kajima-')) headers.delete(name);
+  const clean = sanitize(answer);
+  const headers = new Headers(clean.headers);
   headers.set('cache-control', 'no-store');
-  const response = new Response(answer.body, { status: answer.status, statusText: answer.statusText, headers });
+  const response = new Response(clean.body, { status: clean.status, statusText: clean.statusText, headers });
   return stats ? withSecurityHeaders(response, STATS_SECURITY_HEADERS) : response;
 }
 
 export async function handleFetch(request: Request, env: Env, ctx: ExecutionContext, deps: RouterDeps = {}): Promise<Response> {
+  return sanitize(await dispatch(request, env, ctx, deps));
+}
+
+async function dispatch(request: Request, env: Env, ctx: ExecutionContext, deps: RouterDeps): Promise<Response> {
   const url = new URL(request.url);
   const table = deps.now ? routes(deps.now) : ROUTES;
   const route = table.find((r) => r.match(url));
@@ -314,6 +342,6 @@ export async function handleFetch(request: Request, env: Env, ctx: ExecutionCont
     }
   }
   const cache = deps.cache ?? caches.default;
-  const response = await cached(route, request, env, ctx, url, cache);
+  const response = sanitize(await cached(route, request, env, ctx, url, cache));
   return withoutEdgeTransforms(withSecurityHeaders(response, securityHeadersFor(response)));
 }

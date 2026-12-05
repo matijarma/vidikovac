@@ -78,4 +78,36 @@ describe('the LEGACY_ORIGIN pull-through (OD6, until cutover)',()=>{
     expect(unreachable.status).toBe(503);
     expect(unreachable.headers.get('cache-control')).toBe('no-store');
   });
+  it('gives up after one deadline over headers and body, and cancels the stream',async()=>{
+    const hash='a1'.repeat(32);
+    const hang=(()=>new Promise<Response>(()=>undefined)) as unknown as typeof fetch;
+    const started=Date.now();
+    const noHeaders=await cityResponse(new Request(`https://city.test/api/city/chunks/${hash}.json`),testEnv,{fetch:hang,legacyDeadlineMs:50});
+    expect(noHeaders.status).toBe(503);
+    let cancelled=false;
+    const stalled=(async()=>new Response(new ReadableStream<Uint8Array>({
+      start(controller){controller.enqueue(new TextEncoder().encode('{"schema":'));},
+      cancel(){cancelled=true;},
+    }))) as typeof fetch;
+    const slowBody=await cityResponse(new Request(`https://city.test/api/city/chunks/${hash}.json`),testEnv,{fetch:stalled,legacyDeadlineMs:50});
+    expect(slowBody.status).toBe(503);
+    expect(cancelled).toBe(true);
+    expect(Date.now()-started).toBeLessThan(5_000);
+    expect(await testEnv.MAPS!.get(`${CITY_PREFIX}chunks/${hash}.json`)).toBeNull();
+  });
+  it('counts a body without Content-Length while it streams and cancels it past the cap, buffering nothing more',async()=>{
+    const hash='b2'.repeat(32);
+    let pulled=0,cancelled=false;
+    const endless=(async()=>new Response(new ReadableStream<Uint8Array>({
+      pull(controller){pulled++;controller.enqueue(new Uint8Array(10));},
+      cancel(){cancelled=true;},
+    }))) as typeof fetch;
+    const response=await cityResponse(new Request(`https://city.test/api/city/chunks/${hash}.json`),testEnv,{fetch:endless,legacyMaxBytes:25});
+    expect(response.status).toBe(404);
+    expect(cancelled).toBe(true);
+    expect(pulled).toBeLessThan(10);
+    const declared=(async()=>new Response('x'.repeat(30),{headers:{'content-length':'30'}})) as typeof fetch;
+    expect((await cityResponse(new Request(`https://city.test/api/city/chunks/${hash}.json`),testEnv,{fetch:declared,legacyMaxBytes:25})).status).toBe(404);
+    expect(await testEnv.MAPS!.get(`${CITY_PREFIX}chunks/${hash}.json`)).toBeNull();
+  });
 });

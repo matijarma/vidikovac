@@ -14,7 +14,7 @@ interface WranglerConfig {
   durable_objects: { bindings: { name: string; class_name: string }[] };
   migrations: { tag: string; new_sqlite_classes?: string[] }[];
   r2_buckets: { binding: string; bucket_name: string }[];
-  ratelimits: { name: string }[];
+  ratelimits: { name: string; simple?: { limit: number; period: number } }[];
   triggers: { crons: string[] };
   observability: { head_sampling_rate: number };
 }
@@ -45,12 +45,13 @@ describe('wrangler.jsonc for the rework', () => {
     expect(config.assets.run_worker_first).toEqual(['/api/*', '/maps/*', '/open', '/open/*', '/stats', '/stats/*']);
   });
 
-  it('binds the new buckets, one rate limiter, a ten-minute watchdog cron and 20% sampling', () => {
+  it('binds the new buckets, the two rate limiters, a ten-minute watchdog cron and 20% sampling', () => {
     expect(config.r2_buckets).toEqual([
       { binding: 'MAPS', bucket_name: 'kajima-maps' },
       { binding: 'RECORDINGS', bucket_name: 'kajima-recordings' },
     ]);
-    expect(config.ratelimits.map((r) => r.name)).toEqual(['RL_OPEN']);
+    // RL_OPEN charges public API misses; RL_TILES map tile misses, a larger budget (worker/routes/maps.ts).
+    expect(config.ratelimits.map((r) => [r.name, r.simple?.limit, r.simple?.period])).toEqual([['RL_OPEN', 120, 60], ['RL_TILES', 600, 60]]);
     expect(config.triggers.crons).toEqual(['*/10 * * * *']);
     expect(config.observability.head_sampling_rate).toBe(0.2);
   });

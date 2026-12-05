@@ -41,7 +41,7 @@ function limiter(allow: number) {
 }
 
 const feedBody = (request: Request) => new Response(JSON.stringify({ path: new URL(request.url).pathname }), {
-  headers: { 'content-type': 'application/json; charset=utf-8', 'x-kajima-ttl': '60', 'cache-control': 'no-store' },
+  headers: { 'content-type': 'application/json; charset=utf-8', 'x-kajima-ttl': '60' },
 });
 
 async function harness(over: Partial<Env> = {}) {
@@ -154,6 +154,47 @@ describe('the edge cache in front of every Durable Object', () => {
     expect(untimed.calls).toHaveLength(2);
   });
 
+  it('never caches a no-store or private answer, whatever x-kajima-ttl or the route says', async () => {
+    for (const directive of ['no-store', 'private, max-age=60']) {
+      const feed = fakeDo(() => new Response('{}', { headers: { 'content-type': 'application/json', 'x-kajima-ttl': '60', 'cache-control': directive } }));
+      const city = fakeDo(() => new Response('{}', { headers: { 'content-type': 'application/json', 'cache-control': directive } }));
+      const { get } = await harness({ FEED_DO: feed.namespace, CITY_DO: city.namespace });
+      for (let i = 0; i < 2; i++) {
+        for (const path of ['/api/data/emsc', '/api/city/manifest']) {
+          const response = await get(path);
+          expect(response.status, path).toBe(200);
+          expect(response.headers.get('cache-control'), `${directive} ${path}`).toBe('no-store');
+          await response.arrayBuffer();
+        }
+      }
+      expect(feed.calls, directive).toHaveLength(2);
+      expect(city.calls, directive).toHaveLength(2);
+    }
+  });
+
+  it('replaces an unexpected upstream 5xx body with a generic one, and keeps a deliberate typed 503', async () => {
+    let answer = () => new Response('Error: boom at FeedDO.secret (feed-do.ts:42)', { status: 500, headers: { 'content-type': 'text/plain', 'x-kajima-ttl': '60' } });
+    const feed = fakeDo(() => answer());
+    const { get } = await harness({ FEED_DO: feed.namespace });
+    for (const make of [
+      answer,
+      () => new Response('{"stack":"secret"}', { status: 500, headers: { 'content-type': 'application/json' } }),
+      () => new Response('Not Implemented', { status: 501 }),
+      () => new Response('<html>secret</html>', { status: 503, headers: { 'content-type': 'text/html' } }),
+    ]) {
+      answer = make;
+      const response = await get('/api/data/emsc');
+      expect(response.status).toBe(503);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      const text = await response.text();
+      expect(text).toBe('{"error":"unavailable"}');
+    }
+    answer = () => Response.json({ status: 'unavailable', reasons: ['history-unavailable'] }, { status: 503, headers: { 'retry-after': '60' } });
+    const typed = await get('/api/data/emsc');
+    expect(typed.status).toBe(503);
+    expect(await typed.json()).toEqual({ status: 'unavailable', reasons: ['history-unavailable'] });
+  });
+
   it('answers HEAD and a matching If-None-Match from the edge copy', async () => {
     const city = fakeDo(() => new Response('{"a":1}', { headers: { 'content-type': 'application/json', etag: 'W/"abc"' } }));
     const { get } = await harness({ CITY_DO: city.namespace });
@@ -232,6 +273,43 @@ describe('Cloudflare Access in front of /stats and /api/admin', () => {
     expect(health.status).toBe(200);
     expect(city.calls).toHaveLength(1);
     expect(city.calls[0]!.headers.get('x-kajima-front-deployment')).not.toBe('forged');
+  });
+});
+
+describe('one header filter on every way out', () => {
+  const leaky = (body: BodyInit | null, init: ResponseInit = {}) => {
+    const headers = new Headers(init.headers);
+    headers.append('set-cookie', 'session=leak');
+    headers.set('x-kajima-ttl', '60');
+    headers.set('x-kajima-internal', 'secret');
+    return new Response(body, { ...init, headers });
+  };
+  const clean = async (response: Response) => {
+    expect(response.headers.get('set-cookie')).toBeNull();
+    expect([...response.headers.keys()].filter((name) => name.startsWith('x-kajima-'))).toEqual([]);
+    await response.arrayBuffer();
+  };
+
+  it('strips Set-Cookie and x-kajima-* behind Access, on zero-TTL routes, from ASSETS, on 304s and on errors', async () => {
+    const metrics = fakeDo(() => leaky('<p>stats</p>', { headers: { 'content-type': 'text/html; charset=utf-8' } }));
+    const city = fakeDo(() => leaky('{"ready":false}', { status: 503, headers: { 'content-type': 'application/json' } }));
+    const feed = fakeDo(() => leaky('{}', { headers: { 'content-type': 'application/json', etag: '"t"' } }));
+    const assets = { fetch: async () => leaky('<!doctype html>', { headers: { 'content-type': 'text/html' } }) } as unknown as Fetcher;
+    const { get } = await harness({ METRICS_DO: metrics.namespace, CITY_DO: city.namespace, FEED_DO: feed.namespace, ASSETS: assets });
+    const admin = { headers: { 'x-e2e-admin-bypass': BYPASS } };
+    await clean(await get('/stats', admin));
+    const readiness = await get('/api/admin/transit/health', admin);
+    expect(readiness.status).toBe(503);
+    expect(await readiness.clone().json()).toEqual({ ready: false });
+    await clean(readiness);
+    await clean(await get('/maps/fonts/Noto%20Sans%20Regular/0-255.pbf'));
+    await clean(await get('/o-aplikaciji/'));
+    await clean(await get('/api/data/emsc'));
+    const notModified = await get('/api/data/emsc', { headers: { 'if-none-match': '"t"' } });
+    expect(notModified.status).toBe(304);
+    await clean(notModified);
+    const failing = fakeDo(() => leaky('boom', { status: 500 }));
+    await clean(await (await harness({ FEED_DO: failing.namespace })).get('/api/data/emsc'));
   });
 });
 

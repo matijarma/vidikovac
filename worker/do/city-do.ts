@@ -31,11 +31,16 @@ const CATALOGUE_CORS = { 'access-control-allow-origin': '*', 'access-control-exp
 const CHUNK = /^\/api\/city\/chunks\/([a-f0-9]{64})(?:\.json)?$/;
 /** Larger than any city chunk the catalogue writes; a bigger legacy answer is not one. */
 const LEGACY_CHUNK_MAX_BYTES = 8 * 1024 * 1024;
+/** One deadline over the legacy answer's headers and body together. */
+const LEGACY_DEADLINE_MS = 10_000;
 
 export interface CityDeps {
   now?: () => number;
   /** The outbound fetch of the LEGACY_ORIGIN pull-through. */
   fetch?: typeof fetch;
+  /** Test seams: the pull-through's deadline and byte cap. */
+  legacyDeadlineMs?: number;
+  legacyMaxBytes?: number;
   arrivals?: ArrivalsDeps;
   catalogue?: (env: Env) => ReturnType<typeof loadTransitCatalogue>;
 }
@@ -58,27 +63,71 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+class TooLarge extends Error {}
+
+/** The body, counted while it streams: the stream is cancelled the moment it passes `maxBytes` (TooLarge), and every
+ *  read races the same deadline as the request. Nothing is buffered past the cap, declared length or not. */
+async function readCapped(body: ReadableStream<Uint8Array> | null, maxBytes: number, deadline: Promise<never>): Promise<Uint8Array> {
+  if (body === null) return new Uint8Array(0);
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await Promise.race([reader.read(), deadline]);
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) throw new TooLarge('legacy chunk over the cap');
+      chunks.push(value);
+    }
+  } catch (error) {
+    await reader.cancel().catch(() => undefined);
+    throw error;
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
 /** OD6, removed at cutover: the old deployment's copy of a chunk this one does not have, verified by its hash. */
 async function legacyChunk(env: Env, hash: string, deps: CityDeps): Promise<Response> {
   const local = await storedChunk(env, hash);
   if (local) return local;
   const origin = env.LEGACY_ORIGIN;
   if (!origin || !/^https:\/\/[a-z0-9.-]+$/.test(origin)) return notFound();
+  const maxBytes = deps.legacyMaxBytes ?? LEGACY_CHUNK_MAX_BYTES;
+  const abort = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      abort.abort();
+      reject(new Error('legacy chunk deadline'));
+    }, deps.legacyDeadlineMs ?? LEGACY_DEADLINE_MS);
+  });
+  deadline.catch(() => undefined);
   let bytes: Uint8Array;
   try {
-    const upstream = await (deps.fetch ?? fetch)(`${origin}/api/city/chunks/${hash}.json`, {
-      headers: { accept: 'application/json', 'user-agent': SITE.userAgent }, redirect: 'error',
-    });
-    if (!upstream.ok || Number(upstream.headers.get('content-length') ?? 0) > LEGACY_CHUNK_MAX_BYTES) {
-      await upstream.body?.cancel();
+    const upstream = await Promise.race([(deps.fetch ?? fetch)(`${origin}/api/city/chunks/${hash}.json`, {
+      headers: { accept: 'application/json', 'user-agent': SITE.userAgent }, redirect: 'error', signal: abort.signal,
+    }), deadline]);
+    const declared = upstream.headers.get('content-length');
+    if (!upstream.ok || (declared !== null && !(Number(declared) <= maxBytes))) {
+      await upstream.body?.cancel().catch(() => undefined);
       return notFound();
     }
-    bytes = new Uint8Array(await upstream.arrayBuffer());
+    bytes = await readCapped(upstream.body, maxBytes, deadline);
   } catch (error) {
+    if (error instanceof TooLarge) return notFound();
     logError('city-legacy-chunk-failed', error);
     return json({ error: 'unavailable' }, 503, { 'retry-after': '60' });
+  } finally {
+    clearTimeout(timer);
   }
-  if (bytes.byteLength > LEGACY_CHUNK_MAX_BYTES || (await sha256Hex(bytes)) !== hash) {
+  if ((await sha256Hex(bytes)) !== hash) {
     logError('city-legacy-chunk-mismatch', new Error('legacy chunk does not hash to its name'));
     return notFound();
   }

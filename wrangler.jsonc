@@ -51,7 +51,10 @@
     { "binding": "RECORDINGS", "bucket_name": "kajima-recordings" } // raw ZET frames for replay; the expiry rule is set on the bucket itself
   ],
   "ratelimits": [
-    { "name": "RL_OPEN", "namespace_id": "2003", "simple": { "limit": 120, "period": 60 } } // public routes per IP
+    { "name": "RL_OPEN", "namespace_id": "2003", "simple": { "limit": 120, "period": 60 } }, // public routes per IP, on an edge miss
+    // Map tile misses per IP, after the tile cache: a pan-and-zoom minute on a wide screen misses ~100 to 200 tiles, and a
+    // household shares one address; 600 a minute leaves that room and still bounds a scraper's R2 range reads.
+    { "name": "RL_TILES", "namespace_id": "2004", "simple": { "limit": 600, "period": 60 } }
   ],
   "triggers": { "crons": ["*/10 * * * *"] }, // the twin's watchdog, catalogue and feed warming
   "observability": { "enabled": true, "head_sampling_rate": 0.2 },
