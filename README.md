@@ -39,8 +39,7 @@ Seventeen feed modules, a reference catalogue and live city services bring toget
 | Conditions | Weather, forecasts, rain in the next two hours and on DHMZ's radar near Zagreb, tomorrow's range, the biometeorological forecast, heat and cold waves in season, warnings, air quality, Sava bulletin, sunrise/sunset | DHMZ, national air-quality service |
 | Culture | Events, exhibitions, venues, street histories, protected heritage, the City's culture calendar, library programmes, children's programmes, the libraries' multi-day programmes | Kulturpunkt, Guru za kulturu, Ethnographic Museum, Zagreb City Libraries, City, Ministry of Culture |
 | Civic life | Assembly meetings, works, gazette acts and originals, consultations | City, eSavjetovanja |
-| Daily life | Road state, planned power, water and gas cuts, as unofficial relays | HAK, HEP ODS, VIO, Gradska plinara Zagreb |
-| Safety | Warnings, earthquakes, assembly points, emergency contacts, pharmacies | DHMZ, EMSC, city and maintained references |
+| Safety | Warnings and earthquakes | DHMZ, EMSC |
 
 These are different kinds of knowledge. ZET countdowns are **derived estimates** for tracked vehicles, using timetable and delay information with next-stop refinement from the motion model. Other departures retain clock times; HŽ Passenger Transport boards are schedule-only. A mapped garage does not imply available spaces. Heritage boundaries are not entrances. An undated notice is not a calendar event. Yellow sources, the ones without an open licence, carry “neslužbeni prikaz” (unofficial). Opening hours are OpenStreetMap's, not a confirmation that a place is open. A service state never names a cause.
 
@@ -84,7 +83,7 @@ Each source carries attribution, availability and timestamps. Observation, publi
 
 Missing is not zero. An unavailable warning feed is not an all-clear. A closure whose end the City moves forward every night is shown as “u tijeku” (ongoing) and never becomes the header sentence. ZET's own no-service alerts are read: a trip they name leaves the boards unless a vehicle is driving it, while its marker for a cancelled trip alone removes nothing, because ZET drives most of those trips. ZET's traffic notices appear, one at a time, as a “ZET javlja” row in ZET's own words.
 
-The city catalogue publishes versioned chunks before its manifest and ships a bundled starting copy. The one written sentence on the wall and the phone comes from approved templates filled with facts already on screen; optional Workers AI may only choose among those checked offers, and without it the template is shown. It writes no free text, generates no vehicle movement and fills no missing observations.
+The city catalogue publishes versioned chunks before its manifest and ships a bundled starting copy. The one written sentence on the wall and the phone comes from approved templates filled with facts already on screen and chosen deterministically. It writes no free text, generates no vehicle movement and fills no missing observations.
 
 ### Shared infrastructure, private exploration
 
@@ -154,7 +153,6 @@ npm run build:schema
 npm run build:expect           # zet-expect.json: the expected fleet per five minutes, from the same timetable
 node scripts/gtfs-lastrun.mjs  # last-tram files
 npm run build:city
-npm run build:street-points    # worker/data/street-points.json, from the street index
 node scripts/osm-hours.mjs --fetch   # app/public/data/osm-hours.json from the Geofabrik extract (about 200 MB, ODbL)
 npm run check:artefacts        # Fails when ZET's feed is newer than the committed files or the last-tram files are near expiry
 ```

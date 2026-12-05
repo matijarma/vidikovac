@@ -1,7 +1,7 @@
 import type { Env } from '../env';
 import { json } from '../http';
 import { CITY_PREFIX, readManifest } from '../city/catalogue';
-import { cachedAirDetail, loadCityLive } from '../city/live';
+import { forwardToFeed } from './feed';
 import { departuresFrom, stopShard, type SchedulePart } from '../city/schedules';
 import { loadTransitRelease, releaseSchedulePart } from '../city/transit-release';
 import { ARRIVALS_API, handleArrivals } from './arrivals';
@@ -48,13 +48,8 @@ export async function handleCity(request: Request, env: Env, ctx: ExecutionConte
   }
   if (!(await cityAllowed(env, request))) return RATE_LIMITED();
   if (url.pathname === '/api/city/manifest') return json(await readManifest(env), 200, { 'cache-control': 'public, max-age=60' });
-  if (url.pathname === '/api/city/live') return json(await loadCityLive(env), 200, { 'cache-control': 'public, max-age=30' });
-  if (url.pathname === '/api/city/air') {
-    const id = url.searchParams.get('station') ?? '';
-    if (!/^\d{1,5}$/.test(id)) return json({ error: 'invalid-station' }, 400);
-    try { return json({ pollutants: await cachedAirDetail(env,id) }, 200, { 'cache-control': 'public, max-age=600' }); }
-    catch { return json({ error: 'unavailable' }, 503); }
-  }
+  // Bikes, air, river and consultations live in FeedDO (worker/do/feed-do.ts).
+  if (url.pathname === '/api/city/live' || url.pathname === '/api/city/air') return forwardToFeed(env, url);
   if (url.pathname === ARRIVALS_API) return handleArrivals(request, env, ctx, url);
   if (url.pathname === '/api/city/departures') {
     const operator = url.searchParams.get('operator'), stopId = url.searchParams.get('stop') ?? '';

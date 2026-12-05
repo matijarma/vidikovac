@@ -41,7 +41,7 @@ export function dataPriority(module: ModuleId): 'high' | 'low' | 'auto' {
   if (module === 'zet-rt') return 'high';
   return LATER_MODULES.has(module) ? 'low' : 'auto';
 }
-const LATER_MODULES: ReadonlySet<ModuleId> = new Set<ModuleId>(['dogadanja', 'glasnik', 'emsc', 'dhmz-forecast', 'dhmz-cap', 'ckan-geo', 'kultura-zg', 'programi', 'dhmz-hourly', 'hak', 'prekidi', 'dhmz-bio', 'dhmz-waves']);
+const LATER_MODULES: ReadonlySet<ModuleId> = new Set<ModuleId>(['dogadanja', 'glasnik', 'emsc', 'dhmz-forecast', 'dhmz-cap', 'ckan-geo', 'kultura-zg', 'programi', 'dhmz-hourly', 'dhmz-bio', 'dhmz-waves']);
 
 /** One feed module's snapshot from the public data API (`GET /api/data/<id>`), with no credential of any kind. */
 export async function fetchData(module: ModuleId, fetchImpl: typeof fetch = fetch): Promise<ModuleSnapshot> {

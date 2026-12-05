@@ -1,19 +1,19 @@
 import {afterEach,describe,expect,it,vi} from 'vitest';
 import {createCityStore} from '../../app/src/core/city-store';
-import {cachedAirDetail,loadCityLive} from '../../worker/city/live';
+import {loadCityLive,type CachedLive,type LiveStore} from '../../worker/city/live';
 import {ageManifest,importReference} from '../../worker/city/catalogue';
 import {REFERENCE_SOURCES} from '../../worker/city/sources';
 import {emptyCatalogue,type CatalogueManifest,type CatalogueEntry} from '../../shared/city/types';
-import type {Env} from '../../worker/env';
 const NOW=Date.parse('2026-09-18T12:00:00Z');
 const source:CatalogueEntry={id:'culture',name:'Culture',url:'https://example.test',licence:'test',kind:'places',status:'live',count:1,fetchedAt:new Date(NOW).toISOString(),chunks:[{hash:'a'.repeat(64),bytes:10}]};
 const manifest:CatalogueManifest={schema:1,version:'test',generatedAt:new Date(NOW).toISOString(),sources:[source]};
 const chunk={schema:1,source,data:{...emptyCatalogue(),places:[{id:'culture-a',name:'Gavella',sourceId:'culture',sourceRecord:'a',category:'culture'}]}};
 const live={schema:1,bikes:[],air:[],consultations:[],sources:[]};
+/** FeedDO's store for the live city sources (worker/do/feed-do.ts), in memory. */
 function environment(){
-  const values=new Map<string,string>();
-  const FEED={get:vi.fn(async(key:string)=>values.has(key)?JSON.parse(values.get(key)!):null),put:vi.fn(async(key:string,value:string)=>{values.set(key,value);})};
-  return {env:{FEED} as unknown as Env,values};
+  const values=new Map<string,CachedLive>();
+  const env:LiveStore={get:async key=>values.get(key)??null,put:async(key,value)=>{values.set(key,value);}};
+  return {env,values};
 }
 afterEach(()=>vi.useRealTimers());
 describe('catalogue delivery',()=>{
@@ -262,17 +262,9 @@ describe('live source safety',()=>{
   });
   it('filters expired consultations even while the catalogue cache is fresh',async()=>{
     const {env,values}=environment();
-    values.set('city-live:v1:consultations',JSON.stringify({expires:NOW+600000,source:{id:'consultations',status:'live'},data:[{id:'old',start:'2026-09-01',end:'2026-09-17'},{id:'open',start:'2026-09-01',end:'2026-09-19'}]}));
+    values.set('city-live:consultations',{expires:NOW+600000,source:{id:'consultations',status:'live'} as CachedLive['source'],data:[{id:'old',start:'2026-09-01',end:'2026-09-17'},{id:'open',start:'2026-09-01',end:'2026-09-19'}]});
     const result=await loadCityLive(env,NOW,(async()=>{throw new Error('offline');}) as typeof fetch);
     expect(result.consultations.map(c=>c.id)).toEqual(['open']);
   });
-  it('bounds pollutant calls with positive and negative cache entries',async()=>{
-    const {env}=environment(),fetcher=vi.fn(async()=>Response.json([['NO₂',0,1]]));
-    expect(await cachedAirDetail(env,'155',NOW,fetcher as typeof fetch)).toEqual([{name:'NO₂',value:0,index:1}]);
-    await cachedAirDetail(env,'155',NOW+1,fetcher as typeof fetch);expect(fetcher).toHaveBeenCalledTimes(1);
-    fetcher.mockRejectedValue(new Error('offline'));
-    await expect(cachedAirDetail(env,'155',NOW+601000,fetcher as typeof fetch)).rejects.toThrow();
-    await expect(cachedAirDetail(env,'155',NOW+602000,fetcher as typeof fetch)).rejects.toThrow();
-    expect(fetcher).toHaveBeenCalledTimes(2);
-  });
+  // The pollutant cache moved into FeedDO with the rest of the live sources: test/feed/feed-do.workers.test.ts.
 });

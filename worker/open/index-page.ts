@@ -112,7 +112,7 @@ export function renderOpenIndex(origin: string, now: Date): string {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark light">
 <title>Otvoreni podaci · Kaj ima?</title>
-<meta name="description" content="Otvoreni podaci o Zagrebu u Kaj ima?: upozorenja DHMZ-a, potresi, prometnice i zborna mjesta. Izvori, licence i DCAT katalog.">
+<meta name="description" content="Otvoreni podaci o Zagrebu u Kaj ima?: upozorenja DHMZ-a, potresi, prometnice i gradske četvrti. Izvori, licence i DCAT katalog.">
 <style>${OPEN_STYLE}</style>
 </head>
 <body>

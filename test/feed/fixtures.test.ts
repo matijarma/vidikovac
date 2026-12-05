@@ -17,8 +17,6 @@ const EXPECTED_KINDS: Record<ModuleId, ItemKind[]> = {
   'kultura-zg': ['event'],
   programi: ['event'],
   'dhmz-hourly': ['forecast'],
-  hak: ['road'],
-  prekidi: ['cut'],
   'dhmz-radar': ['radar'],
   'dhmz-bio': ['forecast'],
   'dhmz-waves': ['forecast'],

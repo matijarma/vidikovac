@@ -1,7 +1,7 @@
 import type { CollectorHealth } from '../../shared/collector-health';
 // Internal feed contract. Every upstream source (GTFS-RT protobuf, CAP XML,
 // DHMZ XML, CKAN JSON, EMSC GeoJSON, gazette JSON, RSS) is normalised into
-// ModuleSnapshot so panels, the kiosk teaser and the /open exports share one
+// ModuleSnapshot so panels and the /open exports share one
 // shape. Nothing in this file knows about any particular source.
 
 import type { VehicleMotion } from '../../shared/motion/wire';
@@ -18,20 +18,17 @@ export type ModuleId =
   | 'glasnik'
   | 'ckan-geo'
   | 'dogadanja'
-  // The October 2026 modules (U3): the City's culture programme, the libraries' programme, DHMZ's hourly
-  // steps, HAK's road report for the Zagreb area, and planned power and water cuts.
+  // The October 2026 modules (U3): the City's culture programme, the libraries' programme and DHMZ's hourly steps.
   | 'kultura-zg'
   | 'programi'
   | 'dhmz-hourly'
-  | 'hak'
-  | 'prekidi'
   // The more-city modules (R3): DHMZ's radar composite around Zagreb, its biometeorological forecast and its heat
   // and cold wave warnings.
   | 'dhmz-radar'
   | 'dhmz-bio'
   | 'dhmz-waves';
 
-/** open: readable without a session (safety tier, kiosk teaser). session: needs a data token. */
+/** open: republished under /open/. session: shown in the app, not republished. */
 export type Tier = 'open' | 'session';
 
 export type ItemKind =
@@ -44,10 +41,6 @@ export type ItemKind =
   | 'act'
   | 'poi'
   | 'event'
-  /** A planned power, water or gas cut on a street (prekidi). */
-  | 'cut'
-  /** A state of the road network outside the City's own closures (hak, U3). */
-  | 'road'
   /** DHMZ's radar composite around Zagreb (dhmz-radar, R3). */
   | 'radar';
 
@@ -124,6 +117,9 @@ export interface ModuleSnapshot {
   sourceUpdatedAt?: string;
   /** Set when status is 'stale': the moment the live fetch first failed. */
   staleSince?: string;
+  /** Set when FeedDO answers from its last-good copy because a refresh took longer than 3 s
+   *  (worker/feed/cache.ts); the refresh finishes in the background. */
+  stale?: true;
   /** When the producer knows its next change (the twin's next tick, R-TE4);
    *  the cache layer keeps the snapshot until then and a client may align
    *  its next poll to it. */
@@ -228,11 +224,6 @@ export const DATA_KEYS: Record<ItemKind, readonly string[]> = {
   // coordinates, never guessed for an item without one.
   // 'kids' is kultura-zg's own flag (the programme is for children), true or false, absent when the source has none.
   event: ['source', 'category', 'venue', 'venueHint', 'venueTags', 'city', 'organiser', 'live', 'phase', 'status', 'amount', 'precision', 'district', 'kids'],
-  // A planned cut (prekidi): 'utility' struja, voda or plin, 'source' hep-ods, vio or gpz, 'street' as the source
-  // writes it, 'houseNumbers' the source's own text, 'precision' time (HEP, GPZ with hours) or day (VIO, GPZ).
-  cut: ['utility', 'source', 'street', 'houseNumbers', 'district', 'precision'],
-  // A HAK line about the Zagreb area (hak): the HAK section it stands in, its state and the street or junction.
-  road: ['source', 'section', 'state', 'street', 'district'],
   // DHMZ's composite around Zagreb (dhmz-radar, R3): whether rain is near, the rain pixels counted, the crop and its route.
   radar: ['rainNear', 'rainCells', 'crop', 'image'],
 };

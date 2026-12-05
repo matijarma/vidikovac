@@ -13,8 +13,8 @@ import {
   ACCEPT_ARTEFACTS, ALWAYS_WORD, attrOf, AXE_BLOCKING, AXE_TAGS, CALM_MOTION_READ_IN_PAGE, CALM_MOTION_SPEC, CALM_MOTION_START_IN_PAGE,
   calmMotionFailures, DESK_VIEWPORT, HEADINGS, HEADINGS_IN_PAGE, IDLE_MINUTE_MS, IDLE_MUTATIONS_MAX, intersects, KICKER_WORDS, nearbyHeadFailures,
   pageNow, PHARMACY_HOURS, PHONE_DEPARTURE_ROWS, PHONE_VIEWPORT, phoneDepartureFailures, phoneDepartures, phoneSentenceFailures, phoneSentenceText,
-  PLACE_MIN_CHARS, publicTiles, restampSnapshots, rotationSceneFailures, routeSceneTeaser, routeTiles, sceneClock, sceneReadingFailures,
-  sceneTeaser, textOf, TOUCH_BOARD_MS, VISIBLE_IN_PAGE, visibleOf, writeArtefact, type CalmMotionReading,
+  PLACE_MIN_CHARS, publicTiles, restampSnapshots, rotationSceneFailures, routeTiles, sceneClock, sceneReadingFailures,
+  textOf, TOUCH_BOARD_MS, VISIBLE_IN_PAGE, visibleOf, writeArtefact, type CalmMotionReading,
 } from '../../e2e/accept/support';
 import { SCENES } from '../../e2e/scenes';
 import { NEARBY_HEAD_2KM, pharmacyFailures, pillFailures, summariseRotation, WALL_PROBES, type WallRow, type WallSample } from '../../e2e/wall';
@@ -120,24 +120,6 @@ describe('the numbers the specs hold', () => {
 
 // --- the scene clock and the teaser ---------------------------------------------------------
 describe('the scene clock and the re-stamped teaser', () => {
-  it('uses the scene clock, not the host date, to filter hourly and culture items', () => {
-    const at = PEAK.now;
-    const hostClock = vi.spyOn(Date, 'now').mockReturnValue(at + 20 * 86_400_000);
-    const modules = Object.fromEntries(['dhmz-hourly', 'kultura-zg'].map(module => [module, {
-      module, tier: 'session', status: 'live', fetchedAt: new Date(at).toISOString(),
-      attribution: { text: 'fixture', url: 'https://example.test', licence: 'fixture' },
-      items: [{ id: `${module}:scene`, module, tier: 'session', kind: module === 'dhmz-hourly' ? 'forecast' : 'event', title: 'Scene fact',
-        at: new Date(at + 90 * MIN).toISOString(), until: new Date(at + 150 * MIN).toISOString() }],
-    }])) as Record<ModuleId, ModuleSnapshot>;
-    try {
-      expect(sceneTeaser(modules, at, at).modules.map(module => module.items.map(item => item.id))).toEqual([
-        ['dhmz-hourly:scene'], ['kultura-zg:scene'],
-      ]);
-      expect(sceneTeaser(modules, at, at + 2 * 86_400_000).modules.map(module => module.items)).toEqual([[], []]);
-    } finally {
-      hostClock.mockRestore();
-    }
-  });
 
   it('runs from the scene\'s instant in real time and jumps with every sync to the page\'s clock', () => {
     let real = 1_000;
@@ -190,27 +172,6 @@ describe('the scene clock and the re-stamped teaser', () => {
     expect(input).toEqual(before);
   });
 
-  it('serves the teaser stamped for the scene clock: generatedAt and the vehicles move with it', async () => {
-    const snapshots = await experienceSnapshots('ready');
-    const vehiclesAt = (modules: ModuleSnapshot[]): string[] => (modules.find((m) => m.module === 'zet-rt')?.items ?? []).filter((i) => i.id.startsWith('vehicle:')).map((i) => i.at!);
-    const at0 = sceneTeaser(snapshots, PEAK.now, PEAK.now);
-    const at10 = sceneTeaser(snapshots, PEAK.now, PEAK.now + 10 * MIN);
-    expect(at0.generatedAt).toBe(new Date(PEAK.now).toISOString());
-    expect(at10.generatedAt).toBe(new Date(PEAK.now + 10 * MIN).toISOString());
-    expect(at10.modules.map((m) => m.module)).toEqual(at0.modules.map((m) => m.module));
-    expect(vehiclesAt(at0.modules).length).toBeGreaterThan(0);
-    expect(vehiclesAt(at10.modules)).toEqual(vehiclesAt(at0.modules).map((t) => new Date(Date.parse(t) + 10 * MIN).toISOString()));
-
-    let handler: ((route: Route) => unknown) | null = null;
-    const page = { route: async (_url: string, h: (route: Route) => unknown) => { handler = h; } } as unknown as Pick<Page, 'route'>;
-    let real = 0;
-    const clock = sceneClock(PEAK.now, () => real);
-    await routeSceneTeaser(page, snapshots, PEAK.now, clock);
-    real += 90_000;
-    let body = '';
-    await handler!({ fulfill: async (r: { body: string }) => { body = r.body; } } as unknown as Route);
-    expect(JSON.parse(body).generatedAt).toBe(new Date(PEAK.now + 90_000).toISOString());
-  });
 });
 
 // --- tiles and reads that never wait ---------------------------------------------------------

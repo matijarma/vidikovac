@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../../worker/env';
-import { STATIC_GTFS_URL, judgeStaticFeed, staticWatchDeps, watchStaticFeed, type StaticWatchDeps, type WatchOutcome } from '../../worker/feed/static-watch';
+import { STATIC_GTFS_URL, judgeStaticFeed, staticWatchDeps, watchStaticFeed, type StaticWatchDeps, type WatchOutcome, type WatchStorage } from '../../worker/feed/static-watch';
 import { delayedMetrics, holdingContext, unsettledCount } from '../open/metrics-fake';
 
 // R-TE18: the hourly HEAD of ZET's static GTFS against the artefacts' build
@@ -58,7 +58,7 @@ describe('the static-feed watch', () => {
   });
 });
 
-// The production wiring (staticWatchDeps) with only the HEAD and the KV clock
+// The production wiring (staticWatchDeps) with only the HEAD and the clock row
 // stood in for: its `record` is the real recordMetric with the scheduled
 // handler's ctx, so the static_watch write is held until it lands.
 describe('staticWatchDeps: the static_watch counter is held by the cron invocation\'s ctx', () => {
@@ -68,7 +68,7 @@ describe('staticWatchDeps: the static_watch counter is held by the cron invocati
 
   function production(env: Env, ctx: ExecutionContext): StaticWatchDeps {
     return {
-      ...staticWatchDeps(env, ctx),
+      ...staticWatchDeps(env, { get: async () => undefined, put: async () => undefined } as unknown as WatchStorage, ctx),
       head: async () => new Response(null, { status: 200, headers: { 'last-modified': 'Wed, 16 Sep 2099 08:50:29 GMT' } }),
       load: async () => null,
       save: async () => undefined,

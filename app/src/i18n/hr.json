@@ -532,13 +532,6 @@
         "kisa": "kiša",
         "jaka": "jaka kiša"
       },
-      "cut": {
-        "struja": "bez struje {from}–{until}",
-        "voda": "bez vode {from}–{until}",
-        "vodaDay": "bez vode",
-        "plin": "bez plina {from}–{until}",
-        "plinDay": "bez plina"
-      },
       "openKind": {
         "ljekarna": "ljekarna",
         "posta": "pošta",

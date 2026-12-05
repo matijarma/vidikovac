@@ -2,30 +2,23 @@ import type { FetchContext, SourceAvailability } from '../schema';
 import type { FeedPayload, ItemInput } from '../payload';
 import { compactData, sourceCoverage } from '../payload';
 
-// Two spatial layers, two direct downloads. The seventeen city districts come
-// from the City's ArcGIS FeatureServer as polygons and are reduced to one
-// labelled centroid each; the civil-protection assembly points are read
-// straight from the portal's resource download URL. data.zagreb.hr/robots.txt
-// disallows /api/, so CKAN package_show is never called (R-P5): if the portal
-// moves the resource the layer goes `down` and docs/izvori.md is updated.
+// One spatial layer, one direct download: the seventeen city districts from
+// the City's ArcGIS FeatureServer as polygons, reduced to one labelled
+// centroid each. The civil-protection assembly points went with the safety
+// page (rework, December 2026). data.zagreb.hr/robots.txt disallows /api/, so
+// CKAN package_show is never called (R-P5).
 
-export const ZBORNA_MJESTA_URL =
-  'https://data.zagreb.hr/dataset/d736c146-6497-4915-894b-41bdf51267b0/resource/d30eb215-3ce2-48f8-88b2-6ffac82d46b5/download/zborna_mjesta_civilne_zatite_grada_zagreba-1.geojson';
 export const ARCGIS_CETVRTI_URL =
   'https://services8.arcgis.com/Usi0jGQwMmBUpFjr/arcgis/rest/services/Gradske_cetvrti/FeatureServer/0/query?where=1%3D1&outFields=*&outSR=4326&f=geojson';
-export const ZBORNA_MJESTA_DATASET = 'zborna-mjesta-civilne-zastite-grada-zagreba';
 export const CETVRTI_DATASET = 'gradske-cetvrti';
 /** Per layer, after parsing. Coverage counts the source rows before this cap. */
 export const CKAN_GEO_SOURCE_LIMIT = 500;
 
-// FeedItem.data.layer is the stable slug a consumer filters on (/hitno picks
-// the assembly points out of the mixed poi stream with it); data.category is
-// the Croatian label the panel prints under the name. Both are the whole poi
+// FeedItem.data.layer is the stable slug a consumer filters on; data.category
+// is the Croatian label the panel prints under the name. Both are the whole poi
 // vocabulary (R-22, R-50).
-export const ZBORNA_MJESTA_LAYER = 'zborna-mjesta';
 export const POI_CATEGORIES: Record<string, string> = {
   [CETVRTI_DATASET]: 'Gradska četvrt',
-  [ZBORNA_MJESTA_LAYER]: 'Zborno mjesto civilne zaštite',
 };
 
 export function titleCaseHr(value: string): string {
@@ -129,21 +122,6 @@ export function parseGradskeCetvrti(json: unknown): ItemInput[] {
   return items;
 }
 
-// The official assembly GeoJSON uses zboriste / gradska_ce / OBJECTID.
-const NAME_KEYS = ['zboriste', 'ZBORISTE', 'naziv', 'NAZIV', 'ime', 'IME', 'name', 'NAME', 'lokacija', 'LOKACIJA'];
-const ADDRESS_KEYS = ['adresa', 'ADRESA', 'address', 'ulica', 'ULICA'];
-const DISTRICT_KEYS = ['gradska_ce', 'GRADSKA_CE'];
-const LON_KEYS = ['lon', 'LON', 'lng', 'longitude', 'x', 'X'];
-const LAT_KEYS = ['lat', 'LAT', 'latitude', 'y', 'Y'];
-
-function pick(record: Record<string, unknown>, keys: string[]): string | undefined {
-  for (const key of keys) {
-    const value = text(record[key]);
-    if (value) return value;
-  }
-  return undefined;
-}
-
 function pickNumber(record: Record<string, unknown>, keys: string[]): number | undefined {
   for (const key of keys) {
     const raw = record[key];
@@ -155,47 +133,7 @@ function pickNumber(record: Record<string, unknown>, keys: string[]): number | u
   return undefined;
 }
 
-export function parseCkanRecords(json: unknown, layer: string): ItemInput[] {
-  const rows: unknown[] = Array.isArray(json)
-    ? json
-    : Array.isArray((json as { features?: unknown })?.features)
-      ? ((json as { features: unknown[] }).features)
-      : [];
-
-  const items: ItemInput[] = [];
-  for (const [index, row] of rows.entries()) {
-    const feature = recordOf(row);
-    if (!feature) continue;
-    const record = recordOf(feature.properties) ?? feature;
-    const title = pick(record, NAME_KEYS);
-    if (!title) continue;
-    const address = pick(record, ADDRESS_KEYS) ?? pick(record, DISTRICT_KEYS);
-    const lon = pickNumber(record, LON_KEYS);
-    const lat = pickNumber(record, LAT_KEYS);
-    const point = [lon, lat];
-    const centroid = featureCentroid(feature.geometry) ?? (coordinate(point) ? point : null);
-    const sourceId = feature.id ?? record.OBJECTID ?? record.objectid ?? record.id;
-    const id = text(sourceId) ?? (typeof sourceId === 'number' && Number.isFinite(sourceId) ? String(sourceId) : String(index));
-    items.push({
-      id: `${layer}:${id}`,
-      kind: 'poi',
-      title,
-      ...(address ? { summary: address } : {}),
-      ...(centroid ? { geo: { type: 'Point' as const, coordinates: centroid } } : {}),
-      data: compactData({ layer, category: POI_CATEGORIES[layer], district: pick(record, DISTRICT_KEYS) }),
-    });
-  }
-  return items;
-}
-
-/** The portal's `Last-Modified` response header when it sends one; never the fetch time. */
-function headerTimestampIso(value: string | null): string | undefined {
-  if (!value) return undefined;
-  const parsed = new Date(value);
-  return Number.isFinite(parsed.getTime()) ? parsed.toISOString() : undefined;
-}
-
-async function readJsonResponse(ctx: FetchContext, url: string): Promise<{ json: unknown; response: Response }> {
+async function readJson(ctx: FetchContext, url: string): Promise<unknown> {
   const response = await ctx.fetch(url);
   if (!response.ok) throw new Error(`ckan-geo: HTTP ${response.status}`);
   const json: unknown = await response.json();
@@ -203,11 +141,7 @@ async function readJsonResponse(ctx: FetchContext, url: string): Promise<{ json:
   if (envelope?.success === false || envelope?.error != null || envelope?.errors != null) {
     throw new Error('ckan-geo: upstream API error');
   }
-  return { json, response };
-}
-
-async function readJson(ctx: FetchContext, url: string): Promise<unknown> {
-  return (await readJsonResponse(ctx, url)).json;
+  return json;
 }
 
 interface SpatialResult {
@@ -215,15 +149,13 @@ interface SpatialResult {
   availability: SourceAvailability;
 }
 
-function spatialResult(json: unknown, layer: string, ctx: FetchContext, sourceUpdatedAt?: string): SpatialResult {
+function spatialResult(json: unknown, ctx: FetchContext): SpatialResult {
   const collection = recordOf(json);
-  const rows = Array.isArray(json) && layer === ZBORNA_MJESTA_LAYER
-    ? json
-    : collection?.features;
+  const rows = collection?.features;
   if (!Array.isArray(rows) || (collection?.type !== undefined && collection.type !== 'FeatureCollection')) {
     throw new Error('ckan-geo: invalid spatial collection');
   }
-  const parsed = layer === CETVRTI_DATASET ? parseGradskeCetvrti(json) : parseCkanRecords(json, layer);
+  const parsed = parseGradskeCetvrti(json);
   // Non-empty, wholly unreadable data is a schema failure, not an empty source.
   if (rows.length > 0 && parsed.length === 0) throw new Error('ckan-geo: no readable spatial records');
   const items = parsed.slice(0, CKAN_GEO_SOURCE_LIMIT);
@@ -244,34 +176,13 @@ function spatialResult(json: unknown, layer: string, ctx: FetchContext, sourceUp
       itemCount: items.length,
       fetchedAt: ctx.now().toISOString(),
       ...(totalItems !== undefined ? { totalItems } : {}),
-      ...(sourceUpdatedAt ? { sourceUpdatedAt } : {}),
     },
   };
 }
 
 export async function fetchCkanGeo(ctx: FetchContext): Promise<FeedPayload> {
-  const districts = readJson(ctx, ARCGIS_CETVRTI_URL)
-    .then((json) => spatialResult(json, CETVRTI_DATASET, ctx));
-
-  const assembly = readJsonResponse(ctx, ZBORNA_MJESTA_URL)
-    .then(({ json, response }) => spatialResult(json, ZBORNA_MJESTA_LAYER, ctx, headerTimestampIso(response.headers.get('last-modified'))));
-
-  const [districtResult, assemblyResult] = await Promise.allSettled([districts, assembly]);
-  if (districtResult.status === 'rejected' && assemblyResult.status === 'rejected') {
-    throw new Error('ckan-geo: no spatial layer could be read');
-  }
-  const items: ItemInput[] = [];
-  const sources: Record<string, SourceAvailability> = {};
-  for (const [layer, result] of [[CETVRTI_DATASET, districtResult], [ZBORNA_MJESTA_LAYER, assemblyResult]] as const) {
-    if (result.status === 'fulfilled') {
-      items.push(...result.value.items);
-      sources[layer] = result.value.availability;
-    } else {
-      sources[layer] = { status: 'down', itemCount: 0 };
-    }
-  }
-
-  // There is no shared source timestamp: the portal's Last-Modified for the
-  // assembly file says nothing about when the district geometry last changed.
-  return { items, sources, coverage: sourceCoverage(sources) };
+  // A failed read throws, so FeedDO serves the last good copy as stale.
+  const districts = spatialResult(await readJson(ctx, ARCGIS_CETVRTI_URL), ctx);
+  const sources: Record<string, SourceAvailability> = { [CETVRTI_DATASET]: districts.availability };
+  return { items: districts.items, sources, coverage: sourceCoverage(sources) };
 }
