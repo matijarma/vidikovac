@@ -9,7 +9,7 @@ const DEVIATION =
 describe('vite multi-page inputs', () => {
   it('builds every page of the product', () => {
     const input = (config as { build?: { rollupOptions?: { input?: Record<string, string> } } }).build!.rollupOptions!.input!;
-    expect(Object.keys(input).sort()).toEqual(['dev', 'index', 'izvori', 'kiosk', 'prijava', 'pristupacnost', 'privatnost', 's', 'snimka', 'statistika'].sort());
+    expect(Object.keys(input).sort()).toEqual(['dev', 'index', 'izvori', 'prijava', 'pristupacnost', 'privatnost', 'snimka', 'statistika'].sort());
     for (const path of Object.values(input)) expect(path.endsWith('index.html')).toBe(true);
   });
   it('injects the source list into /izvori at build time', () => {
@@ -36,30 +36,6 @@ describe('static pages', () => {
     expect(html).toContain('<noscript><p class="page">Za ovaj prikaz potreban je JavaScript. Više o aplikaciji: <a href="/o-aplikaciji/">/o-aplikaciji/</a>.</p></noscript>');
     expect(html).not.toContain('noindex');
     expect(html).not.toContain('Vidikovac');
-  });
-  it('landing style is local, responsive, and progressively enhances a complete story', () => {
-    const css = read('app/src/ui/landing.css');
-    expect(css).toContain('.ld-page');
-    expect(css).toContain("data-story-motion='1'");
-    expect(css).toContain('prefers-reduced-motion');
-    expect(css).toContain('position: sticky');
-    expect(css).toContain('@media (min-width: 48rem)');
-    expect(css).toContain('@media (hover: hover)');
-    expect(css).toContain('@media (hover: none)');
-    expect(css).not.toContain('background-clip: text');
-    expect(css).not.toContain('backdrop-filter');
-    expect(css).not.toContain('!important');
-  });
-  it('landing boots the shared locale/theme system and never provisions or redeems', () => {
-    const entry = read('app/src/entries/landing.ts');
-    expect(entry).toContain("import { bootPage } from '../boot';");
-    expect(entry).toContain("page: 'landing'");
-    expect(entry).not.toContain('createThemeController(');
-    expect(entry).toContain("import '../ui/signage.css';");
-    expect(entry).not.toContain('/api/screens');
-    expect(entry).not.toContain('/api/scan');
-    expect(entry).not.toContain('mountDashboard');
-    expect(entry).toContain('if (!lightweight)');
   });
   it('/izvori carries the placeholder and no inline script', () => {
     const html = read('app/izvori/index.html');

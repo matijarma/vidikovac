@@ -58,23 +58,18 @@ export const DYNAMIC_PREFIXES: readonly string[] = Object.freeze([
   'events.category.',
   'events.sources.',
   'freshness.',
-  'kiosk.events.',
-  'kiosk.header.themeWord.',
-  'landing.alt.',
   'layers.',
   'motion.compass.',
   'notify.',
   'panels.closureType.',
   'panels.direction.',
   'panels.severity.',
-  'scan.errors.',
-  'scan.venue.',
-  'timeband.',
   'weather.points.',
 ]);
 
-/** A scan of the real tree that finds fewer keys than this has lost a reference form. */
-export const MIN_I18N_KEYS = 500;
+/** A scan of the real tree that finds fewer keys than this has lost a reference form. The December 2026 rework took
+ *  the wall, code entry, landing page, sessions and Sigurnost with their keys: 473 remained, so the floor is 400. */
+export const MIN_I18N_KEYS = 400;
 
 /** Files whose group()/forms()/record() helpers build kiosk keys. */
 const STRINGS_FILES = new Set(['app/src/common/strings.ts']);

@@ -2,7 +2,6 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { DESKTOP_MIN_PX, KIOSK_HANDHELD_MAX_PX, KIOSK_WIDE_MIN_PX } from '../../app/src/core/breakpoints';
-import { WIDE_MIN_WIDTH } from '../../app/src/kiosk/layout';
 import * as e2eLib from '../../e2e/lib';
 
 const root = join(import.meta.dirname, '..', '..');
@@ -23,10 +22,6 @@ describe('core/breakpoints', () => {
   it('agrees with the shell CSS: the single 60rem media query is 960 px at a 16 px root', () => {
     expect(DASHBOARD_CSS).toContain('@media (min-width: 60rem)');
     expect(60 * ROOT_PX).toBe(DESKTOP_MIN_PX);
-  });
-
-  it('agrees with the kiosk layout decision', () => {
-    expect(WIDE_MIN_WIDTH).toBe(KIOSK_WIDE_MIN_PX);
   });
 
   it('is re-exported by e2e/lib.ts for the Playwright tier', () => {

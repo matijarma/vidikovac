@@ -1,8 +1,8 @@
 // The page side of the optional engagement count: what the entries call. The
 // collector itself (engagement.ts) arrives with a dynamic import after the
 // page, so it is never part of a screen's initial load (the lightweight
-// transfer budget, test/app/budget.test.ts, counts that load alone) and a
-// running kiosk never fetches it. Small on purpose: it imports types only.
+// transfer budget, test/app/budget.test.ts, counts that load alone). Small on
+// purpose: it imports types only.
 import type { EngagementHandle, EngagementOptions, EngagementStatus } from './engagement';
 import type { EngagementSurface } from '../../shared/engagement';
 

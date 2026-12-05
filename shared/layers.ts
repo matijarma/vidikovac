@@ -4,7 +4,6 @@ export type LayerId =
   | 'grad-sada'
   | 'u-pokretu'
   | 'zrak-i-nebo'
-  | 'sigurnost'
   | 'uprava-i-pravo'
   | 'kultura';
 
@@ -12,7 +11,6 @@ export const LAYERS: readonly LayerId[] = [
   'grad-sada',
   'u-pokretu',
   'zrak-i-nebo',
-  'sigurnost',
   'uprava-i-pravo',
   'kultura',
 ];

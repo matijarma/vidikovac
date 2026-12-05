@@ -28,7 +28,7 @@ export interface ViewState {
 }
 
 export interface ScreenContext {
-  surface: 'phone' | 'desktop' | 'kiosk';
+  surface: 'phone' | 'desktop';
   locale: LocaleCode;
   theme: ResolvedTheme;
   themePreference: ThemePreference;
@@ -71,7 +71,7 @@ export interface ExperienceActions {
   place?: PlaceContext;
   /** The place's "U blizini" list, at most `cap` rows, the same rows Sada lists; the Karta sheet shows
    *  it while nothing is typed or selected. Supplied by the page; null while the rows are not in hand
-   *  yet. Absent where no list exists (the kiosk's paired board, a unit context). */
+   *  yet. Absent where no list exists (a unit context). */
   nearby?: (cap: number) => NearbyList | null;
   /** Karta is the map half of the desk pair: Sada stands beside it with the same departures and "U blizini" rows,
    *  so the idle sheet lists nothing of its own (round 2, desktop F3). */

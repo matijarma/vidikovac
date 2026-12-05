@@ -8,6 +8,7 @@
 // banners. One area of the status line is kept free for the offline mark and
 // the update icon (ShellState.pwa).
 import type { LayerId } from '../../../shared/layers';
+import { devMarkSlot } from '../core/dev-mode';
 import type { NotifyFlags, NotifyKey } from '../core/notify-store';
 import { zagrebTime } from '../format';
 import type { I18n } from '../i18n/i18n';
@@ -20,14 +21,13 @@ export type Surface = 'phone' | 'desktop';
 export type PhoneTab = { kind: 'layer'; layer: LayerId };
 /** Sada · Karta, then Još [O-51]: Događanja is a Još row now, no longer a tab. */
 export const PHONE_TABS: readonly PhoneTab[] = [{ kind: 'layer', layer: 'grad-sada' }, { kind: 'layer', layer: 'u-pokretu' }];
-/** Još's destinations in the owner's order [O-60]: the week's agenda first, then Vrijeme, Grad and Sigurnost. */
-export const MORE_LAYERS: readonly LayerId[] = ['kultura', 'zrak-i-nebo', 'uprava-i-pravo', 'sigurnost'];
+/** Još's destinations in the owner's order [O-60]: the week's agenda first, then Vrijeme and Grad. */
+export const MORE_LAYERS: readonly LayerId[] = ['kultura', 'zrak-i-nebo', 'uprava-i-pravo'];
 
 export const LAYER_ICONS: Record<LayerId, IconName> = {
   'grad-sada': 'home',
   'u-pokretu': 'tram-front',
   'zrak-i-nebo': 'cloud-sun',
-  sigurnost: 'shield',
   'uprava-i-pravo': 'landmark',
   kultura: 'calendar-days',
 };
@@ -68,7 +68,8 @@ function layerLabel(i18n: I18n, layer: LayerId): string {
  * The weather chip stands while there is an observation (it opens Vrijeme).
  */
 export function statusLineMarkup(i18n: I18n, s: ShellState): string {
-  const wordmark = wordmarkMarkup(i18n, { href: '#layer=grad-sada', layer: 'grad-sada' });
+  // In DEV the mark follows the wordmark, so the header reads "Kaj ima?dev" (core/dev-mode.ts, OD13).
+  const wordmark = wordmarkMarkup(i18n, { href: '#layer=grad-sada', layer: 'grad-sada' }) + devMarkSlot();
   const weather = weatherChipMarkup(i18n, s);
   const pwa = s.pwa ?? '';
   if (s.surface === 'phone') return `${wordmark}${weather}${pwa}`;
