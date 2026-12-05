@@ -1,6 +1,7 @@
 import { realpathSync } from 'node:fs';
 import { defineConfig } from 'vitest/config';
 import { cloudflareTest } from '@cloudflare/vitest-pool-workers';
+import { base64Fixtures } from './test/setup/base64-fixtures';
 
 // Three projects, selected with `npx vitest run --project unit|workers|accept`.
 //   unit:    pure modules, node environment, files test/**/*.test.ts
@@ -57,6 +58,7 @@ export default defineConfig({
               },
             },
           }),
+          base64Fixtures(),
         ],
         test: {
           name: 'workers',
