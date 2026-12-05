@@ -19,7 +19,7 @@
 // delay words and closure plurals keep going through i18n.t at the call
 // site, as before. Every catalogue key named here is checked against the
 // Croatian JSON at compile time; hr/en parity is the i18n test's.
-import type { LayerId } from '../../../worker/protocol';
+import type { LayerId } from '../../../shared/layers';
 import type { SentenceKicker } from '../../../shared/kiosk/sentence';
 import type { OpenKind } from '../../../shared/city/osm-hours';
 import { createDefaultI18n, type SupportedLocale } from '../i18n/create-default-i18n';

@@ -1,19 +1,24 @@
-// Optional inference, separate from the shared HTTP client's initial graph.
-// Local sentence facts/templates still validate synchronously without this chunk.
-import {
-  readWrittenSentences, stableSentenceFacts,
-  type SentenceRequest, type SentenceResponse, type WrittenSentence,
-} from '../../../shared/kiosk/sentence';
-import { requestJson } from '../api';
+// Sada's header sentence, written on the phone (rework 2026-12): the deterministic templates over the page's own
+// facts, read through the wall's sequence (a 20 s hold, no verbatim repeat within ten minutes). There is no model and
+// no request any more: POST /api/kiosk/sentences went with Workers AI, and the templates are what the page always
+// fell back to when the model had nothing to say. The functions come from the lazily loaded feed chunk (city/feed.ts
+// SadaFeedModule), so this file adds nothing to the page's first load; it holds only the sequence's memory.
+import type { WrittenSentence } from '../../../shared/kiosk/sentence';
+import type { I18n } from '../i18n/i18n';
+import type { SadaFeedModule } from './feed';
 
-export async function fetchSentenceResponse(request: SentenceRequest, fetchImpl: typeof fetch): Promise<WrittenSentence[]> {
-  const stableRequest = { ...request, facts: stableSentenceFacts(request.facts, Date.now()) };
-  if (!stableRequest.facts.length) return [];
-  const { body } = await requestJson<SentenceResponse>('/api/kiosk/sentences', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(stableRequest),
-    cache: 'no-store',
-  }, fetchImpl);
-  return readWrittenSentences(body?.sentences, { facts: stableRequest.facts, budget: request.budget, now: Date.now() }).slice(0, 8);
+type NearbyInput = Parameters<SadaFeedModule['sadaSentenceFacts']>[0];
+type NearbyRows = Parameters<SadaFeedModule['sadaSentenceFacts']>[1];
+
+/** One page's sentence writer: each call is one draw's pick over the facts Sada's rows were chosen from. */
+export type LocalSentences = (feed: SadaFeedModule, input: NearbyInput, rows: NearbyRows, i18n: I18n) => WrittenSentence | null;
+
+export function createLocalSentences(): LocalSentences {
+  let sequence: ReturnType<SadaFeedModule['createSentenceSequence']> | null = null;
+  return (feed, input, rows, i18n) => {
+    const at = input.now;
+    const facts = feed.sadaSentenceFacts(input, rows);
+    sequence ??= feed.createSentenceSequence({ rhythmMs: feed.SENTENCE_HOLD_MS, noRepeatMs: feed.SENTENCE_NO_REPEAT_MS });
+    return sequence.read(feed.templateSentences(facts, i18n, feed.PHONE_SENTENCE_BUDGET, at), at);
+  };
 }

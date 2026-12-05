@@ -1,10 +1,12 @@
 // Seam S6: app/src/city/sentence.ts (signatures; WP1 fills the facts, the
-// templates and the sequence) and fetchSentences in app/src/api.ts, which is
-// real: it posts to /api/kiosk/sentences and answers [] on any failure.
+// templates and the sequence) and app/src/city/sentence-api.ts, which writes
+// Sada's sentence on the phone from the templates alone (rework 2026-12: the
+// model route /api/kiosk/sentences is gone).
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { emptyCity } from '../../shared/city/types';
 import type { SentenceRequest, WrittenSentence } from '../../shared/kiosk/sentence';
-import { fetchSentences } from '../../app/src/api';
+import { createLocalSentences } from '../../app/src/city/sentence-api';
+import { loadSadaFeed } from '../../app/src/city/feed';
 import {
   SENTENCE_NO_REPEAT_MS,
   createSentenceSequence,
@@ -23,8 +25,6 @@ const REQUEST: SentenceRequest = {
   budget: 80,
   facts: [{ id: 'closure:1', kind: 'radovi', text: 'Ilica: zatvoreno za promet do 18:00.', validUntil: NOW + 3_600_000 }],
 };
-const WRITTEN: WrittenSentence = { kicker: 'radovi', text: 'Ilica: zatvoreno za promet do 18:00.', refs: ['closure:1'], validUntil: NOW + 3_600_000, origin: 'model' };
-const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
 describe('sentence client seam', () => {
   it('exposes the facts, templates and sequence signatures', () => {
@@ -42,28 +42,27 @@ describe('sentence client seam', () => {
   });
 });
 
-describe('fetchSentences', () => {
+describe('createLocalSentences (rework 2026-12)', () => {
   beforeEach(() => vi.spyOn(Date, 'now').mockReturnValue(NOW));
   afterEach(() => vi.restoreAllMocks());
-  it('posts the request to /api/kiosk/sentences and returns the sentences', async () => {
-    const f = vi.fn(async (url: string, init?: RequestInit) => {
-      expect(url).toBe('/api/kiosk/sentences');
-      expect(init?.method).toBe('POST');
-      expect(JSON.parse(String(init?.body))).toEqual(REQUEST);
-      return json({ generatedAt: new Date(NOW).toISOString(), sentences: [WRITTEN] });
-    });
-    expect(await fetchSentences(REQUEST, f as unknown as typeof fetch)).toEqual([WRITTEN]);
-    expect(f).toHaveBeenCalledTimes(1);
+  it('picks a template sentence over the page\'s facts, holds it through the sequence, and asks the network nothing', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const feed = await loadSadaFeed();
+    expect(feed).not.toBeNull();
+    const facts = [{ id: 'closure:1', kind: 'radovi' as const, text: 'Ilica: zatvoreno za promet do 18:00.', validUntil: NOW + 3_600_000 }];
+    const module = { ...feed!, sadaSentenceFacts: () => facts };
+    const write = createLocalSentences();
+    const input = { now: NOW } as Parameters<typeof write>[1];
+    const first = write(module, input, [], i18n);
+    expect(first).toEqual(templateSentences(facts, i18n, feed!.PHONE_SENTENCE_BUDGET, NOW)[0]);
+    expect(first?.origin).not.toBe('model');
+    expect(write(module, { ...input, now: NOW + 1_000 }, [], i18n)).toEqual(first);
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it('answers [] when the route is missing, refuses, sends no JSON or the network is down', async () => {
-    const answers: Array<() => Promise<Response>> = [
-      async () => json({ error: 'not-found' }, 404),
-      async () => json({ error: 'rate-limited' }, 429),
-      async () => new Response('<html></html>', { status: 200, headers: { 'content-type': 'text/html' } }),
-      async () => json({ generatedAt: 'x' }),
-      async () => { throw new TypeError('Failed to fetch'); },
-    ];
-    for (const answer of answers) expect(await fetchSentences(REQUEST, answer as unknown as typeof fetch)).toEqual([]);
+  it('answers null when there is nothing to say', async () => {
+    const feed = await loadSadaFeed();
+    const write = createLocalSentences();
+    expect(write({ ...feed!, sadaSentenceFacts: () => [] }, { now: NOW } as Parameters<typeof write>[1], [], i18n)).toBeNull();
   });
 });

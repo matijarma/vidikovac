@@ -18,7 +18,7 @@ import { devices, expect, test, type Page } from '@playwright/test';
 import { FIXTURE_NOW } from '../../test/feed/fixture-contexts';
 import { isolateLocalNetwork } from '../helpers';
 import { CODE_RE } from '../lib';
-import { experienceSnapshots, FIXTURE_DASHBOARD, FIXTURE_STOP, installExperienceFixture, type FixtureSession } from '../experience-fixtures';
+import { appReady, experienceSnapshots, FIXTURE_DASHBOARD, FIXTURE_STOP, installExperienceFixture, type FixtureApp } from '../experience-fixtures';
 import { installCityFixture } from '../city-fixtures';
 import { departuresBoard, lastRunSnapshot, serviceDays } from '../departures-fixture';
 import {
@@ -45,9 +45,9 @@ const softly = expect.configure({ soft: true });
 /** Pixel 7: touch, mobile layout and its device scale; the browser type is the project's own. */
 const { defaultBrowserType: _browser, ...PIXEL_7 } = devices['Pixel 7'];
 
-interface OpenPhone { fixture: FixtureSession; recorder: Recorder }
+interface OpenPhone { fixture: FixtureApp; recorder: Recorder }
 
-/** The fixture session on the dashboard, with the recorders on before the first request. */
+/** The fixture-backed app at / (no code, no session; rework 2026-12), with the recorders on before the first request. */
 async function openPhone(page: Page, label: string): Promise<OpenPhone> {
   await isolateLocalNetwork(page.context());
   const recorder = attachRecorders(page, label, { ignore: [TILE_REQUESTS] });
@@ -62,7 +62,8 @@ async function openPhone(page: Page, label: string): Promise<OpenPhone> {
   });
   await routeTiles(page);
   await page.goto(FIXTURE_DASHBOARD);
-  await expect(page.getByTestId('session-label'), `${label}: the fixture session joins and paints its session pill within ${JOIN_MS / 1000} s (harness)`).toBeVisible({ timeout: JOIN_MS });
+  await expect(page.getByTestId('status-line').locator('.ki-wordmark'), `${label}: the app paints its shell within ${JOIN_MS / 1000} s (harness)`).toBeVisible({ timeout: JOIN_MS });
+  await appReady(page);
   return { fixture, recorder };
 }
 
@@ -154,18 +155,14 @@ test.describe('phone (Pixel 7 at 390×844)', () => {
     recordersClean(recorder, label);
   });
 
-  test('header and tabs: Sada · Karta · Još, "Podijeli grad" at rest, one tap to the share code', async ({ page }) => {
+  test('header and tabs: Sada · Karta · Još, and no session chrome in the header (rework 2026-12)', async ({ page }) => {
     const label = 'phone-header';
-    const { recorder } = await openPhone(page, label);
+    const { fixture, recorder } = await openPhone(page, label);
     await softly.poll(async () => (await visibleOf(page, PHONE_PROBES.tab)).map((t) => t.text), {
       timeout: PAINT_MS, message: `${label}: the visible tabs (${PHONE_PROBES.tab}) read ${TAB_LABELS.join(' · ')}`,
     }).toEqual([...TAB_LABELS]);
-    if (await present(page, PHONE_PROBES.shareCity, `${label}: "${SHARE_CITY_LABEL}" (${PHONE_PROBES.shareCity}) is visible in the header at rest, before any tap`)) {
-      const share = page.locator(`${PHONE_PROBES.shareCity} >> visible=true`).first();
-      softly((await share.innerText()).replace(/\s+/g, ' ').trim(), `${label}: the header button reads "${SHARE_CITY_LABEL}"`).toBe(SHARE_CITY_LABEL);
-      await share.click({ timeout: 5_000 });
-      await softly(page.locator(PHONE_PROBES.shareCode), `${label}: one tap on "${SHARE_CITY_LABEL}" shows the share code (${PHONE_PROBES.shareCode}) as ABCD-EFGH`).toHaveText(CODE_RE, { timeout: PAINT_MS });
-    }
+    softly(await page.locator(`${PHONE_PROBES.shareCity}, [data-testid=session-label], [data-testid=safety-shortcut]`).count(), `${label}: no "${SHARE_CITY_LABEL}", session pill or shield in the header`).toBe(0);
+    softly(fixture.forbidden, `${label}: no request to a retired route`).toEqual([]);
     recordersClean(recorder, label);
   });
 
@@ -245,26 +242,6 @@ test.describe('phone (Pixel 7 at 390×844)', () => {
     recordersClean(recorder, label, leftSada);
   });
 
-  test('end of the ten minutes: the content clears to the scan invitation and /hitno, no exports, no further data requests', async ({ page }) => {
-    const label = 'phone-expiry';
-    const { fixture, recorder } = await openPhone(page, label);
-    await softly.poll(async () => (await visibleOf(page, PHONE_DEPARTURE_ROWS)).length, {
-      timeout: PAINT_MS, message: `${label}: Sada paints its departures before the session ends`,
-    }).toBeGreaterThanOrEqual(1);
-    // The expiry moment itself: every /api/data request from here on is one too many (none may slip in while the page is read).
-    const requests = fixture.requests.length;
-    const expiredAt = new Date().toISOString();
-    fixture.expire();
-    await softly(page.locator(PHONE_PROBES.sessionEnded), `${label}: after expiry the page shows ${PHONE_PROBES.sessionEnded} ([O-59])`).toBeVisible({ timeout: PAINT_MS });
-    // One verdict with the production observer (e2e/inventory.ts): the ended block with /s/ and /hitno, no content
-    // row of any kind retained (${PHONE_CONTENT_ROWS}), no export control.
-    softly(expiryFailures(await page.evaluate(EXPIRY_READ_IN_PAGE, EXPIRY_SPEC)), `${label}: the content clears to the scan invitation and /hitno: no ${PHONE_CONTENT_ROWS} row, no ${PHONE_PROBES.exportControls}`).toEqual([]);
-    await page.clock.runFor(AFTER_EXPIRY_MS);
-    await page.waitForTimeout(500);
-    softly(expiryFailures(await page.evaluate(EXPIRY_READ_IN_PAGE, EXPIRY_SPEC), fixture.requests.slice(requests).map((id) => `/api/data/${id}`)), `${label}: still cleared, and no /api/data request in the ${AFTER_EXPIRY_MS / 1000} s after the session ended`).toEqual([]);
-    recordersClean(recorder, label, expiredAt);
-  });
-
   test('axe on Sada and Karta: no serious or critical WCAG 2.1 A/AA violation', async ({ page }) => {
     const label = 'phone-axe';
     const { recorder } = await openPhone(page, label);
@@ -281,7 +258,7 @@ test.describe('phone (Pixel 7 at 390×844)', () => {
 test.describe('desktop at 1440×900', () => {
   test.use({ viewport: { ...DESK_VIEWPORT } });
 
-  test('Sada and Karta side by side in the viewport, no six-domain bar, "Podijeli grad" in the header', async ({ page }) => {
+  test('Sada and Karta side by side in the viewport, no six-domain bar, no session chrome in the header', async ({ page }) => {
     const label = 'desktop';
     const { recorder } = await openPhone(page, label);
     const both = async (): Promise<boolean> => {
@@ -293,7 +270,7 @@ test.describe('desktop at 1440×900', () => {
       timeout: PAINT_MS, message: `${label}: the Sada feed (${PHONE_PROBES.desktopSada}) and the Karta map (${PHONE_PROBES.desktopKarta}) both intersect the ${DESK_VIEWPORT.width}×${DESK_VIEWPORT.height} viewport ([O-56])`,
     }).toBe(true);
     softly(await page.locator(PHONE_PROBES.domains).count(), `${label}: no six-domain bar (${PHONE_PROBES.domains})`).toBe(0);
-    await present(page, PHONE_PROBES.shareCity, `${label}: "${SHARE_CITY_LABEL}" (${PHONE_PROBES.shareCity}) is visible in the header`);
+    softly(await page.locator(`${PHONE_PROBES.shareCity}, [data-testid=session-label]`).count(), `${label}: no "${SHARE_CITY_LABEL}" or session pill in the header`).toBe(0);
     recordersClean(recorder, label);
   });
 });

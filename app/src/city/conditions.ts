@@ -8,7 +8,7 @@ import { airIndexLabel } from './air';
 import { zagrebDateTimeWithYear } from '../format';
 export function conditionsMarkup(ctx:LayerContext):string {
   const live=ctx.city?.live;if(!live)return '';
-  const ref=ctx.location??defaultLocation(ctx.screen);
+  const ref=ctx.location??defaultLocation();
   const air=live.air.slice().sort((x,y)=>distanceM(ref,x)-distanceM(ref,y));
   const airSource=live.sources.find(s=>s.id==='air');
   const riverSource=live.sources.find(s=>s.id==='river');

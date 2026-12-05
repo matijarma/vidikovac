@@ -64,7 +64,7 @@ const VI = /(?<![\p{L}\p{N}_])(?:Vi|Vam)(?![\p{L}\p{N}_])|(?<![\p{L}\p{N}_])Vaš
 
 describe('punctuation: no em dash and no double hyphen in copy', () => {
   it('covers the catalogues, the two worker pages and every static HTML entry', () => {
-    expect(staticHtml()).toEqual(['app/d/index.html', 'app/dev/index.html', 'app/index.html', 'app/izvori/index.html', 'app/kiosk/index.html', 'app/prijava/index.html', 'app/pristupacnost/index.html', 'app/privatnost/index.html', 'app/s/index.html', 'app/snimka/index.html', 'app/statistika/index.html']);
+    expect(staticHtml()).toEqual(['app/dev/index.html', 'app/index.html', 'app/izvori/index.html', 'app/kiosk/index.html', 'app/prijava/index.html', 'app/pristupacnost/index.html', 'app/privatnost/index.html', 'app/s/index.html', 'app/snimka/index.html', 'app/statistika/index.html']);
   });
   it.each(PUNCTUATION_FILES)('%s carries no U+2014 and no " -- "', (file) => {
     const text = read(file);
@@ -101,13 +101,11 @@ describe('one name per concept: the transport surface (slop #11, [O-51])', () =>
     expect(adapter).not.toMatch(/Kretanje|Prijevoz i raspored|Getting around|Transport and timetable/);
     expect(adapter).not.toMatch(/[čćžšđ]/iu);
   });
-  it('the tab, the map region and the landing line say "Karta"; the sheet says "Detalji"', () => {
+  it('the tab and the map region say "Karta"; the sheet says "Detalji"', () => {
     expect(hr.layers['u-pokretu']).toBe(TRANSPORT_TAB_WORD);
     expect(hr.transport.mapRegion).toBe(TRANSPORT_TAB_WORD);
     expect(hr.transport.sheetLabel).toBe('Detalji');
     expect(hr.kiosk.paired.overviewTransport).toBe(`${TRANSPORT_TAB_WORD} oko stajališta`);
-    expect(hr.landing.evidence.domains).toBe(`Sada · ${TRANSPORT_TAB_WORD} · Vrijeme · Sigurnost · Grad · Događanja`);
-    expect(read('app/index.html')).toContain(`>${hr.landing.evidence.domains}<`);
     expect(read('app/src/izvori-render.ts')).toContain('<a href="#izvor-zet-rt">Promet</a>');
     expect(JSON.stringify(hr)).not.toMatch(/Karta prometa|Detalji prometa|Promet oko/);
   });
@@ -188,7 +186,7 @@ describe('canonical sentences', () => {
     closuresNone: ['safety.closuresNone'],
     warningsNone: ['weather.warningsNone'],
     unlockedUntil: ['session.unlockedAnnounce', 'session.sheetTitle'],
-    safetyPage: ['layers.sigurnost', 'nav.safety'],
+    safetyPage: ['layers.sigurnost'],
   };
   it('shared.* carries the four canonical Croatian sentences', () => {
     expect(hr.shared).toEqual(SHARED_HR);
@@ -342,9 +340,9 @@ describe('an arrival time is never bare (WP5)', () => {
     { tripId: 'c', routeId: '11', routeName: '11', headsign: 'Dubec', atMs: NOW + 14 * 60_000, live: true, minutes: null },
     { tripId: 'd', routeId: '11', routeName: '11', headsign: 'Dubec', atMs: NOW + 18 * 60_000, live: false, minutes: null },
   ];
-  const sheet = (locale: 'hr' | 'en', frozenAt?: number): string => stopDetailMarkup(createDefaultI18n(locale), {
+  const sheet = (locale: 'hr' | 'en'): string => stopDetailMarkup(createDefaultI18n(locale), {
     stop: STOP, routes: [{ id: '11', short: '11', long: 'Črnomerec - Dubec', type: 0 }], counts: new Map(), delays: new Map(),
-    isScreenStop: false, kiosk: false, arrivals: ROWS, arrivalsStatus: 'live', frozenAt,
+    kiosk: false, arrivals: ROWS, arrivalsStatus: 'live',
   });
   /** Every row of the stop's list: its first three (arrival-rows), then the rest under "Vozni red" (timetable-rows). */
   const arrivalRows = (html: string): string[] => {
@@ -375,31 +373,10 @@ describe('an arrival time is never bare (WP5)', () => {
     expect(html.replace(/<[^>]*>/g, ' ')).not.toContain(leaf(catalogue, 'arrivals.live')!);
   });
 
-  it('a frozen sheet keeps the marker but never says the live word', () => {
-    const html = sheet('hr', Date.parse('2026-09-19T10:02:00Z'));
-    arrivalRows(html).forEach((row, i) => {
-      expect(row.includes('class="t-live"'), row).toBe(ROWS[i]!.live);
-      expect(row, row).not.toContain('data-live="true"');
-    });
-    expect(html).not.toContain(leaf(HR, 'arrivals.live'));
-    expect(html).toContain(leaf(HR, 'session.snapshotAt')!.replace('{time}', '12:02'));
-  });
-
   it('neither catalogue still says ZET publishes no arrivals', () => {
     for (const [name, catalogue] of [['hr', hr], ['en', en]] as const) {
       expect(JSON.stringify(catalogue), name).not.toMatch(/ne objavljuje dolaske|publishes no arrival/);
     }
-  });
-});
-
-describe('the end of a session clears the content (WP4 step 11, D3 read-through)', () => {
-  it('the landing story and the expired capture never promise a snapshot that stays', () => {
-    for (const [name, catalogue, promise] of [['hr', HR, /snimk|zamrz|izvoz/i], ['en', EN, /snapshot|frozen|export/i]] as const) {
-      for (const key of ['landing.story.leaveBody', 'landing.alt.frozen']) expect(leaf(catalogue, key), `${key} (${name})`).not.toMatch(promise);
-    }
-    const html = read('app/index.html');
-    expect(html).not.toContain('označena snimka');
-    expect(html).toContain(`alt="${leaf(HR, 'landing.alt.frozen')}" data-capture-alt="frozen"`);
   });
 });
 

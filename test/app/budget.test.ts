@@ -29,8 +29,9 @@ const PHONE_MAP_BUDGET_BYTES = 620_000;
 const GZIP_LEVEL = 6;
 
 /** The two screens a lightweight device loads: the public screen and the phone. */
-const ENTRIES = ['kiosk/index.html', 'd/index.html'] as const;
-const LIGHTWEIGHT_ENTRIES = ['index.html', ...ENTRIES] as const;
+/** The app at / (rework 2026-12: what /d/ was; the landing it replaced is gone) and the wall until lane L3 removes it. */
+const ENTRIES = ['kiosk/index.html', 'index.html'] as const;
+const LIGHTWEIGHT_ENTRIES = ENTRIES;
 /** Optional map runtime still counted in the full-map budget after the lightweight split. */
 const MAP_RUNTIME_ENTRIES = ['src/motion/integrator.ts', '../shared/motion/network.ts'] as const;
 /** Keep the newly deferred, formerly static touch code in comparable map accounting. Its pre-existing dynamic
@@ -141,17 +142,24 @@ function print(entry: string, rows: Measured[], total: number, budget: number): 
 }
 
 describe('lightweight transfer: 200 kB, kiosk 210 kB under reveal-pass decision 10', () => {
-  it('keeps optional sentence HTTP and presented-view code out of the initial screen graphs', () => {
-    for (const module of ['src/city/sentence-api.ts', 'src/kiosk/paired.ts', 'src/kiosk/touch-content.ts', ...MAP_RUNTIME_ENTRIES]) {
+  it('keeps presented-view code out of the initial screen graphs, and the app calls no sentence, teaser or code route', () => {
+    for (const module of ['src/kiosk/paired.ts', 'src/kiosk/touch-content.ts', ...MAP_RUNTIME_ENTRIES]) {
       expect(manifest[module]?.isDynamicEntry, module).toBe(true);
       for (const entry of LIGHTWEIGHT_ENTRIES) expect(staticGraph(entry), entry).not.toContain(module);
+    }
+    // Rework 2026-12: Sada's sentence is written on the phone (city/sentence-api.ts), and nothing the app can load
+    // names the model route, the teaser or the code entry.
+    for (const key of staticGraph('index.html', true)) {
+      const file = manifest[key]!.file;
+      if (!/\.m?js$/.test(file)) continue;
+      expect(readFileSync(join(outDir, file), 'utf8'), key).not.toMatch(/\/api\/(?:kiosk\/sentences|teaser|scan)\b/);
     }
   });
   it('loads the phone’s U blizini selection and sentence templates after the first paint (city/feed.ts)', () => {
     // city/nearby.ts carries the external-text policy and the kiosk's helpers; the phone reaches it
     // only through the city/nearby-markup.ts chunk, never on its first screen.
     expect(manifest['src/city/nearby-markup.ts']?.isDynamicEntry).toBe(true);
-    const graph = staticGraph('d/index.html');
+    const graph = staticGraph('index.html');
     expect(graph).not.toContain('src/city/nearby-markup.ts');
     for (const key of graph) {
       const js = readFileSync(join(outDir, manifest[key]!.file), 'utf8');
@@ -172,9 +180,9 @@ describe('lightweight transfer: 200 kB, kiosk 210 kB under reveal-pass decision 
       expect(total, `the deferred engagement collector of ${entry}`).toBeLessThan(ENGAGEMENT_DEFERRED_BUDGET_BYTES);
     }
   });
-  it('defers the phone session sheet without hiding its bytes from comparable map accounting', () => {
-    expect(manifest[SESSION_RUNTIME_ENTRY]?.isDynamicEntry).toBe(true);
-    expect(staticGraph('d/index.html')).not.toContain(SESSION_RUNTIME_ENTRY);
+  it('carries no session sheet at all: the app can load nothing of a session (rework 2026-12)', () => {
+    expect(staticGraph('index.html', true)).not.toContain(SESSION_RUNTIME_ENTRY);
+    expect(staticGraph('index.html', true).filter((key) => /src\/(?:session|engagement-session|rotation|code)\.ts$|src\/ui\/qr\.ts$/.test(key))).toEqual([]);
   });
   for (const entry of LIGHTWEIGHT_ENTRIES) {
     const budget = entry === 'kiosk/index.html' ? KIOSK_BUDGET_BYTES : BUDGET_BYTES;
@@ -234,7 +242,7 @@ describe('full map JavaScript budget, including the separate MapLibre v6 worker'
     it(`/${entry.replace('index.html', '')} stays under ${budget / 1000} kB compressed when the map opens`, () => {
       const keys = new Set([...staticGraph(entry), ...staticGraph('src/map/maplibre-entry.ts'),
         ...MAP_RUNTIME_ENTRIES.flatMap((module) => staticGraph(module)),
-        ...(entry === 'kiosk/index.html' ? staticGraph(TOUCH_RUNTIME_ENTRY) : staticGraph(SESSION_RUNTIME_ENTRY))]);
+        ...(entry === 'kiosk/index.html' ? staticGraph(TOUCH_RUNTIME_ENTRY) : [])]);
       const files = new Set([...keys].map((key) => manifest[key]!.file).filter((file) => /\.m?js$/.test(file)));
       // Vite emits ?worker&url as an asset, not as a manifest import.
       // Omitting this file would undercount the real initial map payload.
@@ -244,15 +252,10 @@ describe('full map JavaScript budget, including the separate MapLibre v6 worker'
       const rows = [...files].map(measure);
       const total = rows.reduce((sum, row) => sum + row.gzip, 0);
       console.log(`[budget] /${entry.replace('index.html', '')} full-map JS + worker: ${total} gzip bytes`);
-      if (entry === 'd/index.html') {
-        const coldKeys = new Set([...staticGraph(entry), ...staticGraph('src/map/maplibre-entry.ts'), ...MAP_RUNTIME_ENTRIES.flatMap((module) => staticGraph(module))]);
-        const coldFiles = new Set([...coldKeys].map((key) => manifest[key]!.file).filter((file) => /\.m?js$/.test(file)));
-        for (const worker of workers) coldFiles.add(`assets/${worker}`);
-        const coldTotal = [...coldFiles].reduce((sum, file) => sum + measure(file).gzip, 0);
-        const extended = new Set([...files, ...staticGraph(SESSION_RUNTIME_ENTRY, true).map((key) => manifest[key]!.file)]);
+      if (entry === 'index.html') {
+        const extended = new Set([...files, ...staticGraph(entry, true).map((key) => manifest[key]!.file)]);
         const extendedTotal = [...extended].filter((file) => /\.m?js$/.test(file)).reduce((sum, file) => sum + measure(file).gzip, 0);
-        console.log(`[budget] /d/ immediate map-open JS + worker: ${coldTotal} gzip bytes; newly deferred static graph: ${total - coldTotal}`);
-        console.log(`[budget] /d/ extended session-sheet graph (pre-existing optional dynamic loads, diagnostic): ${extendedTotal} gzip bytes`);
+        console.log(`[budget] / extended graph with every optional dynamic load (diagnostic): ${extendedTotal} gzip bytes`);
       }
       if (entry === 'kiosk/index.html') {
         const extended = new Set([...files, ...staticGraph(TOUCH_RUNTIME_ENTRY, true).map((key) => manifest[key]!.file)]);
@@ -322,7 +325,7 @@ describe('/snimka/: the replay page', () => {
 // ui/print.css is nothing but `@media print`: the build links it with media="print" (vite.config.ts,
 // app/src/print-media.ts), so it is still on the wire (and counted above) but never blocks the first render.
 describe('the print sheet never blocks rendering', () => {
-  for (const entry of ['d/index.html', 'izvori/index.html'] as const) {
+  for (const entry of ['index.html', 'izvori/index.html'] as const) {
     it(`/${entry.replace('index.html', '')} links its print-only stylesheet with media="print", every other stylesheet without`, () => {
       const html = readFileSync(join(outDir, entry), 'utf8');
       const links = html.match(/<link rel="stylesheet"[^>]*>/g) ?? [];

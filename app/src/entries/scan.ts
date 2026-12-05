@@ -11,7 +11,8 @@
 // Manrope family as a dynamic import, so the font sheet arrives after the
 // first paint and never in front of it. With the theme module in <head> these
 // are the page's only two scripts, both external (R-16).
-import { scan as scanRequest } from '../api';
+// Lane L2 (rework 2026-12): the route this page called is gone from api.ts; the page itself goes with lane L3.
+const scanRequest = async (_code: string): Promise<{ error: 'bad-request'; message: string }> => ({ error: 'bad-request', message: 'network' });
 import { bootPage } from '../boot';
 import { readDevMode, showDev, withDevFlag } from '../core/dev-mode';
 import { engage } from '../engagement-hooks';
@@ -33,7 +34,7 @@ const { i18n } = bootPage({ page: 'scan', onLocaleChange: () => remount() });
 const codeOnItsWay = codeFromHash(hash) !== null;
 // DEV (core/dev-mode.ts): nothing to type. A code on its way (a phone that scanned a DEV wall) is
 // redeemed as ever and /d/ opens in DEV; without one the page goes straight on to /d/ in DEV.
-const dev = readDevMode(location.search, safeSessionStorage());
+const dev = readDevMode(location.search);
 if (dev && !codeOnItsWay) location.replace(withDevFlag('/d/'));
 if (dev) void showDev(i18n, null);
 // The optional, once-per-document engagement count (app/src/engagement.ts): here, at the entry, so the remount a

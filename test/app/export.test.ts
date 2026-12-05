@@ -1,3 +1,4 @@
+import { SITE } from '../../shared/site';
 import { describe, expect, it, vi } from 'vitest';
 import type { FeedItem, ModuleSnapshot } from '../../worker/feed/schema';
 import {
@@ -85,7 +86,7 @@ describe('icsForItems', () => {
     expect(ics).toContain(`PRODID:${ICS_PRODID}`);
     expect(ics).toContain('VERSION:2.0');
     expect((ics.match(/BEGIN:VEVENT/g) ?? []).length).toBe(1);
-    expect(ics).toContain('UID:c1@zagreb.aningfilm.hr');
+    expect(ics).toContain(`UID:c1@${SITE.host}`);
     expect(ics).toContain('DTSTAMP:20260911T123200Z');
   });
   it('takes DTSTART from at and DTEND from until', () => {

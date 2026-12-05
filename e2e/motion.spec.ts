@@ -11,8 +11,8 @@
 // reported position is evidence, never output.
 //
 // Every scenario mocks the one HTTP call the motion model's evidence comes
-// through (`/api/teaser` for a locked kiosk, `/api/data/*` for a session) at
-// the browser network layer, so the suite never depends on the real ZET
+// through (`/api/data/*`, the app's public data API; rework 2026-12: the
+// public screen and its teaser are gone) at the browser network layer, so the suite never depends on the real ZET
 // feed being reachable, or on it happening to carry a moving vehicle at
 // test time -- exactly the reachability gap the wave-1 review flagged, and
 // exactly why R-X1 asked for this to be re-run once something actually
@@ -20,8 +20,8 @@
 // plan for each vehicle: a free-plane plan spanning a few seconds is enough
 // for the integrator to glide across two frames without a second poll.
 import { devices, expect, test, type Page, type Route } from '@playwright/test';
-import { createHash } from 'node:crypto';
-import { APP_URL, health, localContext, provisionKiosk, readPairing, unlockOnPhone } from './helpers';
+import { APP_URL } from './helpers';
+import { appReady, FIXTURE_DASHBOARD } from './experience-fixtures';
 
 // Trg bana Jelačića -- motion/schematic.ts's own DEFAULT_CROP centre, so a
 // fix here sits inside both the locked kiosk's crop and any session's
@@ -101,45 +101,9 @@ function emptySnapshot(moduleId: string) {
   };
 }
 
-/** Fulfils `/api/teaser` (the locked kiosk's own open-tier poll) with a
- *  single `zet-rt` module every time it is asked, however many times that
- *  is -- the count is how a test proves "the snapshot behind these two
- *  frames never changed": across a sampled window it must read 1.
- *
- *  `snapshot` may be a factory instead of a plain value: a caller that also
- *  passes `gate` wants the module built at *fulfil* time, not at call time
- *  (see `deferred` below, whose whole point is delaying that moment).
- *  `gate`, when given, is awaited before the *first* response is fulfilled;
- *  every later poll answers immediately, matching the real endpoint. */
-async function stubTeaser(
-  page: Page,
-  snapshot: unknown | (() => unknown),
-  gate?: Promise<void>,
-): Promise<{ count(): number }> {
-  let count = 0;
-  await page.route('**/api/teaser', async (route: Route) => {
-    count++;
-    if (count === 1 && gate) await gate;
-    const body = typeof snapshot === 'function' ? (snapshot as () => unknown)() : snapshot;
-    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ modules: [body] }) });
-  });
-  return { count: () => count };
-}
-
-/** A promise the caller can resolve from the outside, plus the function to
- *  resolve it with -- the standard "deferred" shape, used here to hold
- *  `stubTeaser`'s first fulfilment open until the test says otherwise. */
-function deferred(): { promise: Promise<void>; release: () => void } {
-  let release!: () => void;
-  const promise = new Promise<void>((resolve) => { release = resolve; });
-  return { promise, release };
-}
-
-/** Fulfils every `/api/data/<module>` a session's dashboard asks for:
- *  `zet-rt` gets the real fixture, everything else an honest empty snapshot
- *  -- so the suite never depends on the real DHMZ/data.zagreb.hr upstreams
- *  the other layers would otherwise call through the real Worker. */
-async function stubSessionData(page: Page, zetSnapshotValue: unknown): Promise<void> {
+/** Every `/api/data/<module>` the app asks for: zet-rt gets the given snapshot every time it is asked, the rest an
+ *  honest empty snapshot, so no real upstream is touched. */
+async function stubAppData(page: Page, zetSnapshotValue: unknown): Promise<void> {
   await page.route('**/api/data/*', async (route: Route) => {
     const moduleId = new URL(route.request().url()).pathname.split('/').filter(Boolean).pop() ?? '';
     const body = moduleId === 'zet-rt' ? zetSnapshotValue : emptySnapshot(moduleId);
@@ -166,107 +130,19 @@ function frames(page: Page, selector: string): Promise<number> {
   return page.$eval(selector, (el) => Number((el as HTMLElement).dataset.frames ?? '0'));
 }
 
-async function canvasSnapshot(page: Page, selector: string): Promise<string> {
-  // WebGL need not preserve its drawing buffer. Chromium's screenshot reads
-  // the composed frame, unlike toDataURL() on a cleared WebGL buffer.
-  return createHash('sha256').update(await page.locator(selector).screenshot({ animations: 'disabled' })).digest('hex');
-}
-
 test.describe('the motion model, mounted end to end (T11)', () => {
-  test('a locked kiosk: the frame counter advances, and a vehicle glides between two frames 500 ms apart on one unchanged snapshot', async ({
-    page,
-    request,
-  }) => {
-    // The fixture's ease window (FIX_INTERVAL_MS) starts the instant
-    // model.update() sees these two fixes -- i.e. the instant this route's
-    // first response is actually fulfilled, not when the test happened to
-    // set it up. loadTeaser() fires at mount (kiosk.ts), long before
-    // `kiosk-code` becomes visible (a BeaconDO WebSocket handshake with a
-    // 30 s allowance), so holding that first response gated on `release`
-    // and only calling it once pairing is done -- with the fixture itself
-    // built at that same moment (`snapshot` is a factory, so its `now` is
-    // read at fulfil time) -- ties the ease window's start to the moment
-    // this test starts measuring, however long pairing actually took.
-    // Without this, a slow handshake (a cold Durable Object, a loaded CI
-    // box) lets the vehicle finish easing and the loop park (loop.ts's
-    // PARK_AFTER_UNCHANGED) before either assertion below ever samples a
-    // frame.
-    const gate = deferred();
-    const teaser = await stubTeaser(page, () => zetSnapshot('e2e-kiosk-1', 0), gate.promise);
-    const { kioskUrl } = await provisionKiosk(request, APP_URL);
-    // One fixed window (R-KP1): the map stands for the screen's life, so no wait can outlast it.
-    await page.goto(kioskUrl);
-    await expect(page.getByTestId('kiosk-code')).toBeVisible({ timeout: 30_000 });
-    // Load the real tiles and worker before starting the five-second ease.
-    // Otherwise map startup can consume the entire interpolation window.
-    await expect(page.getByTestId('kiosk-map')).toHaveAttribute('data-map-status', 'ready', { timeout: 30_000 });
-    gate.release();
-
-    const schematicSel = '[data-testid=kiosk-map]';
-    const vehiclesCanvasSel = '[data-testid=kiosk-map] canvas';
-    await waitForFrames(page, schematicSel);
-
-    // The frame counter: exported by loop.ts for exactly this proof, rather
-    // than diffing pixels to answer "is anything being drawn at all".
-    const f1 = await frames(page, schematicSel);
-    await page.waitForTimeout(300);
-    const f2 = await frames(page, schematicSel);
-    expect(f2, 'the frame counter must advance while a vehicle is easing onto a new fix').toBeGreaterThan(f1);
-
-    // The position: two canvas snapshots 500 ms apart must differ, while the
-    // teaser endpoint answered exactly once across the whole window --
-    // the observable form of R-P2 (a reported position is evidence, never
-    // output). Only the model's own continuous convergence between polls
-    // can explain two different frames drawn from one unchanged snapshot.
-    const before = await canvasSnapshot(page, vehiclesCanvasSel);
-    await page.waitForTimeout(500);
-    const after = await canvasSnapshot(page, vehiclesCanvasSel);
-    expect(after, 'the drawn position must move between two frames 500 ms apart').not.toBe(before);
-    expect(teaser.count(), 'the teaser snapshot must not have changed during the sampled window').toBe(1);
-  });
-
-  test('a locked kiosk under prefers-reduced-motion: the frame counter stops advancing beyond one step a second', async ({
-    page,
-    request,
-  }) => {
-    await stubTeaser(page, zetSnapshot('e2e-kiosk-reduced', 0));
-    // Read at script-load time by kiosk-entry.ts's own matchMedia call, so
-    // this must be set before the page (and its first script) ever loads.
-    await page.emulateMedia({ reducedMotion: 'reduce' });
-    const { kioskUrl } = await provisionKiosk(request, APP_URL);
-    await page.goto(kioskUrl);
-    await expect(page.getByTestId('kiosk-code')).toBeVisible({ timeout: 30_000 });
-
-    const schematicSel = '[data-testid=kiosk-map]';
-    await waitForFrames(page, schematicSel);
-    const f1 = await frames(page, schematicSel);
-    await page.waitForTimeout(3200);
-    const f2 = await frames(page, schematicSel);
-    // loop.ts's REDUCED_MOTION_INTERVAL_MS is 1000 ms; a full-rate loop would
-    // have drawn on the order of 190 frames over 3.2 s, so a handful proves
-    // the once-a-second cap rather than merely "it still moves eventually".
-    expect(f2 - f1, 'reduced motion must draw roughly once a second, not once a frame').toBeGreaterThanOrEqual(1);
-    expect(f2 - f1, 'reduced motion must not advance anywhere near full frame rate').toBeLessThanOrEqual(5);
-  });
-
-  test('a session on /d: the vector map advances, keyboard-accessible detail names the line, and the shell keeps its session controls', async ({
+  test('the app at /: the vector map advances, keyboard-accessible detail names the line, and the shell stays around the map', async ({
     browser,
-    request,
   }) => {
-    expect((await health(request, APP_URL)).networkCheck).toBe('off');
-
-    const kioskCtx = await localContext(browser, { ...devices['Desktop Chrome'], viewport: { width: 1920, height: 1080 } });
-    const phoneCtx = await localContext(browser, { ...devices['Pixel 7'] });
+    const { defaultBrowserType: _browser, ...PIXEL_7 } = devices['Pixel 7'];
+    const phoneCtx = await browser.newContext({ ...PIXEL_7 });
     try {
-      const { kioskUrl } = await provisionKiosk(request, APP_URL);
-      const kiosk = await kioskCtx.newPage();
-      await kiosk.goto(kioskUrl);
-      const { scanUrl } = await readPairing(kiosk, APP_URL);
-
       const phone = await phoneCtx.newPage();
       phone.setDefaultTimeout(15_000);
-      await stubSessionData(phone, zetSnapshot('e2e-dash-1', 0));
-      await unlockOnPhone(phone, scanUrl, '10 minuta');
+      await stubAppData(phone, zetSnapshot('e2e-dash-1', 0));
+      // No code and no session (rework 2026-12): the app is live from its first moment.
+      await phone.goto(`${APP_URL}${FIXTURE_DASHBOARD}`);
+      await appReady(phone);
 
       await phone.locator('[data-action=nav][data-layer="u-pokretu"]:visible').first().click();
       const schematicSel = '[data-testid=map-canvas]';
@@ -301,25 +177,11 @@ test.describe('the motion model, mounted end to end (T11)', () => {
 
       // The working shell stays around the map, not the retired
       // panorama/meander graphic.
-      await expect(phone.getByTestId('session-label')).toBeVisible();
+      await expect(phone.getByTestId('status-line').locator('.ki-wordmark')).toBeVisible();
       await expect(phone.locator('[data-testid=map-canvas] canvas')).toBeVisible();
       await expect(phone.locator('[data-testid=panorama], [data-testid=meander-legend]')).toHaveCount(0);
     } finally {
-      await kioskCtx.close();
       await phoneCtx.close();
     }
-  });
-
-  test('?lagano=1 on a locked kiosk: the list renders and no canvas exists anywhere on the page', async ({ page, request }) => {
-    await stubTeaser(page, zetSnapshot('e2e-lagano-1', 0));
-    const { kioskUrl } = await provisionKiosk(request, APP_URL);
-    const lightweightUrl = kioskUrl.replace('#', '?lagano=1#');
-    await page.goto(lightweightUrl);
-    await expect(page.getByTestId('kiosk-code')).toBeVisible({ timeout: 30_000 });
-
-    const board = page.locator('[data-testid=kiosk-live] [data-testid=kiosk-lines]');
-    await expect(board).toBeVisible();
-    await expect(board).toContainText(ROUTE_ID);
-    expect(await page.locator('canvas').count(), 'no canvas of any kind on a lightweight page (R-L2)').toBe(0);
   });
 });

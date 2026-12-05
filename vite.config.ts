@@ -71,7 +71,6 @@ export default defineConfig({
       input: {
         index: page('app/index.html'),
         s: page('app/s/index.html'),
-        d: page('app/d/index.html'),
         kiosk: page('app/kiosk/index.html'),
         izvori: page('app/izvori/index.html'),
         privatnost: page('app/privatnost/index.html'),

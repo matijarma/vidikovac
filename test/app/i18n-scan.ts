@@ -67,7 +67,6 @@ export const DYNAMIC_PREFIXES: readonly string[] = Object.freeze([
   'panels.closureType.',
   'panels.direction.',
   'panels.severity.',
-  'presentation.',
   'scan.errors.',
   'scan.venue.',
   'timeband.',

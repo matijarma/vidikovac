@@ -1,14 +1,15 @@
 // The band "I danas" (plan v3, decision V3-25): the one live read of the page
 // (decision S-10), a slim band after Što snimka pokazuje. When the band first
-// comes into view it reads the application's public summary, fetch('/api/teaser')
-// once per page view with a four-second limit, and says the city's state now
+// comes into view it reads the app's public transit snapshot, fetch('/api/data/zet-rt')
+// once per page view with a four-second limit (rework 2026-12: the trimmed
+// public summary went with the landing page), and says the city's state now
 // in the words of the recording ("Sada, u 20:14: u pokretu 351 vozilo, po
 // voznom redu 450. Uobičajena večer."), then the same minute of Monday 28
 // September from the window series ("U ponedjeljak 28. 9. u 20:14: u pokretu
 // 3."; "bez podatka" where the recording has no number, never 0). Nothing is
 // counted or sent; the band and its links stand whether or not the read
 // succeeds. This is the only file under app/src/snimka/ that may name
-// /api/teaser (test/app/pages.test.ts).
+// /api/data/zet-rt (test/app/pages.test.ts).
 //
 // Numbers only for a judged state (normal, reduced, silent) with whole
 // counts; every other answer (down, unconfirmed, unknown, loading, no
@@ -22,7 +23,7 @@ import type { SnimkaContext } from './context';
 import { count, duration, num, parseZagrebLocal, zagrebClock, zagrebTimeOfDay } from './format';
 import { SN, fill } from './strings';
 
-export const TEASER_URL = '/api/teaser';
+export const LIVE_URL = '/api/data/zet-rt';
 export const LIVE_TIMEOUT_MS = 4000;
 
 export type LiveState = 'normal' | 'reduced' | 'silent';
@@ -32,14 +33,12 @@ const UNAVAILABLE: LiveReading = { kind: 'unavailable' };
 const whole = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
 const isRec = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
 
-/** The summary's zet-rt module, or null when the answer is not a summary. */
+/** The answer as the zet-rt snapshot, or null when it is not one. */
 function zetModule(json: unknown): ModuleSnapshot | null {
-  if (!isRec(json) || !Array.isArray(json.modules)) return null;
-  const found = json.modules.find((m): m is ModuleSnapshot => isRec(m) && m.module === 'zet-rt' && typeof m.status === 'string');
-  return found ?? null;
+  return isRec(json) && json.module === 'zet-rt' && typeof json.status === 'string' ? (json as unknown as ModuleSnapshot) : null;
 }
 
-/** What the card says for one answer of /api/teaser read at `nowMs` (epoch ms): pure, total. `expected` is already
+/** What the card says for one answer of /api/data/zet-rt read at `nowMs` (epoch ms): pure, total. `expected` is already
  *  rounded the way every surface says it after "oko" (aboutExpected). */
 export function readLive(json: unknown, nowMs: number): LiveReading {
   try {
@@ -123,7 +122,7 @@ function timeoutSignal(ms: number): { signal: AbortSignal; clear: () => void } {
 export async function fetchLive(fetchImpl: FetchLike, now: () => number, timeoutMs = LIVE_TIMEOUT_MS): Promise<LiveReading> {
   const t = timeoutSignal(timeoutMs);
   try {
-    const res = await fetchImpl(TEASER_URL, { signal: t.signal, headers: { accept: 'application/json' } });
+    const res = await fetchImpl(LIVE_URL, { signal: t.signal, headers: { accept: 'application/json' } });
     if (!res.ok) {
       await res.text().catch(() => '');
       return UNAVAILABLE;

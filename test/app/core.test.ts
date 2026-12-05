@@ -78,9 +78,10 @@ describe('feed store', () => {
 });
 
 describe('view store', () => {
-  it('retains per-layer filters, excludes private searches from history and strips tickets', () => {
+  it('retains per-layer filters, excludes private searches from history and keeps the other keys of the fragment', () => {
     const history = { pushState: vi.fn(), replaceState: vi.fn() };
-    const store = createViewStore({ history, location: { pathname: '/d/', search: '', hash: '#room=R&ticket=secret' } });
+    // An old link's session keys never reach the store: the entry maps the fragment first (core/legacy-fragment.ts).
+    const store = createViewStore({ history, location: { pathname: '/', search: '', hash: '#room=R&secret=1' } });
     store.setFilter('search', 'my private address');
     store.navigate('kultura');
     store.navigate('grad-sada', { kind: 'route', id: '6' });
@@ -88,7 +89,7 @@ describe('view store', () => {
     const url = history.pushState.mock.calls.at(-1)?.[2];
     expect(url).toContain('room=R');
     expect(url).toContain('kind=route');
-    expect(url).not.toContain('secret');
+    expect(url).toContain('secret=1');
     expect(url).not.toContain('private');
   });
 });

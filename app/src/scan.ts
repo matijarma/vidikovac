@@ -5,7 +5,8 @@
 // global it needs is injected, so the flow is unit-tested under happy-dom with
 // no camera, no network and no real location.
 import type { ScanFail, ScanOk } from '../../worker/protocol';
-import { scan as scanRequest } from './api';
+// Lane L2 (rework 2026-12): the route this page called is gone from api.ts; the page itself goes with lane L3.
+const scanRequest = async (_code: string): Promise<ScanFail> => ({ error: 'bad-request', message: 'network' });
 import { codeFromScan, formatCode, isCompleteCode, normalizeCode } from './code';
 import type { I18n } from './i18n/i18n';
 import { createElementFromHTML, escapeHtml } from './ui/dom/escape';

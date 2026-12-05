@@ -1,6 +1,7 @@
 // Static content is the page. This entry enhances locale/theme, image
 // selection, four-chapter motion, and the separately labelled public data.
-import { fetchTeaser } from '../api';
+// Lane L2 (rework 2026-12): the route this page called is gone from api.ts; the page itself goes with lane L3.
+const fetchTeaser = async (): Promise<{ modules: [] }> => ({ modules: [] });
 import { bootPage } from '../boot';
 import { engage } from '../engagement-hooks';
 import { syncCaptureImages, watchCaptureErrors } from '../landing/images';

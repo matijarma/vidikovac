@@ -8,7 +8,10 @@
 // never re-provisions from history.
 import { BEACON_STORAGE_KEY } from '../beacon';
 import { bootPage } from '../boot';
-import { devScopedStorage, readDevMode, requestDevScreen, showDev, withDevFlag } from '../core/dev-mode';
+import { readDevMode, showDev, withDevFlag } from '../core/dev-mode';
+// Lane L2 (rework 2026-12): the route this page called is gone from core/dev-mode.ts; the page itself goes with lane L3.
+const requestDevScreen = (): Promise<import('../../../worker/protocol').CreateBeaconResponse> => Promise.reject(new Error('dev-screen-gone'));
+const devScopedStorage = (base: Storage, _key: string): Storage => base;
 import { createMapModeStore } from '../core/map-mode-store';
 import { kioskSetupEngagement } from '../engagement-hooks';
 import { mountKiosk } from '../kiosk';
@@ -82,7 +85,7 @@ const mapMode = mapOverride ?? createMapModeStore({ storage: safeLocalStorage() 
 // this browser keeps (its credentials stay apart, under their own key); its QR carries ?DEV, so a
 // phone that scans it opens in DEV too. Should the DEV screen not come, the wall starts from the
 // DEV screen it kept, or from the start screen, whose Pokreni asks for the DEV screen again.
-const dev = readDevMode(location.search, safeSessionStorage());
+const dev = readDevMode(location.search);
 if (dev) void showDev(i18n, 'screen');
 const local = safeLocalStorage();
 // The optional engagement count (app/src/engagement.ts) covers the setup wizard alone, from the first time somebody

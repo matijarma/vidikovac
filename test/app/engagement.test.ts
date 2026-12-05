@@ -23,7 +23,6 @@ import {
   type VisibilityHistoryEntry,
 } from '../../app/src/engagement';
 import { engage, kioskSetupEngagement, loadEngagement, staticPageSurface } from '../../app/src/engagement-hooks';
-import { watchSessionEngagement, type EngagementSession } from '../../app/src/engagement-session';
 import { DEV_FLAG, DEV_STORAGE_KEY } from '../../app/src/core/dev-mode';
 
 type Fn = (event: never) => void;
@@ -476,18 +475,6 @@ describe('the token: per document, replaced only while nothing was sent on it', 
     expect(handle.status()).toBe('stopped');
   });
 
-  it('a dashboard token is never replaced (the session bounds it)', async () => {
-    const h = harness({ start: numberedStarts() });
-    const handle = h.start({ surface: 'dashboard', bearer: 'dt' });
-    await h.advance(1_000);
-    h.hide();
-    await h.advance(ENGAGEMENT_TOKEN_TTL_MS);
-    h.show();
-    await h.advance(60_000);
-    expect(h.starts()).toHaveLength(1);
-    expect(handle.status()).toBe('stopped');
-  });
-
   it('the page bounds the token by the contract\'s TTL even when the server allows longer', async () => {
     const h = harness({ start: numberedStarts({ expiresAt: SERVER_NOW + 4 * ENGAGEMENT_TOKEN_TTL_MS }) });
     h.start();
@@ -534,12 +521,12 @@ describe('the token: per document, replaced only while nothing was sent on it', 
     expect(handle.status()).toBe('stopped');
   });
 
-  it('a start that recovers on a retry counts as usual, and a dashboard retry carries its credential again', async () => {
+  it('a start that recovers on a retry counts as usual, and the app\'s retry carries no credential either', async () => {
     let n = 0;
     const h = harness({ start: async () => (++n === 1 ? reply(502) : reply(200, START_OK)) });
-    h.start({ surface: 'dashboard', bearer: 'dt' });
+    h.start({ surface: 'dashboard' });
     await h.advance(ENGAGEMENT_RETRY_DELAYS_MS[0]!);
-    expect(h.starts().map((c) => (c.init.headers as Record<string, string>).authorization)).toEqual(['Bearer dt', 'Bearer dt']);
+    expect(h.starts().map((c) => (c.init.headers as Record<string, string> | undefined)?.authorization)).toEqual([undefined, undefined]);
     await h.advance(ENGAGEMENT_VISIBLE_MS);
     expect(h.events()).toEqual(['visible']);
   });
@@ -665,15 +652,17 @@ describe('exclusions: nothing is asked at all', () => {
     expect(h.listeners()).toBe(0);
   });
 
-  it('a public surface never carries a credential, and /d/ never starts without one', async () => {
+  it('no surface carries a credential, the app\'s included (rework 2026-12), and an unknown surface asks nothing', async () => {
     const pub = harness();
     expect(pub.start({ surface: 'landing', bearer: 'dt' }).status()).toBe('excluded');
     const dash = harness();
-    expect(dash.start({ surface: 'dashboard' }).status()).toBe('excluded');
+    expect(dash.start({ surface: 'dashboard', bearer: 'dt' }).status()).toBe('excluded');
     const unknown = harness();
     expect(unknown.start({ surface: 'stats-dev' as never }).status()).toBe('excluded');
     await Promise.all([pub.advance(60_000), dash.advance(60_000), unknown.advance(60_000)]);
     expect([...pub.calls, ...dash.calls, ...unknown.calls]).toEqual([]);
+    const app = harness();
+    expect(app.start({ surface: 'dashboard' }).status()).not.toBe('excluded');
   });
 
   it('missing web APIs leave the page alone', async () => {
@@ -696,104 +685,6 @@ describe('exclusions: nothing is asked at all', () => {
   it('reads DEV with the words core/dev-mode.ts writes', () => {
     expect(ENGAGEMENT_DEV_FLAG).toBe(DEV_FLAG);
     expect(ENGAGEMENT_DEV_STORAGE_KEY).toBe(DEV_STORAGE_KEY);
-  });
-});
-
-describe('/d/: an authenticated session only', () => {
-  function fakeSession() {
-    const joined = new Set<(s: { phase: string; dataToken: string | null }) => void>();
-    const closed = new Set<(code: number) => void>();
-    const expired = new Set<() => void>();
-    const errors = new Set<(e: string) => void>();
-    let phase = 'connecting';
-    const sub = <T>(set: Set<T>, l: T) => { set.add(l); return () => { set.delete(l); }; };
-    const session: EngagementSession = {
-      onJoined: (l) => sub(joined, l), onClose: (l) => sub(closed, l), onExpired: (l) => sub(expired, l), onError: (l) => sub(errors, l),
-      snapshot: () => ({ phase }),
-    };
-    return {
-      session,
-      join(token: string | null) { phase = 'live'; for (const l of [...joined]) l({ phase, dataToken: token }); },
-      drop() { phase = 'connecting'; for (const l of [...closed]) l(1006); },
-      expire() { phase = 'expired'; for (const l of [...expired]) l(); },
-      close() { phase = 'closed'; for (const l of [...closed]) l(1000); for (const l of [...errors]) l('no-ticket'); },
-      subscribers: () => joined.size + closed.size + expired.size + errors.size,
-    };
-  }
-
-  it('starts after joined with the data token as a Bearer on start only; a reconnect neither restarts nor resets', async () => {
-    const h = harness();
-    const s = fakeSession();
-    watchSessionEngagement(s.session, (o) => h.start(o));
-    await h.advance(30_000);
-    expect(h.calls).toEqual([]);
-    s.join('data-token-1');
-    await h.flush();
-    expect(h.starts()).toHaveLength(1);
-    expect(h.starts()[0]!.init.headers).toEqual({ 'content-type': 'application/json', authorization: 'Bearer data-token-1' });
-    expect(h.starts()[0]!.body).toEqual({ surface: 'dashboard' });
-    await h.advance(6_000);
-    s.drop();
-    await h.advance(60_000);
-    expect(h.events()).toEqual([]);
-    s.join('data-token-2');
-    await h.advance(3_999);
-    expect(h.events()).toEqual([]);
-    await h.advance(1);
-    expect(h.events()).toEqual(['visible']);
-    expect(h.starts()).toHaveLength(1);
-    for (const c of h.calls.filter((call) => call.url === ENGAGEMENT_EVENT_PATH)) {
-      expect(c.init.headers).toEqual({ 'content-type': 'application/json' });
-      expect(JSON.stringify(c)).not.toContain('data-token');
-    }
-  });
-
-  it('an activation while the session is reconnecting is not engagement', async () => {
-    const h = harness();
-    const s = fakeSession();
-    watchSessionEngagement(s.session, (o) => h.start(o));
-    s.join('dt');
-    s.drop();
-    h.press();
-    s.join('dt');
-    await h.advance(ENGAGEMENT_VISIBLE_MS);
-    expect(h.events()).toEqual(['visible']);
-  });
-
-  it.each(['expire', 'close'] as const)('a session that ends (%s) ends the collector and its subscriptions', async (how) => {
-    const h = harness();
-    const s = fakeSession();
-    watchSessionEngagement(s.session, (o) => h.start(o));
-    s.join('dt');
-    await h.advance(5_000);
-    s[how]();
-    s.join('dt');
-    h.press();
-    await h.advance(60_000);
-    expect(h.events()).toEqual([]);
-    expect(h.starts()).toHaveLength(1);
-    expect(s.subscribers()).toBe(0);
-    expect(h.listeners()).toBe(0);
-  });
-
-  it('a session that ends before it ever joined never starts', async () => {
-    const h = harness();
-    const s = fakeSession();
-    watchSessionEngagement(s.session, (o) => h.start(o));
-    s.close();
-    s.join('dt');
-    await h.advance(60_000);
-    expect(h.calls).toEqual([]);
-  });
-
-  it('a join without a data token starts nothing, and a session without hooks breaks nothing', async () => {
-    const h = harness();
-    const s = fakeSession();
-    watchSessionEngagement(s.session, (o) => h.start(o));
-    s.join(null);
-    await h.advance(30_000);
-    expect(h.calls).toEqual([]);
-    expect(() => watchSessionEngagement({ connect() {} } as never, (o) => h.start(o))).not.toThrow();
   });
 });
 
@@ -886,6 +777,7 @@ describe('the entries that carry the count', () => {
     ['scan.ts', 'if (!codeOnItsWay) startCount()'],
     ['scan.ts', "if ('error' in result) { activateDashboardGraph(document); startCount(); }"],
     ['prijava.ts', "engage({ surface: 'proposal' })"],
+    ['dashboard.ts', "else engage({ surface: 'dashboard' })"],
   ])('%s starts its surface once, at the entry', (file, call) => {
     const source = read(`app/src/entries/${file}`);
     expect(source.split(call).length - 1).toBe(1);
@@ -899,9 +791,7 @@ describe('the entries that carry the count', () => {
       expect(source, file).toMatch(/from '\.\.\/engagement-(?:hooks|session)'/);
       expect(source, file).not.toMatch(/from '\.\.\/engagement'/);
     }
-    for (const file of ['engagement-hooks.ts', 'engagement-session.ts']) {
-      expect(read(`app/src/${file}`), file).not.toMatch(/^import (?!type )[^;]*from '\.\/engagement';/m);
-    }
+    expect(read('app/src/engagement-hooks.ts')).not.toMatch(/^import (?!type )[^;]*from '\.\/engagement';/m);
   });
   it('the proposal\'s hosted page loads its entry from the builder; the submitted file never does', async () => {
     const { render } = await import('../../scripts/build-prijava.mjs');
@@ -937,7 +827,7 @@ describe('engage: the collector loads after the page', () => {
   it('remembers a pause from before the module arrived', async () => {
     const h = harness();
     const module = deferred();
-    const handle = engage({ surface: 'dashboard', bearer: 'dt' }, () => module.promise);
+    const handle = engage({ surface: 'dashboard' }, () => module.promise);
     handle.setActive(false);
     module.resolve({ startEngagement: (o) => h.start(o) });
     await h.advance(60_000);

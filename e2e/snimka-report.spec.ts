@@ -4,7 +4,7 @@
 // four when the series has no alerts column; Zamjene lists the stations that
 // emptied first and "Pokaži na karti" seeks and sets the station; the
 // downloads list the manifest's nine files with sizes; the live card reads
-// the stubbed /api/teaser once in view (numbers on a normal summary, "nije
+// the stubbed /api/data/zet-rt once in view (numbers on a normal summary, "nije
 // dostupno" on a down one); Što se vidjelo carries nine cards with their
 // method lines; no sideways scroll at 360 px; axe finds nothing serious in
 // the dossier in either theme at 390 and 1366 px. Everything is answered from
@@ -278,7 +278,7 @@ test.describe('Podaci', () => {
 test.describe('Danas', () => {
   test('both lines on a normal summary, read once in view', async ({ page }) => {
     const reads: string[] = [];
-    page.on('request', (r) => { if (new URL(r.url()).pathname === '/api/teaser') reads.push(r.url()); });
+    page.on('request', (r) => { if (new URL(r.url()).pathname === '/api/data/zet-rt') reads.push(r.url()); });
     await openAt(page, 1366);
     const band = page.locator('[data-sn-mount="live"]');
     await expect(band.locator('.sn-live-kicker')).toHaveText('uživo');
