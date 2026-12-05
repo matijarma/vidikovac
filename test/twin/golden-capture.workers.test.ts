@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 // The golden capture of the twin before its storage rewrite (lane L5 task 1).
 // Skipped unless VITE_GOLDEN_TWIN_CAPTURE is set: `node scripts/golden-twin.mjs`
 // sets it, runs this file and writes what each test leaves in `task.meta` to

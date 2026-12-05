@@ -23,8 +23,9 @@ export const TRANSIT_TODAY_VERSION = 2 as const;
 export const TRANSIT_TODAY_PARAMS = ['platform', 'route', 'direction', 'proxy', 'mode'] as const;
 /** At most this many crossings are listed, longest standing first. */
 export const TRANSIT_TODAY_MAX_CROSSINGS = 5;
-/** Observation older than this (relative to generatedAtMs) is reported as stale. */
-export const TRANSIT_TODAY_STALE_MS = 15 * 60_000;
+/** Observation older than this (relative to generatedAtMs) is reported as stale: two of the twin's
+ * 15-minute history deliveries, so the normal delivery lag never reads as stale. */
+export const TRANSIT_TODAY_STALE_MS = 30 * 60_000;
 
 export const TRANSIT_TODAY_REASONS = [
   /** The history store could not be read; nothing is claimed. */
