@@ -20,7 +20,7 @@ Its runner pushes timetable releases to `main` four times a day, and its seal re
 
 **Steps:**
 1. `git push origin rework/2026-12`. The new account's Workers Builds deploys `kajima` to `kajima.matijar.info`. Verify that the build check is green and that `/api/health` reports the pushed head.
-2. `node scripts/migrate-r2.mjs --from-account <old> --to-account <new> --prefix <p>` for `zagreb-v1.pmtiles`, `archive/strike-2026-09/public/`, `city/v1/` and `transit/`. LIST and GET only on the old account; the script refuses anything else.
+2. `node scripts/migrate-r2.mjs --from-account <old> --to-account <new> --prefix <p>` for `zagreb-v1.pmtiles`, `archive/strike-2026-09/public/`, `city/v1/` and `transit/`. LIST and GET only on the old account; the script refuses anything else. Every write carries `CF_NEW_API_TOKEN` from `rework-private/new-account.env` (a token scoped to the new account), and `<new>` must be its `CF_NEW_ACCOUNT_ID`; the old side reads with `cf`'s own login, or `--old-env` with `CF_OLD_API_TOKEN`.
    - 2a. First the same command with `--dry-run` (LIST only, writes nothing): record the counts and bytes per prefix in `RUN.md` (W4 task 4, moved here by OD3).
    - Then the real run. It verifies every copy by SHA-256 read-back. A key the new bucket already holds with other bytes is reported as `differs` and kept (exit 1); only `--overwrite` replaces it.
 3. Set `LEGACY_ORIGIN=https://zagreb.aningfilm.hr` on `kajima`. Chunks of releases the old runner publishes before cutover are then pulled through.

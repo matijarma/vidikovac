@@ -10,16 +10,26 @@
 // else exits 3. $FAKE_CF_CORRUPT_PUT=<key> stores other bytes on a put of that
 // key (to prove the read-back check); $FAKE_CF_GET_MISSING=<key> answers a get
 // of that key with the missing-key error (a key gone between list and get).
+// Credentials: a call with CLOUDFLARE_API_TOKEN logs it as `token`; $FAKE_CF_TOKENS
+// ({token: account}) scopes each token to one account, as a Cloudflare API token
+// scoped to one account is: any call with it on another account fails with 403.
+// A call without a token stands for cf's own login (allowed on any account).
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 
 const root = process.env.FAKE_CF_ROOT;
 const account = process.env.CLOUDFLARE_ACCOUNT_ID ?? null;
+const token = process.env.CLOUDFLARE_API_TOKEN ?? null;
 const argv = process.argv.slice(2);
 if (!root) { process.stderr.write('fake cf: FAKE_CF_ROOT unset\n'); process.exit(4); }
-appendFileSync(join(root, 'calls.ndjson'), JSON.stringify({ account, argv }) + '\n');
+appendFileSync(join(root, 'calls.ndjson'), JSON.stringify({ account, token, argv }) + '\n');
 if (!account) { process.stderr.write('fake cf: CLOUDFLARE_ACCOUNT_ID unset\n'); process.exit(4); }
+const scopes = JSON.parse(process.env.FAKE_CF_TOKENS ?? '{}');
+if (token !== null && scopes[token] !== account) {
+  process.stderr.write(`✘ APIError: [10000] Authentication error (403 Forbidden): the token is not valid for account ${account}\n`);
+  process.exit(1);
+}
 
 const option = (name) => {
   const at = argv.indexOf(name);

@@ -3,10 +3,19 @@
 // (T0 and TC), through the `cf` CLI. Boringly safe by construction:
 //
 //   node scripts/migrate-r2.mjs --from-account <old> --to-account <new> --prefix <p> [--prefix <p>...]
-//     [--before YYYY-MM-DD] [--overwrite] [--dry-run] [--jobs N]
+//     [--before YYYY-MM-DD] [--overwrite] [--dry-run] [--jobs N] [--new-env FILE] [--old-env FILE]
 //
 // Accounts are 32 lowercase hex characters and must differ. The account of a
 // call is chosen only by CLOUDFLARE_ACCOUNT_ID in the spawned process's env.
+//
+// Writes are bound to the new account by credential, not by argument order:
+// every destination call carries CLOUDFLARE_API_TOKEN=CF_NEW_API_TOKEN from
+// --new-env (default /data/projects/kajima/rework-private/new-account.env, a
+// 0600 file of this user holding CF_NEW_ACCOUNT_ID and CF_NEW_API_TOKEN, a token
+// scoped to the new account only), and --to-account must be its CF_NEW_ACCOUNT_ID.
+// Source calls never carry that token (nor the caller's CLOUDFLARE_API_TOKEN):
+// they use CF_OLD_API_TOKEN from --old-env when given, else cf's own login, and
+// only list and get. A put without the new token is refused before cf runs.
 // Only the prefixes of PREFIXES are accepted:
 //
 //   zagreb-v1.pmtiles                 vidikovac-maps -> kajima-maps        (one exact key; longer keys are excluded)
@@ -50,7 +59,7 @@
 // Exit 0 ok, 1 any failure, 2 usage.
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { closeSync, createReadStream, mkdtempSync, openSync, rmSync, statSync } from 'node:fs';
+import { closeSync, constants, createReadStream, fstatSync, mkdtempSync, openSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -61,6 +70,9 @@ export const HISTORY_KEY = /^private\/history\/(\d{4}-\d{2}-\d{2})\.jsonl\.gz$/;
 export const PUT_LIMIT_BYTES = 300_000_000;
 export const PER_PAGE = 1000;
 export const DEFAULT_JOBS = 4;
+export const DEFAULT_NEW_ENV = '/data/projects/kajima/rework-private/new-account.env';
+/** What a token may look like before it is handed to cf (no whitespace, no quoting games). */
+const TOKEN = /^[A-Za-z0-9_.-]{20,200}$/;
 
 /** @typedef {{ from: string, to: string, exact?: boolean, history?: boolean }} PrefixEntry */
 /** @type {Readonly<Record<string, PrefixEntry>>} */
@@ -84,7 +96,7 @@ export function allowed(side, verb, dryRun) {
 
 export class UsageError extends Error {}
 
-export const USAGE = 'usage: node scripts/migrate-r2.mjs --from-account <old> --to-account <new> --prefix <p> [--prefix <p>...] [--before YYYY-MM-DD] [--overwrite] [--dry-run] [--jobs N]';
+export const USAGE = 'usage: node scripts/migrate-r2.mjs --from-account <old> --to-account <new> --prefix <p> [--prefix <p>...] [--before YYYY-MM-DD] [--overwrite] [--dry-run] [--jobs N] [--new-env FILE] [--old-env FILE]';
 
 /** @param {string} s */
 export function isDay(s) {
@@ -95,13 +107,13 @@ export function isDay(s) {
 
 /** @param {string[]} argv the arguments after the script name */
 export function parseArgs(argv) {
-  /** @type {{ fromAccount: string | null, toAccount: string | null, prefixes: string[], before: string | null, dryRun: boolean, overwrite: boolean, jobs: number }} */
-  const options = { fromAccount: null, toAccount: null, prefixes: [], before: null, dryRun: false, overwrite: false, jobs: DEFAULT_JOBS };
+  /** @type {{ fromAccount: string | null, toAccount: string | null, prefixes: string[], before: string | null, dryRun: boolean, overwrite: boolean, jobs: number, newEnv: string, oldEnv: string | null }} */
+  const options = { fromAccount: null, toAccount: null, prefixes: [], before: null, dryRun: false, overwrite: false, jobs: DEFAULT_JOBS, newEnv: DEFAULT_NEW_ENV, oldEnv: null };
   for (let i = 0; i < argv.length; i++) {
     const name = argv[i];
     if (name === '--dry-run') { options.dryRun = true; continue; }
     if (name === '--overwrite') { options.overwrite = true; continue; }
-    if (!['--from-account', '--to-account', '--prefix', '--before', '--jobs'].includes(name)) throw new UsageError(`unknown argument ${name}`);
+    if (!['--from-account', '--to-account', '--prefix', '--before', '--jobs', '--new-env', '--old-env'].includes(name)) throw new UsageError(`unknown argument ${name}`);
     const value = argv[++i];
     if (value === undefined || value.startsWith('--')) throw new UsageError(`${name} needs a value`);
     if (name === '--from-account' || name === '--to-account') {
@@ -111,6 +123,8 @@ export function parseArgs(argv) {
     } else if (name === '--prefix') {
       if (!Object.hasOwn(PREFIXES, value)) throw new UsageError(`unknown prefix ${value} (known: ${Object.keys(PREFIXES).join(', ')})`);
       if (!options.prefixes.includes(value)) options.prefixes.push(value);
+    } else if (name === '--new-env' || name === '--old-env') {
+      options[name === '--new-env' ? 'newEnv' : 'oldEnv'] = value;
     } else if (name === '--before') {
       if (!isDay(value)) throw new UsageError('--before is a day, YYYY-MM-DD');
       options.before = value;
@@ -127,6 +141,57 @@ export function parseArgs(argv) {
   if (history && !options.before) throw new UsageError('private/history/ needs --before YYYY-MM-DD (the new HistoryDO floor)');
   if (options.before && options.prefixes.some((p) => !PREFIXES[p].history)) throw new UsageError('--before applies to private/history/ only; run the other prefixes without it');
   return options;
+}
+
+/** KEY=VALUE lines of a private env file: a regular file of this user with no group or world bits.
+ * @param {string} path @param {string[]} keys */
+export function readEnvFile(path, keys) {
+  let fd;
+  try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW); }
+  catch { throw new UsageError(`${path}: unreadable (the credentials file)`); }
+  let text;
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || (process.getuid && st.uid !== process.getuid()) || (st.mode & 0o077)) {
+      throw new UsageError(`${path}: must be a regular file of this user, mode 0600`);
+    }
+    text = readFileSync(fd, 'utf8');
+  } finally { closeSync(fd); }
+  /** @type {Record<string, string>} */
+  const out = {};
+  for (const raw of text.split('\n')) {
+    const line = raw.trim().replace(/^export\s+/, '');
+    const at = line.indexOf('=');
+    if (line.startsWith('#') || at < 1) continue;
+    const key = line.slice(0, at).trim();
+    let value = line.slice(at + 1).trim();
+    if (value.length >= 2 && (value[0] === '"' || value[0] === "'") && value.at(-1) === value[0]) value = value.slice(1, -1);
+    if (keys.includes(key)) out[key] = value;
+  }
+  return out;
+}
+
+/** The credential of each side: the new token (required, bound to --to-account) and the old one (optional).
+ * @param {{ fromAccount: string, toAccount: string, newEnv: string, oldEnv: string | null }} options */
+export function loadCredentials(options) {
+  const fresh = readEnvFile(options.newEnv, ['CF_NEW_ACCOUNT_ID', 'CF_NEW_API_TOKEN']);
+  if (!ACCOUNT.test(fresh.CF_NEW_ACCOUNT_ID ?? '') || !TOKEN.test(fresh.CF_NEW_API_TOKEN ?? '')) {
+    throw new UsageError(`${options.newEnv} (new-account.env) needs CF_NEW_ACCOUNT_ID and CF_NEW_API_TOKEN`);
+  }
+  if (fresh.CF_NEW_ACCOUNT_ID !== options.toAccount) {
+    throw new UsageError(`--to-account ${options.toAccount} is not CF_NEW_ACCOUNT_ID of ${options.newEnv} (new-account.env): refusing to write there`);
+  }
+  if (fresh.CF_NEW_ACCOUNT_ID === options.fromAccount) throw new UsageError('--from-account is the new account');
+  /** @type {string | null} */
+  let from = null;
+  if (options.oldEnv) {
+    const old = readEnvFile(options.oldEnv, ['CF_OLD_ACCOUNT_ID', 'CF_OLD_API_TOKEN']);
+    if (!TOKEN.test(old.CF_OLD_API_TOKEN ?? '')) throw new UsageError(`${options.oldEnv} needs CF_OLD_API_TOKEN`);
+    if (old.CF_OLD_ACCOUNT_ID !== undefined && old.CF_OLD_ACCOUNT_ID !== options.fromAccount) throw new UsageError(`--from-account is not CF_OLD_ACCOUNT_ID of ${options.oldEnv}`);
+    if (old.CF_OLD_API_TOKEN === fresh.CF_NEW_API_TOKEN) throw new UsageError('the old and the new token are the same token');
+    from = old.CF_OLD_API_TOKEN;
+  }
+  return { to: fresh.CF_NEW_API_TOKEN, from };
 }
 
 /** @typedef {{ key: string, size: number, http_metadata?: { contentType?: string }, custom_metadata?: Record<string, string> }} Item */
@@ -175,8 +240,16 @@ export function redact(text) {
   return String(text).replace(/[A-Za-z0-9_-]{40,}/g, '[redacted]').replace(/\s+/g, ' ').trim().slice(0, 400);
 }
 
+/** The environment of one cf call: the caller's, minus every Cloudflare token, plus this side's account and token. */
+function cfEnv(account, token) {
+  const env = { ...process.env, CLOUDFLARE_ACCOUNT_ID: account, CF_QUIET: '1', NO_COLOR: '1' };
+  for (const key of ['CLOUDFLARE_API_TOKEN', 'CF_API_TOKEN', 'CF_NEW_API_TOKEN', 'CF_OLD_API_TOKEN', 'CLOUDFLARE_API_KEY']) delete env[key];
+  if (token) env.CLOUDFLARE_API_TOKEN = token;
+  return env;
+}
+
 /** Runs one cf process; stdout to `outFile` (created 0600, never replaced) or collected. */
-function spawnCf(bin, args, account, outFile) {
+function spawnCf(bin, args, account, outFile, token = null) {
   return new Promise((resolve) => {
     let fd = null;
     try {
@@ -186,7 +259,7 @@ function spawnCf(bin, args, account, outFile) {
       return;
     }
     const child = spawn(bin, args, {
-      env: { ...process.env, CLOUDFLARE_ACCOUNT_ID: account, CF_QUIET: '1', NO_COLOR: '1' },
+      env: cfEnv(account, token),
       stdio: ['ignore', fd ?? 'pipe', 'pipe'],
     });
     /** @type {Buffer[]} */
@@ -208,15 +281,18 @@ function spawnCf(bin, args, account, outFile) {
 
 export class PolicyError extends Error {}
 
-/** The only way to call cf. Refuses any verb the side may not run (see POLICY and allowed()).
- * @param {{ accounts: { from: string, to: string }, dryRun: boolean, bin?: string }} options */
-export function createCf({ accounts, dryRun, bin = 'cf' }) {
+/** The only way to call cf. Refuses any verb the side may not run (see POLICY and allowed()), and any put that
+ * would not carry the new account's own token.
+ * @param {{ accounts: { from: string, to: string }, credentials: { from: string | null, to: string | null }, dryRun: boolean, bin?: string }} options */
+export function createCf({ accounts, credentials, dryRun, bin = 'cf' }) {
   /** @param {'from' | 'to'} side @param {'list' | 'get' | 'put'} verb
    * @param {{ bucket: string, key?: string, prefix?: string, startAfter?: string | null, perPage?: number, file?: string, contentType?: string, out?: string }} a */
   return async function cf(side, verb, a) {
     if (!allowed(side, verb, dryRun)) throw new PolicyError(`policy: ${side} side may not ${verb}${dryRun ? ' in a dry run' : ''}`);
     const account = accounts[side];
     if (!ACCOUNT.test(account ?? '')) throw new PolicyError(`policy: no account for the ${side} side`);
+    const token = credentials?.[side] ?? null;
+    if (verb === 'put' && (side !== 'to' || !token || token === credentials?.from)) throw new PolicyError('policy: a put carries the new account token only');
     /** @type {string[]} */
     let args;
     if (verb === 'list') {
@@ -231,7 +307,7 @@ export function createCf({ accounts, dryRun, bin = 'cf' }) {
     } else {
       throw new PolicyError(`policy: unknown verb ${verb}`);
     }
-    const result = await spawnCf(bin, args, account, verb === 'get' ? a.out : undefined);
+    const result = await spawnCf(bin, args, account, verb === 'get' ? a.out : undefined, token);
     if (result.code !== 0) {
       const missing = /\[10007\]/.test(result.stderr) ? ' (no such key)' : '';
       throw new Error(`cf r2 objects ${verb} ${a.bucket}${a.key ? `/${a.key}` : ''} failed with exit ${result.code}${missing}: ${redact(result.stderr)}`);
@@ -388,7 +464,15 @@ export async function main(argv) {
     return 2;
   }
   const accounts = { from: options.fromAccount, to: options.toAccount };
-  const cf = createCf({ accounts, dryRun: options.dryRun });
+  let credentials;
+  try {
+    credentials = loadCredentials(options);
+  } catch (error) {
+    if (!(error instanceof UsageError)) throw error;
+    console.error(`migrate-r2: ${error.message}`);
+    return 2;
+  }
+  const cf = createCf({ accounts, credentials, dryRun: options.dryRun });
   const tmp = options.dryRun ? null : mkdtempSync(join(tmpdir(), 'migrate-r2-'));
   const cleanup = () => { if (tmp) rmSync(tmp, { recursive: true, force: true }); };
   const onSignal = (signal) => { cleanup(); process.exit(signal === 'SIGINT' ? 130 : 143); };
