@@ -29,7 +29,7 @@ import { inFrame } from '../app/src/map/frame';
 import { DEFAULT_FRAME_STOPS, frameLinesOf, frameRadiusM, frameStopsFrom } from '../shared/city/frame';
 import { placeFromStop } from '../shared/city/place';
 import { decodeNetwork } from '../shared/motion/network';
-import type { ScreenStop } from '../worker/protocol';
+import type { ScreenStop } from '../shared/stop-ref';
 
 const root = resolve(import.meta.dirname, '..');
 const read = <T>(path: string): T => JSON.parse(readFileSync(resolve(root, path), 'utf8')) as T;

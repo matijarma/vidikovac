@@ -500,8 +500,8 @@ export interface PublicArrivals {
 // ---- public usage: anonymous page-engagement aggregates ---------------------
 // GET /api/statistika/v2/usage?days=7|30|90. Openings, not people: a qualified
 // opening is ten foreground seconds and an interacted opening a trusted
-// activation, each at most once per document. Three cohorts, each folded on its
-// own under the City's publication rule (every published cell at least minCell,
+// activation, each at most once per document. One cohort (public pages; the two
+// session cohorts left with the screens in December 2026), folded under the City's publication rule (every published cell at least minCell,
 // rounded to roundTo; what cannot be protected is dropped), never summed with
 // one another or with request traffic. A day or a window with no published cell
 // has no publishable count: null, never 0.
@@ -509,7 +509,7 @@ export interface PublicArrivals {
 export const PUBLIC_USAGE_DAYS = [7, 30, 90] as const;
 export type PublicUsageDays = (typeof PUBLIC_USAGE_DAYS)[number];
 export const PUBLIC_USAGE_DEFAULT_DAYS: PublicUsageDays = 90;
-/** The cohorts in wire order: public pages, sessions on venue screens, sessions on temporary screens. */
+/** The cohorts in wire order: public pages alone. */
 export const PUBLIC_USAGE_COHORTS: readonly EngagementCohort[] = ENGAGEMENT_COHORTS;
 
 export interface PublicUsageMeasure {
@@ -654,7 +654,7 @@ export function publicUsageReportProblems(value: unknown): string[] {
   if (!isBag(rules) || !isCount(rules.minCell) || !isCount(rules.roundTo) || rules.roundTo === 0) return [...out, 'usage: rules malformed'];
   const cohorts = value.cohorts;
   if (!Array.isArray(cohorts)) return [...out, 'usage: cohorts must be an array'];
-  if (value.status === 'ready' && cohorts.map((c) => (isBag(c) ? c.cohort : null)).join() !== PUBLIC_USAGE_COHORTS.join()) out.push('usage: cohorts must be exactly the three, in order');
+  if (value.status === 'ready' && cohorts.map((c) => (isBag(c) ? c.cohort : null)).join() !== PUBLIC_USAGE_COHORTS.join()) out.push('usage: cohorts must be exactly PUBLIC_USAGE_COHORTS, in order');
   const published = (n: unknown): boolean => isCount(n) && n >= (rules.minCell as number) && n % (rules.roundTo as number) === 0;
   cohorts.forEach((c: unknown, i: number) => {
     for (const key of ['qualified', 'interacted'] as const) {

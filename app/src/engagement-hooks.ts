@@ -41,6 +41,7 @@ export function engage(options: EngagementOptions, load: () => Promise<Collector
 /** The surface of a prose page served by entries/static.ts, from its path; null for any other path. */
 export function staticPageSurface(pathname: string): EngagementSurface | null {
   const path = pathname.replace(/\/index\.html$/, '').replace(/\/+$/, '');
+  if (path === '/o-aplikaciji') return 'about';
   if (path === '/izvori') return 'sources';
   if (path === '/privatnost') return 'privacy';
   if (path === '/pristupacnost') return 'accessibility';

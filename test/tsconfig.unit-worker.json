@@ -12,7 +12,6 @@
   "include": [
     "./feed/**/*.test.ts",
     "./open/**/*.test.ts",
-    "./pairing/**/*.test.ts",
     "./recovery/**/*.test.ts",
     "./smoke/**/*.test.ts",
     "./twin/**/*.test.ts",
@@ -21,5 +20,5 @@
     "./scripts/frames-sample.test.ts",
     "./scripts/transit-release-determinism.test.ts"
   ],
-  "exclude": ["./**/*.workers.test.ts", "./pairing/place-contract.test.ts"]
+  "exclude": ["./**/*.workers.test.ts"]
 }

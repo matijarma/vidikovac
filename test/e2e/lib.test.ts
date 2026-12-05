@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CODE_ALPHABET } from '../../worker/protocol';
-import { CODE_RE, kioskUrl, parseDevVars, rebaseUrl } from '../../e2e/lib';
+import { CODE_ALPHABET, CODE_RE, kioskUrl, parseDevVars, rebaseUrl } from '../../e2e/lib';
 
 describe('CODE_RE', () => {
   it('accepts ABCD-EFGH built from the Crockford alphabet and rejects I, L, O, U', () => {

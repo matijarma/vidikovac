@@ -5,10 +5,9 @@
 //
 // What a token is. Six claims ({nonce, surface, cohort, issuedAt, notBefore,
 // expiresAt}, shared/engagement.ts EngagementClaims), HMAC-signed with a key
-// derived from SESSION_SECRET under its own domain (ENGAGEMENT_SIGNING_DOMAIN),
-// so no other token this Worker signs (data tokens, DEV screen ids, quota keys)
-// can ever verify as one, nor one of these as any of them. It names no room, no
-// user, no address, no referrer, no device: a fresh 128-bit nonce per document,
+// derived from ENGAGEMENT_SECRET under its own domain (ENGAGEMENT_SIGNING_DOMAIN).
+// The secret keys nothing else in this Worker. It names no user, no address,
+// no referrer, no device: a fresh 128-bit nonce per document,
 // valid for one page view and never a visitor identifier. Its MAC is checked in
 // constant time BEFORE its payload is parsed.
 //
@@ -30,7 +29,6 @@
 import type { Env } from './env';
 import { isBot, isSpeculative } from './open/http';
 import { base64UrlDecode, base64UrlEncode, constantTimeEqual, hexEncode, hmacSha256, sha256, utf8 } from './crypto';
-import { requireSecret } from './pairing/tokens';
 import {
   ENGAGEMENT_TOKEN_TTL_MS,
   ENGAGEMENT_VISIBLE_MS,
@@ -44,9 +42,21 @@ import {
   type EngagementSurface,
 } from '../shared/engagement';
 
-/** The signing domain: the message the engagement key is derived under. Contains no `|` or `:`, so no message another
- *  signer in this Worker MACs with SESSION_SECRET (`roomId|expiresAt`, `dev-screen-id:...`, `screen-quota|...`) can be it. */
+/** The signing domain: the message the engagement key is derived under, so the raw secret never MACs a payload. */
 export const ENGAGEMENT_SIGNING_DOMAIN = 'engagement-v1';
+
+/** Shortest ENGAGEMENT_SECRET accepted: 16 characters (the deployment sets 32 random bytes, base64url). */
+export const ENGAGEMENT_SECRET_MIN_LENGTH = 16;
+
+/**
+ * The configured ENGAGEMENT_SECRET, or a throw: every environment sets the key explicitly, and no default key exists
+ * to fall back on.
+ */
+export function requireEngagementSecret(env: Env): string {
+  const value = env.ENGAGEMENT_SECRET;
+  if (typeof value === 'string' && value.length >= ENGAGEMENT_SECRET_MIN_LENGTH) return value;
+  throw new Error('ENGAGEMENT_SECRET is not configured (set it with: wrangler secret put ENGAGEMENT_SECRET); refusing to run with a default');
+}
 
 /** The Durable Object table of live nonces (MetricsDO). Transient by design: every row expires with its token, and the
  *  MetricsDO alarm deletes it. A storage snapshot must leave out exactly this documented table (not unknown tables in
@@ -85,9 +95,9 @@ const CLAIM_KEYS = ['cohort', 'expiresAt', 'issuedAt', 'nonce', 'notBefore', 'su
 
 // ---- claims --------------------------------------------------------------------
 
-/** The dashboard surface is counted under a session cohort, every other surface under `public`, and nothing else. */
-export function isCohortForSurface(surface: EngagementSurface, cohort: EngagementCohort): boolean {
-  return surface === 'dashboard' ? cohort === 'session-venue' || cohort === 'session-evaluation' : cohort === 'public';
+/** Every surface is counted under `public`, and nothing else. */
+export function isCohortForSurface(_surface: EngagementSurface, cohort: EngagementCohort): boolean {
+  return cohort === 'public';
 }
 
 function isPositiveSafeInteger(value: unknown): value is number {
@@ -134,20 +144,11 @@ export function engagementTiming(claims: Pick<EngagementClaims, 'notBefore' | 'e
   return 'ok';
 }
 
-/**
- * Fresh claims issued at `now`, or null when they could not outlive their notBefore: the token lives
- * ENGAGEMENT_TOKEN_TTL_MS, shortened to `ceiling` (a session's expiry) when that comes first.
- */
-export function issueEngagementClaims(
-  surface: EngagementSurface,
-  cohort: EngagementCohort,
-  now: number,
-  ceiling: number = Number.POSITIVE_INFINITY,
-): EngagementClaims | null {
+/** Fresh claims issued at `now`: the token waits ENGAGEMENT_VISIBLE_MS and lives ENGAGEMENT_TOKEN_TTL_MS. */
+export function issueEngagementClaims(surface: EngagementSurface, cohort: EngagementCohort, now: number): EngagementClaims {
   if (!isPositiveSafeInteger(now)) throw new Error('engagement-bad-clock');
   const notBefore = now + ENGAGEMENT_VISIBLE_MS;
-  const expiresAt = Math.min(now + ENGAGEMENT_TOKEN_TTL_MS, ceiling);
-  if (!(expiresAt > notBefore)) return null;
+  const expiresAt = now + ENGAGEMENT_TOKEN_TTL_MS;
   const nonce = base64UrlEncode(crypto.getRandomValues(new Uint8Array(ENGAGEMENT_NONCE_BYTES)));
   const claims = parseEngagementClaims({ nonce, surface, cohort, issuedAt: now, notBefore, expiresAt });
   if (claims === null) throw new Error('engagement-bad-claims');
@@ -157,7 +158,7 @@ export function issueEngagementClaims(
 // ---- the token ---------------------------------------------------------------------
 
 async function signingKey(env: Env): Promise<Uint8Array> {
-  return hmacSha256(requireSecret(env, 'SESSION_SECRET'), ENGAGEMENT_SIGNING_DOMAIN);
+  return hmacSha256(requireEngagementSecret(env), ENGAGEMENT_SIGNING_DOMAIN);
 }
 
 /** `base64url(JSON claims) + '.' + base64url(HMAC-SHA256(derived key, that base64url))`. Throws on invalid claims. */
@@ -182,7 +183,7 @@ export async function signEngagementToken(env: Env, claims: EngagementClaims): P
 /**
  * The token's claims when its MAC is this Worker's (constant-time) and its claims are well formed; null for anything
  * else, never a throw for bad input. Does not look at the clock: call engagementTiming with the server's time.
- * Throws only when SESSION_SECRET is missing, which is the deployment's fault, not the caller's.
+ * Throws only when ENGAGEMENT_SECRET is missing, which is the deployment's fault, not the caller's.
  */
 export async function verifyEngagementToken(env: Env, token: unknown): Promise<EngagementClaims | null> {
   if (typeof token !== 'string' || token.length === 0 || token.length > ENGAGEMENT_TOKEN_MAX_CHARS) return null;
@@ -271,8 +272,8 @@ export function isExcludedByHeaders(request: Request): boolean {
 const DEV_QUERY_KEY = 'DEV';
 
 /**
- * An explicit `?DEV` on either engagement path: excluded like the header marker (worker/hitno/dev.ts isDevRequest and
- * app/src/core/dev-mode.ts hasDevFlag use the same rule). Only the key's presence is tested: no query value is read,
+ * An explicit `?DEV` on either engagement path: excluded like the header marker (app/src/core/dev-mode.ts uses the
+ * same rule). Only the key's presence is tested: no query value is read,
  * kept or passed on, and nothing in the query (a token least of all) is ever accepted as input.
  */
 export function isExcludedByQuery(url: URL): boolean {

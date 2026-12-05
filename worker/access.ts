@@ -9,8 +9,7 @@
 // Ported from D:\scratch\psdlat\worker\src\stats.ts (AGPL-3.0-or-later).
 import { isTestEnvironment } from './config';
 import type { Env } from './env';
-import { constantTimeEqual, hexEncode, hmacSha256, utf8 } from './crypto';
-import { requireSecret } from './pairing/tokens';
+import { constantTimeEqual, utf8 } from './crypto';
 
 export interface JwksDocument {
   keys?: Array<JsonWebKey & { kid?: string }>;
@@ -141,7 +140,7 @@ function tokenFromRequest(request: Request): string | null {
 }
 
 /**
- * Explicit test environment only. No pairing setting can enable this bypass.
+ * Explicit test environment only. No other setting can enable this bypass.
  */
 function bypassAccepted(env: Env, request: Request): boolean {
   if (!isTestEnvironment(env)) return false;
@@ -197,24 +196,4 @@ export async function verifyAccess(env: Env, request: Request, deps: AccessDeps 
   } catch {
     return false;
   }
-}
-
-/** Pseudonymous quota key, stored only in rolling-hour quota rows, never logged. */
-export async function accessPrincipal(
-  env: Env,
-  request: Request,
-  deps: AccessDeps = {},
-  _now = Date.now(),
-): Promise<string | null> {
-  if (!(await verifyAccess(env, request, deps))) return null;
-  let identity = 'test-evaluator';
-  if (!bypassAccepted(env, request)) {
-    const token = tokenFromRequest(request);
-    if (!token) return null;
-    const claims = base64UrlToJson(token.split('.')[1]!) as Record<string, unknown>;
-    const subject = claims.sub || claims.email || claims.common_name;
-    if (typeof subject !== 'string' || subject.length === 0 || subject.length > 1024) return null;
-    identity = subject;
-  }
-  return hexEncode(await hmacSha256(requireSecret(env, 'SESSION_SECRET'), `screen-quota|${identity}`));
 }

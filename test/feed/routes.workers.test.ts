@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Env } from '../../worker/env';
 import type { ModuleId, ModuleSnapshot } from '../../worker/feed/schema';
 import { MODULES } from '../../worker/feed/registry';
-import { RADAR_CACHE_KEY, TEASER_CACHE_CONTROL, handleFeed, readDataToken } from '../../worker/routes/feed';
+import { RADAR_CACHE_KEY, handleFeed } from '../../worker/routes/feed';
 import { CALIBRATION, resetRadarMemo } from '../../worker/feed/modules/dhmz-radar';
 import { decodePng, encodePng } from '../../worker/feed/png';
 import { handleKiosk, SENTENCE_BODY_MAX_BYTES } from '../../worker/routes/kiosk';
@@ -106,8 +106,6 @@ function deps(over: Partial<Parameters<typeof handleFeed>[4]> = {}) {
   return {
     now: () => NOW,
     getModules: async (_e: Env, _c: ExecutionContext, ids: ModuleId[]) => ids.map(snapshot),
-    verifyDataToken: async (_e: Env, token: string) =>
-      token === 'dobar-token' ? { roomId: 'soba', expiresAt: NOW.getTime() + 600_000 } : null,
     ...over,
   };
 }
@@ -122,115 +120,27 @@ async function call(path: string, init: RequestInit = {}, over = {}): Promise<Re
   return response;
 }
 
-describe('readDataToken', () => {
-  it('accepts a query parameter and a bearer header', () => {
-    const url = new URL('https://vidikovac.test/api/data?token=abc');
-    expect(readDataToken(new Request(url), url)).toBe('abc');
-    const plain = new URL('https://vidikovac.test/api/data');
-    expect(readDataToken(new Request(plain, { headers: { authorization: 'Bearer xyz' } }), plain)).toBe('xyz');
-    expect(readDataToken(new Request(plain), plain)).toBe('');
-  });
-});
+async function dispatch(path: string, init: RequestInit = {}): Promise<Response> {
+  const ctx = createExecutionContext();
+  const response = await worker.fetch(new Request(`https://vidikovac.test${path}`, init), testEnv, ctx);
+  await waitOnExecutionContext(ctx);
+  return response;
+}
 
-describe('GET /api/teaser', () => {
-  it('serves every module the app fetches to the public screen, only zet-rt and emsc reduced in size, cacheable for 5 s', async () => {
-    const response = await call('/api/teaser');
-    expect(response.status).toBe(200);
-    expect(response.headers.get('cache-control')).toBe(TEASER_CACHE_CONTROL);
-    const body = (await response.json()) as { generatedAt: string; modules: ModuleSnapshot[] };
-    expect(body.generatedAt).toBe(NOW.toISOString());
-    expect(body.modules.map((m) => m.module)).toEqual([
-      'prometnice',
-      'dhmz-cap',
-      'emsc',
-      'ckan-geo',
-      // R3: open, so they ride OPEN_MODULES, not TEASER_MODULES.
-      'dhmz-radar',
-      'dhmz-bio',
-      'dhmz-waves',
-      'dhmz-now',
-      'zet-rt',
-      'dogadanja',
-      'dhmz-forecast',
-      'glasnik',
-      'kultura-zg',
-      'programi',
-      'dhmz-hourly',
-      'hak',
-      'prekidi',
-    ]);
-    const zet = body.modules.find((m) => m.module === 'zet-rt');
-    // R-P1: the fleet count, then the pins inside the default screen's box
-    // (this fixture's one pin sits 250 m east of Trg bana Jelačića, geo and
-    // all, so the locked kiosk's motion model has evidence), then the
-    // per-route delay rows, which carry no geo.
-    expect(zet?.items.map((item) => item.id)).toEqual(['vozila', 'vehicle:1', 'route:12']);
-    expect(zet?.items.find((item) => item.id === 'vehicle:1')?.geo).toEqual({ type: 'Point', coordinates: [15.98, 45.81] });
-    expect(zet?.items.filter((item) => item.id !== 'vehicle:1').some((item) => item.geo)).toBe(false);
-    expect(body.modules.find((m) => m.module === 'emsc')?.items).toHaveLength(1);
+describe('the screen-era feed endpoints are gone', () => {
+  it('GET /api/teaser is 404', async () => {
+    const response = await dispatch('/api/teaser');
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: 'not-found' });
+    const url = new URL('https://vidikovac.test/api/teaser');
+    expect(await handleFeed(new Request(url), testEnv, createExecutionContext(), url, deps())).toBeNull();
   });
 
-  it('needs no token at all', async () => {
-    const response = await call('/api/teaser', { headers: { authorization: 'Bearer lose' } });
-    expect(response.status).toBe(200);
-  });
-
-  it('cuts emsc to its ten newest quakes even though it is an open module', async () => {
-    const quakes = Array.from({ length: 25 }, (_, n) => ({
-      id: `q${n}`,
-      module: 'emsc' as const,
-      kind: 'quake' as const,
-      tier: 'open' as const,
-      title: 'Potres',
-      at: new Date(NOW.getTime() - n * 60_000).toISOString(),
-    }));
-    const response = await call('/api/teaser', {}, {
-      getModules: async (_e: Env, _c: ExecutionContext, ids: ModuleId[]) =>
-        ids.map((id) => (id === 'emsc' ? { ...snapshot(id), items: quakes } : snapshot(id))),
-    });
-    const body = (await response.json()) as { modules: ModuleSnapshot[] };
-    const emsc = body.modules.find((m) => m.module === 'emsc');
-    expect(emsc?.items).toHaveLength(10);
-    expect(emsc?.items.map((item) => item.id)).toEqual(Array.from({ length: 10 }, (_, n) => `q${n}`));
-  });
-});
-
-describe('GET /api/data', () => {
-  it('refuses without a valid token', async () => {
-    const missing = await call('/api/data');
-    expect(missing.status).toBe(401);
-    expect(await missing.json()).toEqual({ error: 'unauthorized' });
-    const wrong = await call('/api/data?token=lose');
-    expect(wrong.status).toBe(401);
-  });
-
-  it('serves all seventeen modules for a valid token and never caches them', async () => {
-    const response = await call('/api/data?token=dobar-token');
-    expect(response.status).toBe(200);
-    expect(response.headers.get('cache-control')).toBe('no-store');
-    const body = (await response.json()) as { modules: ModuleSnapshot[] };
-    expect(body.modules).toHaveLength(17);
-    expect(body.modules.find((m) => m.module === 'zet-rt')?.items).toHaveLength(2);
-  });
-
-  it('counts against RL_DATA keyed by the token', async () => {
-    const keys: string[] = [];
-    const limiter = { limit: async ({ key }: { key: string }) => (keys.push(key), { success: true }) };
-    const url = new URL('https://vidikovac.test/api/data?token=dobar-token');
-    const ctx = createExecutionContext();
-    await handleFeed(new Request(url), { ...testEnv, RL_DATA: limiter }, ctx, url, deps());
-    await waitOnExecutionContext(ctx);
-    expect(keys).toEqual(['dobar-token']);
-  });
-
-  it('answers 429 when the limiter says no', async () => {
-    const limiter = { limit: async () => ({ success: false }) };
-    const url = new URL('https://vidikovac.test/api/data?token=dobar-token');
-    const ctx = createExecutionContext();
-    const response = await handleFeed(new Request(url), { ...testEnv, RL_DATA: limiter }, ctx, url, deps());
-    await waitOnExecutionContext(ctx);
-    expect(response?.status).toBe(429);
-    expect(await response?.json()).toEqual({ error: 'rate-limited' });
+  it('GET /api/data (the aggregate) is 404, with or without a bearer', async () => {
+    expect((await dispatch('/api/data')).status).toBe(404);
+    expect((await dispatch('/api/data', { headers: { authorization: 'Bearer dobar-token' } })).status).toBe(404);
+    const url = new URL('https://vidikovac.test/api/data');
+    expect(await handleFeed(new Request(url), testEnv, createExecutionContext(), url, deps())).toBeNull();
   });
 });
 
@@ -244,12 +154,22 @@ describe('GET /api/data/:module', () => {
     expect(body.items).toHaveLength(1);
   });
 
-  it('refuses a session module without a token and serves it with one', async () => {
-    const denied = await call('/api/data/glasnik');
-    expect(denied.status).toBe(401);
-    const allowed = await call('/api/data/glasnik?token=dobar-token');
-    expect(allowed.status).toBe(200);
-    expect(((await allowed.json()) as ModuleSnapshot).module).toBe('glasnik');
+  it('serves a session-tier module without any Authorization, the tier kept in the body', async () => {
+    const response = await call('/api/data/dhmz-now');
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as ModuleSnapshot;
+    expect(body.module).toBe('dhmz-now');
+    expect(body.tier).toBe('session');
+  });
+
+  it('serves every module without a token, and ignores a stale bearer or ?token=', async () => {
+    for (const id of Object.keys(MODULES) as ModuleId[]) {
+      const response = await call(`/api/data/${id}`);
+      expect(response.status, id).toBe(200);
+      expect(((await response.json()) as ModuleSnapshot).module, id).toBe(id);
+    }
+    expect((await call('/api/data/glasnik', { headers: { authorization: 'Bearer lose' } })).status).toBe(200);
+    expect((await call('/api/data/glasnik?token=lose')).status).toBe(200);
   });
 
   it('404s an unknown module and declines paths that are not its own', async () => {
@@ -264,7 +184,7 @@ describe('GET /api/data/:module', () => {
   });
 
   it('answers 405 for a write method', async () => {
-    const response = await call('/api/teaser', { method: 'POST' });
+    const response = await call('/api/data/emsc', { method: 'POST' });
     expect(response.status).toBe(405);
     expect(response.headers.get('allow')).toBe('GET');
   });

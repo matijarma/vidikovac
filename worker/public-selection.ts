@@ -1,5 +1,5 @@
 import type { ModuleId } from './feed/schema';
-import { LAYERS, type LayerId } from './protocol';
+import { LAYERS, type LayerId } from '../shared/layers';
 
 /** Public display context only. Never credentials, coordinates or search text. */
 export type PublicSelection =

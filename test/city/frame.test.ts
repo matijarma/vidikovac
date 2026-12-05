@@ -26,9 +26,12 @@ import {
   type FrameStops,
 } from '../../shared/city/frame';
 import { decodeNetwork } from '../../shared/motion/network';
-import { isTramRoute } from '../../worker/pairing/place';
-import type { ScreenStop } from '../../worker/protocol';
+import routes from '../../app/src/data/zet-routes.json';
+import type { ScreenStop } from '../../shared/stop-ref';
 import { pinFor } from '../fixtures/reviewed-feeds';
+
+/** A GTFS route id whose route_type is 0 (tram), from the app's route table; unknown ids are not trams. */
+const isTramRoute = (routeId: string): boolean => (routes as Record<string, { type?: number } | undefined>)[routeId]?.type === 0;
 
 const PLACE = { lon: 16.0, lat: 45.8 };
 /** Metres per degree of latitude on the sphere shared/city/geo.ts distanceM uses (R = 6,371 km). */

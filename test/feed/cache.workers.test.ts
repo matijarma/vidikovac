@@ -5,11 +5,11 @@ import { FEED_TICK_MS, TICK_CUSHION_MS, nextTickAt } from '../../worker/twin/clo
 import { setTwinIndexSourceForTest, setTwinUpstreamForTest } from '../../worker/twin/seams';
 import { frame, v } from '../twin/frames';
 import type { Env } from '../../worker/env';
-import type { ServerEvent } from '../../worker/protocol';
+import type { ServerEvent } from '../../shared/metric-events';
 import type { ModuleId, ModuleSnapshot } from '../../worker/feed/schema';
 import { cacheKey, getModule, getModules, kvKey, warmFeeds } from '../../worker/feed/cache';
 import { MODULES, clearFetcherOverrides, setFetcherForTest } from '../../worker/feed/registry';
-import { delayedMetrics } from '../pairing/metrics-fake';
+import { delayedMetrics } from '../open/metrics-fake';
 
 const testEnv = env as unknown as Env;
 const NOW = new Date('2026-09-11T10:00:00.000Z');
@@ -272,7 +272,7 @@ describe('getModules and warmFeeds', () => {
 // The default sink (no recordMetric in deps): source_fetch goes to the real
 // recordMetric with this ctx, so waiting on ctx waits through the write. MetricsDO
 // is replaced at its binding by a write that lands a little later
-// (test/pairing/metrics-fake.ts); if the write were not held, waiting on ctx could
+// (test/open/metrics-fake.ts); if the write were not held, waiting on ctx could
 // end before it did.
 describe('source_fetch through the default sink', () => {
   it('is held by the caller\'s ctx: the snapshot is returned first, and waiting on ctx ends only after the write lands', async () => {

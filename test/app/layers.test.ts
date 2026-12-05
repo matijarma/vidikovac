@@ -3,8 +3,7 @@
 import '../../shared/kiosk/external-text';
 import { describe, expect, it, vi } from 'vitest';
 import type { ModuleSnapshot } from '../../worker/feed/schema';
-import { LAYERS } from '../../worker/protocol';
-import { LAYERS as SHARED_LAYERS } from '../../shared/layers';
+import { LAYERS } from '../../shared/layers';
 import { MORE_LAYERS } from '../../app/src/experience/chrome';
 import { createDefaultI18n } from '../../app/src/i18n/create-default-i18n';
 import { publicItemKey } from '../../app/src/core/contracts';
@@ -121,7 +120,6 @@ describe('layer registry', () => {
 
 describe('no Sigurnost layer (rework December 2026, L3)', () => {
   it('LAYERS has no sigurnost, and Još keeps Kultura, Zrak i nebo and Uprava i pravo', () => {
-    expect(SHARED_LAYERS).not.toContain('sigurnost');
     expect(LAYERS).not.toContain('sigurnost');
     expect(MORE_LAYERS).toEqual(['kultura', 'zrak-i-nebo', 'uprava-i-pravo']);
     expect(Object.keys(LAYER_RENDERERS)).not.toContain('sigurnost');

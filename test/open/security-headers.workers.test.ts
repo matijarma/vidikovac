@@ -5,12 +5,7 @@ import type { ModuleSnapshot } from '../../worker/feed/schema';
 import { summarizeRows } from '../../worker/metrics-rows';
 import { handleOpen } from '../../worker/routes/open';
 import { handleStats } from '../../worker/routes/stats';
-import {
-  DATA_SECURITY_HEADERS,
-  HITNO_SECURITY_HEADERS,
-  PAGE_SECURITY_HEADERS,
-  STATS_SECURITY_HEADERS,
-} from '../../worker/security-headers';
+import { DATA_SECURITY_HEADERS, PAGE_SECURITY_HEADERS, STATS_SECURITY_HEADERS } from '../../worker/security-headers';
 
 const testEnv = { ...(env as unknown as Env), RL_OPEN: { limit: async () => ({ success: true }) } } as Env;
 
@@ -37,11 +32,20 @@ function expectHeaders(response: Response, set: Readonly<Record<string, string>>
 }
 
 describe('security headers on Worker responses', () => {
-  it('/hitno carries the page set, frameable by its own origin (the DEV grid), and keeps its own cache-control', async () => {
-    const response = await open('sec-hitno.test', '/hitno');
+  it('/hitno is no longer the Worker\'s: the open dispatcher declines it (app/public/_redirects sends it to /)', async () => {
+    for (const path of ['/hitno', '/hitno/']) {
+      const request = new Request(`https://sec-hitno.test${path}`);
+      const ctx = createExecutionContext();
+      expect(await handleOpen(request, testEnv, ctx, new URL(request.url), { getModules })).toBeNull();
+      await waitOnExecutionContext(ctx);
+    }
+  });
+
+  it('the /open/ index carries the page set, DENY and frame-ancestors none', async () => {
+    const response = await open('sec-open.test', '/open/');
     expect(response.status).toBe(200);
-    expectHeaders(response, HITNO_SECURITY_HEADERS);
-    expect(response.headers.get('cache-control')).toBe('public, max-age=0, s-maxage=60');
+    expectHeaders(response, PAGE_SECURITY_HEADERS);
+    expect(response.headers.get('x-frame-options')).toBe('DENY');
   });
 
   it('/open/*.json carries the data set and keeps CORS', async () => {

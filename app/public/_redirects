@@ -1,0 +1,10 @@
+# The screen-era addresses, for good: the app lives at / now. The asset layer keeps the #fragment across the
+# redirect, so a bookmarked /d/#layer=... opens the same view (app/src/core/legacy-fragment.ts drops room and ticket).
+/d / 301
+/d/ / 301
+/s / 301
+/s/* / 301
+/kiosk / 301
+/kiosk/* / 301
+/hitno / 301
+/hitno/* / 301

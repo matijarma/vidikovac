@@ -23,8 +23,11 @@ import {
   type ScreenPlaceInput,
   type ScreenPlaceKind,
 } from '../../shared/city/place';
-import { isTramRoute } from '../../worker/pairing/place';
-import type { ScreenStop } from '../../worker/protocol';
+import routes from '../../app/src/data/zet-routes.json';
+import type { ScreenStop } from '../../shared/stop-ref';
+
+/** A GTFS route id whose route_type is 0 (tram), from the app's route table; unknown ids are not trams. */
+const isTramRoute = (routeId: string): boolean => (routes as Record<string, { type?: number } | undefined>)[routeId]?.type === 0;
 
 const STOPS = stopsJson as ScreenStop[];
 const ORIGIN = { lon: 15.98, lat: 45.81 };

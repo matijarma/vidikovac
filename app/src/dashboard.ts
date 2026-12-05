@@ -6,7 +6,7 @@
 // panel sends one view frame. Every browser global is injected, so the
 // behaviour is unit-tested under happy-dom.
 import type { Attribution, FeedItem, ModuleId, ModuleSnapshot } from '../../worker/feed/schema';
-import { LAYERS, type CodeSlot, type LayerId } from '../../worker/protocol';
+import { LAYERS, type LayerId } from '../../shared/layers';
 import { CODE_URL_BASE, codeUrl, formatCode, speakableCode } from './code';
 import { zagrebTime } from './format';
 import { parseSelection, publicItemKey, selectionParams, type CastReason, type CastState, type PublicSelection, type ScreenContext, type ScreenStop } from './core/contracts';

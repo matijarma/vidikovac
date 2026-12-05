@@ -11,7 +11,7 @@
 // moves to the next state. A two-state setting is a switch; language and theme
 // cycle through their values, and their accessible name says what a tap does.
 import type { ModuleId } from '../../../worker/feed/schema';
-import type { LayerId } from '../../../worker/protocol';
+import type { LayerId } from '../../../shared/layers';
 import { activeCount, NOTIFY_KEYS } from '../core/notify-store';
 import { zagrebTime } from '../format';
 import { SUPPORTED_LOCALES, catalogueLocale, createDefaultI18n, type SupportedLocale } from '../i18n/create-default-i18n';

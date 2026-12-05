@@ -16,7 +16,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { RecoveryMaintenance } from './recovery/access';
 import type { Env } from './env';
-import { isMetricEvent, zagrebDayHour } from './metrics';
+import { isMetricEvent, isReadableEvent, zagrebDayHour } from './metrics';
 import { isCivilDay } from './open/time';
 import { PUBLIC_USAGE_EVENTS, foldPublic, type PublicCells } from './stats/public';
 import { ENGAGEMENT_EVENTS, isEngagementMilestone } from '../shared/engagement';
@@ -137,9 +137,9 @@ export function retentionCutoff(today: string): string {
   return new Date(t).toISOString().slice(0, 10);
 }
 
-/** The events a caller asks for, cleaned: only vocabulary words, each once. */
+/** The events a caller asks for, cleaned: only vocabulary words (retired ones included, for stored rows), each once. */
 function eventList(events: readonly string[]): string[] {
-  return [...new Set(events.filter((e) => isMetricEvent(e)))];
+  return [...new Set(events.filter((e) => isReadableEvent(e)))];
 }
 
 /** A closed window of real calendar days, or a throw: the callers are the

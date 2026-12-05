@@ -3,7 +3,7 @@
 // resolvePlace wraps derivePlace), app/src/kiosk.ts and the WP6 fixtures.
 // Pure: no DOM, no fetch, no data files; callers hand in the stop table and
 // the tram test they hold (the Worker's isTramRoute, the app's routeType).
-import type { ScreenStop } from '../../worker/protocol';
+import type { ScreenStop } from '../stop-ref';
 import { distanceM, normalName } from './geo';
 
 export type ScreenPlaceKind = 'tram' | 'bus' | 'address';

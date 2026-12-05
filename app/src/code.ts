@@ -1,6 +1,8 @@
-// Typed and scanned codes. Alphabet and lengths come from the shared contract
-// so the phone can never accept a shape the Worker rejects.
-import { CODE_ALPHABET, CODE_DISPLAY_SPLIT, CODE_LENGTH } from '../../worker/protocol';
+// Typed and scanned codes. The Worker no longer redeems any (December 2026); this file goes with the client
+// deletions, and keeps the former contract's alphabet and lengths here until then.
+const CODE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+const CODE_LENGTH = 8;
+const CODE_DISPLAY_SPLIT = 4;
 
 const ALPHABET = new Set(CODE_ALPHABET.split(''));
 export const CODE_URL_BASE = 'https://zagreb.aningfilm.hr';

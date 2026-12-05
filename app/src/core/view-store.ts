@@ -1,4 +1,4 @@
-import type { LayerId } from '../../../worker/protocol';
+import type { LayerId } from '../../../shared/layers';
 import { parseSelection, selectionParams, validLayer, type PublicSelection } from '../../../worker/public-selection';
 import type { ViewState } from './contracts';
 

@@ -14,7 +14,7 @@
 // once, after the first paint, so the first screen stays inside its budget.
 import { positionsUnavailable } from '../../../shared/city/service-state';
 import type { ExternalTextKind } from '../../../shared/kiosk/external-text';
-import type { LayerId } from '../../../worker/protocol';
+import type { LayerId } from '../../../shared/layers';
 import type { PublicSelection } from '../core/contracts';
 import { selectionHref } from '../experience/blocks';
 import type { I18n } from '../i18n/i18n';
