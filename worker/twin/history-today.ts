@@ -1,7 +1,13 @@
-import { mergeDurationHistograms, type DurationCell } from '../../shared/motion/transit-history';
+import { HOUR_MS, historyCellKey, mergeDurationHistograms, type DurationCell } from '../../shared/motion/transit-history';
 import { TRANSIT_TODAY_MAX_CROSSINGS, type TodayCrossing, type TodayDwell } from '../../shared/statistika-v2-today';
 import type { BoardingScope, StopVisit, TimeBounds } from '../../shared/transit-observations';
 import { historyScopeKey } from './history-batch';
+import { compareText, HistoryStore, SegmentRow, SLOT_MS, type ExpectedSegment, type PartitionSegment, type VisitEntry } from './history-archive';
+
+function visitScope(visit: StopVisit): string | null {
+  try { return HistoryStore.scopeKey(visit); }
+  catch { throw new Error('history: invalid today row'); } // Never log the contents of a visit.
+}
 import { quantileBounds } from './transit-report';
 
 export const HISTORY_TODAY_FLOOR_MONTH = '2026-11';
@@ -13,38 +19,6 @@ export interface HistoryTodayQuery {
   fromMs: number;
   nowMs: number;
   previousThroughMs?: number | null;
-}
-
-export function ensureHistoryTodayCells(sql: SqlStorage): void {
-  sql.exec('CREATE INDEX IF NOT EXISTS history_today_dwell ON history_cells(kind,entity,bucket,cell)');
-  sql.exec('CREATE INDEX IF NOT EXISTS history_today_crossings ON history_cells(kind,route,direction,mode,bucket,cell)');
-}
-
-export function ensureHistoryTodayCoverage(sql: SqlStorage): void {
-  sql.exec('CREATE INDEX IF NOT EXISTS history_today_source ON history_coverage_hours(source) WHERE source IS NOT NULL');
-}
-
-export function readTodayThrough(sql: SqlStorage) {
-  // Same fleet-wide source watermark as HistoryArchive.bounds(), using the source index.
-  const rows = sql.exec<{ source: number }>(
-    'SELECT source FROM history_coverage_hours WHERE source IS NOT NULL ORDER BY source DESC LIMIT 1',
-  );
-  return { throughMs: rows.toArray()[0]?.source ?? null, rowsRead: rows.rowsRead };
-}
-
-export function readFirstHistoryVisit(sql: SqlStorage): number | null {
-  const first = sql.exec<{ at: number }>('SELECT at FROM history_visits ORDER BY at LIMIT 1').toArray()[0]?.at;
-  const prior = sql.exec<{ value: string }>("SELECT value FROM history_meta WHERE key='today:first-pruned-visit' LIMIT 1")
-    .toArray()[0]?.value;
-  if (prior === undefined) return first ?? null;
-  return first === undefined ? Number(prior) : Math.min(first, Number(prior));
-}
-
-/** Keep the first timestamp even if no public request arrived before pruning. */
-export function preserveFirstPrunedVisit(sql: SqlStorage, beforeMs: number): void {
-  sql.exec(`INSERT INTO history_meta(key,value)
-    SELECT 'today:first-pruned-visit', at FROM history_visits WHERE at<? ORDER BY at LIMIT 1
-    ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE CAST(excluded.value AS INTEGER)<CAST(value AS INTEGER)`, beforeMs);
 }
 
 /** The archive selects the boarding scope; a non-null endpoint is witnessed,
@@ -88,50 +62,69 @@ export function todayCrossings(cells: readonly DurationCell[]): TodayCrossing[] 
     .slice(0, TRANSIT_TODAY_MAX_CROSSINGS);
 }
 
-function decode<T>(body: string): T {
-  try { return JSON.parse(body) as T; }
+function decode<T>(row: SegmentRow, name: string): T | undefined {
+  try { return row.read<T>(name); }
   catch { throw new Error('history: invalid today row'); } // Never log the contents of a visit.
 }
 
-export function readHistoryToday(sql: SqlStorage, query: HistoryTodayQuery) {
+/** Today's evidence for one boarding scope: visits by 15-minute slot and expectations by hour, from the
+ * selected route's segment only; dwell and crossing cells from the hourly partitions. The limits, order
+ * and truncation are those of the old per-row SQL reads. */
+export function readHistoryToday(store: HistoryStore, query: HistoryTodayQuery, throughMs: number | null) {
   const { selection, fromMs, nowMs, previousThroughMs } = query;
-  const coverage = readTodayThrough(sql);
-  const observedThroughMs = Math.max(coverage.throughMs ?? 0, previousThroughMs ?? 0) || null;
+  const before = store.counters.rowsRead;
+  const observedThroughMs = Math.max(throughMs ?? 0, previousThroughMs ?? 0) || null;
   const toMs = Math.max(fromMs, Math.min(nowMs, observedThroughMs ?? fromMs));
-  let rowsRead = coverage.rowsRead;
   let truncated = false;
-  function read<T extends Record<string, SqlStorageValue>>(limit: number, statement: string, ...bindings: (number | string)[]) {
-    const cursor = sql.exec<T>(statement, ...bindings, limit + 1);
-    const rows = cursor.toArray();
-    rowsRead += cursor.rowsRead;
-    if (rows.length > limit) {
+  const limit = <T>(rows: T[], n: number) => {
+    if (rows.length > n) {
       truncated = true;
-      rows.pop();
+      return rows.slice(0, n);
     }
     return rows;
-  }
-
+  };
   const passageBounds: TimeBounds[] = [];
   let scheduled: number | null = null, dwell: TodayDwell | null = null;
   let crossings: TodayCrossing[] = [];
   if (toMs > fromMs) {
-    const key = historyScopeKey(selection);
-    for (const { body } of read<{ body: string }>(HISTORY_TODAY_LIMITS.visits,
-      'SELECT body FROM history_visits WHERE scope=? AND at>=? AND at<? ORDER BY at LIMIT ?', key, fromMs, toMs)) {
-      const endpoint = todayPassageBounds(decode<StopVisit>(body), selection.proxy);
+    const key = historyScopeKey(selection), route = selection.routeId;
+    const visits: VisitEntry[] = [];
+    for (const { body } of store.each<{ body: ArrayBuffer }>('SELECT body FROM visits WHERE slot15>=? AND slot15<? ORDER BY slot15',
+      Math.floor(fromMs / SLOT_MS) * SLOT_MS, toMs))
+      for (const visit of decode<VisitEntry[]>(new SegmentRow(body), route) ?? [])
+        if (visit.evidenceThroughMs >= fromMs && visit.evidenceThroughMs < toMs && visitScope(visit) === key) visits.push(visit);
+    // Stable: equal times share a slot and segment, whose order is the order of arrival.
+    visits.sort((a, b) => a.evidenceThroughMs - b.evidenceThroughMs);
+    for (const visit of limit(visits, HISTORY_TODAY_LIMITS.visits)) {
+      const endpoint = todayPassageBounds(visit, selection.proxy);
       if (endpoint) passageBounds.push(endpoint);
     }
-    const expected = read<{ at: number }>(HISTORY_TODAY_LIMITS.expected,
-      'SELECT at FROM history_expected WHERE scope=? AND at>=? AND at<? ORDER BY at LIMIT ?', key, fromMs, toMs);
+    let expected = 0;
+    for (const { body } of store.each<{ body: ArrayBuffer }>('SELECT body FROM expected WHERE bucket>=? AND bucket<?',
+      Math.floor(fromMs / HOUR_MS) * HOUR_MS, toMs))
+      for (const e of decode<ExpectedSegment>(new SegmentRow(body), route)?.expected ?? [])
+        if (historyScopeKey(e.scope) === key && e.originalScheduledMs >= fromMs && e.originalScheduledMs < toMs) expected++;
+    if (expected > HISTORY_TODAY_LIMITS.expected) truncated = true;
     // The archived ledger has no scope/day completeness marker. No rows cannot prove zero service.
-    scheduled = expected.length || null;
-    dwell = todayDwell(read<{ body: string }>(HISTORY_TODAY_LIMITS.dwell,
-      `SELECT body FROM history_cells WHERE kind='stop-dwell' AND entity=? AND bucket>=? AND bucket<? ORDER BY bucket,cell LIMIT ?`,
-      selection.platformId, fromMs, toMs).map(({ body }) => decode<DurationCell>(body)));
-    crossings = todayCrossings(read<{ body: string }>(HISTORY_TODAY_LIMITS.crossings,
-      `SELECT body FROM history_cells WHERE kind='crossing-wait' AND route=? AND direction=? AND mode=?
-        AND bucket>=? AND bucket<? ORDER BY bucket,cell LIMIT ?`,
-      selection.routeId, selection.direction, selection.mode, fromMs, toMs).map(({ body }) => decode<DurationCell>(body)));
+    scheduled = Math.min(expected, HISTORY_TODAY_LIMITS.expected) || null;
+    const dwellCells: [number, string, DurationCell][] = [], crossingCells: [number, string, DurationCell][] = [];
+    for (const { bucket, body } of store.each<{ bucket: number; body: ArrayBuffer }>(
+      'SELECT bucket, body FROM "partition" WHERE bucket>=? AND bucket<? ORDER BY bucket', fromMs, toMs)) {
+      const row = new SegmentRow(body);
+      for (const name of row.names()) {
+        for (const cell of decode<PartitionSegment>(row, name)?.cells ?? []) {
+          if (cell.kind === 'stop-dwell' && cell.entityId === selection.platformId)
+            dwellCells.push([bucket, historyCellKey(cell), cell]);
+          else if (cell.kind === 'crossing-wait' && name === route && cell.routeId === route
+            && cell.direction === selection.direction && cell.mode === selection.mode)
+            crossingCells.push([bucket, historyCellKey(cell), cell]);
+        }
+      }
+    }
+    const ordered = (rows: [number, string, DurationCell][]) =>
+      rows.sort((a, b) => a[0] - b[0] || compareText(a[1], b[1])).map(([, , cell]) => cell);
+    dwell = todayDwell(limit(ordered(dwellCells), HISTORY_TODAY_LIMITS.dwell));
+    crossings = todayCrossings(limit(ordered(crossingCells), HISTORY_TODAY_LIMITS.crossings));
   }
-  return { toMs, observedThroughMs, passageBounds, scheduled, dwell, crossings, truncated, rowsRead };
+  return { toMs, observedThroughMs, passageBounds, scheduled, dwell, crossings, truncated, rowsRead: store.counters.rowsRead - before };
 }

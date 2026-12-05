@@ -8,7 +8,7 @@ import {
   transitStreamKey,
   type TransitStoreOptions,
 } from '../../worker/twin/transit-history-store';
-import { HistoryArchive } from '../../worker/twin/history-archive';
+import { HistoryStore, SegmentRow } from '../../worker/twin/history-archive';
 import { HistoryOutbox } from '../../worker/twin/history-outbox';
 import { HISTORY_BACKLOG_BATCHES, historyMonths, type HistoryBatch } from '../../worker/twin/history-batch';
 import { createTransitObservationRuntime } from '../../worker/twin/transit-runtime';
@@ -406,12 +406,14 @@ describe('HistoryDO', () => {
     const h = history();
     expect(await h.ingest(batch())).toEqual({ duplicate: false });
     expect(await h.ingest(batch())).toEqual({ duplicate: true });
-    await expect(Promise.resolve(h.ingest({ ...batch(), cells: [] }))).rejects.toThrow('conflicting');
-    await expect(Promise.resolve(h.ingest({ ...batch(2), month: '2026-12' }))).rejects.toThrow('wrong shard');
+    // A different body under a used (source, sequence) is answered as a duplicate and never applied.
+    expect(await h.ingest({ ...batch(), cells: [] })).toEqual({ duplicate: true });
+    // A delivery is never thrown back at the twin: another month is refused.
+    expect(await h.ingest({ ...batch(2), month: '2026-12' })).toEqual({ duplicate: false, rejected: 'refused' });
   });
-  it('S3 indexes a ninety-day selection without scanning unrelated cells', async () => {
+  it('S3 reads a ninety-day selection one partition row per hour', async () => {
     await runInDurableObject(history(), (_i, ctx) => {
-      const archive = new HistoryArchive(ctx.storage),
+      const store = new HistoryStore(ctx.storage),
         q = { ...query(START, START + 90 * DAY_MS), platformId: 'wanted' };
       const base = durationCell(
         extract(
@@ -423,29 +425,19 @@ describe('HistoryDO', () => {
       ctx.storage.transactionSync(() => {
         for (let hour = 0; hour < 90 * 24; hour++) {
           const row = { ...base, bucketStartMs: START + hour * HOUR_MS, bucketEndMs: START + (hour + 1) * HOUR_MS };
-          archive.add({ ...row, entityId: 'wanted' } as typeof base);
-          // 100001 unrelated rows reproduce the rejected whole-range scan.
-          for (let n = 0; n < 47; n++)
-            ctx.storage.sql.exec(
-              'INSERT INTO history_cells VALUES (?,?,?,?,?,?,?,?,?,?)',
-              `other-${n}`,
-              row.bucketStartMs,
-              '2026-11-23',
-              'stop-dwell',
-              `other-${n}`,
-              '3',
-              0,
-              'tram',
-              '',
-              '{}',
-            );
+          // 47 unrelated cells per hour (100,000 over the range) share the row and are never selected.
+          const cells = [{ ...row, entityId: 'wanted' }, ...Array.from({ length: 47 }, (_, n) => ({ ...row, entityId: `other-${n}` }))];
+          const body = new SegmentRow();
+          body.set(row.routeId, { cells, coverage: [], source: null });
+          ctx.storage.sql.exec('INSERT INTO "partition" VALUES (?,?)', row.bucketStartMs, body.encode().buffer as ArrayBuffer);
         }
       });
       const start = performance.now(),
-        result = archive.readCells(q);
+        result = store.readCells(q);
       expect(result.cells).toHaveLength(1);
       expect(result.cells[0].observedBuckets).toHaveLength(2160);
-      expect(result.rowsRead).toBeLessThan(10000);
+      // One row per hour plus each day's end-of-range probe.
+      expect(result.rowsRead).toBeLessThan(2160 + 2 * 91);
       expect(performance.now() - start).toBeLessThan(5000);
     });
   }, 30000);
@@ -465,11 +457,13 @@ describe('HistoryDO', () => {
     // R2 succeeded but the durable acknowledgement was lost: recompress and
     // verify the same immutable bytes before accepting the retry.
     await runInDurableObject(h, (_i, ctx) => {
-      ctx.storage.sql.exec("UPDATE history_exports SET state='sealed' WHERE day='2026-11-23'");
+      ctx.storage.sql.exec("UPDATE exports SET state='sealed' WHERE day='2026-11-23'");
     });
     expect(await h.exportDay('2026-11-23', at)).toBe(false);
     expect(await e.RECORDINGS!.head('private/history/2026-11-23.jsonl.gz')).not.toBeNull();
-    expect(await h.ingest(batch(2))).toMatchObject({ rejected: 'sealed-day' });
+    // A late batch for the exported day is acknowledged (never retried) and nothing of it is kept.
+    expect(await h.ingest(batch(2))).toEqual({ duplicate: false });
+    expect((await h.read(query())).cells).toMatchObject([{ samples: 1 }]);
     await expect(Promise.resolve(h.exportDay('2026-11-25', at))).rejects.toThrow('not closed');
   });
   it('retains boarding bounds as actual passenger-wait kernel input and original expectations', async () => {
@@ -506,10 +500,10 @@ describe('HistoryDO', () => {
       ],
     });
     await runInDurableObject(h, (_i, ctx) => {
-      const archive = new HistoryArchive(ctx.storage);
-      expect(archive.finalizeWait(scope, START, options)).toBe(true);
-      expect(archive.finalizeWait(scope, START, options)).toBe(false);
-      const c = archive.readCells({ ...query(), platformId: 'platform' }).cells[0];
+      const store = new HistoryStore(ctx.storage);
+      expect(store.finalizeHour(START, START + 4 * HOUR_MS)).toEqual({ added: 1, errors: 0, failures: [] });
+      expect(store.finalizeHour(START, START + 4 * HOUR_MS)).toEqual({ added: 0, errors: 0, failures: [] });
+      const c = store.readCells({ ...query(), platformId: 'platform' }).cells[0];
       expect(c.kind).toBe('passenger-wait');
       if (c.kind === 'passenger-wait') {
         expect(c.summary.whole.unknownMs).toBe(HOUR_MS);
@@ -527,10 +521,12 @@ describe('HistoryDO', () => {
       trustedActiveTripNoService: false, genericCanceled: false,
     })) });
     await runInDurableObject(h, (_i, ctx) => {
-      const archive = new HistoryArchive(ctx.storage);
-      expect(archive.finalizeHours(START + 4 * HOUR_MS)).toBe(2);
-      expect(archive.finalizeHours(START + 4 * HOUR_MS)).toBe(0);
-      const cells = archive.readCells({ ...query(START, START + 2 * HOUR_MS), platformId: 'platform' }).cells;
+      const store = new HistoryStore(ctx.storage);
+      // One delivery only: its hours are finalised by the six-hour fallback.
+      expect(store.finalizeDue(START + 4 * HOUR_MS)).toMatchObject({ hours: 0, more: false });
+      expect(store.finalizeDue(START + 7 * HOUR_MS)).toMatchObject({ hours: 2, more: false });
+      expect(store.finalizeDue(START + 7 * HOUR_MS)).toMatchObject({ hours: 0, more: false });
+      const cells = store.readCells({ ...query(START, START + 2 * HOUR_MS), platformId: 'platform' }).cells;
       expect(cells).toHaveLength(1); // the reader merges the two hourly cells
       for (const cell of cells) {
         expect(cell.kind).toBe('passenger-wait');
@@ -563,14 +559,14 @@ it('rotates deployment pseudonyms while keeping the private source cursor', asyn
     ).toEqual([]);
   });
 });
-it('closed-day rollups retain exact DST hours and use indexed selected reads', async () => {
-  await runInDurableObject(history(), (_i, ctx) => {
-    const archive = new HistoryArchive(ctx.storage),
-      start = Date.parse('2026-10-24T22:00:00Z');
-    for (let i = 0; i < 25; i++)
-      archive.add({ ...cell(), bucketStartMs: start + i * HOUR_MS, bucketEndMs: start + (i + 1) * HOUR_MS });
-    archive.rollupDay('2026-10-25');
-    const result = archive.readCells({ ...query(start, start + 25 * HOUR_MS), crossingId: 'crossing' });
+it('closed-day rollups retain exact DST hours and read one rollup row', async () => {
+  const h = history(),
+    start = Date.parse('2026-10-24T22:00:00Z');
+  await h.ingest({ ...batch(), month: '2026-10',
+    cells: Array.from({ length: 25 }, (_, i) => ({ ...cell(), bucketStartMs: start + i * HOUR_MS, bucketEndMs: start + (i + 1) * HOUR_MS })) });
+  expect(await h.exportDay('2026-10-25', Date.parse('2026-10-27T00:00:00Z'))).toBe(true);
+  await runInDurableObject(h, (_i, ctx) => {
+    const result = new HistoryStore(ctx.storage).readCells({ ...query(start, start + 25 * HOUR_MS), crossingId: 'crossing' });
     expect(result.cells).toHaveLength(1);
     expect(result.cells[0].observedBuckets).toHaveLength(25);
     expect(result.rowsRead).toBeLessThan(5);

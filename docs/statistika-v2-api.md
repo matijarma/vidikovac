@@ -30,11 +30,16 @@ Both routes support HEAD and conditional GET with ETag. Successful responses
 cache at the edge for up to five minutes. History cache keys rotate at Zagreb
 midnight. Invalid requests return 400; oversized reads return 422 with
 instructions to narrow the selection; a temporary failure returns 503 with an
-unavailable envelope. The Worker reads Zagreb-month HistoryDOs directly, using
-indexed public dimensions and selected UTC hours. Completed civil-day/band
-rollups compact the ninety-day window, preserving exact observed and fully
-covered UTC buckets. Broad windows no longer fail at 160 cohorts or 2,400 hourly
-cells. The report never presents a truncated answer.
+unavailable envelope. The Worker forwards a request that misses the edge cache
+to the HistoryDO of the current Zagreb month, which builds the finished report
+from its own month and its sibling months. Completed civil-day/band rollups
+compact the ninety-day window, preserving exact observed and fully covered UTC
+buckets; days not yet rolled up are read from hourly partitions. Each stored
+row holds one segment per route, so a selection of one route decodes only that
+route. The default report (90 days, all day classes, 06:00 to 22:00, no
+selection) is also precomputed once a day after the night's rollup and served
+from that copy while it covers the same days. Broad windows no longer fail at
+160 cohorts or 2,400 hourly cells. The report never presents a truncated answer.
 
 `collecting` means there is insufficient measured history. Collected bounds
 describe retained history on the envelope and measured cells on each row.
@@ -123,6 +128,10 @@ closes; it never takes figures from this response.
   be null. The half-open `window` starts at Zagreb midnight and ends at the
   earlier of the coverage timestamp and the current time. If coverage is
   missing or predates midnight, the window is empty.
+- The twin delivers its observations to the history every 15 minutes, so
+  the window normally ends up to 15 minutes before the current time (plus
+  the minute of edge caching). Nothing in that last stretch is estimated or
+  filled in; it appears with the next delivery.
 - `passages.observed` counts archived visits in the window whose selected
   endpoint was witnessed: arrival at an intermediate stop or departure from
   an outbound terminal. `scheduled` counts archived timetable occurrences
@@ -148,8 +157,9 @@ closes; it never takes figures from this response.
 The response is `collecting` with `no-passages-today` or `single-passage`,
 and `ready` from two passages on. `no-observation-yet` also appears when
 there is no fleet visit on record. `observation-stale` means the coverage
-timestamp is more than 15 minutes old. `read-truncated` always accompanies
-`truncated: true`: at least one indexed read exceeded its bound, so counts,
+timestamp is more than 30 minutes old, that is, at least one 15-minute
+delivery is missing. `read-truncated` always accompanies
+`truncated: true`: at least one read exceeded its bound, so counts,
 gaps and ranking reflect only the rows read. An unavailable response claims
 no counts, even though the required observed field is zero.
 
@@ -267,11 +277,31 @@ observation timetable, canonical crossings, motion assets and boarding-tail
 shards are rebuilt together. A pre-collection release remains readable and keeps
 its identity, but its missing observation assets cannot enable collection.
 
-TwinDO extracts episodes and places bounded batches in its outbox. HistoryDO
-owns expected opportunities, boarding evidence, coverage, completed waiting
-hours and civil-day/band rollups. GET routes are read-only. The source timetable
+TwinDO extracts episodes in memory and delivers them every 15 minutes, one
+delivery per Zagreb month touched; a repeated delivery (same source and
+sequence) is recognised and never applied twice. HistoryDO owns expected
+opportunities, boarding evidence, coverage, completed waiting hours and
+civil-day/band rollups. An expectation is linked to the latest stop visit that
+names it, by evidence time and then event, whatever order they arrived in: at
+an outbound terminal the twin first reports a stand without a departure and
+then the departure itself, and the departure is the passage. Its 15-minute
+alarm finalises the passenger waits of an hour once the twin has delivered
+its observations through two and a half hours after the hour starts, or six
+hours after the hour starts if deliveries stop; a waiting hour the kernel
+cannot resolve is counted and skipped, so it never holds back the others. A
+finalised hour is not recomputed. Night-line waits after midnight (lines 31
+to 34) are reported as unknown: the twin dates those passages by the calendar
+day while their timetable belongs to the previous service day. A day is rolled
+up and exported six hours after it closes. Hourly partitions are kept 14 days, visits and expected boardings
+3 days, rollups 91 days, and the daily private exports 120 days in R2 (older
+days are archived off-line). GET routes are read-only. The source timetable
 provides service spells and occurrence identities; a report request never
 creates those facts or substitutes the current plan for historical evidence.
+
+Days before this deployment's first full day (its floor) come from the previous
+deployment's daily exports: `scripts/import-history.mjs` loads their cells and
+coverage through an Access-protected admin route, and those days read back as
+the same report rows.
 
 Public report windows contain completed Zagreb days. On collection's first day,
 `collected` may already name real evidence while the completed-day selection has

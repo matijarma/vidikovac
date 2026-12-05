@@ -9,6 +9,6 @@ describe('free-plan budget', () => {
   });
 
   it('sums rows written over the classes against 100,000 a day', () => {
-    expect(Math.abs(baselineShare().rowsWritten - (9_500 + 8_000 + 2_500 + 150) / 100_000)).toBeLessThan(1e-9);
+    expect(Math.abs(baselineShare().rowsWritten - (9_500 + 13_000 + 2_500 + 150) / 100_000)).toBeLessThan(1e-9);
   });
 });
