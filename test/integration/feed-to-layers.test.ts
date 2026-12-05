@@ -8,7 +8,7 @@
 // The phone's renderers vet third-party text through the boundary, which refuses everything until the policy is installed: load it here as the page's chunks do.
 import '../../shared/kiosk/external-text';
 import { describe, expect, it } from 'vitest';
-import { MODULES, MODULE_IDS, OPEN_LICENCE, OPEN_MODULES, TEASER_MODULES, teaserSubset } from '../../worker/feed/registry';
+import { MODULES, MODULE_IDS, OPEN_LICENCE, OPEN_MODULES } from '../../worker/feed/registry';
 import { isOpenLicenceEvent } from '../../worker/feed/modules/dogadanja/licence';
 import { OPEN_DATASETS } from '../../worker/open/catalog';
 import type { ModuleId, ModuleSnapshot } from '../../worker/feed/schema';
@@ -167,7 +167,7 @@ describe('every layer renders the real feed output', () => {
   });
 });
 
-describe('every source reaches the public screen; only /open stays licence-selected', () => {
+describe('every source reaches the app; only /open stays licence-selected', () => {
   const merged = snapshots.dogadanja!;
   const source = (item: { data?: unknown }) => dataText(item as never, 'source');
 
@@ -182,20 +182,9 @@ describe('every source reaches the public screen; only /open stays licence-selec
     expect(OPEN_DATASETS.map((d) => d.module)).not.toContain('dogadanja');
     expect(merged.items.some((item) => !isOpenLicenceEvent(item))).toBe(true);
   });
-
-  it('carries the whole module to /api/teaser: Kulturpunkt and Etnografski rows included, the module\u2019s own attribution kept', () => {
-    expect(TEASER_MODULES).toContain('dogadanja');
-    expect(TEASER_MODULES).toContain('dhmz-forecast');
-    expect(TEASER_MODULES).toContain('glasnik');
-    const passed = teaserSubset(merged);
-    expect(passed.items.map(source)).toContain('kulturpunkt');
-    expect(passed.items.map(source)).toContain('etnografski');
-    expect(passed.items).toHaveLength(merged.items.length);
-    expect(passed.attribution).toBe(merged.attribution);
-  });
 });
 
-// U3: the five October modules go through their real parsers on the pages saved on 29 Sep 2026, and the phone's culture
+// U3: the October modules that stay (hak and prekidi went in December 2026) go through their real parsers on the pages saved on 29 Sep 2026, and the phone's culture
 // list and Sada's provenance render from that output. The clock is that of the fixtures (17:45 in Zagreb).
 describe('the October 2026 modules reach the phone from their real fixtures', () => {
   const at = U3_FIXTURE_NOW.getTime();
@@ -217,30 +206,14 @@ describe('the October 2026 modules reach the phone from their real fixtures', ()
     expect(clean(kultura)).not.toContain(UNAVAILABLE);
   });
 
-  it('credits every one of the five on Sada with its time filled in, brace-free', () => {
+  it('credits every one of the three on Sada with its time filled in, brace-free, and no removed relay', () => {
     const provenance = clean(renderLayer('grad-sada', { ...sadaCtx(), now: at }).querySelector('[data-testid=provenance]'));
     for (const credit of [
       'Izvor: Guru za kulturu, Grad Zagreb (kultura.zagreb.hr)',
       'Izvor: Knjižnice grada Zagreba; neslužbeni prikaz',
       'Izvor: DHMZ, Otvorena dozvola,',
-      'Izvor: HAK, stanje na cestama,',
-      'Izvor: HEP ODS Elektra Zagreb, Vodoopskrba i odvodnja i Gradska plinara Zagreb; neslužbeni prikaz',
     ]) expect(provenance, credit).toContain(credit);
     expect(provenance).not.toMatch(/[{}]/);
-    // HAK\'s credit names the update its lines stand on (17:39 in Zagreb), as article 8 of its terms asks.
-    expect(provenance).toMatch(/Izvor: HAK, stanje na cestama, [^;]*17:39[^;]*; neslužbeni prikaz/);
-  });
-
-  it('sends all five to the public screen, the two large ones cut to the hours the wall can name', () => {
-    for (const id of ['kultura-zg', 'programi', 'dhmz-hourly', 'hak', 'prekidi'] as const) expect(TEASER_MODULES).toContain(id);
-    // R3's three DHMZ modules are open: /api/teaser carries them through OPEN_MODULES, so TEASER_MODULES does not list them twice.
-    for (const id of ['dhmz-radar', 'dhmz-bio', 'dhmz-waves'] as const) {
-      expect(OPEN_MODULES).toContain(id);
-      expect(TEASER_MODULES).not.toContain(id);
-    }
-    const cut = teaserSubset(snapshots['dhmz-hourly']!, undefined, at);
-    expect(cut.items.length).toBeGreaterThan(0);
-    expect(cut.items.length).toBeLessThan(snapshots['dhmz-hourly']!.items.length);
-    expect(teaserSubset(snapshots.hak!, undefined, at).items).toHaveLength(snapshots.hak!.items.length);
+    expect(provenance).not.toMatch(/HAK|HEP ODS|Gradska plinara/);
   });
 });

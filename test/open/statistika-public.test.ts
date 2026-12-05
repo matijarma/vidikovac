@@ -178,7 +178,8 @@ describe('the public report: system', () => {
   it('lists the sources in the module order, the October modules after the rest, a module it does not know last', () => {
     const october = [...SYSTEM, ...['prekidi', 'hak', 'hrt-news', 'dhmz-hourly', 'programi', 'kultura-zg', 'dogadanja'].map((m) => total('source_fetch', m, 'ok', 10))];
     expect(buildPublicStats(input({ systemTotals: october })).system.sources.map((s) => s.module)).toEqual([
-      'zet-rt', 'dhmz-now', 'dogadanja', 'kultura-zg', 'programi', 'dhmz-hourly', 'hak', 'prekidi', 'hrt-news',
+      // hak and prekidi went in December 2026: their old counters are modules it does not know, by name.
+      'zet-rt', 'dhmz-now', 'dogadanja', 'kultura-zg', 'programi', 'dhmz-hourly', 'hak', 'hrt-news', 'prekidi',
     ]);
     expect(SOURCE_ORDER).toEqual(MODULE_IDS);
   });

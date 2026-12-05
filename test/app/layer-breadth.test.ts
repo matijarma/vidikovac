@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// The breadth on the phone and the desktop (R0): Vrijeme shows DHMZ's hourly strip. Their words are the wall's own (kiosk.nearby.road.*, kiosk.nearby.cut.*),
+// The breadth on the phone and the desktop (R0): Vrijeme shows DHMZ's hourly strip. Its words are the wall's own,
 // their states the layers' (listState), their credits in the provenance block; no caveat word in a row.
 import { describe, expect, it } from 'vitest';
 import type { FeedItem, ModuleId, ModuleSnapshot } from '../../worker/feed/schema';
@@ -19,15 +19,6 @@ const item = (module: ModuleId, id: string, kind: string, title: string, extra: 
   ({ id, module, kind: kind as FeedItem['kind'], tier: 'open', title, ...extra });
 const ctx = (snapshots: LayerContext['snapshots'], over: Partial<LayerContext> = {}): LayerContext => ({ i18n: hr, snapshots, now: NOW, ...over });
 const text = (el: Element | null): string => (el?.textContent ?? '').replace(/\s+/g, ' ').trim();
-
-const ROADS = snap('hak', [
-  item('hak', 'hak:a', 'road', 'Ulica grada Vukovara', { at: '2026-09-21T06:00:00Z', until: '2026-09-23T16:00:00Z', data: { state: 'privremena regulacija' } }),
-  item('hak', 'hak:b', 'road', 'Slavonska avenija', { at: '2026-09-20T06:00:00Z', until: '2026-09-22T08:00:00Z', data: { state: 'radovi' } }), // ended
-]);
-const CUTS = snap('prekidi', Array.from({ length: 10 }, (_, i) => item('prekidi', `prekidi:hep:2026-09-23:u${i}`, 'cut', `Ulica ${String.fromCharCode(65 + i)}`, {
-  at: `2026-09-2${3 + (i % 2)}T06:00:00Z`, until: `2026-09-2${3 + (i % 2)}T12:00:00Z`,
-  data: { utility: i === 9 ? 'voda' : 'struja', houseNumbers: '12-20', district: 'Donji grad', precision: 'time' },
-})));
 
 describe('Vrijeme: the hourly grid (R0, rebuilt in the irritation pass)', () => {
   const step = (station: 'gric' | 'maksimir', hour: number, temp: number | null, prob: number): FeedItem => {

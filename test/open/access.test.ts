@@ -1,3 +1,4 @@
+import { SITE } from '../../shared/site';
 import { describe, expect, it } from 'vitest';
 import type { Env } from '../../worker/env';
 import * as access from '../../worker/access';
@@ -133,7 +134,7 @@ describe('the default JWKS fetch (no injected deps.fetchJwks)', () => {
       globalThis.fetch = realFetch;
     }
     expect(capturedUrl).toBe(`https://${domain}/cdn-cgi/access/certs`);
-    expect(new Headers(capturedInit?.headers).get('user-agent')).toBe('Vidikovac/0.1 (zagreb.aningfilm.hr; kontakt@aningfilm.hr)');
+    expect(new Headers(capturedInit?.headers).get('user-agent')).toBe(SITE.userAgent);
     expect(capturedInit?.signal).toBeInstanceOf(AbortSignal);
   });
 });

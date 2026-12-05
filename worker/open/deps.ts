@@ -7,7 +7,7 @@ import type { Env } from '../env';
 import type { ModuleId, ModuleSnapshot } from '../feed/schema';
 
 export interface OpenDeps {
-  /** Test seam; production uses worker/feed/cache.ts getModules. */
+  /** Test seam: the snapshots the route renders. Production asks FeedDO for the whole response. */
   getModules?: (env: Env, ctx: ExecutionContext, ids: ModuleId[]) => Promise<ModuleSnapshot[]>;
   now?: () => Date;
 }

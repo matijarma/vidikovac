@@ -57,3 +57,9 @@ Stranica pokazuje ono što je aplikacija tada imala: vozila u pokretu na karti, 
 ## 2. listopada 2026. · Snimka kao nadzorna ploča
 
 Stranica `/snimka/` preuređena je u jedan prikaz: karta, ploče, glasovi, vremenska crta i jedan sat, a izvještaj ispod njega postao je dosje. Snimka sada traje do petka 2. listopada u 12:00, pa uključuje i četvrtak te petak ujutro kao uobičajene dane, a karta crta mrežu liniju po liniju: svijetle linije s vozilom, tamne one koje su po voznom redu trebale imati vozilo. Iz snimke su nastali i otvoreni podaci: izvedeni nizovi (po minuti, po liniji, po stanici BAJS-a, zatvorene ulice) mogu se preuzeti kao CSV, JSON i GeoJSON pod Otvorenom dozvolom, s ZET-ovom rečenicom doslovno, i navedeni su u katalogu `/open/catalog.json` kao arhivski skup, što je prvi put da Kaj ima? vraća Gradu ono što je izveo ([opis stranice](https://github.com/matijarma/vidikovac/blob/main/docs/history/snimka-2026-10.md), [popis izvora](https://github.com/matijarma/vidikovac/blob/main/docs/izvori.md)). Završna kartica „I danas” jednom čita javni sažetak aplikacije i označena je „uživo, nije snimka”; sve ostalo na stranici dolazi iz izvedenog skupa podataka, bez ijedne brojke o ljudima.
+
+## 4. prosinca 2026. · Prijava nije prihvaćena
+
+Grad Zagreb je 4. prosinca 2026. obavijestio da za projekt nije dodijeljena potpora: na završnoj rang-listi projekt je rangiran pod rednim brojem 118. ([službena obavijest](https://github.com/matijarma/vidikovac/blob/main/docs/prijava/odluka-2026-12-04.pdf), KLASA 421-01/26-007/173, URBROJ 251-15-01-26-3).
+
+Aplikacija ostaje jer je njezin autor koristi svaki dan, ali bez onoga što je prijava predlagala za javne zaslone: bez zaslona, koda i kratkih sesija. Kaj ima? postaje besplatna web-aplikacija koju Matija Radeljak nudi osobno, na vlastitoj domeni, i otvara se odmah, svakome. Prijedlog iznad ostaje onakav kakav je predan.

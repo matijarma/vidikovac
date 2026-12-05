@@ -26,7 +26,7 @@ import { logError, logInfo } from '../log';
 import { cacheControl, edgeCached } from '../open/http';
 import { DATA_SECURITY_HEADERS, withSecurityHeaders } from '../security-headers';
 import { loadTransitCatalogue } from '../stats/transit-catalogue';
-import { getModule } from '../feed/cache';
+import { feedSnapshot } from '../feed/feed-stub';
 import type { ModuleSnapshot } from '../feed/schema';
 import { loadStopSchedule, scheduledCalls, type StopScheduleResult } from '../city/arrival-board';
 import { arrivalRegistry } from '../city/arrival-qualifications';
@@ -155,7 +155,7 @@ async function produce(env: Env, ctx: ExecutionContext, query: Query, deps: Arri
 
   let live: LiveEvidence | null = null;
   if (board.kind === 'ok') {
-    try { live = liveEvidence(await (deps.live ?? ((e, c) => getModule(e, c, 'zet-rt')))(env, ctx)); }
+    try { live = liveEvidence(await (deps.live ?? ((e) => feedSnapshot(e, 'zet-rt')))(env, ctx)); }
     catch (error) { logError('arrivals-live-failed', error); }
   }
   const registry = arrivalRegistry(deps.registry);

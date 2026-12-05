@@ -10,8 +10,9 @@ import {
   findOpenDataset,
   isoDuration,
 } from '../../worker/open/catalog';
+import { SITE } from '../../shared/site';
 
-const ORIGIN = 'https://zagreb.aningfilm.hr';
+const ORIGIN = SITE.origin;
 const ISSUED = new Date('2026-09-11T10:00:00Z');
 
 describe('open data catalog', () => {
@@ -41,7 +42,7 @@ describe('open data catalog', () => {
       foaf: 'http://xmlns.com/foaf/0.1/',
     });
     expect(catalog['dct:license']).toBe(OPEN_LICENCE.url);
-    expect(catalog['dct:publisher']['foaf:name']).toBe('Aning Film d.o.o.');
+    expect(catalog['dct:publisher']['foaf:name']).toBe(SITE.operator);
     expect(catalog['dct:issued']).toBe('2026-09-11T10:00:00.000Z');
     expect(catalog['dcat:dataset']).toHaveLength(5);
 

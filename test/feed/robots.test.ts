@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { FetchContext } from '../../worker/feed/schema';
 import { fetchDogadanja } from '../../worker/feed/modules/dogadanja';
-import { ARCGIS_CETVRTI_URL, ZBORNA_MJESTA_URL, fetchCkanGeo } from '../../worker/feed/modules/ckan-geo';
+import { ARCGIS_CETVRTI_URL, fetchCkanGeo } from '../../worker/feed/modules/ckan-geo';
 import { KULTURA_ZG_URL, fetchKulturaZg } from '../../worker/feed/modules/kultura-zg';
 import { U3_FIXTURE_NOW } from './fixture-contexts';
 
@@ -92,15 +92,11 @@ describe('assertRobotsAllow (the guard itself)', () => {
       'https://www.kgz.hr/hr/dogadjanja/10?page=1',
       'https://www.kgz.hr/hr/dogadjanja/10?page=2',
       'https://meteo.hr/7d_graf_i_simboli.xml',
-      'https://www.hak.hr/info/stanje-na-cestama/',
-      'https://www.hep.hr/ods/bez-struje/19?dp=zagreb&datum=29.09.2026',
-      'https://www.vio.hr/zona-za-medije/obavijesti/1832',
       // The more-city sources (R3): robots.txt answers 404 on all three hosts (review.local/reveal/analysis/sources.md).
       'https://vrijeme.hr/kompozit-stat.png',
       'https://prognoza.hr/bio_novo.xml',
       'https://prognoza.hr/toplinskival_5.xml',
       'https://prognoza.hr/hladnival.xml',
-      'https://www.plinara-zagreb.hr/novosti/50',
     ];
     for (const url of realUrls) expect(() => assertRobotsAllow(url), url).not.toThrow();
   });
@@ -191,7 +187,7 @@ describe('fetchKulturaZg requests the one route O-70 opens, and nothing else', (
 });
 
 describe('fetchCkanGeo never requests data.zagreb.hr/api/', () => {
-  it('reads both spatial layers from direct download URLs that clear the guard', async () => {
+  it('reads the district layer from a direct download URL that clears the guard', async () => {
     const requested: string[] = [];
     await fetchCkanGeo({
       now: () => new Date('2026-09-12T00:45:30Z'),
@@ -200,7 +196,7 @@ describe('fetchCkanGeo never requests data.zagreb.hr/api/', () => {
         return new Response(JSON.stringify({ type: 'FeatureCollection', features: [] }));
       },
     });
-    expect(requested).toEqual([ARCGIS_CETVRTI_URL, ZBORNA_MJESTA_URL]);
+    expect(requested).toEqual([ARCGIS_CETVRTI_URL]);
     for (const url of requested) expect(() => assertRobotsAllow(url), url).not.toThrow();
   });
 });

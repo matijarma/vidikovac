@@ -1,11 +1,13 @@
 import type { FetchContext } from './schema';
+import { SITE } from '../../shared/site';
 
 // Every upstream request in this project goes through upstreamFetch. Two global
 // constraints live here and nowhere else: the identifying User-Agent (so a data
 // owner can see who is calling and reach us) and the 6 s ceiling (a Worker
 // request must never hang on a slow source).
 
-export const USER_AGENT = 'Vidikovac/0.1 (zagreb.aningfilm.hr; kontakt@aningfilm.hr)';
+/** shared/site.json's: the app's address and its repository, where its issues are. */
+export const USER_AGENT = SITE.userAgent;
 export const UPSTREAM_TIMEOUT_MS = 6000;
 
 export type UpstreamErrorKind = 'http' | 'network' | 'timeout';

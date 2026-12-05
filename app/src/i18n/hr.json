@@ -270,6 +270,7 @@
     "note": "Procjena iz ZET-ovih podataka o vozilima; ostalo po voznom redu.",
     "none": "Nema najavljenih polazaka.",
     "down": "Vozni red trenutačno nije dostupan.",
+    "offline": "Bez veze s mrežom: polasci će se pokazati kad se veza vrati.",
     "timetable": "Vozni red",
     "cancelledRoute": "Linija {route}: ZET javlja otkazane polaske.",
     "noteReduced": "ZET: u pokretu {seen}, po voznom redu oko {expected}. Vremena su iz voznog reda, bez potvrde vozila.",
@@ -532,13 +533,6 @@
         "kisa": "kiša",
         "jaka": "jaka kiša"
       },
-      "cut": {
-        "struja": "bez struje {from}–{until}",
-        "voda": "bez vode {from}–{until}",
-        "vodaDay": "bez vode",
-        "plin": "bez plina {from}–{until}",
-        "plinDay": "bez plina"
-      },
       "openKind": {
         "ljekarna": "ljekarna",
         "posta": "pošta",
@@ -704,5 +698,10 @@
     "phone": "Telefon",
     "desktop": "Računalo",
     "all": "Sve zajedno"
+  },
+  "pwa": {
+    "offline": "Bez veze s mrežom.",
+    "offlineSince": "Bez veze s mrežom. Prikazani su podaci od {time}.",
+    "update": "Učitaj novu inačicu aplikacije"
   }
 }

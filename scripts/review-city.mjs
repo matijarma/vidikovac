@@ -8,7 +8,6 @@ const root=process.cwd(),out=resolve(root,'review.local/city-review'),base='http
 mkdirSync(out,{recursive:true});
 const loader=await createServer({configFile:false,root,appType:'custom',logLevel:'silent',cacheDir:resolve(out,'ssr'),server:{middlewareMode:true,hmr:false,watch:null}});
 const {experienceSnapshots,installExperienceFixture,FIXTURE_DASHBOARD,FIXTURE_STOP}=await loader.ssrLoadModule('/e2e/experience-fixtures.ts');
-const {teaserSubset}=await loader.ssrLoadModule('/worker/feed/registry.ts');
 const snapshots=await experienceSnapshots();
 // Existing source contract, explicit venue evidence for the tested join.
 snapshots.dogadanja.items.unshift({id:'review-gavella',module:'dogadanja',kind:'event',tier:'session',title:'Večer u Gavelli',at:'2026-09-11T18:00:00Z',dateBasis:'event',data:{source:'kulturpunkt',venueHint:'U Gavelli',precision:'time'},link:'https://www.gavella.hr/'});
@@ -44,7 +43,7 @@ try{
       if(kiosk)localStorage.setItem('vidikovac-beacon',JSON.stringify({beaconId:'ABCDEFGH',secret:'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',screen:{kind:'venue',expiresAt:null,stop}}));
     },{stop:FIXTURE_STOP,kiosk:scene.kiosk,light:scene.light});
     if(scene.kiosk){
-      await page.route('**/api/teaser*',r=>r.fulfill({json:{generatedAt:new Date(now).toISOString(),modules:Object.values(snapshots).map(s=>teaserSubset(s,FIXTURE_STOP))}}));
+      await page.route('**/api/teaser*',r=>r.fulfill({json:{generatedAt:new Date(now).toISOString(),modules:Object.values(snapshots).map(s=>s)}}));
       await page.routeWebSocket('**/ws/beacon/**',socket=>{socket.onMessage(raw=>{const m=JSON.parse(String(raw));if(m.t==='auth'||m.t==='more')socket.send(JSON.stringify({t:'codes',serverNow:now,screen:{kind:'venue',expiresAt:null,stop:FIXTURE_STOP},batch:[{code:'ABCDEFGH',slotStart:now,slotEnd:now+30000}]}))});socket.send(JSON.stringify({t:'challenge',nonce:'local-review'}))});
     }
     await page.goto(base+(scene.kiosk?'/kiosk/':FIXTURE_DASHBOARD));

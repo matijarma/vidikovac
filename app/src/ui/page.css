@@ -10,6 +10,8 @@
 .page h3 { font-size: var(--type-head); margin-block-start: var(--sp-4); }
 .page p, .page li { max-width: 68ch; font-size: var(--type-body); font-weight: 400; line-height: var(--lh-prose); }
 .page ol, .page ul { padding-inline-start: 1.25rem; display: grid; gap: var(--sp-3); }
+/* A section of a prose page (/o-aplikaciji/, the /izvori/ sections) spaces its heading and paragraphs as the page spaces its children. */
+.page > section { display: grid; gap: var(--sp-3); align-content: start; min-inline-size: 0; }
 .page a { min-height: auto; }
 /* A licence entry is a hairline section, not a card: nothing here floats or is an object. */
 .izvor { display: grid; gap: var(--sp-2); padding-block-start: var(--sp-6); border-block-start: 1px solid var(--tone-stroke); }

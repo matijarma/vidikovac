@@ -1,5 +1,5 @@
 import { XMLParser } from 'fast-xml-parser';
-import type { Env } from '../env';
+import { SITE } from '../../shared/site';
 import type { AirStation, BikeStation, CityLive, CitySource, Consultation } from '../../shared/city/types';
 import { LIVE_SOURCES } from './sources';
 import { clean, urlOf } from './normalize';
@@ -55,18 +55,30 @@ export function parseConsultations(rows: any, now: string): Consultation[] {
       url: `https://esavjetovanja.gov.hr/ECon/MainScreen?entityId=${encodeURIComponent(String(r.id))}` }));
 }
 type SourceKey = keyof typeof LIVE_SOURCES;
-type Cached = { source: CitySource; data: unknown; expires: number };
-const TTL: Record<SourceKey, number> = { bikes: 60, air: 3600, river: 3600, consultations: 43_200 };
+export type CachedLive = { source: CitySource; data: unknown; expires: number };
+/** Where FeedDO keeps the live city sources (worker/do/feed-do.ts): its memory, and its
+ *  last-good table for the sources whose copy is worth keeping across an eviction. */
+export interface LiveStore {
+  get(key: string): Promise<CachedLive | null>;
+  /** `fetched` is true for an answer from the source (a last-good copy), false for a fallback. */
+  put(key: string, value: CachedLive, maxAgeSeconds: number, fetched: boolean): Promise<void>;
+}
+export const LIVE_TTL: Record<SourceKey, number> = { bikes: 60, air: 3600, river: 3600, consultations: 43_200 };
+const TTL = LIVE_TTL;
 const MAX_AGE: Record<SourceKey, number> = { bikes: 300, air: 21_600, river: 172_800, consultations: 2_592_000 };
-const inflight=new WeakMap<object,Map<string,Promise<Cached>>>();
-export async function loadCityLive(env: Env, now = Date.now(), fetcher: typeof fetch = fetch): Promise<CityLive> {
-  const timed: typeof fetch = (input, init) => fetcher(input, { ...init,
-    headers: { 'User-Agent': 'Kajima/1 (zagreb.aningfilm.hr; kontakt@aningfilm.hr)', ...init?.headers },
+const inflight=new WeakMap<object,Map<string,Promise<CachedLive>>>();
+/** The identified, time-boxed fetch every city source is read with. */
+export function identifiedFetch(fetcher: typeof fetch = fetch): typeof fetch {
+  return (input, init) => fetcher(input, { ...init,
+    headers: { 'User-Agent': SITE.userAgent, ...init?.headers },
     signal: AbortSignal.timeout(12_000) });
+}
+export async function loadCityLive(store: LiveStore, now = Date.now(), fetcher: typeof fetch = fetch): Promise<CityLive> {
+  const timed = identifiedFetch(fetcher);
   const response: CityLive = { schema: 1, generatedAt: new Date(now).toISOString(), sources: [], bikes: [], air: [], consultations: [] };
-  async function loadSource(key: SourceKey): Promise<Cached> {
-    const base = LIVE_SOURCES[key], kv = `city-live:v1:${key}`;
-    const previous = await env.FEED.get<Cached>(kv, 'json');
+  async function loadSource(key: SourceKey): Promise<CachedLive> {
+    const base = LIVE_SOURCES[key], kv = `city-live:${key}`;
+    const previous = await store.get(kv);
     if (previous && previous.expires > now) return previous;
     let data: unknown;
     try {
@@ -100,19 +112,19 @@ export async function loadCityLive(env: Env, now = Date.now(), fetcher: typeof f
       }
       if(key==='river')source.updatedAt=(data as NonNullable<CityLive['river']>).publishedAt;
       const cached = { source, data, expires: now + TTL[key] * 1000 };
-      await env.FEED.put(kv, JSON.stringify(cached), { expirationTtl: MAX_AGE[key] });
+      await store.put(kv, cached, MAX_AGE[key], true);
       return cached;
     } catch {
-      const cached:Cached=previous?.source.fetchedAt && now-Date.parse(previous.source.fetchedAt)<=MAX_AGE[key]*1000
+      const cached:CachedLive=previous?.source.fetchedAt && now-Date.parse(previous.source.fetchedAt)<=MAX_AGE[key]*1000
         ? {...previous,expires:now+60_000,source:{...previous.source,status:'stale'}}
         : {source:{...base,status:'down',count:0},data:key==='river'?undefined:[],expires:now+60_000};
-      await env.FEED.put(kv,JSON.stringify(cached),{expirationTtl:Math.max(60,MAX_AGE[key])});
+      await store.put(kv,cached,Math.max(60,MAX_AGE[key]),false);
       return cached;
     }
   }
-  function load(key:SourceKey):Promise<Cached>{
-    let pending=inflight.get(env.FEED);
-    if(!pending){pending=new Map();inflight.set(env.FEED,pending);}
+  function load(key:SourceKey):Promise<CachedLive>{
+    let pending=inflight.get(store);
+    if(!pending){pending=new Map();inflight.set(store,pending);}
     const previous=pending.get(key);if(previous)return previous;
     const task=loadSource(key).finally(()=>pending!.delete(key));pending.set(key,task);return task;
   }
@@ -125,27 +137,9 @@ export async function loadCityLive(env: Env, now = Date.now(), fetcher: typeof f
   }
   return response;
 }
-export async function cachedAirDetail(env:Env,id:string,now=Date.now(),fetcher:typeof fetch=fetch):Promise<AirStation['pollutants']>{
-  if(!/^\d{1,5}$/.test(id))throw new Error('invalid-station');
-  const key=`city-air:v1:${id}`;
-  const cached=await env.FEED.get<{pollutants?:AirStation['pollutants'];expires:number}>(key,'json');
-  if(cached&&cached.expires>now){
-    if(!cached.pollutants)throw new Error('air-unavailable');
-    return cached.pollutants;
-  }
-  try{
-    const pollutants=await airDetail(id,fetcher);
-    await env.FEED.put(key,JSON.stringify({pollutants,expires:now+600_000}),{expirationTtl:600});
-    return pollutants;
-  }catch(error){
-    await env.FEED.put(key,JSON.stringify({expires:now+60_000}),{expirationTtl:60});
-    throw error;
-  }
-}
 export async function airDetail(id: string, fetcher: typeof fetch = fetch): Promise<AirStation['pollutants']> {
   if (!/^\d{1,5}$/.test(id)) throw new Error('invalid-station');
-  const timed:typeof fetch=(u,init)=>fetcher(u,{...init,signal:AbortSignal.timeout(12_000)});
-  const rows = await json(`https://iszz.azo.hr/iskzl/rs/eaqi/tvari?p=${id}&h=3`, timed);
+  const rows = await json(`https://iszz.azo.hr/iskzl/rs/eaqi/tvari?p=${id}&h=3`, identifiedFetch(fetcher));
   if (!Array.isArray(rows)) throw new Error('air-pollutants-schema');
   return rows.filter(r => Array.isArray(r) && typeof r[0] === 'string').map(r => ({ name: clean(r[0]), value: number(r[1]), index: number(r[2]) }));
 }

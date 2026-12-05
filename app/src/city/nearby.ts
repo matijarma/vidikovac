@@ -69,7 +69,7 @@ export type NearbyKind = 'departure' | 'notice' | 'closure' | 'event' | 'solar' 
   | 'rail' | 'rain' | 'cut' | 'road' | 'open';
 
 /** The facts-breadth modules the rows read by id (U3.md §0.2(d)): the schema that names them is U3-modules'. */
-export type U3ModuleId = 'kultura-zg' | 'programi' | 'dhmz-hourly' | 'hak' | 'prekidi';
+export type U3ModuleId = 'kultura-zg' | 'programi' | 'dhmz-hourly';
 
 /** One of those modules' snapshots, read as data from the feeds in hand. */
 export function u3Snapshot(snapshots: FeedSnapshots, id: U3ModuleId): ModuleSnapshot | undefined {
@@ -269,19 +269,11 @@ export const STORY_MIN_CHARS = 40;
 export const STORY_MAX_CHARS = 140;
 /** The rain row: the nearest station's first wet step that has not ended and starts this soon. */
 export const RAIN_AHEAD_MS = 2 * 3_600_000;
-/** A cut that starts this soon, and a road state that ends this soon, is listed. */
-export const CUT_AHEAD_MS = 36 * 3_600_000;
-export const ROAD_AHEAD_MS = 36 * 3_600_000;
-/** A cut's house numbers join its street on the row only while they are shorter than this. */
-export const CUT_NUMBERS_MAX_CHARS = 24;
 /** Two announcements of one event (the same title and start) this close together are one row. */
 export const EVENT_SAME_M = 150;
 /** An HŽ route name the badge prints as it stands (the sentence's route slot); any other reads arrivals.train. */
-/** The worker's Croatian rain words (dhmz-hourly `weather`) and HAK's road states, to their catalogue keys. */
+/** The worker's Croatian rain words (dhmz-hourly `weather`), to their catalogue keys. */
 const RAIN_WORDS: Readonly<Record<string, RainWord>> = { 'slaba kiša': 'slaba', 'kiša': 'kisa', 'jaka kiša': 'jaka' };
-const ROAD_STATES: Readonly<Record<string, RoadState>> = {
-  radovi: 'radovi', 'privremena regulacija': 'regulacija', 'zatvoreno za promet': 'zatvoreno', zastoj: 'zastoj',
-};
 /** The open rows by the Zagreb hour: one useful kind and one leisure kind, the first kind present in each list winning,
  *  its nearest place; none from 02:00 to 06:00 (brief §3: two rows per band). */
 const OPEN_BANDS: readonly { from: number; to: number; useful: readonly OpenKind[]; leisure: readonly OpenKind[] }[] = [
@@ -318,7 +310,7 @@ export function selectNearby(input: NearbyInput): NearbyRow[] {
     ...openingRows(input, events),
   ];
   const rail = input.railInList === false ? [] : railRows(input);
-  const breadth = [...rainRows(input), ...cutRows(input), ...roadRows(input)];
+  const breadth = [...rainRows(input)];
   const timeless = timelessRows(input);
   const open = openRows(input);
   // The response policy may put the trains before the trams (U3.md §0.1); by default they are timed rows like the rest.
@@ -1292,82 +1284,6 @@ function rainRows(input: NearbyInput): NearbyRow[] {
 }
 
 /**
- * The nearest power, water or gas cut inside the circle (prekidi) that has not ended and starts within CUT_AHEAD_MS: the
- * street as the index spells it (with its house numbers while they are short), "bez struje 08:00–14:00" under it,
- * or "bez vode" for a whole day. Before it starts the row stands at its start, once it runs at its end.
- */
-function cutRows(input: NearbyInput): NearbyRow[] {
-  const snapshot = u3Snapshot(input.snapshots, 'prekidi');
-  if (!snapshot || snapshot.status === 'down') return [];
-  const { now, place, radiusM, i18n } = input;
-  const candidates = nearestItems(snapshot.items.filter((item) => String(item.kind) === 'cut'), place, radiusM)
-    .map((c) => ({ ...c, start: Date.parse(c.item.at ?? ''), until: Date.parse(c.item.until ?? '') }))
-    .filter(({ start, until }) => Number.isFinite(start) && until > start && until > now && start <= now + CUT_AHEAD_MS);
-  for (const { item, point, start, until } of candidates) {
-    const utility = dataText(item, 'utility');
-    if (utility !== 'struja' && utility !== 'voda' && utility !== 'plin') continue;
-    const allDay = dataText(item, 'precision') === 'day';
-    // A whole-day notice is the water or gas utility's (VIO, GPZ); a power cut always has its hours (HEP).
-    if (allDay && utility === 'struja') continue;
-    if (!vetted(input, [['address', item.title]])) continue;
-    const street = oneLine(item.title);
-    // The house numbers ride on the street while they are short and the street with them still reads as an address
-    // (alone, "12-20" is a phone number to the check); refused, they are simply not carried and the street stands.
-    const numbers = oneLine(dataText(item, 'houseNumbers'));
-    const numbered = numbers && numbers.length < CUT_NUMBERS_MAX_CHARS ? `${street} ${numbers}` : '';
-    const title = numbered && externalText('address', `${item.title} ${dataText(item, 'houseNumbers')}`, { surface: 'row' }).ok ? numbered : street;
-    const range = { from: zagrebTime(start), until: zagrebTime(until) };
-    const sub = allDay ? i18n.t(utility === 'plin' ? 'kiosk.nearby.cut.plinDay' : 'kiosk.nearby.cut.vodaDay')
-      : i18n.t(utility === 'struja' ? 'kiosk.nearby.cut.struja' : utility === 'plin' ? 'kiosk.nearby.cut.plin' : 'kiosk.nearby.cut.voda', range);
-    if (!vetted(input, [['address', title], ['summary', sub.replace(CLOCK_RANGE_TAIL, '')]])) continue;
-    return [{
-      id: `cut:${item.id}`,
-      kind: 'cut',
-      atMs: now < start ? start : until,
-      untilMs: until,
-      always: false,
-      title,
-      // The street alone, whole: the house numbers are the part a crowded list can do without.
-      ...(title !== street ? { titleShort: street } : {}),
-      sub,
-      live: false,
-      source: 'prekidi',
-      map: { id: item.id, geometry: { type: 'Point', coordinates: [point.lon, point.lat] } },
-      detail: { kind: 'cut', utility, street, fromMs: start, untilMs: until, allDay },
-    }];
-  }
-  return [];
-}
-
-/** The nearest HAK road state inside the circle (hak) whose end is within ROAD_AHEAD_MS: the row stands at its end, as a closure's does. */
-function roadRows(input: NearbyInput): NearbyRow[] {
-  const snapshot = u3Snapshot(input.snapshots, 'hak');
-  if (!snapshot || snapshot.status === 'down') return [];
-  const { now, place, radiusM } = input;
-  const words = kioskStrings(input.i18n.getLocale()).nearby.road;
-  const candidates = nearestItems(snapshot.items.filter((item) => String(item.kind) === 'road'), place, radiusM)
-    .map((c) => ({ ...c, until: Date.parse(c.item.until ?? '') }))
-    .filter(({ until }) => until > now && until <= now + ROAD_AHEAD_MS);
-  for (const { item, point, until } of candidates) {
-    const state = ROAD_STATES[dataText(item, 'state')];
-    if (!state || !vetted(input, [['name', item.title]])) continue;
-    return [{
-      id: `road:${item.id}`,
-      kind: 'road',
-      atMs: until,
-      always: false,
-      title: oneLine(item.title),
-      sub: words[state],
-      live: false,
-      source: 'hak',
-      map: { id: item.id, geometry: { type: 'Point', coordinates: [point.lon, point.lat] } },
-      detail: { kind: 'road', state },
-    }];
-  }
-  return [];
-}
-
-/**
  * The places open now inside the circle (OpenStreetMap hours), at most two: by the Zagreb hour's band (OPEN_BANDS),
  * one of a useful kind and one of a leisure kind, in each list the first kind present, its nearest place (ties by
  * id), standing at its closing time ("do 22:00"). The last band runs to 02:00, so a bar open until 04:00 is a fact
@@ -1417,18 +1333,6 @@ function openRows(input: NearbyInput): NearbyRow[] {
     }
     return null;
   }
-}
-
-/** Items with a point inside the circle, nearest first (ties by id). */
-function nearestItems(items: readonly FeedItem[], place: ScreenPlace, radiusM: number): { item: FeedItem; point: { lon: number; lat: number }; d: number }[] {
-  const out: { item: FeedItem; point: { lon: number; lat: number }; d: number }[] = [];
-  for (const item of items) {
-    const point = pointOf(item);
-    if (!point) continue;
-    const d = distanceM(place, point);
-    if (d <= radiusM) out.push({ item, point, d });
-  }
-  return out.sort((a, b) => a.d - b.d || a.item.id.localeCompare(b.item.id));
 }
 
 // --- (h) the timeless row ---------------------------------------------------------

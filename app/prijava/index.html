@@ -944,6 +944,10 @@ strong { font-weight: var(--weight-bold); }
 .notes-layer a { color: var(--tone-text-brand-on-tint); }
 @media print { .notes-bar { display: none; } }
 
+.decision { background: var(--tone-surface-2); border-block-end: 1px solid var(--tone-stroke); }
+.decision-row { max-inline-size: 80rem; margin: 0 auto; padding: var(--sp-3) var(--sp-4); }
+.decision strong { font-weight: var(--weight-bold); }
+
 @media print {
   @page { size: A4; margin: 18mm 16mm 20mm; }
   :root, :root[data-theme-resolved='dark'] {
@@ -1028,6 +1032,9 @@ strong { font-weight: var(--weight-bold); }
   <nav class="toc" aria-label="Sadržaj"><div class="toc-track" id="toc"><a class="toc-link" href="#sazetak" data-target="sazetak">Sažetak</a><a class="toc-link" href="#vizija-manje-zaslona-vise-grada" data-target="vizija-manje-zaslona-vise-grada">Vizija</a><a class="toc-link" href="#1-popis-funkcionalnosti" data-target="1-popis-funkcionalnosti">Funkcionalnosti</a><a class="toc-link" href="#2-potencijalni-profil-korisnika" data-target="2-potencijalni-profil-korisnika">Korisnici</a><a class="toc-link" href="#3-tip-rjesenja" data-target="3-tip-rjesenja">Rješenje</a><a class="toc-link" href="#4-obrazlozenje-interesa-projekta-za-grad-zagreb" data-target="4-obrazlozenje-interesa-projekta-za-grad-zagreb">Grad</a><a class="toc-link" href="#5-popis-otvorenih-podataka-koji-bi-se-koristili" data-target="5-popis-otvorenih-podataka-koji-bi-se-koristili">Podaci</a><a class="toc-link" href="#6-kriteriji-iz-priloga-1-programa" data-target="6-kriteriji-iz-priloga-1-programa">Kriteriji</a><a class="toc-link" href="#9-plan-provedbe" data-target="9-plan-provedbe">Plan</a><a class="toc-link" href="#10-financijski-plan-obrazac-3" data-target="10-financijski-plan-obrazac-3">Proračun</a><a class="toc-link" href="#11-pitanja-koja-ocekujemo-i-odgovori-ugradeni-u-proizvod" data-target="11-pitanja-koja-ocekujemo-i-odgovori-ugradeni-u-proizvod">Pitanja</a><a class="toc-link" href="#opaska-autora" data-target="opaska-autora">Opaska</a></div></nav>
 </header>
 
+<aside class="decision" aria-label="Ishod prijave" data-testid="prijava-decision">
+  <p class="decision-row"><strong>Prijava nije prihvaćena.</strong> Grad Zagreb je 4. prosinca 2026. obavijestio da projekt nije dobio potporu (118. mjesto na rang-listi). <a href="/prijava/odluka-2026-12-04.pdf" type="application/pdf">Službena obavijest (PDF)</a></p>
+</aside>
 <main class="doc" id="sadrzaj">
   <div class="notes" id="biljeske" data-prijava-notes-root>
     <div class="notes-bar"><button class="btn-ghost notes-toggle" type="button" aria-pressed="false" aria-controls="biljeske-sloj" data-testid="prijava-notes">Razvojne bilješke od predaje</button></div>
@@ -1062,6 +1069,9 @@ strong { font-weight: var(--weight-bold); }
 <p>Stranica pokazuje ono što je aplikacija tada imala: vozila u pokretu na karti, iscrtana istim motorom kretanja kao na zaslonu, uz običan četvrtak 24. rujna kao usporedbu; bicikle na stanicama; zatvorene ulice; rečenicu i popis „U blizini” kakve je pisao javni zaslon; stanje usluge i brojke izračunane iz same snimke, svaku s opisom izračuna. To je snimka, a ne simulacija: ništa na stranici nije izmišljeno, ne zove se nijedan živi izvor i nema nijedne brojke o ljudima. Objavljeni su samo izvedeni položaji vozila, a ZET-ovi sirovi okviri i dalje se ne poslužuju; izvori i licence nalaze se u <a href="https://github.com/matijarma/vidikovac/blob/main/docs/izvori.md">popisu izvora</a>.</p></article>
 <article class="note" aria-labelledby="biljeska-2026-10-02-h"><h3 id="biljeska-2026-10-02-h"><time datetime="2026-10-02">2. listopada 2026.</time> · Snimka kao nadzorna ploča</h3>
 <p>Stranica <code>/snimka/</code> preuređena je u jedan prikaz: karta, ploče, glasovi, vremenska crta i jedan sat, a izvještaj ispod njega postao je dosje. Snimka sada traje do petka 2. listopada u 12:00, pa uključuje i četvrtak te petak ujutro kao uobičajene dane, a karta crta mrežu liniju po liniju: svijetle linije s vozilom, tamne one koje su po voznom redu trebale imati vozilo. Iz snimke su nastali i otvoreni podaci: izvedeni nizovi (po minuti, po liniji, po stanici BAJS-a, zatvorene ulice) mogu se preuzeti kao CSV, JSON i GeoJSON pod Otvorenom dozvolom, s ZET-ovom rečenicom doslovno, i navedeni su u katalogu <code>/open/catalog.json</code> kao arhivski skup, što je prvi put da Kaj ima? vraća Gradu ono što je izveo (<a href="https://github.com/matijarma/vidikovac/blob/main/docs/history/snimka-2026-10.md">opis stranice</a>, <a href="https://github.com/matijarma/vidikovac/blob/main/docs/izvori.md">popis izvora</a>). Završna kartica „I danas” jednom čita javni sažetak aplikacije i označena je „uživo, nije snimka”; sve ostalo na stranici dolazi iz izvedenog skupa podataka, bez ijedne brojke o ljudima.</p></article>
+<article class="note" aria-labelledby="biljeska-2026-12-04-h"><h3 id="biljeska-2026-12-04-h"><time datetime="2026-12-04">4. prosinca 2026.</time> · Prijava nije prihvaćena</h3>
+<p>Grad Zagreb je 4. prosinca 2026. obavijestio da za projekt nije dodijeljena potpora: na završnoj rang-listi projekt je rangiran pod rednim brojem 118. (<a href="https://github.com/matijarma/vidikovac/blob/main/docs/prijava/odluka-2026-12-04.pdf">službena obavijest</a>, KLASA 421-01/26-007/173, URBROJ 251-15-01-26-3).</p>
+<p>Aplikacija ostaje jer je njezin autor koristi svaki dan, ali bez onoga što je prijava predlagala za javne zaslone: bez zaslona, koda i kratkih sesija. Kaj ima? postaje besplatna web-aplikacija koju Matija Radeljak nudi osobno, na vlastitoj domeni, i otvara se odmah, svakome. Prijedlog iznad ostaje onakav kakav je predan.</p></article>
     </aside>
   </div>
   <section class="cover" id="vrh" aria-labelledby="cover-h">

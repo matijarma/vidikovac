@@ -359,24 +359,6 @@ describe('a breadth mark\'s row on Karta (F5: the yellow dot opens its row)', ()
     expect(nearbyTitleKind(OPEN)).toBe('name');
   });
 
-  it('a power cut under way says until when, the street with its numbers whole and the hours; one tomorrow says the day before its start', () => {
-    const until = at('2026-09-11T16:00:00');
-    const sub = createDefaultI18n('hr').t('kiosk.nearby.cut.struja', { from: '08:00', until: '16:00' });
-    const cut: NearbyRow = {
-      id: 'cut:hep1', kind: 'cut', atMs: until, untilMs: until, always: false, title: 'Ilica 12-14', titleShort: 'Ilica', sub,
-      live: false, source: 'prekidi', map: point(15.975, 45.813),
-      detail: { kind: 'cut', utility: 'struja', street: 'Ilica', fromMs: at('2026-09-11T08:00:00'), untilMs: until, allDay: false },
-    };
-    const el = detail(cut)!;
-    expect(el.dataset.kind).toBe('cut');
-    expect(text(el.querySelector('.city-kicker'))).toBe('do 16:00 · bez struje 08:00–16:00');
-    expect(text(el.querySelector('h3'))).toBe('Ilica 12-14');
-    expect(nearbyTitleKind(cut)).toBe('address');
-    const start = at('2026-09-12T09:00:00');
-    const tomorrow = detail({ ...cut, atMs: start, untilMs: at('2026-09-12T13:00:00'), sub: createDefaultI18n('hr').t('kiosk.nearby.cut.struja', { from: '09:00', until: '13:00' }) })!;
-    expect(text(tomorrow.querySelector('.city-kicker'))).toBe('sutra 09:00 · bez struje 09:00–13:00');
-  });
-
   it('a road state: until when, the road and the state in plain words', () => {
     const road: NearbyRow = {
       id: 'road:hak1', kind: 'road', atMs: at('2026-09-11T20:00:00'), always: false, title: 'Savska cesta', sub: 'zatvoreno za promet',

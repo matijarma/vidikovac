@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { UPSTREAM_TIMEOUT_MS } from '../../worker/feed/http';
 import { parseNotes, render } from '../../scripts/build-prijava.mjs';
+import { SITE } from '../../shared/site';
 
 const read = (p: string) => readFileSync(new URL(`../../docs/prijava/${p}`, import.meta.url), 'utf8');
 const headingIndex = (md: string, heading: string) => {
@@ -137,7 +139,14 @@ describe('/prijava/: the submitted text and the development-notes layer', () => 
     expect(built.warnings).toEqual([]);
     // Compared as booleans: a failing diff of a 1.3 MB page helps nobody; rebuild with `npm run build:prijava`.
     expect(built.hosted === hosted, 'app/prijava/index.html is stale or hand-edited').toBe(true);
-    expect(readFileSync(root('app/prijava/prijava.js'), 'utf8')).toBe(read('src/prijava.js'));
+    expect(readFileSync(root('app/prijava/prijava.js'), 'utf8')).toBe(built.script);
+  });
+
+  it('the live tiles refresh only on the app\'s own host, read from shared/site.json', () => {
+    const script = readFileSync(root('app/prijava/prijava.js'), 'utf8');
+    expect(read('src/prijava.js')).not.toMatch(/aningfilm/);
+    expect(script).not.toMatch(/aningfilm/);
+    expect(script).toContain(`location.hostname !== '${SITE.host}'`);
   });
 
   it('the article minus the layer is, byte for byte, the article rendered from prijedlog-projekta.md without it', () => {
@@ -205,4 +214,39 @@ describe('/prijava/: the submitted text and the development-notes layer', () => 
     expect(md).not.toMatch(/—|…| -- /);
     expect(md).not.toMatch(/(?<![\p{L}])zid/iu);
   });
+
+  // Rework 2026-12: the City declined the application on 4 December 2026. The hosted page says so in a banner between
+  // the status line and the document, outside the article, and links the official letter; the article stays as filed.
+  const DECISION = /<aside class="decision" [^>]*data-testid="prijava-decision"[^>]*>([\s\S]*?)<\/aside>/;
+  it('shows the decline between the status line and the document, outside <main>, on the hosted page only', () => {
+    const banner = DECISION.exec(hosted);
+    expect(banner).toBeTruthy();
+    expect(banner![1]).toContain('Prijava nije prihvaćena.');
+    expect(banner![1]).toContain('Grad Zagreb je 4. prosinca 2026. obavijestio da projekt nije dobio potporu (118. mjesto na rang-listi).');
+    expect(banner![1]).toMatch(/<a href="\/prijava\/odluka-2026-12-04\.pdf"[^>]*>Službena obavijest \(PDF\)<\/a>/);
+    const at = hosted.indexOf('data-testid="prijava-decision"');
+    expect(at).toBeGreaterThan(hosted.indexOf('</header>'));
+    expect(at).toBeLessThan(hosted.indexOf('<main class="doc" id="sadrzaj">'));
+    expect(article(hosted).replace(LAYER, '')).not.toMatch(/prijava-decision|nije prihvaćena|odluka-2026-12-04/);
+    expect(render().file).not.toMatch(/prijava-decision|nije prihvaćena/);
+    expect(render({ notes: false }).hosted).toContain('data-testid="prijava-decision"');
+  });
+
+  it('serves the official letter byte for byte at /prijava/ and keeps the same file in the repository', () => {
+    // SHA-256 of "3 OBAVIJEST - DOSTAVLJA SE_4_65.pdf", the City's letter of 4 December 2026 (KLASA 421-01/26-007/173).
+    const LETTER_SHA256 = 'e97bdd23793fd8bfc1abc6caf596e6304d2c809a3f0773e050c180df1574457b';
+    for (const path of ['app/public/prijava/odluka-2026-12-04.pdf', 'docs/prijava/odluka-2026-12-04.pdf']) {
+      expect(existsSync(root(path)), path).toBe(true);
+      expect(createHash('sha256').update(readFileSync(root(path))).digest('hex'), path).toBe(LETTER_SHA256);
+    }
+  });
+
+  it('closes the development notes with the decline, dated 4 December 2026, linking the letter in the repository', () => {
+    const { entries } = parseNotes(read('razvojne-biljeske.md'));
+    const last = entries.at(-1)!;
+    expect(last.iso).toBe('2026-12-04');
+    expect(last.date).toBe('4. prosinca 2026.');
+    expect(last.paragraphs.join(' ')).toContain('](https://github.com/matijarma/vidikovac/blob/main/docs/prijava/odluka-2026-12-04.pdf)');
+  });
 });
+
