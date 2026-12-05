@@ -38,6 +38,9 @@ export const CITY_EXCLUDED_EVENTS: ReadonlySet<string> = new Set([
   'twin_hindsight_sign',
   'twin_order',
   'twin_plan',
+  'twin_history_dropped',
+  'twin_history_refused',
+  'twin_poll_backoff',
   'static_watch',
   // Page engagement (worker/engagement.ts) is not the City's demand set: it is
   // read only, folded per cohort, through MetricsDO.engagementCells.

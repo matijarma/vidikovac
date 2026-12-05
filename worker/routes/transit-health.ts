@@ -201,7 +201,9 @@ export async function departuresCheck(env: Env, state: TransitReleaseState, nowM
 // (same three runtime identities, same deploymentReadiness call) because this route also needs the
 // Twin's collector health from the same round trip. Kept duplicated on purpose while lane B's review
 // fixes land in this file; fold both into one gatherer afterwards (W2F follow-up).
-export async function transitHealthResponse(env: Env): Promise<Response> {
+// It runs in CityDO since the rework (worker/do/city-do.ts); `front` is then the front Worker's deployment id, which
+// the router's admin target passes along, so a lagging CityDO is judged like every other runtime.
+export async function transitHealthResponse(env: Env, front: string | null = env.CF_VERSION_METADATA?.id ?? null): Promise<Response> {
   const nowMs = Date.now();
   const [twin, metrics, catalogue, twinTransit, catalogueTransit, learning] = await Promise.allSettled([
     Promise.resolve().then(() => twinStub(env).health()),
@@ -214,11 +216,11 @@ export async function transitHealthResponse(env: Env): Promise<Response> {
     Promise.resolve().then(async () => { const status: LearningBaselineStatus = await twinStub(env).learningBaseline(); return status; }),
   ]);
   const requiredPaging = typeof (MetricsDO.prototype as unknown as { page?: unknown }).page === 'function';
-  const deployment = deploymentReadiness(env.CF_VERSION_METADATA?.id ?? null, twin, metrics, requiredPaging, catalogue);
+  const deployment = deploymentReadiness(front, twin, metrics, requiredPaging, catalogue);
   const state = await loadTransitRelease(env);
   const [catalogueEntry, departures] = await Promise.all([catalogueEntryCheck(env, state, nowMs), departuresCheck(env, state, nowMs)]);
   const contract = readinessContract({
-    deployment, front: transitIdentityOf(env.CF_VERSION_METADATA?.id ?? null, state),
+    deployment, front: transitIdentityOf(front, state),
     twin: twinTransit as PromiseSettledResult<TwinTransitIdentity>, catalogue: catalogueTransit as PromiseSettledResult<TransitIdentity>, catalogueEntry, departures,
   });
   // `deployment` and `collector` first and unchanged; the contract's fields and the learning epoch beside them.

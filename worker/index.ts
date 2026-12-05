@@ -1,71 +1,41 @@
-import { withoutEdgeTransforms } from './security-headers';
+// The Worker's entry: the cached router for every request that reaches it (worker/router.ts), the ten-minute
+// watchdog cron, and the Durable Object classes, re-exported so the migration in wrangler.jsonc can bind them.
 import type { Env } from './env';
-import { VERSION } from './config';
-import { json } from './http';
-import { handleFeed } from './routes/feed';
-import { handleAdmin } from './routes/admin';
-import { handleOpen } from './routes/open';
-import { handleStats } from './routes/stats';
-import { handleSnimka } from './routes/snimka';
-import { handleStatistikaV2 } from './routes/statistika-v2';
-import { handleStatistika } from './routes/statistika';
-import { handleMaps } from './routes/maps';
-import { handleCity } from './routes/city';
-import { handleEngagement } from './routes/engagement';
 import { catalogueStub } from './do/catalogue-do';
+import { historyStub } from './do/history-do';
+import { HISTORY_WATCHDOG_MONTHS, recentZagrebMonths } from './do/names';
 import { twinStub } from './do/twin-do';
 import { logError } from './log';
+import { handleFetch } from './router';
 
-// Durable Object classes are re-exported from the entry module so the migration
-// in wrangler.jsonc can bind them. Storage survives because the class names
-// never change.
 export { MetricsDO } from './metrics-do';
 export { TwinDO } from './do/twin-do';
+export { HistoryDO } from './do/history-do';
 export { CatalogueDO } from './do/catalogue-do';
 export { FeedDO } from './do/feed-do';
 export { CityDO } from './do/city-do';
-export { json } from './http';
-
-export type RouteHandler = (
-  request: Request,
-  env: Env,
-  ctx: ExecutionContext,
-  url: URL,
-) => Promise<Response | null>;
-
-// Order matters only for overlapping prefixes; each handler returns null when
-// the path is not its own. Static assets answer everything the Worker declines.
-const ROUTES: RouteHandler[] = [handleEngagement, handleCity, handleFeed, handleAdmin, handleMaps, handleOpen, handleStats, handleStatistikaV2, handleStatistika, handleSnimka];
+export type { RouteHandler } from './router';
 
 export default {
-  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    const url = new URL(request.url);
-    if (url.pathname === '/api/health') {
-      return json({
-        ok: true,
-        version: VERSION,
-        deploymentId: env.CF_VERSION_METADATA?.id ?? null,
-        time: new Date().toISOString(),
-      });
-    }
-    for (const handler of ROUTES) {
-      const response = await handler(request, env, ctx, url);
-      if (response) return withoutEdgeTransforms(response);
-    }
-    if (url.pathname.startsWith('/api/')) {
-      return json({ error: 'not-found' }, 404);
-    }
-    return withoutEdgeTransforms(await env.ASSETS.fetch(request));
-  },
-  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    // The twin's alarm chain is self-rearming; the ten-minute cron is only
-    // its watchdog, restarting a chain an isolate reset may have dropped.
-    // Feeds are fetched on demand by FeedDO; CatalogueDO also watches ZET's static timetable once an hour.
-    await Promise.all([
-      catalogueStub(env)?.ensureRunning(),
+  fetch: (request: Request, env: Env, ctx: ExecutionContext): Promise<Response> => handleFetch(request, env, ctx),
+  async scheduled(controller: ScheduledController, env: Env): Promise<void> {
+    // The twin's alarm chain re-arms itself; this cron is only its watchdog, restarting a chain an isolate reset or a
+    // day's exhausted write limit may have dropped (read-only unless the alarm is missing). The catalogue's daily
+    // import and timetable watch, and the history months' alarms, need a nudge once an hour: the first run of each
+    // hour. History is poked on the last four months (finalising, rollups, exports and prunes reach that far back);
+    // every ten minutes that would be 576 requests a day against the class's ceiling, hourly it is 96.
+    const jobs: Promise<unknown>[] = [
       twinStub(env).ensureRunning().catch((error) => logError('twin_watchdog_failed', error)),
-    ]);
+    ];
+    if (new Date(controller.scheduledTime).getUTCMinutes() < 10) {
+      const catalogue = catalogueStub(env);
+      if (catalogue) jobs.push(catalogue.ensureRunning().catch((error) => logError('catalogue_watchdog_failed', error)));
+      if (env.HISTORY_DO) {
+        for (const month of recentZagrebMonths(controller.scheduledTime, HISTORY_WATCHDOG_MONTHS)) {
+          jobs.push(historyStub(env, month).ensureRunning().catch((error) => logError('history_watchdog_failed', error)));
+        }
+      }
+    }
+    await Promise.all(jobs);
   },
 } satisfies ExportedHandler<Env>;
-
-export { HistoryDO } from './do/history-do';

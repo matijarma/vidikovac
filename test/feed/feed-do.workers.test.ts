@@ -289,7 +289,11 @@ describe('the twin-fed zet-rt module', () => {
     expect(snapshot.status).toBe('live');
     expect(snapshot.sources?.zet.status).toBe('live');
     expect(snapshot.items.some((item) => item.id === 'vehicle:a')).toBe(true);
-    expect(response.headers.get(TTL_HEADER)).toBe(String(Math.ceil((T * 1000 + FEED_TICK_MS + TICK_CUSHION_MS - nowMs) / 1000)));
+    // Until the twin's own next wake on its phased poll grid (worker/twin/poll.ts), never past one tick and its cushion.
+    const ttl = Number(response.headers.get(TTL_HEADER));
+    expect(ttl).toBe(Math.ceil((Date.parse(snapshot.validUntil!) - nowMs) / 1000));
+    expect(ttl).toBeGreaterThanOrEqual(1);
+    expect(ttl).toBeLessThanOrEqual(Math.ceil((FEED_TICK_MS + TICK_CUSHION_MS) / 1000));
     const rows = await f.inside((_instance, state) => state.storage.sql.exec('SELECT module FROM snapshot').toArray());
     expect(rows).toEqual([]);
   });

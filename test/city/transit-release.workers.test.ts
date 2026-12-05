@@ -1,7 +1,7 @@
-import {createExecutionContext,env,runInDurableObject} from 'cloudflare:test';
+import {env,runInDurableObject} from 'cloudflare:test';
 import {afterEach,beforeAll,describe,expect,it,vi} from 'vitest';
 import type {Env} from '../../worker/env';
-import {handleCity} from '../../worker/routes/city';
+import {cityResponse} from '../../worker/do/city-do';
 import {catalogueStub} from '../../worker/do/catalogue-do';
 import {CITY_PREFIX,MANIFEST_KEY,emptyManifest,importSchedule,readManifest} from '../../worker/city/catalogue';
 import {contentHash} from '../../worker/city/normalize';
@@ -84,7 +84,7 @@ const culture:CatalogueEntry={id:'culture',name:'Kultura',url:'https://data.zagr
 const rail:CatalogueEntry={...legacyEntry([{hash:'b'.repeat(64),bytes:5,part:'00'}]),id:'hz-schedule',name:'HŽPP GTFS'};
 async function board(binding:Fetcher,operator:'zet'|'hz',stop:string,appEnv='test'){
   const url=new URL(`https://city.test/api/city/departures?operator=${operator}&stop=${stop}`);
-  const response=await handleCity(new Request(url),{...testEnv,APP_ENV:appEnv,ASSETS:binding,RL_OPEN:{limit:async()=>({success:true})}} as Env,createExecutionContext(),url);
+  const response=await cityResponse(new Request(url),{...testEnv,APP_ENV:appEnv,ASSETS:binding} as Env);
   expect(response?.status).toBe(200);
   return await response!.json() as DepartureBoard;
 }

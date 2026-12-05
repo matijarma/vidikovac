@@ -24,10 +24,16 @@ export function goldenExport(day: string): Uint8Array {
   return bytes(EXPORTS[`../fixtures/golden/history/exports/${day}.jsonl.gz`]);
 }
 
+/** The twin goldens the history goldens were captured from (scripts/golden-history.mjs --deliveries). A twin golden
+ * added later (the December morning, 2026-12-03) is the twin's own fixture, not an input of these goldens. */
+export const GOLDEN_HISTORY_INPUTS = ['2026-09-21-1715-1744', '2026-09-28-0530-0630-peak'] as const;
+
 /** The twin's 15-minute deliveries in time order: the windows each replay closed, then the one still open. */
 export async function goldenDeliveries(): Promise<HistoryDelivery[]> {
   const out: HistoryDelivery[] = [];
-  for (const path of Object.keys(TWIN).sort()) {
+  for (const name of GOLDEN_HISTORY_INPUTS) {
+    const path = `../fixtures/golden/twin/${name}.deliveries.json.gz`;
+    if (!(path in TWIN)) throw new Error(`history goldens: missing twin deliveries ${name}`);
     const { complete, tail } = JSON.parse(await gunzip(bytes(TWIN[path]))) as { complete: HistoryDelivery[]; tail: HistoryDelivery[] };
     out.push(...complete, ...tail);
   }

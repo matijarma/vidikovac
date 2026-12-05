@@ -17,6 +17,7 @@
     "./twin/**/*.test.ts",
     "./docs/prijava.test.ts",
     "./e2e/local-network.test.ts",
+    "./scripts/export-learned-state.test.ts",
     "./scripts/frames-sample.test.ts",
     "./scripts/transit-release-determinism.test.ts"
   ],

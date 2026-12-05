@@ -9,7 +9,6 @@ import {
   type ObservationSalts,
   type TransitStoreOptions,
 } from '../../worker/twin/transit-history-store';
-import { HistoryArchive } from '../../worker/twin/history-archive';
 import { historyMonths, type HistoryBatch, type HistoryCoverage } from '../../worker/twin/history-batch';
 import {
   HISTORY_DELIVERY_MS,
@@ -84,13 +83,17 @@ const checkpointOf = (store: TransitHistoryStore, stream: string): EpisodeCheckp
   const row = new Map(store.toJSON().cursors).get(stream);
   return row ? (JSON.parse(row.body) as { checkpoint: EpisodeCheckpoint }).checkpoint : emptyEpisodeCheckpoint();
 };
-/** The current history object accepts version-1 batches; a delivery's fields are a superset. */
+/** The twin's deliveries go to the month object as they are (HistoryDO.deliver, lane L6). */
 const deliverTo =
   (h: DurableObjectStub<HistoryDO>) =>
-  async (delivery: HistoryDelivery): Promise<HistoryDeliveryAck> => {
-    const result = await h.ingest({ ...delivery, version: 1 });
-    return { accepted: !result.duplicate, duplicate: result.duplicate };
-  };
+  (delivery: HistoryDelivery): Promise<HistoryDeliveryAck> => h.deliver(delivery);
+/** A hand-made batch as the delivery the twin would send: its window spans what it carries. */
+function deliveryOf(b: HistoryBatch): HistoryDelivery {
+  const times = [...b.cells.map((c) => c.bucketStartMs), ...b.visits.map((v) => v.evidenceThroughMs),
+    ...b.expected.map((x) => x.originalScheduledMs), ...b.coverage.map((c) => c.fromMs)];
+  const { version: _v, ...rest } = b;
+  return { ...rest, version: 2, fromMs: times.length ? Math.min(...times) : 0, throughMs: times.length ? Math.max(...times) : 0 };
+}
 /** Closes every window before `atMs` and hands what waits to the history object. */
 async function deliverAll(store: TransitHistoryStore, h: DurableObjectStub<HistoryDO>, atMs: number) {
   store.beginTick(atMs);
@@ -290,17 +293,17 @@ describe('Twin extraction and isolated month archive', () => {
   });
   it('S5 outages cannot advance the source watermark; partly observed hours stay unknown', async () => {
     const h = history();
-    await h.ingest({
+    await h.deliver(deliveryOf({
       ...batch(),
       coverage: [{ fromMs: START, toMs: START + 60000, fresh: true, joined: true, sourceThroughMs: START + 40000 }],
-    });
-    await h.ingest({
+    }));
+    await h.deliver(deliveryOf({
       ...batch(2),
       cells: [],
       coverage: [
         { fromMs: START + 60000, toMs: START + 50 * 60000, fresh: false, joined: false, sourceThroughMs: null },
       ],
-    });
+    }));
     const data = await h.read(query()),
       result = buildTransitReport(data.cells, query(), START + HOUR_MS, data.collected, names);
     expect(result.collected.persistedThroughMs).toBe(START + 40000);
@@ -384,147 +387,16 @@ describe('Twin extraction and isolated month archive', () => {
   });
 });
 
-describe('HistoryDO', () => {
-  it('deduplicates batches, rejects conflicting retries and wrong months', async () => {
-    const h = history();
-    expect(await h.ingest(batch())).toEqual({ duplicate: false });
-    expect(await h.ingest(batch())).toEqual({ duplicate: true });
-    await expect(Promise.resolve(h.ingest({ ...batch(), cells: [] }))).rejects.toThrow('conflicting');
-    await expect(Promise.resolve(h.ingest({ ...batch(2), month: '2026-12' }))).rejects.toThrow('wrong shard');
-  });
-  it('S3 indexes a ninety-day selection without scanning unrelated cells', async () => {
-    await runInDurableObject(history(), (_i, ctx) => {
-      const archive = new HistoryArchive(ctx.storage),
-        q = { ...query(START, START + 90 * DAY_MS), platformId: 'wanted' };
-      const base = durationCell(
-        extract(
-          [report(0, 80, stopContext()), report(10, 140, stopContext()), report(20, 220, stopContext())],
-          lookupOf([]),
-        )[0].episode,
-        options,
-      )!;
-      ctx.storage.transactionSync(() => {
-        for (let hour = 0; hour < 90 * 24; hour++) {
-          const row = { ...base, bucketStartMs: START + hour * HOUR_MS, bucketEndMs: START + (hour + 1) * HOUR_MS };
-          archive.add({ ...row, entityId: 'wanted' } as typeof base);
-          // 100001 unrelated rows reproduce the rejected whole-range scan.
-          for (let n = 0; n < 47; n++)
-            ctx.storage.sql.exec(
-              'INSERT INTO history_cells VALUES (?,?,?,?,?,?,?,?,?,?)',
-              `other-${n}`,
-              row.bucketStartMs,
-              '2026-11-23',
-              'stop-dwell',
-              `other-${n}`,
-              '3',
-              0,
-              'tram',
-              '',
-              '{}',
-            );
-        }
-      });
-      const start = performance.now(),
-        result = archive.readCells(q);
-      expect(result.cells).toHaveLength(1);
-      expect(result.cells[0].observedBuckets).toHaveLength(2160);
-      expect(result.rowsRead).toBeLessThan(10000);
-      expect(performance.now() - start).toBeLessThan(5000);
-    });
-  }, 30000);
-  it('routes civil months correctly at Zagreb midnight and DST', () => {
-    expect(historyMonths(Date.parse('2026-10-31T23:00:00Z'), Date.parse('2026-11-01T01:00:00Z'))).toEqual(['2026-11']);
-    expect(historyMonths(Date.parse('2026-08-31T22:00:00Z'), Date.parse('2026-11-29T23:00:00Z'))).toEqual([
-      '2026-09',
-      '2026-10',
-      '2026-11',
-    ]);
-  });
-  it('exports a closed Zagreb day once using immutable conditional R2 writes', async () => {
-    const h = history();
-    await h.ingest(batch());
-    const at = Date.parse('2026-11-25T12:00:00Z');
-    expect(await h.exportDay('2026-11-23', at)).toBe(true);
-    // R2 succeeded but the durable acknowledgement was lost: recompress and
-    // verify the same immutable bytes before accepting the retry.
-    await runInDurableObject(h, (_i, ctx) => {
-      ctx.storage.sql.exec("UPDATE history_exports SET state='sealed' WHERE day='2026-11-23'");
-    });
-    expect(await h.exportDay('2026-11-23', at)).toBe(false);
-    expect(await e.RECORDINGS!.head('private/history/2026-11-23.jsonl.gz')).not.toBeNull();
-    expect(await h.ingest(batch(2))).toMatchObject({ rejected: 'sealed-day' });
-    await expect(Promise.resolve(h.exportDay('2026-11-25', at))).rejects.toThrow('not closed');
-  });
-  it('retains boarding bounds as actual passenger-wait kernel input and original expectations', async () => {
-    const h = history(),
-      ctx = stopContext(),
-      visits = extract([report(0, 80, ctx), report(10, 140, ctx), report(20, 220, ctx)], lookupOf([]))
-        .map((f) => ({ ...f.episode, expectedKey: 'original' }))
-        .filter((v) => v.kind === 'stop');
-    const scope = {
-      platformId: 'platform',
-      routeId: '3',
-      direction: 0 as const,
-      mode: 'tram' as const,
-      proxy: 'arrival' as const,
-    };
-    await h.ingest({
-      ...batch(),
-      cells: [],
-      visits,
-      expected: [
-        {
-          key: 'original',
-          scope,
-          serviceSpellId: 'service',
-          serviceDate: '2026-11-23',
-          epoch: context().epoch,
-          originalScheduledMs: START + 10000,
-          eventId: null,
-          eligibility: 'eligible',
-          observedService: false,
-          trustedActiveTripNoService: false,
-          genericCanceled: true,
-        },
-      ],
-    });
-    await runInDurableObject(h, (_i, ctx) => {
-      const archive = new HistoryArchive(ctx.storage);
-      expect(archive.finalizeWait(scope, START, options)).toBe(true);
-      expect(archive.finalizeWait(scope, START, options)).toBe(false);
-      const c = archive.readCells({ ...query(), platformId: 'platform' }).cells[0];
-      expect(c.kind).toBe('passenger-wait');
-      if (c.kind === 'passenger-wait') {
-        expect(c.summary.whole.unknownMs).toBe(HOUR_MS);
-        expect(c.summary.whole.meanUpperSec).toBeNull();
-      }
-    });
-  });
-  it('drains scheduled-hour jobs without observations or source coverage, preserving unknown exposure', async () => {
-    const h = history();
-    const scope = { platformId: 'platform', routeId: '3', direction: 0 as const, mode: 'tram' as const, proxy: 'arrival' as const };
-    await h.ingest({ ...batch(), cells: [], expected: [0, 1].map((hour) => ({
-      key: `unobserved-${hour}`, scope, serviceSpellId: 'service', serviceDate: '2026-11-23',
-      epoch: context().epoch, originalScheduledMs: START + hour * HOUR_MS + 10_000,
-      eventId: null, eligibility: 'eligible' as const, observedService: false,
-      trustedActiveTripNoService: false, genericCanceled: false,
-    })) });
-    await runInDurableObject(h, (_i, ctx) => {
-      const archive = new HistoryArchive(ctx.storage);
-      expect(archive.finalizeHours(START + 4 * HOUR_MS)).toBe(2);
-      expect(archive.finalizeHours(START + 4 * HOUR_MS)).toBe(0);
-      const cells = archive.readCells({ ...query(START, START + 2 * HOUR_MS), platformId: 'platform' }).cells;
-      expect(cells).toHaveLength(1); // the reader merges the two hourly cells
-      for (const cell of cells) {
-        expect(cell.kind).toBe('passenger-wait');
-        if (cell.kind !== 'passenger-wait') throw new Error('wrong cell kind');
-        expect(cell.observedBuckets).toHaveLength(2);
-        expect(cell.summary.whole.unknownMs).toBe(2 * HOUR_MS);
-        expect(cell.summary.whole.meanUpperSec).toBeNull();
-        expect(cell.summary.whole.freshJoinedMs).toBe(0);
-      }
-    });
-  });
+// The month object's own behaviour (dedupe, refusals, floor, finalisation, rollups, exports and the legacy import) is
+// lane L6's: test/twin/history-{deliver,import,golden,today}.workers.test.ts and scripts/history-sealed-day.mjs. What
+// stays here is the twin's side of the contract, delivered to a real month object.
+it('routes civil months correctly at Zagreb midnight and DST', () => {
+  expect(historyMonths(Date.parse('2026-10-31T23:00:00Z'), Date.parse('2026-11-01T01:00:00Z'))).toEqual(['2026-11']);
+  expect(historyMonths(Date.parse('2026-08-31T22:00:00Z'), Date.parse('2026-11-29T23:00:00Z'))).toEqual([
+    '2026-09',
+    '2026-10',
+    '2026-11',
+  ]);
 });
 
 it('rotates deployment pseudonyms while keeping the private source cursor', () => {
@@ -542,20 +414,6 @@ it('rotates deployment pseudonyms while keeping the private source cursor', () =
   b.prune(START + 2 * DAY_MS);
   expect(b.toJSON().aliases).toEqual([]);
 });
-it('closed-day rollups retain exact DST hours and use indexed selected reads', async () => {
-  await runInDurableObject(history(), (_i, ctx) => {
-    const archive = new HistoryArchive(ctx.storage),
-      start = Date.parse('2026-10-24T22:00:00Z');
-    for (let i = 0; i < 25; i++)
-      archive.add({ ...cell(), bucketStartMs: start + i * HOUR_MS, bucketEndMs: start + (i + 1) * HOUR_MS });
-    archive.rollupDay('2026-10-25');
-    const result = archive.readCells({ ...query(start, start + 25 * HOUR_MS), crossingId: 'crossing' });
-    expect(result.cells).toHaveLength(1);
-    expect(result.cells[0].observedBuckets).toHaveLength(25);
-    expect(result.rowsRead).toBeLessThan(5);
-  });
-});
-
 it('the Worker reader fans out over the real month objects using the same query contract', async () => {
   const { historyStub } = await import('../../worker/do/history-do');
   const { readTransitHistory } = await import('../../worker/twin/history-reader');
@@ -566,23 +424,15 @@ it('the Worker reader fans out over the real month objects using the same query 
     ['2026-10', Date.parse('2026-10-10T08:00:00Z')],
     ['2026-11', Date.parse('2026-11-10T08:00:00Z')],
   ] as const) {
-    await historyStub(e, month).ingest({
+    await historyStub(e, month).deliver(deliveryOf({
       ...batch(),
       month,
       cells: [{ ...cell(), bucketStartMs: at, bucketEndMs: at + HOUR_MS }],
-    });
+    }));
   }
   const result = await readTransitHistory(e, { ...query(from, to), crossingId: 'crossing' }, to);
   expect(result.rows).toHaveLength(1);
   expect(result.rows[0]).toMatchObject({ samples: 3 });
-});
-
-it('does not accept a conflicting existing immutable export', async () => {
-  const h = history(),
-    at = Date.parse('2026-11-25T12:00:00Z');
-  await h.ingest(batch());
-  await e.RECORDINGS!.put('private/history/2026-11-23.jsonl.gz', 'conflicting bytes');
-  await expect(Promise.resolve(h.exportDay('2026-11-23', at))).rejects.toThrow('conflicting immutable export');
 });
 
 it('a tram without an actual source clock prevents complete route join exposure', async () => {

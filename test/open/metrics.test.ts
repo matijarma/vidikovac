@@ -14,7 +14,7 @@ function writeFailures(spy: { mock: { calls: unknown[][] } }): string[] {
 describe('metric vocabulary', () => {
   it('accepts every live server event exactly once, and nothing session-bound', () => {
     expect([...METRIC_EVENTS].sort()).toEqual(
-      ['source_fetch', 'twin_tick', 'twin_hindsight', 'twin_hindsight_sign', 'twin_order', 'twin_plan', 'static_watch', 'twin_acquisition', 'twin_processing', 'twin_measurement', 'page_visible', 'page_engaged'].sort(),
+      ['source_fetch', 'twin_tick', 'twin_hindsight', 'twin_hindsight_sign', 'twin_order', 'twin_plan', 'twin_history_dropped', 'twin_history_refused', 'twin_poll_backoff', 'static_watch', 'twin_acquisition', 'twin_processing', 'twin_measurement', 'page_visible', 'page_engaged'].sort(),
     );
     expect([...RETIRED_EVENTS].sort()).toEqual(['evaluation', 'hitno_view', 'kiosk_online', 'over_cap', 'scan_fail', 'session_end', 'session_start']);
     expect([...METRIC_EVENTS, ...RETIRED_EVENTS].sort()).toEqual([...SERVER_EVENTS].sort());
@@ -41,7 +41,7 @@ describe('metric vocabulary', () => {
     // EXPORT_KINDS lives only in shared/metric-events.ts (R-44); metrics.ts no
     // longer duplicates it.
     expect(EXPORT_KINDS).toEqual(['copy', 'share', 'ics', 'geojson', 'print']);
-    expect(LAYERS).toHaveLength(6);
+    expect(LAYERS).toEqual(['grad-sada', 'u-pokretu', 'zrak-i-nebo', 'uprava-i-pravo', 'kultura']);
   });
 });
 

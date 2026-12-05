@@ -115,6 +115,17 @@ export const PROBES: readonly Probe[] = Object.freeze([
   ret('wall', 'WP0', '[data-testid=kiosk-stop-presentation]'),
 ]);
 
+/** Surfaces the December 2026 rework deleted (lane L3, docs/rework-2026-12.md "Removed": the public screen with its
+ *  QR card, safety footer, setup and settings; the phone's session end and sharing). Their probes stay in the
+ *  contract as written, but nothing has to emit them any more. */
+const REWORK_REMOVED_SURFACES: ReadonlySet<string> = new Set(['wall header', 'wall map', 'wall legend', 'QR card', 'footer', 'setup', 'settings']);
+const REWORK_REMOVED_SELECTORS: ReadonlySet<string> = new Set([
+  '[data-testid=share-city][data-action=share-city]', '[data-testid=share-code]', '[data-testid=session-ended]',
+]);
+export function removedByRework(probe: Probe): boolean {
+  return probe.kind === 'required' && (REWORK_REMOVED_SURFACES.has(probe.surface) || REWORK_REMOVED_SELECTORS.has(probe.selector));
+}
+
 export interface ProbeTokens {
   testids: string[];
   classes: string[];
@@ -197,6 +208,13 @@ describe('the probe contract itself', () => {
       'city-filter-disclosure', 't-map-menu', 'frozen-line', 'ki-domains', 'kiosk-stop-presentation',
     ]);
   });
+  it('the rework removed 32 required probes with their surfaces; the timeline, touch, phone and tab probes stay', () => {
+    const removed = PROBES.filter(removedByRework);
+    expect(removed).toHaveLength(32);
+    expect(new Set(removed.map((p) => p.surface))).toEqual(new Set([...REWORK_REMOVED_SURFACES, 'phone header', 'phone end']));
+    expect(PROBES.filter((p) => p.kind === 'required' && !removedByRework(p)).map((p) => p.surface))
+      .toEqual([...Array(7).fill('timeline'), 'touch', ...Array(4).fill('phone Sada'), 'tabs', 'tabs']);
+  });
   it('carries dir-kultura and toggle-frame[data-value] among the required probes', () => {
     const required = PROBES.filter((p) => p.kind === 'required').map((p) => p.selector);
     expect(required).toContain('[data-testid=dir-kultura]');
@@ -230,6 +248,7 @@ const red: string[] = [];
 
 describe('probe presence in app/src (red until the owning package lands)', () => {
   for (const probe of PROBES) {
+    if (removedByRework(probe)) continue;
     if (probe.kind === 'required') {
       it(`${probe.owner} emits ${probe.selector}`, () => {
         const missing = missingTokens(probe.selector, CODE);
@@ -251,6 +270,6 @@ describe('probe presence in app/src (red until the owning package lands)', () =>
 afterAll(() => {
   const lines = red.length
     ? [`Probe contract: ${red.length} of ${PROBES.length} probes red`, ...[...red].sort()]
-    : [`Probe contract: all ${PROBES.length} probes green`];
+    : [`Probe contract: all ${PROBES.filter((p) => !removedByRework(p)).length} probes green (${PROBES.filter(removedByRework).length} removed by the rework)`];
   console.log(lines.join('\n'));
 });

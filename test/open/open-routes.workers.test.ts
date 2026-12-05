@@ -1,12 +1,11 @@
-import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
+// /open/* as FeedDO answers it (worker/open/route.ts openDataResponse, called by worker/do/feed-do.ts): the bodies,
+// their cache lifetimes and `x-kajima-ttl`. The method gate, HEAD, RL_OPEN and the edge cache are the router's
+// (test/budget/router.workers.test.ts); the whole path through the Worker is test/open/integration.workers.test.ts.
 import { describe, expect, it } from 'vitest';
-import type { Env } from '../../worker/env';
 import type { ModuleId, ModuleSnapshot } from '../../worker/feed/schema';
-import { handleOpen } from '../../worker/routes/open';
+import { openDataResponse } from '../../worker/open/route';
 
-const baseEnv = env as unknown as Env;
-const admitAll: Env['RL_OPEN'] = { limit: async () => ({ success: true }) };
-const denyAll: Env['RL_OPEN'] = { limit: async () => ({ success: false }) };
+const NOW = () => new Date('2026-09-11T08:00:00Z');
 
 function snapshot(module: ModuleId, tier: ModuleSnapshot['tier'] = 'open'): ModuleSnapshot {
   return {
@@ -33,19 +32,15 @@ function snapshot(module: ModuleId, tier: ModuleSnapshot['tier'] = 'open'): Modu
 
 function fake(...snapshots: ModuleSnapshot[]) {
   const calls: ModuleId[][] = [];
-  const getModules = async (_e: Env, _c: ExecutionContext, ids: ModuleId[]) => {
+  const getModules = async (_e: unknown, _c: unknown, ids: ModuleId[]) => {
     calls.push(ids);
     return snapshots.filter((s) => ids.includes(s.module));
   };
   return { getModules, calls };
 }
 
-async function call(host: string, path: string, deps: Parameters<typeof handleOpen>[4], rl = admitAll, init: RequestInit = {}) {
-  const request = new Request(`https://${host}${path}`, init);
-  const ctx = createExecutionContext();
-  const response = await handleOpen(request, { ...baseEnv, RL_OPEN: rl }, ctx, new URL(request.url), deps);
-  await waitOnExecutionContext(ctx);
-  return response!;
+async function call(host: string, path: string, deps: { getModules: ReturnType<typeof fake>['getModules'] }) {
+  return openDataResponse(new URL(`https://${host}${path}`), (ids) => deps.getModules(null, null, ids), NOW);
 }
 
 describe('/open/*', () => {
@@ -101,27 +96,6 @@ describe('/open/*', () => {
     expect(body.adapted).toBe(true);
   });
 
-  it('caches a module snapshot at the edge for the ttl', async () => {
-    const first = fake(snapshot('emsc'));
-    await call('open-cache.test', '/open/emsc.json', { getModules: first.getModules });
-    const second = fake(snapshot('emsc'));
-    const response = await call('open-cache.test', '/open/emsc.json', { getModules: second.getModules });
-    expect(response.status).toBe(200);
-    expect(second.calls).toHaveLength(0);
-  });
-
-  it('rate-limits by IP with a JSON 429', async () => {
-    const { getModules, calls } = fake(snapshot('emsc'));
-    const response = await call('open-429.test', '/open/emsc.json', { getModules }, denyAll);
-    expect(response.status).toBe(429);
-    expect(response.headers.get('retry-after')).toBe('60');
-    await expect(response.json()).resolves.toEqual({
-      error: 'rate-limited',
-      message: 'Previše zahtjeva. Pokušaj ponovno za minutu.',
-    });
-    expect(calls).toHaveLength(0);
-  });
-
   it('serves a 503 with Retry-After when the feed layer throws', async () => {
     const getModules = async () => {
       throw new Error('kv down');
@@ -132,27 +106,22 @@ describe('/open/*', () => {
     await expect(response.json()).resolves.toEqual({ error: 'feed-unavailable' });
   });
 
-  it('404s unknown paths under /open/ and 405s non-GET', async () => {
+  it('404s unknown paths under /open/', async () => {
     const { getModules } = fake();
     expect((await call('open-404.test', '/open/nesto', { getModules })).status).toBe(404);
     // R-09: the plan's literal path-traversal case (/open/../etc) normalises
     // away at URL-construction time before it ever reaches the dispatcher;
     // an unknown but well-formed module path is the real 404 case to prove.
     expect((await call('open-404.test', '/open/unknown.json', { getModules })).status).toBe(404);
-    const post = await call('open-405.test', '/open/catalog.json', { getModules }, admitAll, { method: 'POST' });
-    expect(post.status).toBe(405);
-    expect(post.headers.get('allow')).toBe('GET, HEAD');
   });
 
-  it('strips the body from a HEAD request, including a HEAD 404', async () => {
-    const { getModules } = fake(snapshot('emsc'));
-    const okHead = await call('open-head.test', '/open/emsc.json', { getModules }, admitAll, { method: 'HEAD' });
-    expect(okHead.status).toBe(200);
-    expect(await okHead.text()).toBe('');
-    const notFoundHead = await call('open-head.test', '/open/unknown.json', { getModules }, admitAll, {
-      method: 'HEAD',
-    });
-    expect(notFoundHead.status).toBe(404);
-    expect(await notFoundHead.text()).toBe('');
+  it('tells the router how long the edge may keep each answer, and never to keep an error', async () => {
+    const { getModules } = fake(snapshot('dhmz-cap'));
+    expect((await call('open-ttl.test', '/open/catalog.json', { getModules })).headers.get('x-kajima-ttl')).toBe('3600');
+    expect((await call('open-ttl.test', '/open/', { getModules })).headers.get('x-kajima-ttl')).toBe('3600');
+    expect((await call('open-ttl.test', '/open/dhmz-cap.json', { getModules })).headers.get('x-kajima-ttl')).toBe('300');
+    expect((await call('open-ttl.test', '/open/unknown.json', { getModules })).headers.get('x-kajima-ttl')).toBe('0');
+    const failing = async () => { throw new Error('feed down'); };
+    expect((await call('open-ttl.test', '/open/emsc.json', { getModules: failing })).headers.get('x-kajima-ttl')).toBe('0');
   });
 });

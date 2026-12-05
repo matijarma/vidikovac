@@ -2,13 +2,29 @@
 // Cloudflare adapter: github.com/protomaps/PMTiles/serverless/cloudflare.
 // The archive is immutable and allowlisted; callers cannot address arbitrary R2 keys.
 import { Compression, EtagMismatch, PMTiles, ResolvedValueCache, type RangeResponse, type Source } from 'pmtiles';
+import type { Env } from '../env';
 import type { RouteHandler } from '../index';
-import { json } from '../http';
+import { clientIp, json } from '../http';
 import { logError } from '../log';
 
 export const MAP_VERSION = 'zagreb-v1';
 export const MAP_ARCHIVE = `${MAP_VERSION}.pmtiles`;
 const IMMUTABLE = 'public, max-age=31536000, immutable';
+/** RL_TILES key prefix; without that binding (a dev server, a test) RL_OPEN carries the same key. */
+const TILE_LIMIT_KEY = 'tiles';
+
+/** True when this IP is over its tile budget. Only an edge miss is charged, before any R2 work; a limiter that cannot
+ *  answer admits, like every public route's (worker/router.ts). */
+async function tileRateLimited(env: Env, request: Request): Promise<boolean> {
+  try {
+    const limiter = env.RL_TILES ?? env.RL_OPEN;
+    return !(await limiter.limit({ key: `${TILE_LIMIT_KEY}:${clientIp(request)}` })).success;
+  } catch (error) {
+    logError('map-ratelimit-failed', error);
+    return false;
+  }
+}
+
 const TILE = /^\/maps\/zagreb-v1\/(0|[1-9]\d?)\/(0|[1-9]\d{0,5})\/(0|[1-9]\d{0,5})\.mvt$/;
 
 async function decompress(data: ArrayBuffer, compression: Compression): Promise<ArrayBuffer> {
@@ -67,6 +83,8 @@ export const handleMaps: RouteHandler = async (request, env, ctx, url) => {
   const cacheKey = new Request(`${url.origin}${url.pathname}`);
   const hit = await caches.default.match(cacheKey);
   if (hit) return new Response(request.method === 'HEAD' ? null : hit.body, { status: hit.status, headers: hit.headers });
+  // A cold tile is a PMTiles directory walk and an R2 range read: charged to the tile budget first, refused uncached.
+  if (await tileRateLimited(env, request)) return json({ error: 'rate-limited' }, 429, { 'retry-after': '60' });
   try {
     const archive = new PMTiles(new R2Source(env.MAPS, ctx), directoryCache, decompress);
     const tile = await archive.getZxy(z, x, y);

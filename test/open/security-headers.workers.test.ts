@@ -1,46 +1,40 @@
 import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import type { Env } from '../../worker/env';
 import type { ModuleSnapshot } from '../../worker/feed/schema';
+import { clearFetcherOverrides, setFetcherForTest } from '../../worker/feed/registry';
+import worker from '../../worker/index';
 import { summarizeRows } from '../../worker/metrics-rows';
-import { handleOpen } from '../../worker/routes/open';
 import { handleStats } from '../../worker/routes/stats';
 import { DATA_SECURITY_HEADERS, PAGE_SECURITY_HEADERS, STATS_SECURITY_HEADERS } from '../../worker/security-headers';
 
 const testEnv = { ...(env as unknown as Env), RL_OPEN: { limit: async () => ({ success: true }) } } as Env;
 
-const CAP: ModuleSnapshot = {
+const CAP = (now: Date): ModuleSnapshot => ({
   module: 'dhmz-cap',
   tier: 'open',
   status: 'live',
-  fetchedAt: new Date().toISOString(),
+  fetchedAt: now.toISOString(),
   attribution: { text: 'Izvor: DHMZ', url: 'https://meteo.hr', licence: 'Otvorena dozvola' },
   items: [],
-};
-const getModules = async () => [CAP];
+});
 
+/** /open* through the whole Worker: the router asks FeedDO and puts the security set on the answer. */
 async function open(host: string, path: string) {
-  const request = new Request(`https://${host}${path}`);
+  setFetcherForTest('dhmz-cap', async (ctx) => CAP(ctx.now()));
   const ctx = createExecutionContext();
-  const response = await handleOpen(request, testEnv, ctx, new URL(request.url), { getModules });
+  const response = await worker.fetch(new Request(`https://${host}${path}`), testEnv, ctx);
   await waitOnExecutionContext(ctx);
-  return response!;
+  return response;
 }
+
+afterEach(() => clearFetcherOverrides());
 
 function expectHeaders(response: Response, set: Readonly<Record<string, string>>): void {
   for (const [name, value] of Object.entries(set)) expect(response.headers.get(name), name).toBe(value);
 }
 
 describe('security headers on Worker responses', () => {
-  it('/hitno is no longer the Worker\'s: the open dispatcher declines it (app/public/_redirects sends it to /)', async () => {
-    for (const path of ['/hitno', '/hitno/']) {
-      const request = new Request(`https://sec-hitno.test${path}`);
-      const ctx = createExecutionContext();
-      expect(await handleOpen(request, testEnv, ctx, new URL(request.url), { getModules })).toBeNull();
-      await waitOnExecutionContext(ctx);
-    }
-  });
-
   it('the /open/ index carries the page set, DENY and frame-ancestors none', async () => {
     const response = await open('sec-open.test', '/open/');
     expect(response.status).toBe(200);
