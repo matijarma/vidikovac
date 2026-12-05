@@ -139,20 +139,43 @@ def target_config(account_id: str | None) -> dict:
     return config
 
 
-def config_problems(state: Path, account_id: str | None) -> list:
-    """An existing config.json, as the frozen runner (no site.json beside it) would read it."""
+# The old deployment, which a config.json must never name (the repository's own name, in the User-Agent, is fine).
+STALE = {'app': re.compile(r'aningfilm|vidikovac', re.I), 'bucket': re.compile(r'vidikovac', re.I),
+         'checkName': re.compile(r'vidikovac', re.I), 'userAgent': re.compile(r'aningfilm|transit-maintenance', re.I)}
+
+
+def stale_problems(config: dict) -> list:
+    return [f'stale {key} {config[key]!r}: it names the old deployment' for key, form in STALE.items()
+            if isinstance(config.get(key), str) and form.search(config[key])]
+
+
+def frozen_view(state: Path) -> dict:
+    """config.json as the frozen runner reads it: no shared/site.json beside it, so nothing is filled in."""
+    runner = load_runner_module()
+    with mock_site(runner):
+        return runner.load_config(state)
+
+
+def config_problems(state: Path, account_id: str | None, written: dict | None = None) -> list:
+    """An existing config.json as the frozen runner would read it, or the one about to be written."""
     path = state / 'config.json'
     if not os.path.lexists(path):
-        return []
+        return stale_problems(written or {})
     runner = load_runner_module()
     try:
-        with mock_site(runner):
-            config = runner.load_config(state)
+        config = frozen_view(state)
     except runner.Abort as error:
         return [f'{path}: {error}; fix or remove it, it is never rewritten here']
+    problems = stale_problems(config)
     if account_id is not None and config.get('accountId') != account_id:
-        return [f'{path}: accountId differs from --account-id; fix or remove it']
-    return []
+        problems.append(f'{path}: accountId differs from --account-id; fix or remove it')
+    return problems
+
+
+def overlaps(a: Path, b: Path) -> bool:
+    """Whether two directories are the same or one holds the other, symlinks and `..` resolved."""
+    a, b = Path(os.path.realpath(a)), Path(os.path.realpath(b))
+    return a == b or a in b.parents or b in a.parents
 
 
 class mock_site:
@@ -195,7 +218,8 @@ def legacy_problems(run) -> list:
 
 
 def preflight(state: Path, path_env: str, missing: list, run, euid: int, access_env: Path | None,
-              frozen: Path | None = None, digest: str | None = None, publish: bool = False, account_id: str | None = None) -> list:
+              frozen: Path | None = None, digest: str | None = None, publish: bool = False, account_id: str | None = None,
+              written: dict | None = None) -> list:
     """What must hold before anything is written or enabled. Writes nothing; returns the problems."""
     problems = []
     if euid == 0:
@@ -219,7 +243,7 @@ def preflight(state: Path, path_env: str, missing: list, run, euid: int, access_
         if runner.RUN_BUDGET + runner.TERM_GRACE + 120 > UNIT_TIMEOUT_MIN * 60:
             problems.append('the runner budget does not fit the unit timeout')
         problems += [f'runner budget: {p}' for p in runner.budget_problems()]
-        problems += config_problems(state, account_id)
+        problems += config_problems(state, account_id, written)
     except Exception as error:  # noqa: BLE001 - reported, nothing enabled
         problems.append(f'state directory: {error}')
     if access_env is not None:  # only its type, owner and mode are checked; the contents are never read here
@@ -274,6 +298,11 @@ def main(argv=None, run=run_command, which=shutil.which, home: Path | None = Non
     compile(data, str(RUNNER), 'exec')
     digest = hashlib.sha256(data).hexdigest()
     state = Path(args.state_dir).absolute()
+    legacy_state = home / '.local' / 'state' / LEGACY_NAME
+    if overlaps(state, legacy_state):
+        print(f'--state-dir {state} is or overlaps the old runner\'s state directory {legacy_state}: refusing '
+              '(its inflight, clone and failure records belong to the old deployment)', file=sys.stderr)
+        return 2
     frozen = state / 'lib' / digest / RUNNER.name
     units = home / '.config' / 'systemd' / 'user'
     path_env, missing = tool_path(which)
@@ -292,12 +321,20 @@ def main(argv=None, run=run_command, which=shutil.which, home: Path | None = Non
         f'systemctl --user enable --now {NAME}.timer',
     ]
     print(f'# {NAME}.service\n{service}\n# {NAME}.timer\n{timer}')
+    if os.path.lexists(state / 'config.json'):
+        try:
+            effective = json.dumps(frozen_view(state))
+        except Exception as error:  # noqa: BLE001 - shown, and refused by the preflight
+            effective = f'unreadable ({error})'
+        print(f'Effective config.json (existing, as the frozen runner reads it): {effective}')
+    else:
+        print(f'Effective config.json (to be written): {json.dumps(config_doc)}')
     print('Actions:\n  ' + '\n  '.join(actions))
     if not args.enable:
         print('Dry run: nothing written or enabled. Re-run with --enable after review.')
         return 0
 
-    problems = preflight(state, path_env, missing, run, euid, access_env, frozen, digest, args.publish, args.account_id)
+    problems = preflight(state, path_env, missing, run, euid, access_env, frozen, digest, args.publish, args.account_id, config_doc)
     if problems:
         print('Not enabled:\n  ' + '\n  '.join(problems), file=sys.stderr)
         return 1

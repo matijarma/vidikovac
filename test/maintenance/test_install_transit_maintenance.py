@@ -261,6 +261,44 @@ class Installer(unittest.TestCase):
         for value in (SITE['origin'], 'kajima-maps', 'Workers Builds: kajima', ACCOUNT):
             self.assertIn(value, written)
 
+    def test_the_state_directory_never_is_or_overlaps_the_old_runners(self):
+        legacy = self.home / '.local' / 'state' / 'vidikovac-transit-maintenance'
+        legacy.mkdir(parents=True, mode=0o700)
+        (legacy / 'inflight.json').write_text('{}')
+        link = self.home / 'alias'
+        link.symlink_to(legacy)
+        for state in (legacy, legacy / 'sub', legacy.parent, link, link / 'x', self.home / '.local' / 'state' / 'x' / '..' / 'vidikovac-transit-maintenance'):
+            for flags in ((), ('--enable', '--account-id', ACCOUNT)):
+                with self.subTest(state=state, flags=flags):
+                    before = self.files()
+                    code, out = self.install('--state-dir', str(state), *flags)
+                    self.assertEqual(code, 2, out)
+                    self.assertIn('old runner', out)
+                    self.assertEqual(self.files(), before)
+                    self.assertFalse(any(c[0] in ('systemctl', 'systemd-analyze') and c[2] != 'is-enabled' and c[2] != 'is-active' for c in self.calls))
+        self.assertEqual(self.install('--state-dir', str(self.home / '.local' / 'state' / 'kajima-other'))[0], 0)
+
+    def test_the_effective_config_is_printed_and_a_stale_one_is_refused(self):
+        code, out = self.install('--account-id', ACCOUNT)
+        self.assertIn('Effective config.json (to be written):', out)
+        self.access_env()
+        self.state.mkdir(parents=True, mode=0o700)
+        config = self.state / 'config.json'
+        for over, problem in (({'app': 'https://zagreb.aningfilm.hr'}, 'app'), ({'bucket': 'vidikovac-maps'}, 'bucket'),
+                              ({'checkName': 'Workers Builds: vidikovac'}, 'checkName'),
+                              ({'userAgent': 'vidikovac-transit-maintenance/1 (+https://zagreb.aningfilm.hr)'}, 'userAgent')):
+            with self.subTest(problem=problem):
+                config.write_text(json.dumps({**CONFIG, 'accountId': ACCOUNT, **over}))
+                code, out = self.install('--account-id', ACCOUNT)
+                self.assertIn('Effective config.json (existing, as the frozen runner reads it):', out)
+                self.assertIn(list(over.values())[0], out)
+                code, out = self.install('--enable', '--publish', '--account-id', ACCOUNT)
+                self.assertEqual(code, 1)
+                self.assertIn(f'stale {problem}', out)
+                self.assertFalse(self.units.exists())
+        config.write_text(json.dumps({**CONFIG, 'accountId': ACCOUNT}))
+        self.assertEqual(self.install('--enable', '--publish', '--account-id', ACCOUNT)[0], 0)  # the repository's own name is fine
+
     def test_the_acceptance_command_is_one_the_runner_accepts(self):
         self.assertIn(inst.ACCEPTANCE_COMMAND[0], ('npm', 'node'))
         self.assertTrue(all(isinstance(a, str) and a for a in inst.ACCEPTANCE_COMMAND))
