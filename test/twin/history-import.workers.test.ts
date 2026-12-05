@@ -1,10 +1,10 @@
-import { env } from 'cloudflare:test';
+import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import type { PublicTransitReport, TransitReportEnvelope } from '../../shared/statistika-v2';
 import type { Env } from '../../worker/env';
-import { historyStub } from '../../worker/do/history-do';
+import { DEFAULT_REPORT_KEY, historyStub, type HistoryDO } from '../../worker/do/history-do';
 import { parseTransitQuery } from '../../worker/stats/transit-query';
-import { readTransitHistory } from '../../worker/twin/history-reader';
+import { readTransitHistory, transitReportResponse } from '../../worker/twin/history-reader';
 import exports from '../fixtures/golden/history/exports.json';
 import { goldenExport, goldenJson } from './history-golden-fixtures';
 import { delivery } from './history-delivery-fixture';
@@ -58,15 +58,33 @@ describe('legacy history import', () => {
   });
 });
 
-it('serves the report and today from the month object with edge headers for the router', async () => {
-  const response = await historyStub(ENV, '2026-12').fetch(new Request('https://h/api/statistika/v2?days=7'));
+it('serves the report from the month object with edge headers, and the precomputed default report', async () => {
+  const response = await historyStub(ENV, '2026-12').fetch(new Request('https://h/api/statistika/v2?days=7&route=none'));
   expect(response.status).toBe(200);
   expect(response.headers.get('x-kajima-ttl')).toBe('300');
   expect(response.headers.get('cache-control')).toBe('public, max-age=0, s-maxage=300');
   expect(await response.json()).toMatchObject({ version: 2, rows: [] });
-  const invalid = await historyStub(ENV, '2026-12').fetch(new Request('https://h/api/statistika/v2?days=8'));
-  expect(invalid.status).toBe(400);
-  const missing = await historyStub(ENV, '2026-12').fetch(new Request('https://h/api/statistika/v2/elsewhere'));
-  expect(missing.status).toBe(404);
+  expect((await historyStub(ENV, '2026-12').fetch(new Request('https://h/api/statistika/v2?days=8'))).status).toBe(400);
+  expect((await historyStub(ENV, '2026-12').fetch(new Request('https://h/api/statistika/v2/elsewhere'))).status).toBe(404);
+  // The November month object, at 09:00 Zagreb on 29 November: after the night's rollup it precomputes the
+  // default report once, and serves that copy for the default query of the same days.
+  const nov = historyStub(ENV, '2026-11'), now = Date.parse('2026-11-29T08:00:00Z');
+  await nov.deliver(delivery(77, Date.parse('2026-11-29T07:00:00Z'), { cells: [stopDwell(Date.parse('2026-11-29T07:00:00Z'), 1, 2)] }));
+  await nov.tick(now);
+  const stored = await ENV.RECORDINGS!.get(DEFAULT_REPORT_KEY);
+  expect(stored?.customMetadata).toMatchObject({ through: '2026-11-28', etag: expect.stringMatching(/^W\//) });
+  const body = await stored!.text();
+  const url = new URL('https://h/api/statistika/v2');
+  expect(await (await transitReportResponse(ENV, url, new Date(now), {})).text()).toBe(body);
+  await runInDurableObject(nov, async (instance: HistoryDO) => {
+    const served = await (instance as unknown as { defaultReport(url: URL, nowMs: number): Promise<Response | null> }).defaultReport(url, now);
+    expect(await served!.text()).toBe(body);
+    expect(served!.headers.get('etag')).toBe(stored!.customMetadata!.etag);
+    // Another query, or the next day's default, is computed live.
+    expect(await (instance as unknown as { defaultReport(url: URL, nowMs: number): Promise<Response | null> })
+      .defaultReport(new URL('https://h/api/statistika/v2?band=all'), now)).toBeNull();
+    expect(await (instance as unknown as { defaultReport(url: URL, nowMs: number): Promise<Response | null> })
+      .defaultReport(url, now + 86_400_000)).toBeNull();
+  });
   void parseTransitQuery;
 });

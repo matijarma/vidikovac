@@ -49,7 +49,6 @@ export const DUPLICATE_WINDOW_MS = HOUR_MS;
 export const HISTORY_DELIVERY_BYTES = 24_000_000;
 /** Passenger-wait hours finalised per alarm turn; the rest continue one second later. */
 export const FINALIZE_HOURS_PER_TURN = 6;
-const ORDER_STRIDE = 1_000_000;
 const FLEET = '';
 const LINKS = '#links';
 const BANDS = Object.keys(TRANSIT_BAND_HOURS) as TransitTimeBand[];
@@ -143,12 +142,14 @@ export interface PartitionSegment {
   source: number | null;
 }
 export type StoredVisit = StopVisit & { expectedKey?: string };
-/** [scope key, arrival order, visit as delivered]. */
-export type VisitEntry = [string, number, StoredVisit];
-/** [expected key, event, the visit's evidenceThroughMs]: a stored visit that names an expectation. */
-export type LinkFact = [string, string, number];
-/** [arrival order of the first delivery, occurrence as last delivered]. */
-export type ExpectedEntry = [number, ExpectedBoardingOccurrence];
+/** A visit as delivered, in arrival order within its slot and route. A trailing expectedKey is kept in the
+ * slot's link facts instead, so the two 64-character ids of a visit are stored once (2026-12-03: 3 MB a day).
+ * Its boarding scope is derived again on reading (the same projection as at delivery). */
+export type VisitEntry = StoredVisit;
+/** [expected key, the visit's evidenceThroughMs, route segment, index of the visit in it]. */
+export type LinkFact = [string, number, string, number];
+/** An occurrence as last delivered, kept at the position of its first delivery. */
+export type ExpectedEntry = ExpectedBoardingOccurrence;
 export interface ExpectedSegment {
   expected: ExpectedEntry[];
   /** Waiting-hour jobs: (scope JSON, versions of the first expectation that opened the job). */
@@ -415,7 +416,7 @@ export class HistoryStore {
       if (items && !cells.length && !visits.length && !expected.length && !coverage.length) return refused;
       if (!month) this.setMeta('month', d.month);
       const state = this.state();
-      const base = ++state.order * ORDER_STRIDE;
+      state.order++;
       state.dropped += dropped;
       const partitions = new Map<number, SegmentRow>(), slots = new Map<number, SegmentRow>(), expectedRows = new Map<number, SegmentRow>();
       const open = new Set(state.openDays);
@@ -438,12 +439,12 @@ export class HistoryStore {
         let ids = events.get(key);
         if (!ids) {
           const segment = this.row('visits', slot, slots).get<VisitEntry[]>(route);
-          ids = new Set((segment ?? []).map((v) => v[2].eventId));
+          ids = new Set((segment ?? []).map((v) => v.eventId));
           events.set(key, ids);
         }
         return ids;
       };
-      for (const { visit, scope, index } of visits) {
+      for (const { visit, scope } of visits) {
         const at = visit.evidenceThroughMs, route = scope.routeId;
         // The first version of an event is kept (a restored twin can finalise one again with later evidence).
         let duplicate = false;
@@ -452,24 +453,26 @@ export class HistoryStore {
         if (duplicate) continue;
         const row = this.row('visits', slotOf(at), slots);
         const segment = row.get<VisitEntry[]>(route) ?? [];
-        segment.push([historyScopeKey(scope), base + index, visit]);
+        const keys = Object.keys(visit), trailing = visit.expectedKey !== undefined && keys[keys.length - 1] === 'expectedKey';
+        const { expectedKey, ...rest } = visit;
+        segment.push(trailing ? (rest as StoredVisit) : visit);
         row.set(route, segment);
         known(slotOf(at), route).add(visit.eventId);
         state.firstVisit = state.firstVisit === null ? at : Math.min(state.firstVisit, at);
-        if (visit.expectedKey) {
+        if (expectedKey !== undefined) {
           const links = row.get<LinkFact[]>(LINKS) ?? [];
-          links.push([visit.expectedKey, visit.eventId, at]);
+          links.push([expectedKey, at, route, segment.length - 1]);
           row.set(LINKS, links);
         }
       }
       const waits = new Set(state.waitHours);
-      expected.forEach((occurrence, j) => {
+      expected.forEach((occurrence) => {
         const hour = hourOf(occurrence.originalScheduledMs);
         const row = this.row('expected', hour, expectedRows);
         const segment = row.get<ExpectedSegment>(occurrence.scope.routeId) ?? { expected: [], jobs: [] };
-        const entry = segment.expected.find((e) => e[1].key === occurrence.key);
-        if (entry) entry[1] = occurrence;
-        else segment.expected.push([base + d.visits.length + j, occurrence]);
+        const at = segment.expected.findIndex((e) => e.key === occurrence.key);
+        if (at >= 0) segment.expected[at] = occurrence;
+        else segment.expected.push(occurrence);
         const scope = JSON.stringify(occurrence.scope);
         if (!segment.jobs.some(([s]) => s === scope))
           segment.jobs.push([scope, { learningVersion: 'restored', catalogueVersion: occurrence.epoch.compatibilityKey!,
@@ -577,9 +580,15 @@ export class HistoryStore {
         for (const route of query.routeId === undefined ? row.names() : [query.routeId])
           for (const cell of row.read<HistoryCell[]>(route) ?? []) if (matchesSelection(cell, query)) accept(cell);
       } else {
-        // At most one civil day is in memory. Selection happens per route segment and cell.
-        for (const cell of this.readHourly({ ...query, windows: hours.map((at) => ({ fromMs: at, toMs: at + HOUR_MS })) }).cells)
-          accept(cell);
+        // At most one civil day is in memory; consecutive hours are one range read. Selection happens per
+        // route segment and cell.
+        const windows: { fromMs: number; toMs: number }[] = [];
+        for (const at of hours) {
+          const last = windows.at(-1);
+          if (last?.toMs === at) last.toMs = at + HOUR_MS;
+          else windows.push({ fromMs: at, toMs: at + HOUR_MS });
+        }
+        for (const cell of this.readHourly({ ...query, windows }).cells) accept(cell);
       }
     }
     return { cells: [...groups.values()].map(mergeMany), rowsRead: this.counters.rowsRead - before };
@@ -631,13 +640,30 @@ export class HistoryStore {
   linkedEvents(keys: ReadonlySet<string>, fromMs: number): Map<string, string> {
     const best = new Map<string, [number, string]>();
     if (!keys.size) return new Map();
-    for (const { body } of this.each<{ body: ArrayBuffer }>('SELECT body FROM visits WHERE slot15>=? ORDER BY slot15', slotOf(fromMs)))
-      for (const [key, event, at] of new SegmentRow(body).read<LinkFact[]>(LINKS) ?? []) {
+    for (const { body } of this.each<{ body: ArrayBuffer }>('SELECT body FROM visits WHERE slot15>=? ORDER BY slot15', slotOf(fromMs))) {
+      const row = new SegmentRow(body);
+      for (const [key, at, route, index] of row.get<LinkFact[]>(LINKS) ?? []) {
         if (!keys.has(key)) continue;
+        const event = row.get<VisitEntry[]>(route)![index].eventId;
         const prior = best.get(key);
         if (!prior || at < prior[0] || (at === prior[0] && compareText(event, prior[1]) < 0)) best.set(key, [at, event]);
       }
+    }
     return new Map([...best].map(([key, [, event]]) => [key, event]));
+  }
+  /** A slot's visits of one route as delivered: the expectedKey goes back as the visit's last key. */
+  static visitsOf(row: SegmentRow, route: string): VisitEntry[] {
+    const entries = row.read<VisitEntry[]>(route);
+    if (!entries) return [];
+    for (const [key, , linkRoute, index] of row.get<LinkFact[]>(LINKS) ?? [])
+      if (linkRoute === route && entries[index].expectedKey === undefined) entries[index] = { ...entries[index], expectedKey: key };
+    return entries;
+  }
+  /** The boarding scope key a stored visit was filed under (the projection at delivery). */
+  static scopeKey(visit: StopVisit): string | null {
+    const projection = projectBoardingProxy(visit);
+    if (projection.kind === 'excluded' || visit.mode === null || visit.direction === null) return null;
+    return historyScopeKey({ ...projection.value.scope, mode: visit.mode, direction: visit.direction });
   }
   static linked(occurrence: ExpectedBoardingOccurrence, links: Map<string, string>): ExpectedBoardingOccurrence {
     const event = links.get(occurrence.key);
@@ -661,7 +687,7 @@ export class HistoryStore {
 
   /** One waiting job: the passenger-wait kernel over the hour and its one-hour guards on each side. The
    * expectations' first service spell stamps exposure and coverage, as the old archive did. */
-  private waitCell(scope: BoardingScope, hour: number, versions: HistoryVersions, expected: ExpectedBoardingOccurrence[],
+  waitCell(scope: BoardingScope, hour: number, versions: HistoryVersions, expected: ExpectedBoardingOccurrence[],
     episodes: StopVisit[], partitionRows: Map<number, SegmentRow>): HistoryCell | null {
     const first = expected[0];
     if (!first) return null;
@@ -683,7 +709,7 @@ export class HistoryStore {
   finalizeHour(hour: number, nowMs: number): { added: number; errors: number; failures: [string, string, string][] } {
     const from = hour - HOUR_MS, to = hour + 2 * HOUR_MS;
     const expectedRows = new Map<number, SegmentRow>(), partitionRows = new Map<number, SegmentRow>();
-    for (const r of this.q<{ bucket: number; body: ArrayBuffer }>('SELECT bucket, body FROM expected WHERE bucket>=? AND bucket<?', from, to))
+    for (const r of this.q<{ bucket: number; body: ArrayBuffer }>('SELECT bucket, body FROM expected WHERE bucket>=? AND bucket<? ORDER BY bucket', from, to))
       expectedRows.set(r.bucket, new SegmentRow(r.body));
     const own = expectedRows.get(hour);
     const none = { added: 0, errors: 0, failures: [] };
@@ -698,11 +724,11 @@ export class HistoryStore {
     const entries: ExpectedEntry[] = [];
     for (const row of expectedRows.values())
       for (const route of routes) entries.push(...(row.get<ExpectedSegment>(route)?.expected ?? []));
-    const links = this.linkedEvents(new Set(entries.map(([, e]) => e.key)), from - LINK_LOOKBACK_MS);
-    const visits: VisitEntry[] = [];
-    for (const { body } of this.each<{ body: ArrayBuffer }>('SELECT body FROM visits WHERE slot15>=? AND slot15<?', slotOf(from), to)) {
+    const links = this.linkedEvents(new Set(entries.map((e) => e.key)), from - LINK_LOOKBACK_MS);
+    const visits: [string | null, VisitEntry][] = [];
+    for (const { body } of this.each<{ body: ArrayBuffer }>('SELECT body FROM visits WHERE slot15>=? AND slot15<? ORDER BY slot15', slotOf(from), to)) {
       const row = new SegmentRow(body);
-      for (const route of routes) visits.push(...(row.read<VisitEntry[]>(route) ?? []));
+      for (const route of routes) for (const v of HistoryStore.visitsOf(row, route)) visits.push([HistoryStore.scopeKey(v), v]);
     }
     const target = partitionRows.get(hour) ?? new SegmentRow();
     partitionRows.set(hour, target);
@@ -710,11 +736,12 @@ export class HistoryStore {
     const failures: [string, string, string][] = [];
     for (const [scopeJson, versions] of jobs) {
       const scope = JSON.parse(scopeJson) as BoardingScope, key = historyScopeKey(scope);
-      const expected = entries.filter(([, e]) => historyScopeKey(e.scope) === key && e.originalScheduledMs >= from
-        && e.originalScheduledMs < to).sort((a, b) => a[1].originalScheduledMs - b[1].originalScheduledMs || a[0] - b[0])
-        .map(([, e]) => HistoryStore.linked(e, links));
-      const episodes = visits.filter(([s, , v]) => s === key && v.evidenceThroughMs >= from && v.evidenceThroughMs < to)
-        .sort((a, b) => a[2].evidenceThroughMs - b[2].evidenceThroughMs || a[1] - b[1]).map(([, , v]) => v as StopVisit);
+      // Stable sorts: equal times share a row and segment, whose order is the order of first arrival.
+      const expected = entries.filter((e) => historyScopeKey(e.scope) === key && e.originalScheduledMs >= from
+        && e.originalScheduledMs < to).sort((a, b) => a.originalScheduledMs - b.originalScheduledMs)
+        .map((e) => HistoryStore.linked(e, links));
+      const episodes = visits.filter(([s, v]) => s === key && v.evidenceThroughMs >= from && v.evidenceThroughMs < to)
+        .sort((a, b) => a[1].evidenceThroughMs - b[1].evidenceThroughMs).map(([, v]) => v as StopVisit);
       let cell: HistoryCell | null;
       try {
         cell = this.waitCell(scope, hour, versions, expected, episodes, partitionRows);
@@ -803,7 +830,7 @@ export class HistoryStore {
     for (const { body } of expectedRows) {
       const row = new SegmentRow(body);
       for (const route of row.names())
-        for (const [, e] of row.get<ExpectedSegment>(route)!.expected) if (e.originalScheduledMs >= from && e.originalScheduledMs < to) keys.add(e.key);
+        for (const e of row.get<ExpectedSegment>(route)!.expected) if (e.originalScheduledMs >= from && e.originalScheduledMs < to) keys.add(e.key);
     }
     const links = this.linkedEvents(keys, from - LINK_LOOKBACK_MS);
     keys.clear();
@@ -827,14 +854,14 @@ export class HistoryStore {
     }
     for (const { body } of slots) {
       const row = new SegmentRow(body), visits: StoredVisit[] = [];
-      for (const route of row.names()) if (route !== LINKS) for (const [, , v] of row.get<VisitEntry[]>(route)!) visits.push(v);
+      for (const route of row.names()) if (route !== LINKS) for (const v of HistoryStore.visitsOf(row, route)) visits.push(v);
       visits.sort((a, b) => a.evidenceThroughMs - b.evidenceThroughMs || compareText(a.eventId, b.eventId));
       for (const v of visits) if (v.evidenceThroughMs >= from && v.evidenceThroughMs < to) await line('visit', JSON.stringify(v));
     }
     for (const { body } of expectedRows) {
       const row = new SegmentRow(body), hourly: ExpectedBoardingOccurrence[] = [];
       for (const route of row.names())
-        for (const [, e] of row.get<ExpectedSegment>(route)!.expected) if (e.originalScheduledMs >= from && e.originalScheduledMs < to) hourly.push(e);
+        for (const e of row.get<ExpectedSegment>(route)!.expected) if (e.originalScheduledMs >= from && e.originalScheduledMs < to) hourly.push(e);
       hourly.sort((a, b) => a.originalScheduledMs - b.originalScheduledMs || compareText(a.key, b.key));
       for (const e of hourly) await line('expected', JSON.stringify(HistoryStore.linked(e, links)));
     }

@@ -2,7 +2,12 @@ import { HOUR_MS, historyCellKey, mergeDurationHistograms, type DurationCell } f
 import { TRANSIT_TODAY_MAX_CROSSINGS, type TodayCrossing, type TodayDwell } from '../../shared/statistika-v2-today';
 import type { BoardingScope, StopVisit, TimeBounds } from '../../shared/transit-observations';
 import { historyScopeKey } from './history-batch';
-import { compareText, SegmentRow, SLOT_MS, type ExpectedSegment, type HistoryStore, type PartitionSegment, type VisitEntry } from './history-archive';
+import { compareText, HistoryStore, SegmentRow, SLOT_MS, type ExpectedSegment, type PartitionSegment, type VisitEntry } from './history-archive';
+
+function visitScope(visit: StopVisit): string | null {
+  try { return HistoryStore.scopeKey(visit); }
+  catch { throw new Error('history: invalid today row'); } // Never log the contents of a visit.
+}
 import { quantileBounds } from './transit-report';
 
 export const HISTORY_TODAY_FLOOR_MONTH = '2026-11';
@@ -86,17 +91,18 @@ export function readHistoryToday(store: HistoryStore, query: HistoryTodayQuery, 
     const visits: VisitEntry[] = [];
     for (const { body } of store.each<{ body: ArrayBuffer }>('SELECT body FROM visits WHERE slot15>=? AND slot15<? ORDER BY slot15',
       Math.floor(fromMs / SLOT_MS) * SLOT_MS, toMs))
-      for (const entry of decode<VisitEntry[]>(new SegmentRow(body), route) ?? [])
-        if (entry[0] === key && entry[2].evidenceThroughMs >= fromMs && entry[2].evidenceThroughMs < toMs) visits.push(entry);
-    visits.sort((a, b) => a[2].evidenceThroughMs - b[2].evidenceThroughMs || a[1] - b[1]);
-    for (const [, , visit] of limit(visits, HISTORY_TODAY_LIMITS.visits)) {
+      for (const visit of decode<VisitEntry[]>(new SegmentRow(body), route) ?? [])
+        if (visit.evidenceThroughMs >= fromMs && visit.evidenceThroughMs < toMs && visitScope(visit) === key) visits.push(visit);
+    // Stable: equal times share a slot and segment, whose order is the order of arrival.
+    visits.sort((a, b) => a.evidenceThroughMs - b.evidenceThroughMs);
+    for (const visit of limit(visits, HISTORY_TODAY_LIMITS.visits)) {
       const endpoint = todayPassageBounds(visit, selection.proxy);
       if (endpoint) passageBounds.push(endpoint);
     }
     let expected = 0;
     for (const { body } of store.each<{ body: ArrayBuffer }>('SELECT body FROM expected WHERE bucket>=? AND bucket<?',
       Math.floor(fromMs / HOUR_MS) * HOUR_MS, toMs))
-      for (const [, e] of decode<ExpectedSegment>(new SegmentRow(body), route)?.expected ?? [])
+      for (const e of decode<ExpectedSegment>(new SegmentRow(body), route)?.expected ?? [])
         if (historyScopeKey(e.scope) === key && e.originalScheduledMs >= fromMs && e.originalScheduledMs < toMs) expected++;
     if (expected > HISTORY_TODAY_LIMITS.expected) truncated = true;
     // The archived ledger has no scope/day completeness marker. No rows cannot prove zero service.

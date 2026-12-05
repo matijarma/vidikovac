@@ -78,7 +78,7 @@ describe('HistoryDO.deliver', () => {
     const mixed = await h.deliver(delivery(5, at, { visits: [{ ...visit(at, 'bad'), kind: 'nonsense' } as never, visit(at, 'good')],
       coverage: [{ routeId: '17', fromMs: at, toMs: at + 2 * HOUR_MS, fresh: true, joined: true, sourceThroughMs: at }] }));
     expect(mixed).toEqual({ accepted: true, duplicate: false });
-    expect(await h.exportDay('2026-11-24', Date.parse('2026-11-26T12:00:00Z'))).toBe(true);
+    expect((await h.tick(Date.parse('2026-11-26T12:00:00Z'))).exported).toEqual(['2026-11-24']);
     const late = await measured(h, (i) => i.deliver(delivery(6, at, { visits: [visit(at, 'late')] })));
     expect(late).toEqual({ result: refused, written: 0, alarms: 0 });
     const lines = await exportLines(h, '2026-11-24');
@@ -87,7 +87,7 @@ describe('HistoryDO.deliver', () => {
   });
 
   it('ignores deliveries for days before the floor and keeps the rest of the delivery', async () => {
-    const h = ENV.HISTORY_DO!.get(ENV.HISTORY_DO!.idFromName('history:2026-11')) as DurableObjectStub<HistoryDO>;
+    const h = isolated();
     await h.deliver(delivery(1, at - 2 * 86_400_000, { cells: [stopDwell(at - 2 * 86_400_000, 1, 2)] }));
     const response = await h.fetch(new Request('https://h/api/admin/history/floor?day=2026-11-23', { method: 'POST' }));
     expect(await response.json()).toEqual({ floor: '2026-11-23' });
@@ -112,45 +112,54 @@ async function exportLines(h: DurableObjectStub<HistoryDO>, day: string) {
 
 describe('the visit-to-expectation link rule', () => {
   it('links an expectation to the earliest visit naming it, by evidence time then event id, whatever the arrival order', async () => {
-    const t = Date.parse('2026-11-24T07:00:00Z');
-    const occurrence = { ...expected(t + 20_000), key: 'k' };
-    const named = (id: string, offset: number) => ({ ...visit(t + offset, id), expectedKey: 'k' });
-    const orders = [
-      [{ visits: [named('b', 30_000)] }, { expected: [occurrence] }, { visits: [named('c', 0)] }, { visits: [named('a', 0)] }],
-      [{ visits: [named('a', 0), named('c', 0)] }, { expected: [occurrence] }, { visits: [named('b', 30_000)] }],
-      [{ expected: [occurrence] }, { visits: [named('c', 0), named('b', 30_000), named('a', 0)] }],
-    ];
-    const linked: unknown[] = [];
-    for (const parts of orders) {
-      const h = isolated();
+    // The same visits and expectation on three days (exports are immutable and this file shares one bucket).
+    const at = (day: number) => Date.parse('2026-11-20T07:00:00Z') + day * 86_400_000;
+    const occurrence = (day: number) => ({ ...expected(at(day) + 20_000), key: `k${day}` });
+    const named = (day: number) => (id: string, offset: number) => ({ ...visit(at(day) + offset, id), expectedKey: `k${day}` });
+    const orders = [0, 1, 2].map((day) => {
+      const v = named(day), e = occurrence(day);
+      return day === 0 ? [{ visits: [v('b', 30_000)] }, { expected: [e] }, { visits: [v('c', 0)] }, { visits: [v('a', 0)] }]
+        : day === 1 ? [{ visits: [v('a', 0), v('c', 0)] }, { expected: [e] }, { visits: [v('b', 30_000)] }]
+          : [{ expected: [e] }, { visits: [v('c', 0), v('b', 30_000), v('a', 0)] }];
+    });
+    for (const [day, parts] of orders.entries()) {
+      const h = isolated(), date = `2026-11-${20 + day}`;
       let sequence = 1;
-      for (const part of parts) expect(await h.deliver(delivery(sequence++, t, part))).toMatchObject({ accepted: true });
-      expect(await h.exportDay('2026-11-24', Date.parse('2026-11-26T12:00:00Z'))).toBe(true);
-      linked.push((await exportLines(h, '2026-11-24')).filter((l) => l.kind === 'expected').map((l) => l.value));
-      await ENV.RECORDINGS!.delete('private/history/2026-11-24.jsonl.gz');
+      for (const part of parts) expect(await h.deliver(delivery(sequence++, at(day), part))).toMatchObject({ accepted: true });
+      // The alarm finalises the waits (which opens the day) and then rolls up and exports it.
+      expect((await h.tick(Date.parse('2026-11-26T12:00:00Z'))).exported).toEqual([date]);
+      const linked = (await exportLines(h, date)).filter((l) => l.kind === 'expected').map((l) => l.value);
+      expect(linked, date).toEqual([{ ...occurrence(day), eventId: 'private-event-a', observedService: true }]);
     }
-    expect(linked[0]).toEqual([{ ...occurrence, eventId: 'private-event-a', observedService: true }]);
-    expect(linked[1]).toEqual(linked[0]);
-    expect(linked[2]).toEqual(linked[0]);
   });
 });
 
 describe('waiting-time finalisation', () => {
-  // Night line 31 after midnight: the trip and its expectations belong to the previous service day, the twin
-  // labels the visit with the calendar date. The old archive's kernel input put both spells over the same hour.
+  // Night line 31 after midnight (2026-12-03: 2,213 refused jobs, most on lines 31 to 34): the hour's trips and
+  // expectations belong to the previous service day, while the twin labels a visit after midnight with the
+  // calendar date and links it to the next night's occurrence. The old kernel input put both service spells
+  // over the same hour and the kernel refused it; the hour now keeps its own spell.
   it('finalises a night-line hour across the service-date boundary', async () => {
     const h = isolated();
-    const hour = Date.parse('2026-11-24T00:00:00Z'); // 01:00 Zagreb, 24 Nov; the trips run on service day 23 Nov
+    const hour = Date.parse('2026-11-24T02:00:00Z'); // 03:00 Zagreb, 24 Nov; the trips run on service day 23 Nov
     const scope = { ...selection, routeId: '31' };
-    const night = (at: number, key: string) => ({ ...expected(at, scope), key, serviceDate: '2026-11-23', serviceSpellId: '["31",0,"2026-11-23"]' });
-    const ride = (at: number, id: string, key: string) => ({ ...visit(at, id, { routeId: '31', serviceDate: '2026-11-24',
-      serviceSpellId: '["31",0,"2026-11-24"]' }), expectedKey: key });
+    const spell = (day: string) => JSON.stringify(['31', 0, day]);
+    const night = (at: number, key: string) => ({ ...expected(at, scope), key, serviceDate: '2026-11-23', serviceSpellId: spell('2026-11-23') });
+    const ride = (at: number, id: string, key: string, day: string) => ({ ...visit(at, id, { routeId: '31', serviceDate: day,
+      serviceSpellId: spell(day) }), expectedKey: key });
     await h.deliver(delivery(1, hour - HOUR_MS, {
       expected: [night(hour - 20 * 60_000, 'n0'), night(hour + 10 * 60_000, 'n1'), night(hour + 40 * 60_000, 'n2')],
-      visits: [ride(hour + 10 * 60_000, 'n1', 'n1'), ride(hour + 41 * 60_000, 'n2', 'n2')],
+      visits: [ride(hour + 12 * 60_000, 'mislabeled', 'next-night', '2026-11-24'), ride(hour + 41 * 60_000, 'n2', 'n2', '2026-11-23')],
       coverage: [{ routeId: '31', fromMs: hour - HOUR_MS, toMs: hour, fresh: true, joined: true, sourceThroughMs: hour - 1000 },
         { routeId: '31', fromMs: hour, toMs: hour + HOUR_MS, fresh: true, joined: true, sourceThroughMs: hour + HOUR_MS - 1000 }],
     }));
+    await runInDurableObject(h, (_i, ctx) => {
+      // The old archive's input for this job: refused by the kernel.
+      const store = new HistoryStore(ctx.storage) as unknown as { waitCell(...args: unknown[]): unknown };
+      const occurrences = [night(hour - 20 * 60_000, 'n0'), night(hour + 10 * 60_000, 'n1'), night(hour + 40 * 60_000, 'n2')];
+      expect(() => store.waitCell(scope, hour, { learningVersion: 'restored', catalogueVersion: 'compat' }, occurrences,
+        [ride(hour + 12 * 60_000, 'mislabeled', 'next-night', '2026-11-24')], new Map())).toThrow('different service spells overlaps');
+    });
     await h.tick(hour + 4 * HOUR_MS);
     const { cells } = await h.read({ fromMs: hour, toMs: hour + HOUR_MS, windows: [{ fromMs: hour, toMs: hour + HOUR_MS }], resolution: 'hour',
       platformId: 'platform' });
@@ -162,7 +171,7 @@ describe('waiting-time finalisation', () => {
 
   it('counts and marks a job the kernel refuses, and finishes the hour, the day and its export', async () => {
     const h = isolated();
-    const hour = Date.parse('2026-11-24T07:00:00Z');
+    const hour = Date.parse('2026-11-19T07:00:00Z');
     const broken = { ...expected(hour + 60_000, { ...selection, platformId: 'broken' }), key: 'x',
       epoch: { ...expected(hour).epoch, compatibilityKey: null } };
     await h.deliver(delivery(1, hour, { expected: [broken, { ...expected(hour + 120_000), key: 'ok' }],
@@ -175,7 +184,7 @@ describe('waiting-time finalisation', () => {
     });
     const { cells } = await h.read({ fromMs: hour, toMs: hour + HOUR_MS, windows: [{ fromMs: hour, toMs: hour + HOUR_MS }], resolution: 'hour' });
     expect(cells.map((c) => c.kind).sort()).toEqual(['passenger-wait', 'stop-dwell']);
-    expect((await h.tick(Date.parse('2026-11-25T06:00:00Z'))).exported).toEqual(['2026-11-24']);
+    expect((await h.tick(Date.parse('2026-11-20T06:00:00Z'))).exported).toEqual(['2026-11-19']);
   });
 });
 

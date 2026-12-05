@@ -436,6 +436,7 @@ describe('HistoryDO', () => {
         result = store.readCells(q);
       expect(result.cells).toHaveLength(1);
       expect(result.cells[0].observedBuckets).toHaveLength(2160);
+      // One row per hour plus each day's end-of-range probe.
       expect(result.rowsRead).toBeLessThan(2160 + 2 * 91);
       expect(performance.now() - start).toBeLessThan(5000);
     });
@@ -498,8 +499,8 @@ describe('HistoryDO', () => {
     });
     await runInDurableObject(h, (_i, ctx) => {
       const store = new HistoryStore(ctx.storage);
-      expect(store.finalizeHour(START, START + 4 * HOUR_MS)).toEqual({ added: 1, errors: 0 });
-      expect(store.finalizeHour(START, START + 4 * HOUR_MS)).toEqual({ added: 0, errors: 0 });
+      expect(store.finalizeHour(START, START + 4 * HOUR_MS)).toEqual({ added: 1, errors: 0, failures: [] });
+      expect(store.finalizeHour(START, START + 4 * HOUR_MS)).toEqual({ added: 0, errors: 0, failures: [] });
       const c = store.readCells({ ...query(), platformId: 'platform' }).cells[0];
       expect(c.kind).toBe('passenger-wait');
       if (c.kind === 'passenger-wait') {
