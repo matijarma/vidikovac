@@ -1,5 +1,6 @@
 import type { FeedItem, ModuleId, ModuleSnapshot } from '../../../worker/feed/schema';
-import type { LayerId, ScreenStop } from '../../../worker/protocol';
+import type { LayerId } from '../../../shared/layers';
+import type { ScreenStop } from '../../../shared/stop-ref';
 import type { PublicSelection } from '../../../worker/public-selection';
 import type { LocaleCode } from '../i18n/i18n';
 import type { ResolvedTheme, ThemePreference } from '../ui/theme';
@@ -18,7 +19,7 @@ import type { ExternalTextKind } from '../../../shared/kiosk/external-text';
 export { publicItemKey, parseSelection, selectionParams } from '../../../worker/public-selection';
 export type { PublicSelection } from '../../../worker/public-selection';
 
-export type { ScreenStop } from '../../../worker/protocol';
+export type { ScreenStop } from '../../../shared/stop-ref';
 
 export interface ViewState {
   layer: LayerId;

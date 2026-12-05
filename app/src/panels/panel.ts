@@ -3,7 +3,7 @@
 // footer that carries the source line verbatim, the licence, a link to the
 // original and the export actions. Nothing here fetches or polls.
 import type { Attribution, FeedItem, ModuleId, ModuleSnapshot } from '../../../worker/feed/schema';
-import type { LayerId } from '../../../worker/protocol';
+import type { LayerId } from '../../../shared/layers';
 import { fillAttribution } from '../attribution';
 import { zagrebTime } from '../format';
 import type { I18n } from '../i18n/i18n';

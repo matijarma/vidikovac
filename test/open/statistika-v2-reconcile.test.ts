@@ -203,33 +203,31 @@ describe('crossing order and places', () => {
 describe('public usage: page openings', () => {
   const row = (day: string, hour: number, event: string, dim1: string, dim2: string, count: number): MetricsDailyRow => ({ day, hour, event, dim1, dim2, count });
 
-  it('publishes each cohort apart under the threshold and rounding, completed days only, null where nothing passed', () => {
+  it('publishes the public cohort under the threshold and rounding, completed days only, null where nothing passed', () => {
     const window = publicUsageWindow(new URL('https://stats.test/api/statistika/v2/usage?days=7'), new Date('2026-11-27T12:00:00Z'))!;
     expect(window).toEqual({ days: 7, fromDay: '2026-11-20', throughDay: '2026-11-26', timeZone: 'Europe/Zagreb', completedDaysOnly: true });
     const cells = foldEngagement([
       row('2026-11-20', 9, 'page_visible', 'statistika', 'public', 12),
-      row('2026-11-20', 10, 'page_visible', 'landing', 'public', 3),
-      row('2026-11-21', 9, 'page_visible', 'landing', 'public', 7),
-      row('2026-11-21', 9, 'page_engaged', 'landing', 'public', 11),
+      row('2026-11-20', 10, 'page_visible', 'sources', 'public', 3),
+      row('2026-11-21', 9, 'page_visible', 'sources', 'public', 7),
+      row('2026-11-21', 9, 'page_engaged', 'sources', 'public', 11),
+      // Rows of the retired session cohorts and the retired landing surface: never published.
       row('2026-11-22', 18, 'page_visible', 'dashboard', 'session-venue', 30),
       row('2026-11-22', 18, 'page_visible', 'dashboard', 'session-evaluation', 4),
-      // A surface the cohort cannot have: dropped as ingestion would refuse it.
-      row('2026-11-22', 18, 'page_visible', 'landing', 'session-venue', 50),
+      row('2026-11-22', 18, 'page_visible', 'landing', 'public', 50),
       // Today: never published.
       row('2026-11-27', 9, 'page_visible', 'statistika', 'public', 40),
     ]);
     const report = buildPublicUsage(cells, window, 0);
     expect(publicUsageReportProblems(report)).toEqual([]);
     expect(report.days).toHaveLength(7);
-    const [pub, venue, evaluation] = report.cohorts;
-    expect(pub!.cohort).toBe('public');
+    expect(report.cohorts.map((c) => c.cohort)).toEqual(['public']);
+    const [pub] = report.cohorts;
     expect(pub!.qualified.daily.slice(0, 3)).toEqual([10, null, null]);
     expect(pub!.qualified.total).toBe(10);
     expect(pub!.interacted.daily.slice(0, 3)).toEqual([null, 10, null]);
-    expect(venue!.qualified.total).toBe(30);
-    expect(venue!.interacted.total).toBeNull();
-    // Below the rule: no publishable count, never zero.
-    expect(evaluation!.qualified).toEqual({ total: null, daily: Array(7).fill(null) });
+    // Nothing on the 22nd passed: no publishable count, never zero.
+    expect(pub!.qualified.daily[2]).toBeNull();
     expect(JSON.stringify(report)).not.toMatch(/"total":0|nonce/);
   });
 

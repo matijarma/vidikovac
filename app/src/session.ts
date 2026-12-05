@@ -1,16 +1,19 @@
 // Browser side of the RoomDO WebSocket. One instance per page load. Knows the
 // wire contract, the resume rule (sessionStorage 'vidikovac-resume', one live
 // socket per resume token) and the clock offset; knows nothing about the DOM.
-import {
-  CLOSE_SESSION_EXPIRED,
-  type ClientEvent,
-  type CodeSlot,
-  type LayerId,
-  type Role,
-  type ScreenMetadata,
-  type RoomClientMessage,
-  type RoomServerMessage,
+// The Worker side is gone (December 2026); this file goes with the client deletions. Until then its types point at the
+// removed contract and its one runtime value is kept here.
+import type {
+  ClientEvent,
+  CodeSlot,
+  LayerId,
+  Role,
+  ScreenMetadata,
+  RoomClientMessage,
+  RoomServerMessage,
 } from '../../worker/protocol';
+
+const CLOSE_SESSION_EXPIRED = 4000;
 import type { PresentationCommand, PresentationResult, PresentationState } from '../../worker/presentation';
 
 export const RESUME_KEY = 'vidikovac-resume';

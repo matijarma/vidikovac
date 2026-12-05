@@ -19,8 +19,9 @@ import { selectNearby, type NearbyInput } from '../../app/src/city/nearby';
 import { rowMarkup, type TimelineRow } from '../../app/src/common/timeline';
 import { itemTitleKind, presentationLabelKind } from '../../app/src/common/external';
 import { presentationTargetLabel } from '../../app/src/experience/presentation';
-import { LAYERS } from '../../worker/protocol';
-import { PRESENTATION_TIMES } from '../../worker/presentation';
+import { LAYERS } from '../../shared/layers';
+/** The wall's presentation times, as the retired worker/presentation.ts listed them. */
+const PRESENTATION_TIMES = ['sada', 'danas', 'veceras', 'sutra', 'tjedan'] as const;
 import type { ModuleSnapshot } from '../../worker/feed/schema';
 
 const i18n = createDefaultI18n('hr');

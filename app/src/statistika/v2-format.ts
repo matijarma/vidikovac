@@ -333,6 +333,4 @@ export const STATISTIC_PHRASE: Record<DurationPublicationStatistic, string> = {
 /** The usage cohorts, never summed with one another. */
 export const COHORT_LABEL: Record<EngagementCohort, string> = {
   public: 'Javne stranice',
-  'session-venue': 'Sesije sa zaslona u prostorima',
-  'session-evaluation': 'Sesije s privremenih zaslona',
 };

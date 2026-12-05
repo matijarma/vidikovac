@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../../worker/env';
 import { STATIC_GTFS_URL, judgeStaticFeed, staticWatchDeps, watchStaticFeed, type StaticWatchDeps, type WatchOutcome } from '../../worker/feed/static-watch';
-import { delayedMetrics, holdingContext, unsettledCount } from '../pairing/metrics-fake';
+import { delayedMetrics, holdingContext, unsettledCount } from '../open/metrics-fake';
 
 // R-TE18: the hourly HEAD of ZET's static GTFS against the artefacts' build
 // time, so drift shows on /stats the day it happens.

@@ -12,7 +12,7 @@ import { MODULES, MODULE_IDS, OPEN_LICENCE, OPEN_MODULES, TEASER_MODULES, teaser
 import { isOpenLicenceEvent } from '../../worker/feed/modules/dogadanja/licence';
 import { OPEN_DATASETS } from '../../worker/open/catalog';
 import type { ModuleId, ModuleSnapshot } from '../../worker/feed/schema';
-import { LAYERS } from '../../worker/protocol';
+import { LAYERS } from '../../shared/layers';
 import { FIXTURE_CONTEXTS, FIXTURE_NOW, U3_FIXTURE_NOW } from '../feed/fixture-contexts';
 import { createDefaultI18n } from '../../app/src/i18n/create-default-i18n';
 import { delayTone } from '../../app/src/experience/delay';

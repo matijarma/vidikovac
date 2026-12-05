@@ -58,7 +58,7 @@ function literals(source: string): string[] {
   return source.match(/'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|`(?:[^`\\]|\\.)*`/g) ?? [];
 }
 
-const PUNCTUATION_FILES = ['app/src/i18n/hr.json', 'app/src/i18n/en.json', 'worker/hitno/render.ts', 'worker/open/index-page.ts', ...staticHtml()];
+const PUNCTUATION_FILES = ['app/src/i18n/hr.json', 'app/src/i18n/en.json', 'worker/open/index-page.ts', ...staticHtml()];
 // Word boundaries that know Croatian letters: JavaScript's \b is ASCII-only, so "Više" would read as "Vi" + "še".
 const VI = /(?<![\p{L}\p{N}_])(?:Vi|Vam)(?![\p{L}\p{N}_])|(?<![\p{L}\p{N}_])Vaš|Skenirajte|Kopirajte|Podijelite|Plaćate/u;
 
@@ -239,10 +239,6 @@ describe('severity words follow the DHMZ colour convention (R-K1)', () => {
     expect(JSON.stringify(hr)).not.toMatch(/\bzeleno\b/);
     expect(JSON.stringify(en)).not.toMatch(/"green"/);
   });
-  it('matches the words /hitno prints', () => {
-    const select = read('worker/hitno/select.ts');
-    for (const word of Object.values(hr.panels.severity)) expect(select).toContain(`'${word}'`);
-  });
 });
 
 describe('quake window and radius', () => {
@@ -255,7 +251,6 @@ describe('quake window and radius', () => {
     expect(hr.weather.quakes).toContain('7 dana');
     expect(hr.weather.quakes).toContain('150 km');
     expect(hr.weather.quakesNone).toContain('7 dana');
-    expect(read('worker/hitno/render.ts')).toContain('72 sata');
   });
 });
 

@@ -146,10 +146,10 @@ describe('grad.csv from MetricsDO.publicCells().city', () => {
     expect(cityCsvFromCells([])).toBe('month,day,hour,event,dim1,dim2,count\r\n');
   });
 
-  it('publicCells reads every event grad.csv may carry', () => {
-    const cityEvents = new Set(METRIC_EVENTS.filter((e) => !CITY_EXCLUDED_EVENTS.has(e)));
-    const publicCityEvents = new Set(PUBLIC_USAGE_EVENTS.filter((e) => !CITY_EXCLUDED_EVENTS.has(e)));
-    expect(publicCityEvents).toEqual(cityEvents);
+  it('no event MetricsDO still accepts can reach grad.csv: the people events left with the screens', () => {
+    // publicCells keeps reading the retired people events, for the rows stored before December 2026; nothing new joins them.
+    expect(METRIC_EVENTS.filter((e) => !CITY_EXCLUDED_EVENTS.has(e))).toEqual([]);
+    for (const e of PUBLIC_USAGE_EVENTS.filter((x) => !CITY_EXCLUDED_EVENTS.has(x))) expect(METRIC_EVENTS as readonly string[]).not.toContain(e);
   });
 });
 

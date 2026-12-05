@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { AREAS, CITY_AREA, SCREEN_AREAS, VENUE_TYPES, areaName, isAreaSlug, isVenueType } from '../../worker/city/areas';
+import * as areas from '../../worker/city/areas';
+import { AREAS, CITY_AREA, SCREEN_AREAS, areaName, isAreaSlug } from '../../worker/city/areas';
 
 describe('areas', () => {
   it('has the 17 gradske četvrti with ASCII slugs', () => {
@@ -19,9 +20,8 @@ describe('areas', () => {
     expect(isAreaSlug('zagreb')).toBe(true);
     expect(areaName('zagreb')).toBe('Zagreb');
   });
-  it('venue types are the protocol union', () => {
-    expect([...VENUE_TYPES].sort()).toEqual(['cetvrt', 'kafic', 'knjiznica', 'ostalo', 'udruga', 'zet']);
-    expect(isVenueType('kafic')).toBe(true);
-    expect(isVenueType('bar')).toBe(false);
+  it('has no venue types left: screens are no longer provisioned', () => {
+    expect(Object.keys(areas)).not.toContain('VENUE_TYPES');
+    expect(Object.keys(areas)).not.toContain('isVenueType');
   });
 });

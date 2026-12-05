@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Env } from '../../worker/env';
-import { accessPrincipal, verifyAccess, type JwksDocument } from '../../worker/access';
+import * as access from '../../worker/access';
+import { verifyAccess, type JwksDocument } from '../../worker/access';
 
 const TEAM = 'vidikovac.cloudflareaccess.com';
 const AUD = 'aud-0123456789abcdef';
@@ -40,7 +41,7 @@ async function makeSigner(kid: string): Promise<Signer> {
 }
 
 function accessEnv(overrides: Record<string, string | undefined> = {}): Env {
-  return { CF_ACCESS_TEAM_DOMAIN: TEAM, CF_ACCESS_AUD: AUD, NETWORK_CHECK: 'enforce', ...overrides } as unknown as Env;
+  return { CF_ACCESS_TEAM_DOMAIN: TEAM, CF_ACCESS_AUD: AUD, ...overrides } as unknown as Env;
 }
 
 function requestWith(headers: Record<string, string>): Request {
@@ -96,22 +97,17 @@ describe('verifyAccess with a real Access signature', () => {
 });
 
 describe('the test-only bypass (R-02)', () => {
-  it('uses a stable rolling-hour quota principal across a clock-hour boundary', async () => {
-    const env = accessEnv({ APP_ENV: 'test', SESSION_SECRET: 'test-principal-signing-secret', E2E_ADMIN_BYPASS: BYPASS });
-    const request = requestWith({ 'x-e2e-admin-bypass': BYPASS });
-    const before = await accessPrincipal(env, request, {}, 3_599_999);
-    const after = await accessPrincipal(env, request, {}, 3_600_001);
-    expect(before).toMatch(/^[a-f0-9]{64}$/);
-    expect(after).toBe(before);
+  it('mints no quota principal any more: the screen-creation route it keyed is gone', () => {
+    expect(Object.keys(access)).not.toContain('accessPrincipal');
   });
   it('is accepted only with APP_ENV=test, a long enough value and an exact match', async () => {
     const off = { APP_ENV: 'test', E2E_ADMIN_BYPASS: BYPASS };
     expect(await verifyAccess(accessEnv(off), requestWith({ 'x-e2e-admin-bypass': BYPASS }))).toBe(true);
-    expect(await verifyAccess(accessEnv({ ...off, APP_ENV: 'production', NETWORK_CHECK: 'off' }), requestWith({ 'x-e2e-admin-bypass': BYPASS }))).toBe(false);
-    expect(await verifyAccess(accessEnv({ ...off, APP_ENV: undefined, NETWORK_CHECK: 'off' }), requestWith({ 'x-e2e-admin-bypass': BYPASS }))).toBe(false);
+    expect(await verifyAccess(accessEnv({ ...off, APP_ENV: 'production' }), requestWith({ 'x-e2e-admin-bypass': BYPASS }))).toBe(false);
+    expect(await verifyAccess(accessEnv({ ...off, APP_ENV: undefined }), requestWith({ 'x-e2e-admin-bypass': BYPASS }))).toBe(false);
     expect(await verifyAccess(accessEnv(off), requestWith({ 'x-e2e-admin-bypass': `${BYPASS}x` }))).toBe(false);
-    expect(await verifyAccess(accessEnv({ NETWORK_CHECK: 'off', E2E_ADMIN_BYPASS: 'prekratko' }), requestWith({ 'x-e2e-admin-bypass': 'prekratko' }))).toBe(false);
-    expect(await verifyAccess(accessEnv({ NETWORK_CHECK: 'off' }), requestWith({ 'x-e2e-admin-bypass': BYPASS }))).toBe(false);
+    expect(await verifyAccess(accessEnv({ APP_ENV: 'test', E2E_ADMIN_BYPASS: 'prekratko' }), requestWith({ 'x-e2e-admin-bypass': 'prekratko' }))).toBe(false);
+    expect(await verifyAccess(accessEnv({ APP_ENV: 'test' }), requestWith({ 'x-e2e-admin-bypass': BYPASS }))).toBe(false);
   });
 });
 

@@ -1,35 +1,15 @@
 // POST /api/engagement/start and /event through the real route, with the
-// signing, the gates and the data-token check real. The three Durable Object
-// modules are mocked only because routes/pairing.ts (readCappedBody) imports
-// them and they import 'cloudflare:workers', which this node project cannot
-// load; MetricsDO is replaced at its binding and records what it was asked.
+// signing and the gates real. MetricsDO is replaced at its binding and records
+// what it was asked.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../../worker/env';
 import { ENGAGEMENT_TOKEN_TTL_MS, ENGAGEMENT_VISIBLE_MS, type EngagementStartResponse } from '../../shared/engagement';
 import { issueEngagementClaims, signEngagementToken } from '../../worker/engagement';
 import type { EngagementWriteResult } from '../../worker/metrics-do';
-import { base64UrlDecode, signDataToken } from '../../worker/pairing/tokens';
+import { base64UrlDecode } from '../../worker/crypto';
 import { handleEngagement, type EngagementDeps } from '../../worker/routes/engagement';
 
-const seams = vi.hoisted(() => ({
-  scope: 'venue' as string,
-  scopeCalls: [] as string[],
-}));
-
-vi.mock('../../worker/do/index-do', () => ({ indexStub: () => ({}) }));
-vi.mock('../../worker/do/beacon-do', () => ({ BEACON_ID_SHAPE: /^[0-9A-HJKMNP-TV-Z]{8}$/, beaconStub: () => ({}) }));
-vi.mock('../../worker/do/room-do', () => ({
-  ROOM_ID_SHAPE: /^[0-9A-HJKMNP-TV-Z]{16}$/,
-  roomStub: (_env: unknown, roomId: string) => ({
-    scope: async () => {
-      seams.scopeCalls.push(roomId);
-      return seams.scope;
-    },
-  }),
-}));
-
 const ORIGIN = 'https://vidikovac.test';
-const ROOM = 'ROOM000000000001';
 const BROWSER_UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36';
 const BROWSER = {
   origin: ORIGIN,
@@ -60,7 +40,7 @@ function makeEnv(overrides: Partial<Env> = {}): Env {
     },
   };
   return {
-    SESSION_SECRET: 'unit-session-secret-0123456789',
+    ENGAGEMENT_SECRET: 'unit-engagement-secret-0123456789',
     METRICS_DO: { idFromName: (name: string) => ({ name }), get: () => stub } as unknown as Env['METRICS_DO'],
     RL_OPEN: {
       limit: async ({ key }: { key: string }) => {
@@ -75,8 +55,6 @@ function makeEnv(overrides: Partial<Env> = {}): Env {
 beforeEach(() => {
   store = { calls: [], answer: 'recorded' };
   limiterKeys = [];
-  seams.scope = 'venue';
-  seams.scopeCalls = [];
   env = makeEnv();
 });
 
@@ -111,7 +89,7 @@ function expectNoCors(response: Response): void {
 }
 
 async function publicToken(now: number): Promise<string> {
-  return signEngagementToken(env, issueEngagementClaims('landing', 'public', now)!);
+  return signEngagementToken(env, issueEngagementClaims('statistika', 'public', now)!);
 }
 
 describe('engagement routes: shape of the exchange', () => {
@@ -126,9 +104,9 @@ describe('engagement routes: shape of the exchange', () => {
     }
   });
 
-  it('issues a public token: no room, cohort public, server times only', async () => {
+  it('issues a public token: cohort public, server times only, an Authorization header ignored', async () => {
     const now = Date.now();
-    const response = await start({ surface: 'landing' }, { authorization: 'Bearer something' }, { now: () => now });
+    const response = await start({ surface: 'statistika' }, { authorization: 'Bearer something' }, { now: () => now });
     expect(response.status).toBe(200);
     expectNoCors(response);
     const body = (await response.json()) as EngagementStartResponse;
@@ -138,8 +116,7 @@ describe('engagement routes: shape of the exchange', () => {
     expect(body.expiresAt).toBe(now + ENGAGEMENT_TOKEN_TTL_MS);
     const claims = claimsOf(body.token);
     expect(claims.cohort).toBe('public');
-    expect(claims.surface).toBe('landing');
-    expect(seams.scopeCalls).toEqual([]);
+    expect(claims.surface).toBe('statistika');
   });
 });
 
@@ -154,7 +131,7 @@ describe('engagement routes: refusals before anything is read', () => {
       { 'sec-fetch-mode': 'no-cors' },
     ]) {
       for (const send of [start, event]) {
-        const response = await send({ surface: 'landing' }, headers);
+        const response = await send({ surface: 'statistika' }, headers);
         expect(response.status, JSON.stringify(headers)).toBe(403);
         expect(await response.json()).toEqual({ error: 'forbidden' });
       }
@@ -163,21 +140,21 @@ describe('engagement routes: refusals before anything is read', () => {
   });
 
   it('refuses a non-JSON body type, an oversize body, malformed JSON and unknown fields', async () => {
-    expect((await start({ surface: 'landing' }, { 'content-type': 'text/plain' })).status).toBe(415);
-    expect((await start(`{"surface":"landing","pad":"${'x'.repeat(520)}"}`)).status).toBe(413);
+    expect((await start({ surface: 'statistika' }, { 'content-type': 'text/plain' })).status).toBe(415);
+    expect((await start(`{"surface":"statistika","pad":"${'x'.repeat(520)}"}`)).status).toBe(413);
     expect((await start('{"surface":')).status).toBe(400);
-    expect((await start({ surface: 'landing', cohort: 'session-venue' })).status).toBe(400);
-    expect((await start({ surface: 'dashboard', cohort: 'session-evaluation' })).status).toBe(400);
+    expect((await start({ surface: 'statistika', cohort: 'public' })).status).toBe(400);
+    expect((await start({ surface: 'dashboard', cohort: 'public' })).status).toBe(400);
     expect((await start({ surface: 'elsewhere' })).status).toBe(400);
     expect((await event({ token: 'a.b', milestone: 'visible', count: 3 })).status).toBe(400);
-    expect((await event({ token: 'a.b', milestone: 'visible', surface: 'landing' })).status).toBe(400);
+    expect((await event({ token: 'a.b', milestone: 'visible', surface: 'statistika' })).status).toBe(400);
     expect(store.calls).toEqual([]);
   });
 });
 
 describe('engagement routes: the rate limit fails closed', () => {
   it('uses distinct start and event keys on RL_OPEN', async () => {
-    await start({ surface: 'landing' });
+    await start({ surface: 'statistika' });
     await event({ token: await publicToken(Date.now() - 11_000), milestone: 'visible' });
     expect(limiterKeys).toEqual(['engagement-start:198.51.100.7', 'engagement-event:198.51.100.7']);
   });
@@ -188,7 +165,7 @@ describe('engagement routes: the rate limit fails closed', () => {
     const throwing = makeEnv({ RL_OPEN: { limit: async () => { throw new Error('limiter down'); } } });
     const odd = makeEnv({ RL_OPEN: { limit: async () => ({}) as { success: boolean } } });
     for (const withEnv of [refusing, missing, throwing, odd]) {
-      expect((await start({ surface: 'landing' }, {}, {}, withEnv)).status).toBe(429);
+      expect((await start({ surface: 'statistika' }, {}, {}, withEnv)).status).toBe(429);
       expect((await event({ token: 'a.b', milestone: 'visible' }, {}, {}, withEnv)).status).toBe(429);
     }
     expect(store.calls).toEqual([]);
@@ -198,7 +175,7 @@ describe('engagement routes: the rate limit fails closed', () => {
 describe('engagement routes: exclusions answer 204 with no token', () => {
   it('can pause ingestion without changing the cleanup capability', async () => {
     const disabled = makeEnv({ ENGAGEMENT_ENABLED: 'off' });
-    expect((await start({ surface: 'landing' }, {}, {}, disabled)).status).toBe(204);
+    expect((await start({ surface: 'statistika' }, {}, {}, disabled)).status).toBe(204);
     expect((await event({ token: await publicToken(Date.now() - 20_000), milestone: 'visible' }, {}, {}, disabled)).status).toBe(204);
     expect(store.calls).toEqual([]);
   });
@@ -219,39 +196,37 @@ describe('engagement routes: exclusions answer 204 with no token', () => {
       { 'x-engagement-exclude': 'test' },
       { 'x-engagement-exclude': 'monitor' },
     ]) {
-      await expectExcluded(await start({ surface: 'landing' }, headers));
+      await expectExcluded(await start({ surface: 'statistika' }, headers));
       await expectExcluded(await event({ token, milestone: 'visible' }, headers));
     }
     expect(store.calls).toEqual([]);
   });
 
-  it('excludes an explicit ?DEV on either path: 204, no token minted, nothing stored, no room asked', async () => {
+  it('excludes an explicit ?DEV on either path: 204, no token minted, nothing stored', async () => {
     const token = await publicToken(Date.now() - 11_000);
-    const session = await signDataToken(env, ROOM, Date.now() + 600_000);
     for (const query of ['?DEV', '?DEV=1', '?DEV=', '?x=1&DEV']) {
-      await expectExcluded(await call(post(`/api/engagement/start${query}`, '{"surface":"landing"}')));
-      await expectExcluded(
-        await call(post(`/api/engagement/start${query}`, '{"surface":"dashboard"}', { authorization: `Bearer ${session}` })),
-      );
+      await expectExcluded(await call(post(`/api/engagement/start${query}`, '{"surface":"statistika"}')));
+      await expectExcluded(await call(post(`/api/engagement/start${query}`, '{"surface":"dashboard"}')));
       await expectExcluded(await call(post(`/api/engagement/event${query}`, JSON.stringify({ token, milestone: 'visible' }))));
       await expectExcluded(await call(post(`/api/engagement/event${query}`, JSON.stringify({ token, milestone: 'engaged' }))));
     }
     expect(store.calls).toEqual([]);
-    expect(seams.scopeCalls).toEqual([]);
   });
 
   it('reads only the DEV key: other query values change nothing, and a query token is never accepted', async () => {
     // Case-sensitive like app DEV routing: a lower-case key is not the marker.
-    const counted = await call(post('/api/engagement/start?dev', '{"surface":"landing"}'));
+    const counted = await call(post('/api/engagement/start?dev', '{"surface":"statistika"}'));
     expect(counted.status).toBe(200);
-    const session = await signDataToken(env, ROOM, Date.now() + 600_000);
-    const viaQuery = await call(post(`/api/engagement/start?token=${session}&surface=dashboard`, '{"surface":"dashboard"}'));
-    expect(viaQuery.status).toBe(401);
-    expect(seams.scopeCalls).toEqual([]);
+    const viaQuery = await call(post('/api/engagement/start?token=abc.def&surface=statistika&cohort=x', '{"surface":"dashboard"}'));
+    expect(viaQuery.status).toBe(200);
+    const claims = claimsOf(((await viaQuery.json()) as EngagementStartResponse).token);
+    expect(claims.surface).toBe('dashboard');
+    expect(claims.cohort).toBe('public');
+    expect(JSON.stringify(claims)).not.toContain('abc');
   });
 
   it('excludes a Cloudflare-verified bot', async () => {
-    const request = post('/api/engagement/start', '{"surface":"landing"}');
+    const request = post('/api/engagement/start', '{"surface":"statistika"}');
     Object.defineProperty(request, 'cf', { value: { botManagement: { verifiedBot: true } } });
     await expectExcluded(await call(request));
   });
@@ -269,58 +244,38 @@ describe('engagement routes: exclusions answer 204 with no token', () => {
   });
 });
 
-describe('engagement routes: the dashboard cohort', () => {
-  const dashboard = (token: string | null, deps: EngagementDeps = {}) =>
-    start({ surface: 'dashboard' }, token === null ? {} : { authorization: `Bearer ${token}` }, deps);
-
-  it('requires a valid Bearer data token', async () => {
-    expect((await dashboard(null)).status).toBe(401);
-    expect((await dashboard('not-a-token')).status).toBe(401);
-    const expired = await signDataToken(env, ROOM, Date.now() - 1);
-    expect((await dashboard(expired)).status).toBe(401);
-    const query = await signDataToken(env, ROOM, Date.now() + 600_000);
-    const viaQuery = post(`/api/engagement/start?token=${query}`, '{"surface":"dashboard"}');
-    expect((await call(viaQuery)).status).toBe(401);
-    expect(seams.scopeCalls).toEqual([]);
-  });
-
-  it('derives the cohort from the room scope, asked exactly once, and never puts the room in the token', async () => {
-    const session = await signDataToken(env, ROOM, Date.now() + 600_000);
-    for (const [scope, cohort] of [['venue', 'session-venue'], ['evaluation', 'session-evaluation']] as const) {
-      seams.scope = scope;
-      seams.scopeCalls = [];
-      const response = await dashboard(session);
-      expect(response.status).toBe(200);
+describe('engagement routes: the app at / and the retired surfaces', () => {
+  it('counts the app (surface dashboard) like any public page: no credential needed, a Bearer ignored', async () => {
+    for (const headers of <Record<string, string>[]>[{}, { authorization: 'Bearer old-data-token' }, { authorization: 'Bearer' }]) {
+      const response = await start({ surface: 'dashboard' }, headers);
+      expect(response.status, JSON.stringify(headers)).toBe(200);
       const { token } = (await response.json()) as EngagementStartResponse;
-      expect(seams.scopeCalls).toEqual([ROOM]);
-      expect(claimsOf(token).cohort).toBe(cohort);
-      expect(JSON.stringify(claimsOf(token))).not.toContain(ROOM);
-      expect(token).not.toContain(ROOM);
+      expect(claimsOf(token)).toMatchObject({ surface: 'dashboard', cohort: 'public' });
+      expect(token).not.toContain('old-data-token');
     }
   });
 
-  it('counts nothing for a DEV session', async () => {
-    seams.scope = 'dev';
-    const response = await dashboard(await signDataToken(env, ROOM, Date.now() + 600_000));
-    expect(response.status).toBe(204);
-    expect(await response.text()).toBe('');
+  it('counts /o-aplikaciji/ as about', async () => {
+    const response = await start({ surface: 'about' });
+    expect(response.status).toBe(200);
+    expect(claimsOf(((await response.json()) as EngagementStartResponse).token).surface).toBe('about');
   });
 
-  it('ends the token with the session, and issues none with 10 s or less left', async () => {
+  it('refuses the screen-era surfaces: landing, code entry and kiosk setup', async () => {
+    for (const surface of ['landing', 'code-entry', 'kiosk-setup']) {
+      expect((await start({ surface })).status, surface).toBe(400);
+    }
+    expect(store.calls).toEqual([]);
+  });
+
+  it('never issues a session cohort', async () => {
     const now = Date.now();
-    const ends = now + 120_000;
-    const response = await dashboard(await signDataToken(env, ROOM, ends), { now: () => now });
-    expect(((await response.json()) as EngagementStartResponse).expiresAt).toBe(ends);
-    const short = await dashboard(await signDataToken(env, ROOM, now + 9_000), { now: () => now });
-    expect(short.status).toBe(204);
-  });
-
-  it('does not let a public surface reach a session cohort, whatever it carries', async () => {
-    const session = await signDataToken(env, ROOM, Date.now() + 600_000);
-    const response = await start({ surface: 'landing' }, { authorization: `Bearer ${session}` });
-    const { token } = (await response.json()) as EngagementStartResponse;
-    expect(claimsOf(token).cohort).toBe('public');
-    expect(seams.scopeCalls).toEqual([]);
+    for (const surface of ['dashboard', 'statistika'] as const) {
+      const response = await start({ surface }, {}, { now: () => now });
+      const answer = (await response.json()) as EngagementStartResponse;
+      expect(claimsOf(answer.token).cohort).toBe('public');
+      expect(answer.expiresAt).toBe(now + ENGAGEMENT_TOKEN_TTL_MS);
+    }
   });
 });
 
@@ -395,10 +350,18 @@ describe('engagement routes: event', () => {
     expect((await event({ token, milestone: 'visible' }, {}, { now: () => now + 11_000 })).status).toBe(503);
   });
 
-  it('answers 503, not a token, when the signing secret is missing', async () => {
+  it('answers 503, not a token, when the signing secret is missing or too short', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    const response = await start({ surface: 'landing' }, {}, {}, makeEnv({ SESSION_SECRET: undefined }));
-    expect(response.status).toBe(503);
-    expect(await response.json()).toEqual({ error: 'unavailable' });
+    for (const secret of [undefined, 'kratko']) {
+      const response = await start({ surface: 'statistika' }, {}, {}, makeEnv({ ENGAGEMENT_SECRET: secret }));
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({ error: 'unavailable' });
+    }
+  });
+
+  it('does not take the retired SESSION_SECRET as the signing key', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const legacy = makeEnv({ ENGAGEMENT_SECRET: undefined, SESSION_SECRET: 'unit-session-secret-0123456789' } as Partial<Env>);
+    expect((await start({ surface: 'statistika' }, {}, {}, legacy)).status).toBe(503);
   });
 });

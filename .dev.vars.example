@@ -1,12 +1,9 @@
-SESSION_SECRET=dev-session-secret-change-me
+# Keys the page-engagement tokens (worker/engagement.ts); at least 16 characters.
+ENGAGEMENT_SECRET=dev-engagement-secret-change-me
 APP_ENV=test
-SESSION_MINUTES=10
-PEER_MINUTES=5
-CODE_ROTATE_SECONDS=30
-SCAN_TURNSTILE=off
 
-# Cloudflare Access, set in the dashboard in production (worker/pairing/access.ts)
-CF_ACCESS_TEAM_DOMAIN=aningfilm.cloudflareaccess.com
+# Cloudflare Access, set in the dashboard in production (worker/access.ts)
+CF_ACCESS_TEAM_DOMAIN=
 CF_ACCESS_AUD=
 # Test-only admin bypass, live only while APP_ENV=test; at least 32 characters.
 # Generate with: node -e "console.log(require('node:crypto').randomBytes(36).toString('base64url'))"
