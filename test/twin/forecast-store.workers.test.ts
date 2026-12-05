@@ -8,10 +8,9 @@ import { twinStub, type TwinDO } from '../../worker/do/twin-do';
 import type { Env } from '../../worker/env';
 import { zagrebDay } from '../../worker/open/time';
 import { decodeFeed } from '../../worker/twin/feed-decode';
-import type { ForecastGrade, ForecastIssue } from '../../worker/twin/forecast-measure';
-import { collectForecasts, FORECAST_DETAIL_KEEP_MS, FORECAST_SAMPLE_MS } from '../../worker/twin/forecast-store';
+import type { ForecastIssue } from '../../worker/twin/forecast-measure';
+import type { ForecastStore } from '../../worker/twin/forecast-store';
 import { setTwinIndexSourceForTest, setTwinNetworkSourceForTest, setTwinRoutesSourceForTest, setTwinUpstreamForTest } from '../../worker/twin/seams';
-import { emptyState } from '../../worker/twin/state';
 import { corridorSpec, lonLatOf, syntheticNetwork } from '../motion/synthetic-network';
 import { corridorIndex } from './engine-fixture';
 import { frame, type FrameVehicle } from './frames';
@@ -49,8 +48,9 @@ it('issues on the processing clock, grades later raw GPS in metres and keeps bus
   const issued = t0 + 2_300;
   const pathIdx = net.paths.findIndex(p => p.id === '1_0');
   const predicted = net.toPathPoint(pathIdx, evalPathPlan(motion.plan.map<[number, number]>(([t, s]) => [t, s]), 62.3));
-  const stored = () => runInDurableObject(stub, (_i: TwinDO, state) => state.storage.sql
-    .exec<{ body: string }>('SELECT body FROM forecast_issues ORDER BY slot LIMIT 1').one().body);
+  // The oldest issue still waiting for a horizon, as the twin's memory (and so its checkpoint) holds it.
+  const stored = () => runInDurableObject(stub, (instance: TwinDO) => (instance as unknown as { forecast: ForecastStore }).forecast
+    .toJSON().issues.sort((a, b) => a.slot - b.slot)[0].body);
   const firstBody = await stored();
   const first = JSON.parse(firstBody) as ForecastIssue;
   expect(first).toMatchObject({ issuedAtMs: issued, receivedAtMs: t0, originSec: secs - 30, provenance: { feedVersion: 'corridor', graphHash: net.graphHash } });
@@ -71,6 +71,8 @@ it('issues on the processing clock, grades later raw GPS in metres and keeps bus
   expect((await stub.forecastAccuracy('tram', day, day)).cells.some(c => c.horizon === 30)).toBe(false);
   fetchStatus = 304;
   clock = maturity + 1;
+  // An eviction keeps what the last checkpoint saved.
+  await stub.checkpointNow();
   await runInDurableObject(stub, (instance: TwinDO) => { instance.forgetForTest(); });
   await stub.tick();
   expect(await stored()).toBe(firstBody);
@@ -91,56 +93,8 @@ it('issues on the processing clock, grades later raw GPS in metres and keeps bus
   expect(tram.cells.every(c => c.route === '1')).toBe(true);
   expect(buses.cells.find(c => c.horizon === 30)).toMatchObject({ route: '109', eligible: 1, graded: 1 });
   clock += 10_000;
+  await stub.checkpointNow();
   await runInDurableObject(stub, (instance: TwinDO) => { instance.forgetForTest(); });
   await stub.tick();
   expect((await stub.forecastAccuracy('tram', day, day)).cells.find(c => c.horizon === 30)).toEqual(score);
-});
-
-it('samples once per clock slot, counts plans never issued, and expires detail and rollups', async () => {
-  const stub = twinStub(bindings, 'forecast-retention');
-  await runInDurableObject(stub, (_instance: TwinDO, ctx) => {
-    const sql = ctx.storage.sql;
-    const state = { ...emptyState(), headerTs: secs };
-    const feed = decodeFeed(frame(secs, [vehicle(secs, 400)]));
-    const tick = (clock: number, report = false) => collectForecasts(ctx.storage, {
-      frame: report ? { feed, receivedAtMs: clock } : null, issuedAtMs: clock, state, published: new Set(),
-      engine: null, routes, releaseId: null, deploymentId: 'test-model-build',
-    });
-    const size = (table: string) => sql.exec<{ n: number }>(`SELECT count(*) AS n FROM ${table}`).one().n;
-    tick(t0, true);
-    tick(t0, true);
-    tick(t0 + 1, true);
-    expect(size('forecast_issues')).toBe(1);
-    expect(size('forecast_truth')).toBe(2);
-    tick(t0 + 3 * FORECAST_SAMPLE_MS, true);
-    expect(size('forecast_issues')).toBe(2);
-    tick(t0 + 400_000);
-    expect(size('forecast_grades')).toBe(6);
-    const firstGrades = sql.exec<{ body: string }>('SELECT body FROM forecast_grades WHERE horizon = 30 ORDER BY slot LIMIT 1').one().body;
-    expect(JSON.parse(firstGrades) as ForecastGrade[]).toEqual([{ reason: 'candidate-did-not-issue' }]);
-    tick(t0 + FORECAST_DETAIL_KEEP_MS + 60_000);
-    expect(size('forecast_truth')).toBe(0);
-    expect(size('forecast_issues')).toBe(0);
-    expect(size('forecast_grades')).toBe(0);
-    expect(size('forecast_daily')).toBe(3);
-    tick(t0 + 91 * 86_400_000);
-    expect(size('forecast_daily')).toBe(0);
-  });
-});
-
-
-it('rolls back an oversized fleet without partial truth, issues or rollups, then still expires retained rows', async () => {
-  await runInDurableObject(twinStub(bindings, 'forecast-fleet-overflow'), (_instance, ctx) => {
-    const feed = decodeFeed(frame(secs, Array.from({ length: 1025 }, (_, i) => ({ ...vehicle(secs, 400), vehicleId: `v${i}` }))));
-    expect(() => collectForecasts(ctx.storage, { issuedAtMs: t0, frame: { feed, receivedAtMs: t0 },
-      state: { ...emptyState(), headerTs: secs }, published: new Set(), engine: null, routes, releaseId: null, deploymentId: null,
-    })).toThrow('forecast-fleet-limit');
-    for (const table of ['forecast_issues', 'forecast_truth', 'forecast_grades', 'forecast_daily']) {
-      expect(ctx.storage.sql.exec<{ n: number }>(`SELECT count(*) AS n FROM ${table}`).one().n).toBe(0);
-    }
-    ctx.storage.sql.exec("INSERT INTO forecast_truth VALUES (?, '{}')", t0 - 500_000);
-    collectForecasts(ctx.storage, { issuedAtMs: t0, frame: null, state: emptyState(), published: new Set(), engine: null,
-      routes, releaseId: null, deploymentId: null });
-    expect(ctx.storage.sql.exec('SELECT * FROM forecast_truth').toArray()).toEqual([]);
-  });
 });

@@ -15,8 +15,7 @@ import { SCREEN_AREAS, isVenueType, type AreaSlug } from '../city/areas';
 import type { CreateBeaconRequest } from '../protocol';
 import { parseFrame } from '../pairing/place';
 import { provisionScreen } from '../pairing/provision';
-import { handleAuthorizedRecovery } from './recovery';
-import { handleAuthorizedBaseline } from './learning-baseline';
+import { handleAuthorizedTwin } from './twin-admin';
 import { transitHealthResponse } from './transit-health';
 
 /** The kiosk URL is minted for production; e2e rebases the fragment onto its own origin. */
@@ -95,10 +94,8 @@ export const handleAdmin: RouteHandler = async (request, env, _ctx, url) => {
   try {
     // The gate comes before the path, so an unauthenticated caller learns nothing about the routes.
     if (!(await verifyAccess(env, request))) return notFound();
-    const recovery = await handleAuthorizedRecovery(request, env, url);
-    if (recovery !== null) return recovery;
-    const baseline = await handleAuthorizedBaseline(request, env, url);
-    if (baseline !== null) return baseline;
+    const twin = await handleAuthorizedTwin(request, env, url);
+    if (twin !== null) return twin;
     if (url.pathname === '/api/admin/transit/health') {
       if (request.method !== 'GET') return json({ error: 'method-not-allowed' }, 405, { allow: 'GET', 'cache-control': 'no-store' });
       // deployment + collector, as before, and the transit readiness contract beside them.

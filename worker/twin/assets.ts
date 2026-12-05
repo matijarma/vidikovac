@@ -5,8 +5,7 @@
 // decoded by the one decoder each that knows its wire (shared/motion/trips.ts,
 // shared/motion/network.ts, shared/motion/expect.ts). A missing or unreadable
 // asset is null, never a throw: the twin keeps what it has and degrades (no
-// join, free-plane plans, a service state of unknown), it does not die. The
-// index also becomes rows for persist.ts.
+// join, free-plane plans, a service state of unknown), it does not die.
 
 import { parseDwellOverrides, type DwellOverride } from '../../shared/motion/dwell';
 import { decodeExpectIndex, type ExpectIndex } from '../../shared/motion/expect';
@@ -14,7 +13,7 @@ import { decodeNetwork, type GraphNetwork } from '../../shared/motion/network';
 import { decodeTripIndex, type TripIndex } from '../../shared/motion/trips';
 import type { Env } from '../env';
 import { describeError, logError } from '../log';
-import type { IndexPattern, IndexRows, IndexTrip } from './persist';
+import { SITE } from '../../shared/site';
 
 export const TRIPS_INDEX_PATH = '/data/zet-trips.json';
 export const NETWORK_PATH = '/data/zet-network.json';
@@ -28,8 +27,8 @@ export const DWELL_OVERRIDES_PATH = '/data/stop-dwell-overrides.json';
 export const EXPECT_PATH = '/data/zet-expect.json';
 
 /** The asset is fetched through the binding, so any host works; the
- *  production hostname keeps the request readable in a log. */
-const ASSET_ORIGIN = 'https://zagreb.aningfilm.hr';
+ *  site's own origin keeps the request readable in a log. */
+const ASSET_ORIGIN = SITE.origin;
 
 async function fetchAsset(env: Env, path: string): Promise<unknown | null> {
   const response = await env.ASSETS.fetch(new Request(`${ASSET_ORIGIN}${path}`));
@@ -101,21 +100,4 @@ export async function fetchDwellOverrides(env: Env): Promise<DwellOverridesResul
     logError('twin_dwell_overrides_unreadable', error);
     return { overrides: [], error: describeError(error) };
   }
-}
-
-/** The decoded index as rows for the twin's tables. */
-export function indexRowsFromIndex(index: TripIndex): IndexRows {
-  const patterns: IndexPattern[] = index.patterns.map((p) => ({
-    route: p.route,
-    direction: p.direction === 1 ? 1 : 0,
-    shape: p.shape === '' ? null : p.shape,
-    headsign: p.headsign,
-    stops: p.stops,
-    sched: p.sched,
-    dwell: p.dwell,
-  }));
-  const trips: IndexTrip[] = [];
-  for (const [id, record] of index.tripsById) trips.push({ id, pattern: record.pattern, block: record.block, start: record.start, service: record.service });
-  const blocks = [...index.blocks].map(([id, tripIds]) => ({ id, trips: tripIds }));
-  return { feedVersion: index.feedVersion, patterns, trips, blocks };
 }

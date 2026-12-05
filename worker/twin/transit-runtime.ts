@@ -1,48 +1,44 @@
 import type { CrossingTraversalLookup } from '../../shared/motion/episodes';
-import type { EpisodeLearning } from '../../shared/motion/episode-learning';
 import type { DecodedFeed } from './feed-decode';
 import type { TwinState } from './state';
-import { TransitHistoryStore, type TransitStoreOptions } from './transit-history-store';
+import { TransitHistoryStore } from './transit-history-store';
 import type { TransitObservationRuntime } from './transit-runtime-types';
-import type { HistoryBatch, HistoryCoverage } from './history-batch';
+import type { HistoryCoverage } from './history-batch';
+import { HISTORY_UNACKED_CAP, type HistoryDelivery, type HistoryDeliveryAck } from './history-delivery';
 import type { ExpectedBoardingOccurrence } from '../../shared/motion/arrival-opportunities';
 import { HOUR_MS } from '../../shared/motion/transit-history';
 export type { TransitObservationRuntime } from './transit-runtime-types';
 export { matchedTransitFrames } from './transit-frames';
 export type { ResolvedEpisodeContext, EpisodeContextResolver } from './transit-frames';
 import { matchedTransitFrames, type EpisodeContextResolver } from './transit-frames';
+
 export interface ObservationServices {
-  deploymentId?: string;
-  send?: (batch: HistoryBatch) => Promise<unknown>;
+  /** Hands one 15-minute delivery to the history object. */
+  deliver?: (delivery: HistoryDelivery) => Promise<HistoryDeliveryAck>;
   background?: (promise: Promise<void>) => void;
   expected?: (fromMs: number, toMs: number, salt: string) => ExpectedBoardingOccurrence[];
   context?: (salt: string) => EpisodeContextResolver;
   failure?: () => void;
 }
+
+/** The runtime over an in-memory store (worker/twin/transit-history-store.ts):
+ *  every tick extracts episodes from the matched frames, records coverage
+ *  since the previous receipt, backfills a minute of expected boardings, and
+ *  sends the deliveries a closed window left waiting. */
 export function createTransitObservationRuntime(
-  storage: DurableObjectStorage,
-  options: TransitStoreOptions,
+  store: TransitHistoryStore,
   crossings: CrossingTraversalLookup,
   contextOf: EpisodeContextResolver,
   services: ObservationServices = {},
 ): TransitObservationRuntime {
-  const prior = storage.sql
-    .exec<{ value: string }>("SELECT value FROM transit_observation_meta WHERE key='configuration'")
-    .toArray()[0]?.value;
-  const resolved = { ...options, releaseId: options.releaseId ?? null };
-  let store =
-    prior && prior !== JSON.stringify(resolved)
-      ? new TransitHistoryStore(storage, JSON.parse(prior) as TransitStoreOptions).transitionEpoch(resolved)
-      : new TransitHistoryStore(storage, resolved);
-  if (services.deploymentId !== undefined) store = new TransitHistoryStore(storage, resolved, services.deploymentId);
-  const learning = store.readLearning();
   contextOf = services.context?.(store.rootSalt) ?? contextOf;
   let previousReceipt: number | null = store.lastReceipt();
   return {
-    learning,
+    learning: null,
     checkpoint(state, feed, nowMs, saveState) {
       saveState();
       try {
+        store.beginTick(nowMs);
         const frames = matchedTransitFrames(
           state,
           feed,
@@ -98,27 +94,25 @@ export function createTransitObservationRuntime(
           }
         }
         const failures = store.failures();
-        store.consumeFrame(frames, crossings, nowMs, undefined, undefined, coverage);
-        if (services.expected && store.outbox.pendingBatches() < 16) {
+        store.consumeFrame(frames, crossings, nowMs, coverage);
+        if (services.expected && store.pendingDeliveries().length < HISTORY_UNACKED_CAP) {
           const hour = Math.floor(nowMs / HOUR_MS) * HOUR_MS;
           const from = store.expectedThrough() ?? hour - HOUR_MS;
           const to = Math.min(from + 60_000, hour + 2 * HOUR_MS);
           if (to > from) store.commitExpectedWindow(services.expected(from, to, store.rootSalt), to);
         }
         if (store.failures() > failures) services.failure?.();
-        (learning as (EpisodeLearning & { invalidate?: () => void }) | null)?.invalidate?.();
         previousReceipt = nowMs;
         store.prune(nowMs);
-        if (services.send) {
-          const work = store.outbox.flush(services.send, nowMs);
-          services.background?.(work);
-        }
+        if (services.deliver) services.background?.(store.sendPending(services.deliver, nowMs));
       } catch {
         services.failure?.();
       }
     },
   };
 }
+
+/** One frame through a store, outside any runtime (tests and replays). */
 export function checkpointMatchedTransit(
   store: TransitHistoryStore,
   state: TwinState,
@@ -126,14 +120,6 @@ export function checkpointMatchedTransit(
   receivedAtMs: number,
   crossings: CrossingTraversalLookup,
   contextOf: EpisodeContextResolver,
-  saveState: () => void,
-  committedLearning?: (learning: EpisodeLearning) => void,
 ) {
-  return store.consumeFrame(
-    matchedTransitFrames(state, feed, receivedAtMs, contextOf, store.salt),
-    crossings,
-    receivedAtMs,
-    saveState,
-    committedLearning,
-  );
+  return store.consumeFrame(matchedTransitFrames(state, feed, receivedAtMs, contextOf, store.salt), crossings, receivedAtMs);
 }

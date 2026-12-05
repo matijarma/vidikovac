@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 // The twin replay every storage test shares: recorded frames through a real
 // TwinDO in workerd, on a fake clock, with every sibling and binding the twin
 // reaches replaced by a recording fake. The golden capture (before the storage

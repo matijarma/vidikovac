@@ -2,27 +2,35 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../../worker/env';
 import { TwinDO, twinStub } from '../../worker/do/twin-do';
-import { LEARN_FLUSH_MS } from '../../worker/twin/persist';
-import { setTwinIndexSourceForTest, setTwinNetworkSourceForTest, setTwinUpstreamForTest } from '../../worker/twin/seams';
+import { readCheckpoint } from '../../worker/twin/checkpoint';
+import { loadLearnedPartitions } from '../../worker/twin/learned-store';
+import { deserializeState } from '../../worker/twin/persist';
+import { setTwinIndexSourceForTest, setTwinNetworkSourceForTest, setTwinRecordingBucketForTest, setTwinUpstreamForTest } from '../../worker/twin/seams';
+import { isEmptyAggregates } from '../../shared/motion/learn';
 import { evalPathPlan } from '../../shared/motion/plan';
 import type { PathMotion } from '../../shared/motion/wire';
 import { corridorIndex } from './engine-fixture';
 import { frame, type FrameTrip, type FrameVehicle } from './frames';
+import { emptySinks, fakeBucket } from './golden-harness';
 import { simulate, type SimFrame, type Simulation } from '../motion/simulator';
 import { corridorSpec, syntheticNetwork } from '../motion/synthetic-network';
 
 const testEnv = env as unknown as Env;
 
-// C1 in the Durable Object: evidence accumulates tick by tick, reaches
-// SQLite in one transaction a minute (never one row per event), survives an
-// eviction (a restore rebuilds the learned provider from the tables), and
-// the plans published after that run on the learned times, not the
-// timetable the twin was handed.
+// C1 in the Durable Object: evidence accumulates tick by tick in memory,
+// reaches SQLite as the partitions it touched on the first alarm of a new
+// hour (never one row per event, never on an ordinary tick), survives an
+// eviction (a restore rebuilds the learned provider from the partitions plus
+// the unflushed hour the checkpoint carries), and the plans published after
+// that run on the learned times, not the timetable the twin was handed.
 const NET = syntheticNetwork(corridorSpec());
 
 // A day ahead of the real clock: the alarms the twin arms around T0 are then
 // always in the future, so miniflare never fires one on its own mid-test.
-const T0 = Math.floor(Date.now() / 1000) + 86_400;
+// The run starts eight minutes before an hour, so the hour turns inside it.
+const HOUR_S = 3600;
+const NEXT_HOUR = (Math.floor(Date.now() / 1000 / HOUR_S) + 25) * HOUR_S;
+const T0 = NEXT_HOUR - 480;
 
 let twinSeq = 0;
 function freshTwin(): DurableObjectStub<TwinDO> {
@@ -47,6 +55,7 @@ afterEach(() => {
   setTwinUpstreamForTest(null);
   setTwinIndexSourceForTest(null);
   setTwinNetworkSourceForTest(null);
+  setTwinRecordingBucketForTest(null);
 });
 
 describe('TwinDO learning', () => {
@@ -73,41 +82,56 @@ describe('TwinDO learning', () => {
   for (const pattern of INDEX.patterns) pattern.sched = pattern.sched.map((row) => row.map((s) => s * 2));
 
   beforeEach(() => {
+    setTwinRecordingBucketForTest(fakeBucket(emptySinks()));
     setTwinIndexSourceForTest(async () => INDEX);
     setTwinNetworkSourceForTest(async () => NET);
   });
 
-  it('accumulates evidence, flushes once a minute, keeps what it learned across an eviction, and plans on it', async () => {
+  it('accumulates evidence, flushes on the first alarm of a new hour, keeps what it learned across an eviction, and plans on it', async () => {
     let i = 0;
     setTwinUpstreamForTest(async () => new Response(bytesOf(sim, sim.frames[Math.min(i++, sim.frames.length - 1)]), { status: 200, headers: { etag: `W/"f${i}"` } }));
     const stub = freshTwin();
-    let flushes = 0;
+    const flushedAt: number[] = [];
     let learnedEdges = 0;
+    // The alarm's path, a tick per frame two seconds after its header.
     for (const simFrame of sim.frames) {
       await pinClock(stub, (simFrame.headerSec + 2) * 1000);
-      const report = simFrame.headerSec === T0 ? (await stub.publish(), await runInDurableObject(stub, (instance: TwinDO) => instance.lastReportForTest()))! : await stub.tick();
-      if (report.learnedFlushed) flushes++;
+      const report = (await runInDurableObject(stub, async (instance: TwinDO) => {
+        await instance.alarm();
+        return instance.lastReportForTest();
+      }))!;
+      expect(report.outcome).not.toBe('deferred'); // every alarm fetched its frame
+      if (report.learnedFlushed) flushedAt.push(simFrame.headerSec);
       learnedEdges += report.learned.edges;
     }
     expect(learnedEdges).toBeGreaterThan(20);
-    // Six hundred seconds at one flush a minute, the first flush after the first full minute of evidence.
-    const expectedFlushes = Math.floor((600 * 1000) / LEARN_FLUSH_MS);
-    expect(flushes).toBeGreaterThanOrEqual(expectedFlushes - 2);
-    expect(flushes).toBeLessThanOrEqual(expectedFlushes + 1);
-    const rows = await runInDurableObject(stub, (_i: TwinDO, state) => ({
-      edges: state.storage.sql.exec<{ c: number }>('SELECT count(*) AS c FROM edge_time').one().c,
-      stops: state.storage.sql.exec<{ c: number }>('SELECT count(*) AS c FROM stop_dwell').one().c,
-    }));
+    // Ten minutes with one hour boundary in them: one flush, on the first
+    // alarm of the new hour, and none on any ordinary tick.
+    expect(flushedAt).toEqual([NEXT_HOUR]);
+    const rows = await runInDurableObject(stub, (_i: TwinDO, state) => {
+      const stored = loadLearnedPartitions(state.storage.sql);
+      return { edges: Object.keys(stored.edges).length, stops: Object.keys(stored.stops).length };
+    });
     expect(rows.edges).toBeGreaterThan(0);
     expect(rows.stops).toBeGreaterThan(0);
 
-    // An eviction: memory gone, the tables stay; the restored twin plans on the learned trunk.
-    await runInDurableObject(stub, (instance: TwinDO) => instance.forgetForTest());
+    // An eviction: the checkpoint carries the evidence of the two minutes
+    // since the flush, then memory is gone; SQLite and R2 stay.
+    const pending = await runInDurableObject(stub, async (instance: TwinDO) => {
+      await instance.checkpointNow();
+      const saved = await readCheckpoint(testEnv, instance.now());
+      instance.forgetForTest();
+      return saved?.state ? deserializeState(saved.state).pendingLearned : null;
+    });
+    expect(pending).not.toBeNull();
+    expect(isEmptyAggregates(pending!)).toBe(false);
+
+    // The restored twin plans on the learned trunk.
     const last = sim.frames[sim.frames.length - 1];
     await pinClock(stub, (last.headerSec + 4) * 1000);
     const payload = await stub.publish();
     const learned = await runInDurableObject(stub, (instance: TwinDO) => instance.learnedForTest());
-    expect(learned.edgeKeys).toBeGreaterThanOrEqual(rows.edges); // the tables plus the minute the row carried
+    expect(learned.edgeKeys).toBeGreaterThanOrEqual(rows.edges); // the partitions plus the hour the checkpoint carried
     expect(learned.edgeMedians[0]).toBeGreaterThan(150 * 0.8); // the 1500 m trunk at 10 m/s
     expect(learned.edgeMedians[0]).toBeLessThan(150 * 1.2);
     // A tram still on the trunk plans its moving stretches at the learned 10 m/s, not the timetable's
@@ -126,5 +150,5 @@ describe('TwinDO learning', () => {
     }
     expect(fastest).toBeGreaterThan(7.5);
     expect(evalPathPlan((payload.items.find((item) => item.motion && 'path' in item.motion)!.motion as PathMotion).plan as [number, number][], 0)).toBeGreaterThanOrEqual(0);
-  }, 60_000);
+  }, 120_000);
 });
