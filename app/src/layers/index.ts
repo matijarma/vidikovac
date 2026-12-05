@@ -1,10 +1,9 @@
-// The six layers, by LayerId, plus the modules each one reads so the dashboard
-// and the kiosk poll exactly what is on screen and nothing else.
+// The layers, by LayerId, plus the modules each one reads so the app polls
+// exactly what is on screen and nothing else.
 import type { ModuleId } from '../../../worker/feed/schema';
-import { LAYERS, type LayerId } from '../../../worker/protocol';
+import { LAYERS, type LayerId } from '../../../shared/layers';
 import { renderGradSada } from './grad-sada';
 import { renderKultura } from './kultura';
-import { renderSigurnost } from './sigurnost';
 import type { LayerContext, LayerRenderer } from './types';
 import { renderUPokretu } from './u-pokretu';
 import { renderUpravaIPravo } from './uprava-i-pravo';
@@ -17,7 +16,6 @@ export const LAYER_RENDERERS: Record<LayerId, LayerRenderer> = {
   'grad-sada': renderGradSada,
   'u-pokretu': renderUPokretu,
   'zrak-i-nebo': renderZrakINebo,
-  sigurnost: renderSigurnost,
   'uprava-i-pravo': renderUpravaIPravo,
   kultura: renderKultura,
 };
@@ -27,7 +25,7 @@ export const LAYER_RENDERERS: Record<LayerId, LayerRenderer> = {
 export const SHELL_MODULES: readonly ModuleId[] = ['dhmz-now'];
 
 export const LAYER_MODULES: Record<LayerId, ModuleId[]> = {
-  // The overview composes five domains: weather, safety, transit, the next
+  // The overview composes five domains: weather, warnings, transit, the next
   // dated events and the gazette issue.
   // The five October 2026 modules (U3) are read by Sada's list beside the rest: the City's and the libraries' programmes,
   // DHMZ's hourly steps, HAK's road report and the planned power and water cuts.
@@ -38,8 +36,6 @@ export const LAYER_MODULES: Record<LayerId, ModuleId[]> = {
   // DHMZ's hourly steps are Vrijeme's grid (R0); the bio forecast and the waves its two sections (R3); the radar its
   // inset around Zagreb (irritation pass, 5 Oct 2026).
   'zrak-i-nebo': ['dhmz-now', 'dhmz-forecast', 'dhmz-cap', 'emsc', 'dhmz-hourly', 'dhmz-bio', 'dhmz-waves', 'dhmz-radar'],
-  // HAK's road states and the planned cuts are listed in Sigurnost (R0).
-  sigurnost: ['dhmz-cap', 'emsc', 'prometnice', 'ckan-geo', 'hak', 'prekidi'],
   // dogadanja is one module, session tier, shared by both layers below: each
   // reads the same merged snapshot and filters to its own subset of the six
   // sources (kultura.ts, uprava-i-pravo.ts), so it is listed for both. Kultura

@@ -2,10 +2,12 @@
 // with the data in all four: clipboard, share sheet, calendar file and GeoJSON.
 // Pure functions with injected browser seams, so all of it is unit-tested.
 import type { Attribution, FeedItem, ModuleSnapshot } from '../../worker/feed/schema';
+import { SITE } from '../../shared/site';
 import { fillAttribution } from './attribution';
 
 export const ICS_PRODID = '-//Vidikovac//Zagreb//HR';
-const UID_HOST = 'zagreb.aningfilm.hr';
+/** Calendar UIDs are scoped to the app's own host (shared/site.json), so a re-export updates the same entry. */
+const UID_HOST = SITE.host;
 
 /**
  * `attribution.text` may be an unfilled R-08 template. Pass `snapshot` (and,

@@ -15,6 +15,7 @@ import { ZET_RT_URL } from '../feed/modules/zet-rt';
 import { loadZetRoutes, type ZetRoutes } from '../feed/modules/zet-routes';
 import { fetchDwellOverrides, fetchExpectIndex, fetchNetwork, fetchTripIndex, type DwellOverridesResult } from './index-load';
 import { loadTransitRelease, type TransitReleaseState } from '../city/transit-release';
+import { upstreamUrl } from './poll';
 
 /** Fetches the feed, sending `If-None-Match` when an ETag is known; resolves
  *  to a 200 with bytes or a 304, throws on anything else. */
@@ -70,8 +71,10 @@ export function setTwinExpectSourceForTest(source: TwinExpectSource | null): voi
   expectOverride = source;
 }
 
-export function twinUpstream(): TwinUpstream {
-  return upstreamOverride ?? ((etag) => upstreamFetchConditional(ZET_RT_URL, etag));
+/** ZET's feed, or the replay server under APP_ENV=test with ZET_RT_URL set (poll.ts upstreamUrl). */
+export function twinUpstream(env?: Pick<Env, 'APP_ENV'> & { ZET_RT_URL?: string }): TwinUpstream {
+  const url = upstreamUrl(env, ZET_RT_URL);
+  return upstreamOverride ?? ((etag) => upstreamFetchConditional(url, etag));
 }
 
 export function twinIndexSource(env: Env): TwinIndexSource {

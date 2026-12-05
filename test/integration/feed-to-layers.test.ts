@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // The seam the unit tests could not see: real upstream samples go through the
-// real module parsers, and the layers and the wall's safety strip render from
+// real module parsers, and the layers render from
 // that output. Hand-built fixtures let Area A and Area C use two different `data`
 // vocabularies while every test stayed green and the dashboard showed
 // "Nedostupno" over healthy data (final review, C1). Nothing here builds a
@@ -12,7 +12,7 @@ import { MODULES, MODULE_IDS, OPEN_LICENCE, OPEN_MODULES, TEASER_MODULES, teaser
 import { isOpenLicenceEvent } from '../../worker/feed/modules/dogadanja/licence';
 import { OPEN_DATASETS } from '../../worker/open/catalog';
 import type { ModuleId, ModuleSnapshot } from '../../worker/feed/schema';
-import { LAYERS } from '../../worker/protocol';
+import { LAYERS } from '../../shared/layers';
 import { FIXTURE_CONTEXTS, FIXTURE_NOW, U3_FIXTURE_NOW } from '../feed/fixture-contexts';
 import { createDefaultI18n } from '../../app/src/i18n/create-default-i18n';
 import { delayTone } from '../../app/src/experience/delay';
@@ -22,8 +22,6 @@ import { routeDelays } from '../../app/src/layers/u-pokretu';
 import { loadSadaFeed } from '../../app/src/city/feed';
 import type { DepartureBoard } from '../../shared/city/types';
 import type { LayerContext } from '../../app/src/layers/types';
-import { safetyStrip } from '../../app/src/common/local';
-import { kioskStrings } from '../../app/src/common/strings';
 
 const NOW = FIXTURE_NOW.getTime();
 const i18n = createDefaultI18n('hr');
@@ -143,14 +141,6 @@ describe('every layer renders the real feed output', () => {
     for (const row of rows) expect(clean(row)).toMatch(/\d+\/\d{4}/);
   });
 
-  it('labels every place in the city with its category', () => {
-    const body = panel(renderLayer('sigurnost', ctx()), 'sf-assembly');
-    const rows = [...body.querySelectorAll('[data-testid=assembly-point]')];
-    expect(rows.length).toBeGreaterThan(0);
-    for (const row of rows) expect(clean(row.querySelector('.row-title'))).not.toBe('');
-    expect(clean(body)).toMatch(/Broj mjesta na popisu: \d+\./);
-  });
-
   it('renders every layer without a single unavailable field', () => {
     for (const layer of LAYERS) {
       const section = renderLayer(layer, ctx());
@@ -174,19 +164,6 @@ describe('every layer renders the real feed output', () => {
         expect(attr.textContent, layer).not.toContain('}');
       }
     }
-  });
-});
-
-describe('the wall\u2019s safety strip reads the real feed output', () => {
-  // Exactly what /api/teaser answers: the open modules plus the three session
-  // teasers, each through teaserSubset (worker/routes/feed.ts).
-  const teaser = [...OPEN_MODULES, ...TEASER_MODULES].map((id) => teaserSubset(snapshots[id]!));
-
-  it('keeps the safety strip counting real closures', () => {
-    const strip = safetyStrip(teaser, null, i18n, kioskStrings('hr'), Date.now());
-    expect(strip.closures.text).toMatch(/^\d+ zatvaranj/);
-    expect(strip.warning.text).not.toBe('');
-    expect(strip.pharmacy.label).not.toBe('');
   });
 });
 

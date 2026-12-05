@@ -7,8 +7,8 @@ description: "Useful city information, a public overview and deliberate presenta
 
 Approved direction: 17 September 2026, extended on 18, 19 and 20 September
 2026 and revised by the companion round of 22 September 2026
-(`docs/companion-2026-09-22.md`). Product intent is in `PRODUCT.md`; current
-implementation and verification are tracked in `docs/kaj-verification.md`;
+(`docs/history/companion-2026-09-22.md`). Product intent is in `PRODUCT.md`; current
+implementation and verification are tracked in `docs/history/kaj-verification.md`;
 the 18 September upgrade is recorded in `docs/history/upgrade-city-2026-09-18.md`.
 The authoritative values are `app/src/ui/tokens.css`, not a second palette
 invented by a component or this document.
@@ -80,7 +80,7 @@ honour reduced motion. Do not animate layout width for countdown bars.
 ### Public screen
 
 **22 September 2026 contract** (the companion round,
-`docs/companion-2026-09-22.md` §11 and §12), superseding the 20 September
+`docs/history/companion-2026-09-22.md` §11 and §12), superseding the 20 September
 passive view and every earlier public-screen composition: one steady
 geographic map beside a reserved 520–760px information column at 1×, scaled
 for 4K. The header carries "Kaj ima?", the place (a stop or a street;
@@ -226,7 +226,7 @@ information.
 The public-screen descriptions of 17 to 20 September (touch discovery with a
 90-second return, the header ticker, the conditions card, the rotating
 highlight and the separate weather, exceptions and events cards) are history;
-`docs/companion-2026-09-22.md` §13 lists what was retired and why.
+`docs/history/companion-2026-09-22.md` §13 lists what was retired and why.
 
 The normal `/kiosk/` surface is a live city window, not a locked dashboard and
 not an ambient decoration. Pairing acknowledges access without replacing it.

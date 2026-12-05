@@ -1,4 +1,4 @@
-import type { LayerId } from '../../../worker/protocol';
+import type { LayerId } from '../../../shared/layers';
 import { parseSelection, selectionParams, validLayer, type PublicSelection } from '../../../worker/public-selection';
 import type { ViewState } from './contracts';
 
@@ -44,8 +44,6 @@ export function createViewStore(deps: ViewStoreDeps = {}): ViewStore {
     const location = deps.location;
     if (!location || !deps.history) return;
     const p = new URLSearchParams(location.hash.replace(/^#/, ''));
-    // Ticket has already been spent by the entry; never resurrect one in history.
-    p.delete('ticket');
     p.set('layer', state.layer);
     // Jos's own mark (dashboard.ts toggleDirectory) belongs to its entry alone, never to the layer entry after it.
     for (const key of ['kind', 'id', 'module', 'jos']) p.delete(key);

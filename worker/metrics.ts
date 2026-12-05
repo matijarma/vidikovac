@@ -8,8 +8,8 @@
 // `MetricsDailyRow`/`METRICS_DO_NAME` importable from worker/metrics-do.ts, a
 // void `recordMetric` that never throws (sync or async) — a Worker handler
 // hands it its ExecutionContext so the write outlives the response — and
-// `EXPORT_KINDS`/`ExportKind` living only in protocol.ts — never a second list
-// here. Area D's task D3 (already merged) imports
+// `EXPORT_KINDS`/`ExportKind` living only in shared/metric-events.ts — never a
+// second list here. Area D's task D3 (already merged) imports
 // `MetricsDailyRow`/`METRICS_DO_NAME` from `../metrics-do` and calls
 // `stub.query(sinceDay)` directly. `METRICS_DO_NAME` itself now lives in the
 // dependency-free `worker/metrics-do-name.ts` (fix round 1, R-42 finding):
@@ -21,20 +21,46 @@
 import type { Env } from './env';
 import type { MetricsDO } from './metrics-do';
 import { logError } from './log';
-import { CLIENT_EVENTS, SERVER_EVENTS } from './protocol';
-import type { ClientEvent, ScreenMetadata, ServerEvent } from './protocol';
+import { SERVER_EVENTS, type ServerEvent } from '../shared/metric-events';
 
 import { METRICS_DO_NAME } from './metrics-do-name';
 export { METRICS_DO_NAME };
 
-/** Every countable event, derived from protocol.ts's own arrays (R-17/R-24):
- *  no second, hand-typed allowlist. */
-export const METRIC_EVENTS: readonly (ServerEvent | ClientEvent)[] = [...SERVER_EVENTS, ...CLIENT_EVENTS];
+/**
+ * The events that left with the screens, codes and sessions (December 2026), and with /hitno: nothing writes them any
+ * more, and MetricsDO refuses them. The vocabulary in shared/metric-events.ts still names them, for the record and for
+ * the stats code that reads old rows.
+ */
+export const RETIRED_EVENTS = [
+  'session_start',
+  'session_end',
+  'scan_fail',
+  'kiosk_online',
+  'over_cap',
+  'evaluation',
+  'hitno_view',
+] as const satisfies readonly ServerEvent[];
+export type RetiredEvent = (typeof RETIRED_EVENTS)[number];
+export type MetricEvent = Exclude<ServerEvent, RetiredEvent>;
+
+const RETIRED: ReadonlySet<string> = new Set(RETIRED_EVENTS);
+
+/** Every countable event, derived from SERVER_EVENTS less RETIRED_EVENTS (R-17/R-24): no second, hand-typed allowlist. */
+export const METRIC_EVENTS: readonly MetricEvent[] = SERVER_EVENTS.filter((e): e is MetricEvent => !RETIRED.has(e));
 
 const EVENT_SET: ReadonlySet<string> = new Set(METRIC_EVENTS);
 
-export function isMetricEvent(name: unknown): name is ServerEvent | ClientEvent {
+/** Whether MetricsDO accepts a write of this event. */
+export function isMetricEvent(name: unknown): name is MetricEvent {
   return typeof name === 'string' && EVENT_SET.has(name);
+}
+
+const READABLE_SET: ReadonlySet<string> = new Set(SERVER_EVENTS);
+
+/** Whether a reader may ask for this event: the whole vocabulary, retired events included, so rows stored before they
+ *  retired stay readable until their readers go. Only writes are narrowed (isMetricEvent). */
+export function isReadableEvent(name: unknown): name is ServerEvent {
+  return typeof name === 'string' && READABLE_SET.has(name);
 }
 
 const ZAGREB = new Intl.DateTimeFormat('en-CA', {
@@ -45,20 +71,6 @@ const ZAGREB = new Intl.DateTimeFormat('en-CA', {
   hour: '2-digit',
   hourCycle: 'h23',
 });
-
-/**
- * Where the person-events of a screen, and of every session opened on it, are counted: under
- * their own names for a venue screen (the City's set, grad.csv, /statistika/), under `evaluation`
- * for a temporary one, and nowhere at all for a DEV screen (worker/routes/dev.ts), because
- * /privatnost/ and /statistika/ describe real use. The Durable Objects and the scan route ask
- * this before every write, so a DEV event never reaches MetricsDO.
- */
-export type MetricScope = 'venue' | 'evaluation' | 'dev';
-
-export function metricScope(screen: Pick<ScreenMetadata, 'kind' | 'dev'> | null | undefined): MetricScope {
-  if (screen?.dev === true) return 'dev';
-  return screen?.kind === 'temporary' ? 'evaluation' : 'venue';
-}
 
 /** Calendar day and hour in Europe/Zagreb, the grain the City dataset is counted at. */
 export function zagrebDayHour(at: Date): { day: string; hour: number } {
@@ -101,7 +113,7 @@ export type MetricLifetime = Pick<ExecutionContext, 'waitUntil'>;
  */
 export function recordMetric(
   env: Env,
-  event: ServerEvent | ClientEvent,
+  event: MetricEvent,
   dim1 = '',
   dim2 = '',
   lifetime?: MetricLifetime,

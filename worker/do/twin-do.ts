@@ -30,7 +30,7 @@ import type { ExpectIndex } from '../../shared/motion/expect';
 import type { GraphNetwork } from '../../shared/motion/network';
 import type { TripIndex } from '../../shared/motion/trips';
 import type { Env } from '../env';
-import type { TwinTickDim } from '../protocol';
+import type { TwinTickDim } from '../../shared/metric-events';
 import type { FeedPayload } from '../feed/payload';
 import { type ZetRoutes } from '../feed/modules/zet-routes';
 import { logError, logInfo } from '../log';
@@ -591,7 +591,7 @@ export class TwinDO extends DurableObject<Env> {
     let status: number | null = null;
     try {
       this.requestActive = true;
-      response = await twinUpstream()(etag);
+      response = await twinUpstream(this.env)(etag);
       responseAt = this.now();
       status = response.status;
       if (!response.ok && status !== 304) throw new UpstreamError(`upstream ${status} ${response.statusText}`, {

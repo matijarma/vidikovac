@@ -39,7 +39,8 @@ export function weatherStatus(i18n: I18n, snapshots: FeedSnapshots, now: number)
   if (temp === null) return null;
   const condition = conditionText(dataText(observation, 'weather'));
   const tempText = i18n.t('panels.temperature', { value: numberText(i18n, temp, 1) });
-  const tempShort = i18n.t('panels.temperature', { value: numberText(i18n, Math.round(temp), 0) });
+  // `|| 0`: a reading just under zero rounds to -0, which would print as "-0 °C".
+  const tempShort = i18n.t('panels.temperature', { value: numberText(i18n, Math.round(temp) || 0, 0) });
   // The Zagreb calendar day, not the UTC one: after a Zagreb midnight the sunset shown is already the new day's.
   const sunset = zagrebTime(sunTimes(new Date(`${zagrebDayKey(now)}T12:00:00Z`)).sunset);
   const stale = snapshot.status === 'stale';

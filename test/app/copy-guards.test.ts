@@ -58,13 +58,13 @@ function literals(source: string): string[] {
   return source.match(/'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|`(?:[^`\\]|\\.)*`/g) ?? [];
 }
 
-const PUNCTUATION_FILES = ['app/src/i18n/hr.json', 'app/src/i18n/en.json', 'worker/hitno/render.ts', 'worker/open/index-page.ts', ...staticHtml()];
+const PUNCTUATION_FILES = ['app/src/i18n/hr.json', 'app/src/i18n/en.json', 'worker/open/index-page.ts', ...staticHtml()];
 // Word boundaries that know Croatian letters: JavaScript's \b is ASCII-only, so "Više" would read as "Vi" + "še".
 const VI = /(?<![\p{L}\p{N}_])(?:Vi|Vam)(?![\p{L}\p{N}_])|(?<![\p{L}\p{N}_])Vaš|Skenirajte|Kopirajte|Podijelite|Plaćate/u;
 
 describe('punctuation: no em dash and no double hyphen in copy', () => {
   it('covers the catalogues, the two worker pages and every static HTML entry', () => {
-    expect(staticHtml()).toEqual(['app/d/index.html', 'app/dev/index.html', 'app/index.html', 'app/izvori/index.html', 'app/kiosk/index.html', 'app/prijava/index.html', 'app/pristupacnost/index.html', 'app/privatnost/index.html', 'app/s/index.html', 'app/snimka/index.html', 'app/statistika/index.html']);
+    expect(staticHtml()).toEqual(['app/dev/index.html', 'app/index.html', 'app/izvori/index.html', 'app/prijava/index.html', 'app/pristupacnost/index.html', 'app/privatnost/index.html', 'app/snimka/index.html', 'app/statistika/index.html']);
   });
   it.each(PUNCTUATION_FILES)('%s carries no U+2014 and no " -- "', (file) => {
     const text = read(file);
@@ -101,13 +101,10 @@ describe('one name per concept: the transport surface (slop #11, [O-51])', () =>
     expect(adapter).not.toMatch(/Kretanje|Prijevoz i raspored|Getting around|Transport and timetable/);
     expect(adapter).not.toMatch(/[čćžšđ]/iu);
   });
-  it('the tab, the map region and the landing line say "Karta"; the sheet says "Detalji"', () => {
+  it('the tab and the map region say "Karta"; the sheet says "Detalji"', () => {
     expect(hr.layers['u-pokretu']).toBe(TRANSPORT_TAB_WORD);
     expect(hr.transport.mapRegion).toBe(TRANSPORT_TAB_WORD);
     expect(hr.transport.sheetLabel).toBe('Detalji');
-    expect(hr.kiosk.paired.overviewTransport).toBe(`${TRANSPORT_TAB_WORD} oko stajališta`);
-    expect(hr.landing.evidence.domains).toBe(`Sada · ${TRANSPORT_TAB_WORD} · Vrijeme · Sigurnost · Grad · Događanja`);
-    expect(read('app/index.html')).toContain(`>${hr.landing.evidence.domains}<`);
     expect(read('app/src/izvori-render.ts')).toContain('<a href="#izvor-zet-rt">Promet</a>');
     expect(JSON.stringify(hr)).not.toMatch(/Karta prometa|Detalji prometa|Promet oko/);
   });
@@ -133,9 +130,7 @@ describe('one catalogue: no inline Croatian/English pair outside app/src/i18n (W
 
 describe('one word per concept: "Sada" is now and "vozni red" the timetable (WP5 step 6)', () => {
   it('the timetable word is "vozni red" wherever a time is not tracked', () => {
-    expect(hr.arrivals.scheduled).toBe('vozni red');
-    // tiles.scheduled, its twin, went with the phone's tiles (WP5 B1): one key says it.
-    expect(JSON.stringify(hr).split('"vozni red"').length - 1).toBe(1);
+    // arrivals.scheduled, the last key that said it alone, went with the wall (rework December 2026).
     expect(JSON.stringify(hr)).not.toMatch(/po redu vožnje|po rasporedu|ZET GTFS/);
   });
   it('the weather now is "Sada"', () => {
@@ -177,43 +172,6 @@ describe('the word "zid": never the screen, while a proper name keeps it [O-66]'
 });
 
 describe('canonical sentences', () => {
-  const SHARED_HR = {
-    closuresNone: 'Nema zatvorenih prometnica.',
-    warningsNone: 'Nema upozorenja DHMZ-a za Zagreb.',
-    unlockedUntil: 'Otključano do {time}',
-    safetyPage: 'Sigurnost',
-  };
-  /** Dashboard keys read by call sites that do not change; each says exactly what its shared sentence says. */
-  const TWINS: Record<keyof typeof SHARED_HR, string[]> = {
-    closuresNone: ['safety.closuresNone'],
-    warningsNone: ['weather.warningsNone'],
-    unlockedUntil: ['session.unlockedAnnounce', 'session.sheetTitle'],
-    safetyPage: ['layers.sigurnost', 'nav.safety'],
-  };
-  it('shared.* carries the four canonical Croatian sentences', () => {
-    expect(hr.shared).toEqual(SHARED_HR);
-  });
-  it.each(Object.entries(TWINS))('every twin of shared.%s says the same sentence in both languages', (key, twins) => {
-    for (const twin of twins) {
-      expect(leaf(HR, twin), `${twin} (hr)`).toBe(leaf(HR, `shared.${key}`));
-      expect(leaf(EN, twin), `${twin} (en)`).toBe(leaf(EN, `shared.${key}`));
-    }
-  });
-  it('the /hitno link says one label everywhere it stands (common.links.hitno is canonical)', () => {
-    // shared.safetyOpen had no reader and is gone (WP5 A1); the labels it pinned still agree.
-    // landing.pages.hitno ("Sigurnost, otvorena svima") is a page description in a list of them, not this label.
-    expect(hr.common.links.hitno).toBe('Sigurnost, bez skeniranja');
-    for (const twin of ['landing.actions.safety', 'scan.errors.actions.safety']) {
-      expect(leaf(HR, twin), `${twin} (hr)`).toBe(hr.common.links.hitno);
-      expect(leaf(EN, twin), `${twin} (en)`).toBe(en.common.links.hitno);
-    }
-  });
-  it('the kiosk reads the shared sentences for the same concepts', () => {
-    expect(leaf(HR, 'kiosk.paired.closuresNone')).toBeUndefined();
-    expect(leaf(HR, 'kiosk.paired.warningsNone')).toBeUndefined();
-    expect(leaf(HR, 'kiosk.header.unlockedUntil')).toBeUndefined();
-    expect(leaf(HR, 'kiosk.safety.hitno')).toBeUndefined();
-  });
   // §13 #13: the register caveat is said once, on /izvori, never on the wall [O-27]; the owner's words, byte-exact (WP5 B1).
   it('/izvori says the city catalogue\'s register sentence once, in the owner\'s words, and no other page or catalogue repeats it', () => {
     const REGISTER = 'Podaci gradskog kataloga (kultura, baština, voda, WC, tržnice …) su iz registara, ne provjera uživo; obuhvat zaštite baštine označava zaštićeno područje, ne ulaz.';
@@ -226,9 +184,8 @@ describe('canonical sentences', () => {
       expect(read(file), file).not.toContain('Podaci gradskog kataloga');
     }
   });
-  it('the Još heading is "Još" and the safety verdict has one calm sentence', () => {
+  it('the Još heading is "Još"', () => {
     expect(hr.nav.moreTitle).toBe('Još');
-    expect(hr.directory.safetySummaryCalm).toBe(hr.safety.calm);
   });
 });
 
@@ -239,69 +196,26 @@ describe('severity words follow the DHMZ colour convention (R-K1)', () => {
     expect(JSON.stringify(hr)).not.toMatch(/\bzeleno\b/);
     expect(JSON.stringify(en)).not.toMatch(/"green"/);
   });
-  it('matches the words /hitno prints', () => {
-    const select = read('worker/hitno/select.ts');
-    for (const word of Object.values(hr.panels.severity)) expect(select).toContain(`'${word}'`);
-  });
 });
 
 describe('quake window and radius', () => {
-  it('says 72 hours on the safety surfaces, 7 days on Vrijeme, 150 km everywhere a radius is named', () => {
-    expect(hr.safety.quakes).toContain('72 sata');
-    expect(hr.safety.quakesNone).toContain('72 sata');
-    expect(hr.kiosk.paired.quakes).toContain('72 sata');
-    expect(hr.kiosk.paired.quakes).toContain('150 km');
-    expect(hr.kiosk.paired.quakeNone).toContain('72 sata');
+  it('says 7 days and 150 km on Vrijeme', () => {
     expect(hr.weather.quakes).toContain('7 dana');
     expect(hr.weather.quakes).toContain('150 km');
     expect(hr.weather.quakesNone).toContain('7 dana');
-    expect(read('worker/hitno/render.ts')).toContain('72 sata');
   });
 });
 
 describe('theme words', () => {
-  it('are sentence case and agree with "tema" in Croatian; the kiosk keeps its lower-case mid-sentence words', () => {
+  it('are sentence case and agree with "tema" in Croatian', () => {
     expect(hr.common.theme).toEqual({ label: 'Tema', auto: 'Automatski', light: 'Svijetla', dark: 'Tamna', solar: 'Po suncu' });
-    expect(hr.kiosk.header.themeWord).toEqual({ auto: 'automatski', light: 'svijetla', dark: 'tamna', solar: 'po suncu' });
-  });
-});
-
-// The wall map's legend (WP2 step 6, kiosk.legend.*): three plain items, and
-// no caveat of the "? nepotvrđeno" kind the old hard-coded legend carried. A
-// BAJS disc whose count is unknown is grey and blank on the map, so the legend
-// never needs to explain a question mark.
-describe('the wall legend kiosk.legend.* (WP2)', () => {
-  it('names the three items in both languages', () => {
-    // Round 2, F9 (owner, 24 Sep): the legend describes what is drawn: a numbered disc is the free bikes, a dot an
-    // empty station, and on the whole-city window a dot is a station.
-    // Since 5 Oct 2026 the night frame's pharmacy ring is named too (owner: a ring nobody could place).
-    expect(hr.kiosk.legend).toEqual({ tram: 'Tramvajska linija', bikes: 'BAJS: slobodni bicikli', bikesEmpty: 'BAJS: prazna stanica', bikesFar: 'BAJS stanica', culture: 'Kultura večeras', pharmacy: 'Dežurna ljekarna' });
-    expect(en.kiosk.legend).toEqual({ tram: 'Tram route', bikes: 'BAJS: bikes available', bikesEmpty: 'BAJS: empty station', bikesFar: 'BAJS station', culture: 'Culture tonight', pharmacy: 'Duty pharmacy' });
-  });
-  it.each([['hr', hr], ['en', en]] as const)('%s: no question mark, no caveat, no ellipsis, never "zid"', (name, catalogue) => {
-    for (const [key, value] of Object.entries(catalogue.kiosk.legend)) {
-      expect(value, `kiosk.legend.${key} (${name})`).not.toMatch(/\?|nepotvrđen|unconfirmed|…|\.\.\./);
-      expect(value, `kiosk.legend.${key} (${name})`).not.toMatch(/(?<![\p{L}\p{N}_])zid/iu);
-    }
-  });
-  it('the kiosk adapter reads the legend from the catalogue', () => {
-    expect(kioskStrings('hr').legend).toEqual(hr.kiosk.legend);
-    expect(kioskStrings('en').legend).toEqual(en.kiosk.legend);
-  });
-  it('the invitation reads the legend from the catalogue, not from literals of its own', () => {
-    const own = literals(read('app/src/kiosk/invitation.ts')).join('\n');
-    for (const word of ['Tramvajska linija', 'Tram route', 'nepotvrđeno', 'unconfirmed', 'Događanja ovaj tjedan', 'Events this week']) expect(own, word).not.toContain(word);
   });
 });
 
 describe('hostname', () => {
-  it('never appears in a catalogue; the share sentence and the kiosk hint carry a {host} slot', () => {
+  it('never appears in a catalogue', () => {
     expect(JSON.stringify(hr)).not.toContain('zagreb.aningfilm.hr');
     expect(JSON.stringify(en)).not.toContain('zagreb.aningfilm.hr');
-    expect(hr.session.shareBody).toContain('{host}/s');
-    expect(en.session.shareBody).toContain('{host}/s');
-    expect(hr.kiosk.invite.typeCode).toContain('{host}');
-    expect(en.kiosk.invite.typeCode).toContain('{host}');
   });
 });
 
@@ -342,9 +256,9 @@ describe('an arrival time is never bare (WP5)', () => {
     { tripId: 'c', routeId: '11', routeName: '11', headsign: 'Dubec', atMs: NOW + 14 * 60_000, live: true, minutes: null },
     { tripId: 'd', routeId: '11', routeName: '11', headsign: 'Dubec', atMs: NOW + 18 * 60_000, live: false, minutes: null },
   ];
-  const sheet = (locale: 'hr' | 'en', frozenAt?: number): string => stopDetailMarkup(createDefaultI18n(locale), {
+  const sheet = (locale: 'hr' | 'en'): string => stopDetailMarkup(createDefaultI18n(locale), {
     stop: STOP, routes: [{ id: '11', short: '11', long: 'Črnomerec - Dubec', type: 0 }], counts: new Map(), delays: new Map(),
-    isScreenStop: false, kiosk: false, arrivals: ROWS, arrivalsStatus: 'live', frozenAt,
+    arrivals: ROWS, arrivalsStatus: 'live',
   });
   /** Every row of the stop's list: its first three (arrival-rows), then the rest under "Vozni red" (timetable-rows). */
   const arrivalRows = (html: string): string[] => {
@@ -375,31 +289,10 @@ describe('an arrival time is never bare (WP5)', () => {
     expect(html.replace(/<[^>]*>/g, ' ')).not.toContain(leaf(catalogue, 'arrivals.live')!);
   });
 
-  it('a frozen sheet keeps the marker but never says the live word', () => {
-    const html = sheet('hr', Date.parse('2026-09-19T10:02:00Z'));
-    arrivalRows(html).forEach((row, i) => {
-      expect(row.includes('class="t-live"'), row).toBe(ROWS[i]!.live);
-      expect(row, row).not.toContain('data-live="true"');
-    });
-    expect(html).not.toContain(leaf(HR, 'arrivals.live'));
-    expect(html).toContain(leaf(HR, 'session.snapshotAt')!.replace('{time}', '12:02'));
-  });
-
   it('neither catalogue still says ZET publishes no arrivals', () => {
     for (const [name, catalogue] of [['hr', hr], ['en', en]] as const) {
       expect(JSON.stringify(catalogue), name).not.toMatch(/ne objavljuje dolaske|publishes no arrival/);
     }
-  });
-});
-
-describe('the end of a session clears the content (WP4 step 11, D3 read-through)', () => {
-  it('the landing story and the expired capture never promise a snapshot that stays', () => {
-    for (const [name, catalogue, promise] of [['hr', HR, /snimk|zamrz|izvoz/i], ['en', EN, /snapshot|frozen|export/i]] as const) {
-      for (const key of ['landing.story.leaveBody', 'landing.alt.frozen']) expect(leaf(catalogue, key), `${key} (${name})`).not.toMatch(promise);
-    }
-    const html = read('app/index.html');
-    expect(html).not.toContain('označena snimka');
-    expect(html).toContain(`alt="${leaf(HR, 'landing.alt.frozen')}" data-capture-alt="frozen"`);
   });
 });
 
@@ -422,8 +315,8 @@ describe('leaves', () => {
 
 // The wall of 22 September (WP1) owns three key groups; these rules are theirs.
 // The ellipsis ban holds for every leaf ("leaves" above).
-describe('the wall groups kiosk.nearby.*, kiosk.sentence.*, kiosk.handheld.* (WP1)', () => {
-  const GROUPS = ['nearby', 'sentence', 'handheld'] as const;
+describe('the groups kiosk.nearby.* and kiosk.sentence.* (WP1)', () => {
+  const GROUPS = ['nearby', 'sentence'] as const;
   const values = (catalogue: Catalogue): (readonly [string, string])[] =>
     GROUPS.flatMap((group) => leafKeys((catalogue.kiosk as Catalogue)[group], `kiosk.${group}`).map((key) => [key, leaf(catalogue, key)!] as const));
   const slots = (text: string): string[] => [...text.matchAll(/\{(\w+)\}/g)].map((m) => m[1]!).sort();
@@ -436,7 +329,6 @@ describe('the wall groups kiosk.nearby.*, kiosk.sentence.*, kiosk.handheld.* (WP
     expect(hr.kiosk.nearby.outageNote).toBe('ZET trenutačno ne šalje položaje vozila; polasci su iz voznog reda, bez potvrde.');
     expect(hr.kiosk.sentence.kicker).toEqual({ promet: 'Promet', kultura: 'Kultura', vrijeme: 'Vrijeme', bicikli: 'Bicikli', nocas: 'Noćas', radovi: 'Radovi' });
     expect(hr.kiosk.sentence.pharmacy).toContain('24/7');
-    expect(hr.kiosk.handheld.info).toBe('Za javni zaslon otvori /kiosk/ na tom uređaju i odaberi Pokreni. Ovaj kod otvara osobnu sesiju; skeniranje ne mijenja javni prikaz.');
   });
 
   it.each([['hr', HR], ['en', EN]] as const)('%s: no ellipsis, never "unavailable" as a headline, never "zid"', (name, catalogue) => {
@@ -635,7 +527,6 @@ describe('the service families (upgrade U2)', () => {
       expect(leaf(catalogue, 'kiosk.nearby.silentNote')!.startsWith(sentence)).toBe(true);
       expect(leaf(catalogue, 'arrivals.noteReduced')!.startsWith(sentence)).toBe(true);
       expect(`${leaf(catalogue, 'kiosk.paired.serviceLine')!}.`).toBe(sentence);
-      expect(leaf(catalogue, 'kiosk.lines.usually')).toBe(leaf(catalogue, 'landing.live.usually'));
     }
   });
   it('no kiosk.*, arrivals.* or landing.* string names a cause', () => {

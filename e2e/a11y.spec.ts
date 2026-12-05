@@ -1,28 +1,25 @@
 // axe-core over every public surface, in both colour schemes, against WCAG 2.x A
 // and AA rules. Serious and critical violations fail the run; moderate and minor
-// ones are printed for the record. The pages are loaded without a session, which
-// is exactly how a person without a phone meets them.
+// ones are printed for the record. The app at / opens with no code (rework
+// 2026-12), so it is swept as anyone meets it, on stubbed feeds so no upstream
+// is touched.
 import AxeBuilder from '@axe-core/playwright';
 import { analyzeAtRest } from './axe-at-rest';
 import { devices, expect, test, type Page, type Route } from '@playwright/test';
-import { APP_URL, E2E_STOP_ID, health, localContext, provisionKiosk, readPairing, unlockOnPhone } from './helpers';
+import { APP_URL } from './helpers';
 import { DESKTOP_MIN_PX } from './lib';
-import { installWallFixture } from './experience-fixtures';
+import { appReady, experienceSnapshots, FIXTURE_DASHBOARD, installExperienceFixture } from './experience-fixtures';
 
-// The two sizes newdesignsystem.md and Vidikovac.dc.html were drawn at: kiosk 1080p
-// and the /d phone artboard (390×844). Every surface is swept at whichever
+// The two sizes newdesignsystem.md and Vidikovac.dc.html were drawn at: a 1080p
+// desk and the phone artboard (390×844). Every surface is swept at whichever
 // of the two (or both) it is actually laid out for.
 const KIOSK = { width: 1920, height: 1080 };
 const PHONE = { width: 390, height: 844 };
 
+// Rework 2026-12: / is the app; /d/, /s/ and /kiosk/ redirect to it, and /hitno goes.
 const PAGES: { path: string; viewport: typeof KIOSK }[] = [
   { path: '/', viewport: KIOSK },
   { path: '/', viewport: PHONE },
-  { path: '/hitno', viewport: PHONE },
-  { path: '/kiosk/', viewport: KIOSK },
-  { path: '/s/', viewport: PHONE },
-  { path: '/d/', viewport: PHONE },
-  { path: '/d/', viewport: KIOSK },
   { path: '/prijava/', viewport: PHONE },
   { path: '/prijava/', viewport: KIOSK },
   { path: '/statistika/', viewport: PHONE },
@@ -50,14 +47,17 @@ const describeViolation = (v: Violation) =>
 
 for (const { path, viewport } of PAGES) {
   for (const scheme of SCHEMES) {
-    // The viewport width rides in the title so /d/ and / (each swept at both
-    // sizes) don't collide on a repeated title.
+    // The viewport width rides in the title so a page swept at both sizes
+    // doesn't collide on a repeated title.
     test(`axe ${path} @${viewport.width} (${scheme}): no serious or critical violations`, async ({ page }) => {
       await page.setViewportSize(viewport);
       await page.emulateMedia({ colorScheme: scheme });
+      // The app polls its feeds from its first moment: the fixture answers them, so no upstream is asked.
+      if (path === FIXTURE_DASHBOARD) await installExperienceFixture(page, await experienceSnapshots());
       const response = await page.goto(`${APP_URL}${path}`);
       expect(response?.status(), `${path} must answer 200`).toBe(200);
-      await page.waitForLoadState('networkidle');
+      if (path === FIXTURE_DASHBOARD) await appReady(page);
+      else await page.waitForLoadState('networkidle');
 
       // R-M1: /d had no h1 at all; every surface in the matrix must have
       // exactly one, the one landmark a page's accessible name hangs off.
@@ -76,11 +76,11 @@ for (const { path, viewport } of PAGES) {
 }
 
 // --- D-F19: one chrome on every public page. -------------------------------
-// The prose pages and /hitno read like / and /statistika: exactly one banner,
-// one main, one contentinfo, and the six-link "Stranice" list (with the rest of
-// the chrome) outside main. A page-local contents list may sit in main; the site
-// navigation may not. On /hitno the "provjeriti" badge stays out of the heading.
-for (const path of ['/izvori/', '/privatnost/', '/pristupacnost/', '/hitno']) {
+// The prose pages read like /statistika: exactly one banner, one main, one
+// contentinfo, and the six-link "Stranice" list (with the rest of the chrome)
+// outside main. A page-local contents list may sit in main; the site navigation
+// may not.
+for (const path of ['/izvori/', '/privatnost/', '/pristupacnost/']) {
   test(`landmarks ${path}: one banner, one main, the site nav outside main`, async ({ page }) => {
     await page.setViewportSize(PHONE);
     const response = await page.goto(`${APP_URL}${path}`);
@@ -94,10 +94,6 @@ for (const path of ['/izvori/', '/privatnost/', '/pristupacnost/', '/hitno']) {
     await expect(main.getByRole('contentinfo'), `${path} contentinfo inside main`).toHaveCount(0);
     await expect(main.locator('nav[aria-label="Stranice"]'), `${path} "Stranice" inside main`).toHaveCount(0);
     await expect(page.getByRole('banner').locator('a[href="/"]'), `${path} wordmark in the banner`).toHaveCount(1);
-    if (path === '/hitno') {
-      await expect(page.getByRole('heading', { level: 2, name: 'Dežurne ljekarne', exact: true })).toHaveCount(1);
-      await expect(page.getByRole('region', { name: 'Dežurne ljekarne', exact: true })).toHaveCount(1);
-    }
   });
 }
 
@@ -150,16 +146,9 @@ function emptySnapshot(moduleId: string) {
   return { module: moduleId, tier: 'session', status: 'live', fetchedAt: new Date().toISOString(), attribution: { text: '', url: '', licence: '' }, items: [] };
 }
 
-/** The locked kiosk's own open-tier poll. */
-async function stubTeaser(page: Page, snapshot: unknown): Promise<void> {
-  await page.route('**/api/teaser', (route: Route) =>
-    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ modules: [snapshot] }) }),
-  );
-}
-
-/** Every `/api/data/<module>` a session asks for: zet-rt gets the fixture,
+/** Every `/api/data/<module>` the app asks for: zet-rt gets the fixture,
  *  the rest an honest empty snapshot, so no real upstream is touched. */
-async function stubSessionData(page: Page, zet: unknown): Promise<void> {
+async function stubAppData(page: Page, zet: unknown): Promise<void> {
   await page.route('**/api/data/*', (route: Route) => {
     const moduleId = new URL(route.request().url()).pathname.split('/').filter(Boolean).pop() ?? '';
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(moduleId === 'zet-rt' ? zet : emptySnapshot(moduleId)) });
@@ -262,79 +251,18 @@ async function assertTextPath(page: Page, surface: string, interactiveTransport 
 }
 
 test.describe('the moving map has a text path (R-F5)', () => {
-  test('/kiosk/ has readable passive content beside its named map, no control inside the invitation, and a named settings path', async ({ page, request }) => {
-    await stubTeaser(page, zetSnapshot('e2e-a11y-kiosk', 0));
-    await installWallFixture(page);
-    // The screen's stop: the "U blizini" list reads that stop's departures.
-    const { kioskUrl } = await provisionKiosk(request, APP_URL, { stopId: E2E_STOP_ID });
-    await page.setViewportSize(KIOSK);
-    // One fixed window (R-KP1): the map and the column are there from the first paint, nothing rotates away.
-    await page.goto(kioskUrl);
-    await expect(page.getByTestId('kiosk-code')).toBeVisible({ timeout: 30_000 });
-    await waitForFrames(page, '[data-testid=kiosk-map]');
-    await expect(page.getByTestId('kiosk-map')).toHaveAttribute('role', 'region');
-    // The public wall's safety verdict is text, not a basics button ([O-43], principle 8, trust row d-controls-invitation;
-    // lane/w-D2fix): the verdict is a plain span and Osnovno stays on the handheld stage.
-    await expect(page.getByTestId('kiosk-essentials-open')).toHaveCount(0);
-    await expect(page.locator('span.k-strip-verdict[data-testid=strip-verdict]')).toBeVisible();
-    // A public screen's list is glanceable, not a hidden interactive phone
-    // list. Its actual controls still need a complete keyboard path.
-    await assertTextPath(page, '/kiosk/', false);
-    // The passive content is text a screen reader reaches: the list under its
-    // heading and the header's one sentence.
-    await expect(page.getByTestId('nearby').getByRole('heading')).toBeVisible();
-    await expect(page.getByTestId('nearby-head')).toHaveText(/^U blizini · \d+(,\d)? km · ~\d+ min$/);
-    await expect(page.getByTestId('kiosk-sentence-text')).not.toBeEmpty();
-    // No operator chrome on the visible wall (brief §10, principle 8): not one
-    // visible control inside the invitation, and none of the retired ones anywhere.
-    await expect(page.locator('[data-testid=kiosk-invitation] :is(button, [role=button], input, select, textarea):visible')).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Zaustavi izmjenu' })).toHaveCount(0);
-    await expect(page.locator('[data-testid=kiosk-settings], [data-testid=kiosk-theme], [data-action^=pause]')).toHaveCount(0);
-    // The settings path is hidden in plain sight and named: the brand is a
-    // button called "Postavke zaslona" (a long press opens it on a touch
-    // screen, Enter or Space from a keyboard), and Escape closes the panel.
-    const brand = page.getByRole('button', { name: 'Postavke zaslona' });
-    await expect(brand).toHaveCount(1);
-    await expect(brand).toHaveAttribute('data-testid', 'kiosk-brand');
-    await brand.focus();
-    await page.keyboard.press('Enter');
-    await expect(page.getByTestId('kiosk-settings-panel')).toBeVisible();
-    await page.keyboard.press('Escape');
-    await expect(page.getByTestId('kiosk-settings-panel')).toBeHidden();
-    await expect(page.getByTestId('kiosk-invitation')).toBeVisible();
-    await expect(page.locator('.k-map-legend')).toContainText('Tramvajska linija');
-    // Plain legend items, none with the old "? nepotvrđeno" (§13 #14). Since kiosk round 2 (85735810) the legend
-    // lists what the map draws: beside a counted disc "BAJS: slobodni bicikli", beside an empty station's dot
-    // "BAJS: prazna stanica", beside the whole-city dot "BAJS stanica", and "Kultura večeras" when a venue has a
-    // programme; which of them show depends on the live city answer, so every shown entry is one of those.
-    const LEGEND_ENTRIES = ['Tramvajska linija', 'BAJS: slobodni bicikli', 'BAJS: prazna stanica', 'BAJS stanica', 'Kultura večeras'];
-    // Each entry is its chip (a sample "6", "7" or a drawn dot in a <b>) and its words: the words alone are compared.
-    const shown = await page.locator('.k-map-legend span[data-legend]:not([hidden])').evaluateAll((els) => els.map((el) => [...el.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE).map((n) => n.textContent ?? '').join('').replace(/\s+/g, ' ').trim()));
-    expect(shown.length, 'the legend lists at least the tram line').toBeGreaterThanOrEqual(1);
-    expect(shown.filter((text) => !LEGEND_ENTRIES.includes(text)), `every legend entry is one the map draws; shown: ${shown.join(' · ')}`).toEqual([]);
-    await expect(page.locator('.k-map-legend')).not.toContainText('?');
-    await expect(page.locator('[data-action=kiosk-explore], #kiosk-city-search')).toHaveCount(0);
-  });
-
-  test('/d/ in a session with U pokretu open: no nested-interactive violation, a name on every Tab stop (the map’s zoom buttons and the OpenStreetMap link included), and the vehicle list among them', async ({
+  test('the app with Karta open: no nested-interactive violation, a name on every Tab stop (the map’s zoom buttons and the OpenStreetMap link included), and the vehicle list among them', async ({
     browser,
-    request,
   }) => {
-    expect((await health(request, APP_URL)).networkCheck).toBe('off');
-
-    const kioskCtx = await localContext(browser, { ...devices['Desktop Chrome'], viewport: KIOSK });
-    const phoneCtx = await localContext(browser, { ...devices['Pixel 7'] });
+    const { defaultBrowserType: _browser, ...PIXEL_7 } = devices['Pixel 7'];
+    const phoneCtx = await browser.newContext({ ...PIXEL_7 });
     try {
-      // A stopless screen, as this proof was written for: the text path below walks a line's detail, which the
-      // address opens whatever place the screen has.
-      const { kioskUrl } = await provisionKiosk(request, APP_URL);
-      const kiosk = await kioskCtx.newPage();
-      await kiosk.goto(kioskUrl);
-      const { scanUrl } = await readPairing(kiosk, APP_URL);
-
+      // The app at / opens with no code (rework 2026-12): the text path below walks a line's detail, which the
+      // search opens whatever the place.
       const phone = await phoneCtx.newPage();
-      await stubSessionData(phone, zetSnapshot('e2e-a11y-dash', 0));
-      await unlockOnPhone(phone, scanUrl, '10 minuta');
+      await stubAppData(phone, zetSnapshot('e2e-a11y-dash', 0));
+      await phone.goto(`${APP_URL}${FIXTURE_DASHBOARD}`);
+      await appReady(phone);
       await phone.locator('[data-action=nav][data-layer="u-pokretu"]:visible').first().click();
       await waitForFrames(phone, '[data-testid=map-canvas]');
       // Karta opens on the place's list, not on a list of running lines (WP4): the line's detail is reached the way
@@ -365,9 +293,8 @@ test.describe('the moving map has a text path (R-F5)', () => {
       }
       await expect(phone.getByRole('link', { name: /OpenStreetMap/ })).toBeVisible();
 
-      await assertTextPath(phone, '/d/ (session)');
+      await assertTextPath(phone, '/ (the app)');
     } finally {
-      await kioskCtx.close();
       await phoneCtx.close();
     }
   });

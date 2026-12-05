@@ -1,9 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
-import type { Env } from '../../worker/env';
-import { codeRotateSeconds, peerMinutes, sessionMinutes } from '../../worker/config';
-import { CODE_EARLY_MS, CODE_GRACE_MS, CODE_LENGTH } from '../../worker/protocol';
-import { QUAKE_WINDOW_MS } from '../../worker/hitno/select';
 import { UPSTREAM_TIMEOUT_MS } from '../../worker/feed/http';
 import { parseNotes, render } from '../../scripts/build-prijava.mjs';
 
@@ -88,22 +84,33 @@ describe('plan-provedbe.md and rizici-i-odgovori.md', () => {
   });
 });
 
+// The sessions, codes and /hitno were removed in December 2026; the application stays as filed, so the values it quotes
+// from the code of that time are pinned here as they were (worker/config.ts, worker/protocol.ts, worker/hitno/select.ts).
+const AS_FILED = {
+  sessionMinutes: 10,
+  peerMinutes: 5,
+  codeRotateSeconds: 30,
+  codeEarlyMs: 5_000,
+  codeGraceMs: 30_000,
+  codeLength: 8,
+  quakeWindowMs: 72 * 60 * 60 * 1000,
+} as const;
+
 describe('prijedlog-projekta.md quotes the code', () => {
   const md = read('prijedlog-projekta.md');
-  const env = {} as Env;
-  it('session, share and rotation lengths come from config.ts', () => {
-    expect(sessionMinutes(env)).toBe(10);
+  it('session, share and rotation lengths are the ones filed', () => {
+    expect(AS_FILED.sessionMinutes).toBe(10);
     expect(md).toContain('deset minuta');
-    expect(peerMinutes(env)).toBe(5);
+    expect(AS_FILED.peerMinutes).toBe(5);
     expect(md).toContain('pet svježih minuta');
-    expect(md).toContain(`rotira svakih ${codeRotateSeconds(env)} sekundi`);
+    expect(md).toContain(`rotira svakih ${AS_FILED.codeRotateSeconds} sekundi`);
   });
-  it('code window and entropy come from protocol.ts', () => {
-    expect(md).toContain(`od ${CODE_EARLY_MS / 1000} s prije do ${CODE_GRACE_MS / 1000} s nakon`);
-    expect(md).toContain(`${CODE_LENGTH * 5} bita entropije`);
+  it('code window and entropy are the ones filed', () => {
+    expect(md).toContain(`od ${AS_FILED.codeEarlyMs / 1000} s prije do ${AS_FILED.codeGraceMs / 1000} s nakon`);
+    expect(md).toContain(`${AS_FILED.codeLength * 5} bita entropije`);
   });
-  it('quake window and upstream timeout come from the worker', () => {
-    expect(md).toContain(`posljednja ${QUAKE_WINDOW_MS / 3_600_000} sata`);
+  it('the quake window is the one filed, and the upstream timeout still comes from the worker', () => {
+    expect(md).toContain(`posljednja ${AS_FILED.quakeWindowMs / 3_600_000} sata`);
     expect(md).toContain(`rok dohvata od ${UPSTREAM_TIMEOUT_MS / 1000} sekundi`);
   });
 });

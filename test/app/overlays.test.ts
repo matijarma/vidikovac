@@ -47,9 +47,6 @@ import { DESK_FRAME_UNTIL_ZOOM } from '../../app/src/map/overlays';
 import { evaluateExpression } from '../../app/src/map/name-census';
 import type { MapPoint } from '../../app/src/map/city-map';
 import { pointsToGeoJson } from '../../app/src/map/external-features';
-import { DISTRICTS } from '../../app/src/common/districts';
-import { ASSEMBLY_CAP, assemblyPoints, placedEvents, quakePoints, seatPoint } from '../../app/src/kiosk/mapview';
-import type { FeedItem, ModuleId, ModuleSnapshot } from '../../worker/feed/schema';
 import { ROUTE_TYPE_BUS, ROUTE_TYPE_TRAM } from '../../app/src/motion/schematic';
 import { metresPerPixel } from '../../app/src/map/scale';
 import { PROJECTION_LAT_DEG } from '../../shared/motion/geo';
@@ -796,15 +793,7 @@ describe('the city on the map: the rules that keep each mark honest', () => {
   const drawnBy = (props: Record<string, unknown>): string[] =>
     Object.entries(PLACE_FILTERS).filter(([, filter]) => matches(filter, props)).map(([id]) => id);
 
-  const NOW = Date.parse('2026-09-16T20:00:00+02:00');
-  const iso = (hours: number) => new Date(NOW + hours * 3_600_000).toISOString();
-  const snap = (module: ModuleId, items: FeedItem[], status: ModuleSnapshot['status'] = 'live'): ModuleSnapshot =>
-    ({ module, tier: 'open', status, fetchedAt: iso(0), attribution: { text: '', url: '', licence: '' }, items });
-  const row = (module: ModuleId, id: string, extra: Partial<FeedItem>): FeedItem =>
-    ({ id, module, kind: 'event', tier: 'open', title: id, ...extra });
-  const STOP = { id: 's', name: 'Stop', lon: 15.98, lat: 45.81, routes: ['6'], district: 'donji-grad' };
-
-  it('an announced work never draws, an assembly point draws only while it is urgent, a quake outside the window never draws, and an untagged point still lands on the plain old circle', () => {
+  it('an announced work never draws and an untagged point still lands on the plain old circle', () => {
     // 1. A communal work draws in the register's "under way" phase and in no
     //    other. An announced one matches neither the works layer nor the
     //    placed-event layer, so it is not drawn as something else instead.
@@ -817,27 +806,7 @@ describe('the city on the map: the rules that keep each mark honest', () => {
     expect(drawnBy({ place: 'event', source: 'kvartovske', phase: '' })).toEqual([LAYERS.placeEvents]);
     expect(drawnBy({ place: 'event', source: 'kulturpunkt', phase: '' })).toEqual([LAYERS.placeEvents]);
 
-    // 2. Assembly points ride every teaser; they are drawn only while the
-    //    safety state is urgent.
-    const zborna = snap('ckan-geo', Array.from({ length: 20 }, (_, i) =>
-      row('ckan-geo', `zm${i}`, { kind: 'poi', title: `Zborno ${i}`, geo: { type: 'Point', coordinates: [15.98 + i * 0.01, 45.81] }, data: { layer: 'zborna-mjesta' } })));
-    expect(assemblyPoints(zborna, STOP, false)).toEqual([]);
-    const urgent = assemblyPoints(zborna, STOP, true);
-    expect(urgent).toHaveLength(ASSEMBLY_CAP);
-    expect(urgent[0]!.title).toBe('Zborno 0'); // nearest the stop first
-    expect(urgent.every((p) => p.place === 'assembly')).toBe(true);
-
-    // 3. A quake outside the declared 72 h / 150 km window never reaches the
-    //    map, and one with no magnitude carries its region, never "M 0".
-    const emsc = snap('emsc', [
-      row('emsc', 'old', { kind: 'quake', at: iso(-80), geo: { type: 'Point', coordinates: [15.9, 45.8] }, data: { mag: 4 } }),
-      row('emsc', 'far', { kind: 'quake', at: iso(-2), geo: { type: 'Point', coordinates: [13, 44] }, data: { mag: 4 } }),
-      row('emsc', 'near', { kind: 'quake', at: iso(-2), geo: { type: 'Point', coordinates: [16.1, 45.9] }, data: { mag: 1.5 } }),
-      row('emsc', 'nomag', { kind: 'quake', at: iso(-3), geo: { type: 'Point', coordinates: [16, 45.85] }, data: { region: 'CROATIA' } }),
-    ]);
-    const quakes = quakePoints(emsc, NOW, 'hr');
-    expect(quakes.map((q) => q.id)).toEqual(['quake:near', 'quake:nomag']);
-    expect(quakes.map((q) => q.title)).toEqual(['M 1,5', 'CROATIA']);
+    // 3. A quake draws its disc only with a magnitude, its label always.
     expect(drawnBy({ place: 'quake', mag: 1.5 })).toEqual([LAYERS.placeQuakes, LAYERS.placeQuakeLabels]);
     expect(drawnBy({ place: 'quake' })).toEqual([LAYERS.placeQuakeLabels]);
 
@@ -856,27 +825,6 @@ describe('the city on the map: the rules that keep each mark honest', () => {
     //    is the exact part, the coordinate is hand-entered.
     expect(drawnBy({ place: 'pharmacy', address: 'Ilica 301' })).toEqual([LAYERS.placePharmacy]);
     expect(drawnBy({ place: 'pharmacy' })).toEqual([]);
-
-    // 6. The district seat is the real seat address, never the polygon centroid.
-    const seat = seatPoint(STOP)[0]!;
-    const donji = DISTRICTS.find((d) => d.slug === 'donji-grad')!;
-    expect([seat.lon, seat.lat]).toEqual([donji.seat.lon, donji.seat.lat]);
-    expect(seatPoint(null)).toEqual([]);
-
-    // 7. A placed happening keeps the evening's own band: still running or
-    //    starting today, never a pin for something months out.
-    const dogadanja = snap('dogadanja', [
-      row('dogadanja', 'tonight', { dateBasis: 'event', at: iso(2), geo: { type: 'Point', coordinates: [15.97, 45.81] }, data: { source: 'kvartovske' } }),
-      row('dogadanja', 'months', { dateBasis: 'event', at: iso(24 * 60), geo: { type: 'Point', coordinates: [15.97, 45.81] }, data: { source: 'kvartovske' } }),
-      row('dogadanja', 'ended', { dateBasis: 'event', at: iso(-40), until: iso(-2), geo: { type: 'Point', coordinates: [15.97, 45.81] }, data: { source: 'kvartovske' } }),
-      row('dogadanja', 'novenue', { dateBasis: 'event', at: iso(2), data: { source: 'kvartovske' } }),
-      row('dogadanja', 'culture', { dateBasis: 'event', at: iso(2), geo: { type: 'Point', coordinates: [15.97, 45.81] }, data: { source: 'kulturpunkt' } }),
-      row('dogadanja', 'work', { dateBasis: 'updated', at: iso(-100), geo: { type: 'Point', coordinates: [15.96, 45.8] }, data: { source: 'komunalne', phase: WORKS_ONGOING_PHASE } }),
-    ]);
-    // A row whose venue is free text and carries no coordinate is not placed:
-    // geocoding a venue name on the client would be inventing a position.
-    // Every source the app fetches reaches the screen, a Kulturpunkt row with a coordinate included (owner, 16 Sept 2026: no licence wall on the app's own screens).
-    expect(placedEvents(dogadanja, NOW).map((p) => p.id)).toEqual(['event:tonight', 'event:culture', 'event:work']);
   });
 });
 import '../../shared/kiosk/external-text';

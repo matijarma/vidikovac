@@ -9,7 +9,7 @@ const DEVIATION =
 describe('vite multi-page inputs', () => {
   it('builds every page of the product', () => {
     const input = (config as { build?: { rollupOptions?: { input?: Record<string, string> } } }).build!.rollupOptions!.input!;
-    expect(Object.keys(input).sort()).toEqual(['d', 'dev', 'index', 'izvori', 'kiosk', 'prijava', 'pristupacnost', 'privatnost', 's', 'snimka', 'statistika'].sort());
+    expect(Object.keys(input).sort()).toEqual(['dev', 'index', 'izvori', 'prijava', 'pristupacnost', 'privatnost', 'snimka', 'statistika'].sort());
     for (const path of Object.values(input)) expect(path.endsWith('index.html')).toBe(true);
   });
   it('injects the source list into /izvori at build time', () => {
@@ -25,54 +25,17 @@ describe('vite multi-page inputs', () => {
 });
 
 describe('static pages', () => {
-  it('the landing communicates the working service, keeps public routes, and separates captures from data', () => {
+  it('/ is the app (rework 2026-12): the shell\'s mount, its entry and a skip link, with nothing of a session or /hitno', () => {
     const html = read('app/index.html');
-    expect(html).not.toContain('Prototip u izgradnji');
-    expect(html).not.toContain('bit će otvoren');
-    expect(html).not.toContain('Plaća se pažnjom');
-    expect(html).toContain('Nitko ništa ne plaća, ni novcem ni pažnjom');
-    expect(html).toContain('bez koda i bez ograničenja trajanja');
-    for (const href of ['/hitno', '/s/', '/kiosk/', '/izvori/', '/open/', '/privatnost/', '/pristupacnost/', '/prijava/', '/statistika/']) {
-      expect(html, href).toContain(`href="${href}"`);
-    }
-    expect(html).toContain('href="/src/ui/tokens.css"');
-    expect(html).not.toContain('<style>');
-    expect((html.match(/<h1\b/g) ?? []).length).toBe(1);
-    expect(html).toContain('Kaj ima?');
-    expect(html).not.toContain('Vidikovac');
-    expect(html).not.toMatch(/<canvas|panorama|meander|SL\. \d/);
-    expect(html).toContain('data-testid="live-strip"');
-    expect(html).toContain('data-live="weather"');
-    expect(html).toContain('data-live="safety"');
-    expect(html).toContain('Podaci na snimkama nisu trenutačno stanje.');
-    expect(html).toContain('id="health"');
+    expect(html).toContain('<div id="dash"></div>');
+    expect(html).toContain('<a class="skip-link" href="#ki-main"');
+    expect(html).toContain('<script type="module" src="/src/entries/dashboard.ts"></script>');
+    expect(html).toContain('<script type="module" src="/src/entries/theme-init.ts"></script>');
     expect(html).not.toMatch(/<script(?![^>]*\bsrc=)/);
-    expect(html).toContain('src="/src/entries/landing.ts"');
-    expect(html).not.toContain('/src/health.ts');
-  });
-  it('landing style is local, responsive, and progressively enhances a complete story', () => {
-    const css = read('app/src/ui/landing.css');
-    expect(css).toContain('.ld-page');
-    expect(css).toContain("data-story-motion='1'");
-    expect(css).toContain('prefers-reduced-motion');
-    expect(css).toContain('position: sticky');
-    expect(css).toContain('@media (min-width: 48rem)');
-    expect(css).toContain('@media (hover: hover)');
-    expect(css).toContain('@media (hover: none)');
-    expect(css).not.toContain('background-clip: text');
-    expect(css).not.toContain('backdrop-filter');
-    expect(css).not.toContain('!important');
-  });
-  it('landing boots the shared locale/theme system and never provisions or redeems', () => {
-    const entry = read('app/src/entries/landing.ts');
-    expect(entry).toContain("import { bootPage } from '../boot';");
-    expect(entry).toContain("page: 'landing'");
-    expect(entry).not.toContain('createThemeController(');
-    expect(entry).toContain("import '../ui/signage.css';");
-    expect(entry).not.toContain('/api/screens');
-    expect(entry).not.toContain('/api/scan');
-    expect(entry).not.toContain('mountDashboard');
-    expect(entry).toContain('if (!lightweight)');
+    expect(html).not.toMatch(/hitno|Deset minuta|deset minuta|sesij|kod|landing/i);
+    expect(html).toContain('<noscript><p class="page">Za ovaj prikaz potreban je JavaScript. Više o aplikaciji: <a href="/o-aplikaciji/">/o-aplikaciji/</a>.</p></noscript>');
+    expect(html).not.toContain('noindex');
+    expect(html).not.toContain('Vidikovac');
   });
   it('/izvori carries the placeholder and no inline script', () => {
     const html = read('app/izvori/index.html');
@@ -189,7 +152,7 @@ describe('static pages', () => {
     const podaci = html.slice(html.indexOf('<section id="podaci"'));
     expect(podaci.indexOf('data-sn-mount="open"')).toBeLessThan(podaci.indexOf('data-sn-text="sources.title"'));
     expect(podaci).toContain('data-sn="attribution" aria-busy="true"');
-    // The page calls no live API except the one read of /api/teaser in live.ts (decision S-10), and never references the map library statically.
+    // The page calls no live API except the one read of /api/data/zet-rt in live.ts (decision S-10), and never references the map library statically.
     const entry = read('app/src/entries/snimka.ts');
     expect(entry).not.toMatch(/sendBeacon|\/api\/(?!snimka)/);
     expect(entry).not.toMatch(/maplibre|city-map|zet-network\.json/);
@@ -197,7 +160,7 @@ describe('static pages', () => {
     for (const file of readdirSync(dir).filter((f) => f.endsWith('.ts')).sort()) {
       const source = read(`app/src/snimka/${file}`);
       if (file === 'live.ts') {
-        expect(source, file).not.toMatch(/sendBeacon|\/api\/(?!snimka|teaser)/);
+        expect(source, file).not.toMatch(/sendBeacon|\/api\/(?!snimka|data\/zet-rt)|\/api\/teaser/);
       } else {
         expect(source, file).not.toMatch(/sendBeacon|\/api\/(?!snimka)/);
       }

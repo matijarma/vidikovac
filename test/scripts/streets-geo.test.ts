@@ -29,8 +29,7 @@ import {
   tilePointToLonLat,
   tilesFor,
 } from '../../scripts/streets-geo.mjs';
-import { decodeStreets } from '../../app/src/core/streets';
-import type { StreetGeo } from '../../app/src/kiosk/places';
+import { decodeStreets, type StreetGeo } from '../../app/src/core/streets';
 import stopsJson from '../../app/public/data/stops.json';
 import { distanceM, normalName } from '../../shared/city/geo';
 import { inZagreb } from '../../shared/city/place';

@@ -1,7 +1,7 @@
-// The phone's place (companion WP4 step 1, [O-26], [O-65]): screen, then a
-// saved stop, then the tram stop near the reference, else the bus stop, else
-// the point itself; nothing at all is Trg bana J. Jelačića with its departures
-// from 106_1. Distances are built along a meridian from one reference point.
+// The phone's place (companion WP4 step 1, [O-26], [O-65]): a saved stop,
+// then the tram stop near the reference, else the bus stop, else the point
+// itself; nothing at all is Trg bana J. Jelačića with its departures from
+// 106_1. There is no screen any more (rework 2026-12). Distances are built along a meridian from one reference point.
 import { describe, expect, it } from 'vitest';
 import { BUS_NEAR_M, DEFAULT_PLACE_NAME, DEPARTURES_STOP_M, TRAM_NEAR_M, resolvePlace } from '../../app/src/city/place';
 import type { LocationContext } from '../../app/src/city/location';
@@ -24,23 +24,14 @@ describe('resolvePlace', () => {
     expect([TRAM_NEAR_M, BUS_NEAR_M, DEPARTURES_STOP_M]).toEqual([400, 300, 800]);
   });
 
-  it('the screen stop wins over a saved stop and over the stop nearest the reference', () => {
+  it('the place has no screen branch any more: a stray screen field changes nothing (rework 2026-12)', () => {
     const screenStop = at('s1', 'Kvaternikov trg', 2_000, ['6']);
     const saved = at('v1', 'Savski most', 1_000, ['6']);
     const near = at('n1', 'Blizu', 50, ['6']);
-    const place = resolvePlace({ screen: { stop: screenStop }, saved: savedOf({ kind: 'stop', id: 'v1' }), stops: [screenStop, saved, near], location: device });
-    expect(place).toMatchObject({ kind: 'screen', name: 'Kvaternikov trg', stop: screenStop, departuresStop: screenStop });
-  });
-
-  it('the wall’s chosen place titles the phone; the read path’s default does not', () => {
-    const stop = at('p1', 'Kvaternikov trg', 0, ['6']);
-    const chosen = resolvePlace({ screen: { stop: null, place: { kind: 'tram', name: 'Kvaternikov trg', lon: stop.lon, lat: stop.lat, stopId: 'p1' }, placeSet: true }, stops: [stop] });
-    expect(chosen).toMatchObject({ kind: 'screen', name: 'Kvaternikov trg', stop, departuresStop: stop });
-    const street = at('p2', 'Maksimirska', 300, ['101']);
-    const address = resolvePlace({ screen: { stop: null, place: { kind: 'address', name: 'Ulica kralja Zvonimira', lon: REF.lon, lat: REF.lat }, placeSet: true }, stops: [street] });
-    expect(address).toMatchObject({ kind: 'screen', name: 'Ulica kralja Zvonimira', stop: null, departuresStop: street });
-    const fallback = resolvePlace({ screen: { stop: null, place: { kind: 'tram', name: 'Trg bana J. Jelačića', lon: TRG.lon, lat: TRG.lat, stopId: '106_1' }, placeSet: false }, saved: savedOf({ kind: 'stop', id: 'p1' }), stops: [stop, TRG] });
-    expect(fallback).toMatchObject({ kind: 'saved', name: 'Kvaternikov trg' });
+    const input = { saved: savedOf({ kind: 'stop', id: 'v1' }), stops: [screenStop, saved, near], location: device };
+    const place = resolvePlace({ ...input, screen: { stop: screenStop } } as Parameters<typeof resolvePlace>[0]);
+    expect(place).toEqual(resolvePlace(input));
+    expect(place).toMatchObject({ kind: 'saved', name: 'Savski most', stop: saved, departuresStop: saved });
   });
 
   it('a saved stop beats the stop nearest the reference; a saved route or place does not count', () => {
@@ -92,7 +83,7 @@ describe('resolvePlace', () => {
   it('waits for the catalogue: without it a saved stop is unknown and the departures stop is null', () => {
     const place = resolvePlace({ saved: savedOf({ kind: 'stop', id: '106_1' }) });
     expect(place).toMatchObject({ kind: 'city', name: 'Trg bana J. Jelačića', departuresStop: null });
-    // A screen stop needs no catalogue.
-    expect(resolvePlace({ screen: { stop: TRG } }).departuresStop).toBe(TRG);
+    // Nothing at all is Trg bana J. Jelačića, its departures from 106_1 once the catalogue is in hand.
+    expect(resolvePlace({ stops: [TRG_2, TRG] }).departuresStop).toBe(TRG);
   });
 });

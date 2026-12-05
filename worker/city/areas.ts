@@ -1,7 +1,6 @@
 // The 17 gradske četvrti (names as in the City's Gradske_cetvrti FeatureServer,
 // field IME_GC, title-cased) and the venue vocabulary. Slugs are what is
 // stored and counted; names are what people read.
-import type { VenueType } from '../protocol';
 
 export const AREAS = [
   { slug: 'donji-grad', name: 'Donji grad' },
@@ -47,13 +46,4 @@ export function isAreaSlug(value: unknown): value is AreaSlug {
 
 export function areaName(slug: AreaSlug): string {
   return AREA_NAMES.get(slug)!;
-}
-
-export const VENUE_TYPES = ['kafic', 'knjiznica', 'cetvrt', 'udruga', 'zet', 'ostalo'] as const satisfies readonly VenueType[];
-type MissingVenue = Exclude<VenueType, (typeof VENUE_TYPES)[number]>;
-const _everyVenueListed: MissingVenue extends never ? true : never = true;
-void _everyVenueListed;
-
-export function isVenueType(value: unknown): value is VenueType {
-  return typeof value === 'string' && (VENUE_TYPES as readonly string[]).includes(value);
 }

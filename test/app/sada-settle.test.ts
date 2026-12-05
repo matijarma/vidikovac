@@ -98,11 +98,9 @@ describe('U blizini holds its rows until its sources have answered', () => {
     expect(rows(p.draw({ city: loading(), now: NOW + NEARBY_HOLD_MS })).length).toBeGreaterThan(0);
   });
 
-  it('draws at once with no page behind the context, and for a session that has ended', () => {
+  it('draws at once with no page behind the context', () => {
     const bare = renderGradSada({ i18n: createDefaultI18n('hr'), snapshots: SNAPSHOTS, now: NOW, screen: PHONE, stops: [TRG], city: loading() });
     expect(rows(bare).length).toBeGreaterThan(0);
-    const p = page();
-    expect(rows(p.draw({ city: loading(), frozenAt: NOW, session: { expiresAt: NOW, frozen: true } })).length).toBeGreaterThan(0);
   });
 });
 

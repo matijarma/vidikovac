@@ -55,7 +55,7 @@ export interface DeparturesOptions {
 }
 
 /** The train rows: the station's next trips as timetable rows, each a link that opens the station on Karta. */
-function trainRows(ctx: LayerContext, station: { id: string }, board: DepartureBoard, rows: number, frozenAt: number | undefined): { rows: string[]; status: ReturnType<typeof arrivalsAt>['status'] } {
+function trainRows(ctx: LayerContext, station: { id: string }, board: DepartureBoard, rows: number): { rows: string[]; status: ReturnType<typeof arrivalsAt>['status'] } {
   const { i18n } = ctx;
   const selection: PublicSelection = { kind: 'place', id: station.id };
   const link = `href="${a(selectionHref('u-pokretu', selection))}" data-action="nav" data-layer="u-pokretu" data-selection="${a(JSON.stringify(selection))}"`;
@@ -64,7 +64,7 @@ function trainRows(ctx: LayerContext, station: { id: string }, board: DepartureB
     // The timetable's times, never live; the badge is the HŽ short name, "Vlak" where there is none (as the wall's row).
     .map((row) => ({ ...row, routeName: RAIL_SHORT_NAME.test(row.routeName) ? row.routeName : i18n.t('arrivals.train'), live: false, minutes: null }))
     .filter(vettedArrival)
-    .map((row) => departureRow(i18n, row, () => 'other', frozenAt, 'timetable', ctx.now, undefined, link));
+    .map((row) => departureRow(i18n, row, () => 'other', 'timetable', ctx.now, undefined, link));
   return { rows: out, status: answer.status };
 }
 
@@ -84,28 +84,25 @@ export function departuresBlock(ctx: LayerContext, place: PlaceContext, opts: De
   // The catalogue is in hand and no platform is within reach of the place: nothing to board (the trains stay behind
   // their toggle only where there is a stop to stand beside).
   if (!stop && ctx.stops) return '';
-  // One frozen moment for the whole block: the shell's own, else now when only the session flag says so.
-  const frozenAt = ctx.frozenAt ?? (ctx.session?.frozen ? ctx.now : undefined);
-  const frozen = frozenAt !== undefined;
   let body: string;
   let busy = false;
   if (trains) {
     const { station, board } = rail!;
     if (!board) {
-      // The station's board is on its way (city/feed.ts askNearby asked for it) while live; never coming once frozen.
-      busy = !frozen;
-      body = emptyRow(frozen ? i18n.t('arrivals.frozen') : null);
+      // The station's board is on its way (city/feed.ts askNearby asked for it).
+      busy = true;
+      body = emptyRow(null);
     } else {
-      const got = trainRows(ctx, station, board, opts.rows ?? DEPARTURE_ROWS, frozenAt);
+      const got = trainRows(ctx, station, board, opts.rows ?? DEPARTURE_ROWS);
       body = got.rows.length ? got.rows.join('') : emptyRow(i18n.t(got.status === 'down' ? 'arrivals.down' : 'sada.noTrains'));
     }
   } else if (!stop) {
-    // No catalogue yet: on its way while live, down when its load failed, never coming once frozen.
-    busy = !frozen && !ctx.stopsDown;
-    body = emptyRow(frozen ? i18n.t('arrivals.frozen') : ctx.stopsDown ? i18n.t('arrivals.down') : null);
+    // No catalogue yet: on its way, or down when its load failed.
+    busy = !ctx.stopsDown;
+    body = emptyRow(ctx.stopsDown ? i18n.t('arrivals.down') : null);
   } else {
     const ids = platformIds(stop, ctx.stops);
-    if (!frozen) ctx.boards?.ensure('zet', ids, ctx.onLocalData);
+    ctx.boards?.ensure('zet', ids, ctx.onLocalData);
     const held = ids.map((id) => ctx.boards?.get('zet', id)).filter((b): b is DepartureBoard => Boolean(b));
     // Live only while the feed is (city/feed.ts liveFixes): no live time during an outage or off a stale fix.
     const answer = arrivalsAt(held, liveFixes(ctx.snapshots['zet-rt'], ctx.now), ctx.now, {
@@ -115,14 +112,14 @@ export function departuresBlock(ctx: LayerContext, place: PlaceContext, opts: De
     // left out; until the policy is in hand the rows hold their place rather than say the timetable is missing.
     const rows = answer.rows.filter(vettedArrival);
     if (rows.length) {
-      body = rows.map((row) => departureRow(i18n, row, kindOfRoute, frozenAt, 'departure', ctx.now)).join('');
+      body = rows.map((row) => departureRow(i18n, row, kindOfRoute, 'departure', ctx.now)).join('');
     } else if (answer.rows.length) {
-      busy = !frozen && !externalTextReady();
-      body = emptyRow(busy ? null : i18n.t(frozen ? 'arrivals.frozen' : 'arrivals.down'));
+      busy = !externalTextReady();
+      body = emptyRow(busy ? null : i18n.t('arrivals.down'));
     } else if (answer.status === 'none') {
-      // No board in hand: on its way while live, never coming once frozen.
-      busy = !frozen;
-      body = emptyRow(frozen ? i18n.t('arrivals.frozen') : null);
+      // No board in hand: on its way.
+      busy = true;
+      body = emptyRow(null);
     } else {
       body = emptyRow(i18n.t(answer.status === 'down' ? 'arrivals.down' : 'arrivals.none'));
     }
@@ -149,4 +146,4 @@ export function departuresBlock(ctx: LayerContext, place: PlaceContext, opts: De
 
 /** The old entry point, kept until Sada calls departuresBlock itself (WP4 chunk B): the page's place, else one resolved from the context. */
 export const nextDepartures = (ctx: LayerContext): string =>
-  departuresBlock(ctx, ctx.place ?? resolvePlace({ screen: ctx.screen, saved: ctx.saved, stops: ctx.stops, location: ctx.location }), { heading: true });
+  departuresBlock(ctx, ctx.place ?? resolvePlace({ saved: ctx.saved, stops: ctx.stops, location: ctx.location }), { heading: true });

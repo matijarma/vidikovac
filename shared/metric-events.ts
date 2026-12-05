@@ -52,7 +52,7 @@ export const SERVER_EVENTS = [
   // time (dim1 current|newer|unknown|error); "newer" is the call to rebuild.
   'static_watch',
   // The optional page-engagement collector (shared/engagement.ts ENGAGEMENT_EVENTS;
-  // dim1 the surface, dim2 the cohort public|session-venue|session-evaluation).
+  // dim1 the surface, dim2 the cohort, `public` since December 2026).
   // Written ONLY by MetricsDO.recordEngagement, once per signed one-document
   // token, in the token's opening Zagreb hour; recordMany drops them. Server
   // events, never CLIENT_EVENTS: a room socket cannot write them. Outside the

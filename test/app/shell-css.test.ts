@@ -94,10 +94,12 @@ describe('dashboard.css phone shell', () => {
     expect(head).toContain('min-block-size: var(--ki-top)');
     expect(head).toContain('padding-block-start: env(safe-area-inset-top, 0px)');
     expect(head).toContain('background: var(--tone-surface-1)');
-    // Up to five keyed controls on the phone: the wordmark and the weather chip, then a flexible gap pushing Podijeli grad, the session pill and safety right.
-    expect(head).toContain('grid-template-columns: auto auto minmax(0, 1fr) auto auto auto;');
-    // Named areas, one row, a slot for the DEV mark (5 Oct 2026: a chip placed by column number met the mark's column and the row wrapped).
-    expect(head).toContain("grid-template-areas: 'wordmark dev weather share session safety';");
+    // The wordmark, the DEV mark's area (empty and 0 wide outside DEV, OD13), the weather chip at the start of the
+    // flexible column, then the area kept for the offline and update icon (rework 2026-12: the pill, Podijeli grad and
+    // the shield went with the sessions).
+    expect(head).toContain('grid-template-columns: auto auto minmax(0, 1fr) auto;');
+    // Named areas, one row (5 Oct 2026: a chip placed by column number met a hard-coded column and the row wrapped).
+    expect(head).toContain("grid-template-areas: 'wordmark dev weather pwa';");
     expect(rule('.ki-head::after')).toContain('block-size: 2px');
     // Lit by the slow-fetch mark alone (dashboard.ts SLOW_FETCH_MS), never by data-loading: a poll that answers in time shows no line.
     expect(rule(".ki[data-slow='true'] .ki-head::after")).toContain('opacity: 1');
@@ -135,43 +137,12 @@ describe('dashboard.css phone shell', () => {
 });
 
 describe('dashboard.css header controls', () => {
-  it('the session pill is a 44 px surface-2 pill with a 28 px ring whose ring and tint turn amber at warn and rose at alert', () => {
-    const pill = rule('.ki-session');
-    expect(pill).toContain('min-block-size: var(--target)');
-    expect(pill).toContain('border-radius: var(--r-md)');
-    expect(pill).toContain('background: transparent');
-    expect(rule('.ki-session .g-ring')).toContain('display: none');
-    expect(rule(".ki-session[data-urgency='warn']")).toContain('--tone-action-brand: var(--tone-weather)');
-    expect(rule(".ki-session[data-urgency='alert']")).toContain('--tone-action-brand: var(--tone-urgency)');
-  });
-  it('the safety control is an icon-only 44 px square on the urgency tint; its aria-label carries the word at every width', () => {
-    const safety = rule('.ki-safety');
-    expect(safety).toContain('background: transparent');
-    expect(safety).toContain('color: var(--tone-text-muted)');
-    expect(safety).toContain('min-block-size: var(--target)');
-    expect(safety).toContain('min-inline-size: var(--target)');
-    expect(safety).toContain('justify-content: center');
-    expect(rule('.ki-safety .ki-nav-label')).toBe('');
-    expect(CSS).not.toContain('@media (max-width: 22.4375rem)');
-  });
-  it('"Podijeli grad" is a labelled 44 px button in the brand tone beside the pill; the phone places the weather chip second and the share button before the session', () => {
-    const share = rule('.ki-share');
-    expect(share).toContain('min-inline-size: var(--target)');
-    expect(share).toContain('min-block-size: var(--target)');
-    expect(share).toContain('color: var(--tone-action-brand)');
-    expect(share).toContain('font-weight: var(--weight-bold)');
-    expect(share).toContain('white-space: nowrap');
-    expect(share).toContain('touch-action: manipulation');
-    expect(rule('.ki-share > span')).toContain('position: static');
+  it('places every control by its key into a named area, and carries no rule for the session\'s controls any more (rework 2026-12)', () => {
     expect(CSS).toContain(".ki-head > [data-key='wordmark'] { grid-area: wordmark; }");
     expect(CSS).toContain(".ki-head > [data-key='weather'] { grid-area: weather; justify-self: start; }");
-    expect(CSS).toContain(".ki-head > [data-key='share'] { grid-area: share; }");
-    expect(CSS).toContain(".ki-head > [data-key='session'] { grid-area: session; }");
-    expect(CSS).toContain(".ki-head > [data-key='safety'] { grid-area: safety; }");
-    expect(CSS).not.toMatch(/\[data-key='(?:weather|share|session|safety|space|more)'\] \{ grid-column:/);
-    // Too narrow for the word (under 23rem inside the padding: a 375 px phone; text zoom): the glyph and the aria-label stay.
-    const narrow = /@container header \(max-width: 23rem\) \{([\s\S]*?)\n\}/.exec(CSS)?.[1] ?? '';
-    expect(rule('.ki-share > span', narrow)).toContain('clip: rect(0 0 0 0)');
+    expect(CSS).toContain(".ki-head > [data-key='pwa'] { grid-area: pwa; }");
+    expect(CSS).not.toMatch(/\[data-key='(?:weather|pwa|space|more)'\] \{ grid-column:/);
+    expect(CSS).not.toMatch(/\.ki-(?:session|share|safety)\b|\.session-ended|\.banner-notice|\.ki-empty|\.dialog-share|\.share-|\.present-/);
   });
   it('the wordmark keeps its size and paints only the question mark in the brand tone', () => {
     expect(rule('.ki-wordmark-text')).toContain('font-size: var(--type-body)');
@@ -179,13 +150,6 @@ describe('dashboard.css header controls', () => {
   });
   it('carries no FAB: "Na zaslon" left the phone with the legacy cast (WP5 A3), Zaslon is a header control', () => {
     expect(CSS).not.toMatch(/ki-fab|data-fab/);
-  });
-  it('notice banners take the tint of their kind and keep the dismiss control beside the text at every width', () => {
-    expect(rule('.banner-notice')).toContain('flex-wrap: nowrap');
-    expect(rule('.banner-notice .banner-text')).toContain('min-inline-size: 0');
-    expect(rule(".banner-notice[data-kind='expiring60'], .banner-notice[data-kind='refusal']")).toContain('background: var(--tone-tint-weather)');
-    expect(rule(".banner-notice[data-kind='expiring20']")).toContain('background: var(--tone-tint-urgency)');
-    expect(rule('.banner-dismiss')).toContain('margin-inline-start: auto');
   });
 });
 
@@ -205,11 +169,11 @@ describe('dashboard.css desktop (60rem and up)', () => {
     expect(rule('.ki-main', wide)).toContain('padding-inline: var(--sp-8)');
     expect(rule('.ki-banners', wide)).toContain('padding-inline: var(--sp-8)');
   });
-  it('keeps the status line a real box with seven columns on one row, each control placed by its key; the tab bar leaves; nothing places by a retired area name', () => {
+  it('keeps the status line a real box with six columns on one row, each control placed by its key; the tab bar leaves; nothing places by a retired area name', () => {
     expect(rule('.ki-head', DESKTOP)).not.toContain('display: contents');
-    // Seven: the desk pair stands Karta beside Sada on the page, so the header carries no way into it (WP4 chunk E).
-    expect(rule('.ki-head', DESKTOP)).toContain('grid-template-columns: auto auto auto minmax(0, 1fr) auto auto auto auto;');
-    expect(rule('.ki-head', DESKTOP)).toContain("grid-template-areas: 'wordmark dev weather space share session more safety';");
+    // Six with the DEV mark's area: the desk pair stands Karta beside Sada on the page, so the header carries no way into it (WP4 chunk E).
+    expect(rule('.ki-head', DESKTOP)).toContain('grid-template-columns: auto auto auto minmax(0, 1fr) auto auto;');
+    expect(rule('.ki-head', DESKTOP)).toContain("grid-template-areas: 'wordmark dev weather space pwa more';");
     expect(rule('.ki-head', DESKTOP)).not.toContain('grid-template-rows');
     for (const key of ['space', 'more'] as const) expect(DESKTOP).toContain(`.ki-head > [data-key='${key}'] { grid-area: ${key}; }`);
     expect(DESKTOP).not.toContain("[data-key='karta']");
@@ -277,18 +241,16 @@ describe('zoom-compact containers: 390 px at 200% text is 12.2rem, so container 
     expect(rule('.ki-head')).toContain('container-type: inline-size; container-name: header;');
     expect(rule('.ki-tabbar')).toContain('container-type: inline-size; container-name: tabs;');
   });
-  it('under 18rem the header drops the ring, and the tab bar hides every label but the current one', () => {
+  it('under 18rem the header keeps 44 px targets and its glyphs, and the tab bar hides every label but the current one', () => {
     expect(CSS).toContain('@container header (max-width: 18rem)');
     expect(CSS).toContain('@container tabs (max-width: 18rem)');
     const header = /@container header \(max-width: 18rem\) \{([\s\S]*?)\n\}/.exec(CSS)?.[1] ?? '';
-    expect(rule('.ki-session .g-ring', header)).toContain('display: none');
-    // Five controls at 200 % text: the header's targets keep the 44 px minimum in device pixels rather than growing to
-    // 2.75rem (88 px), or the row (44 + 4 × 88 + gaps + padding = 460 px) widens the 390 px document (WP4, mobile.spec 200 %).
+    // At 200 % text the header's targets keep the 44 px minimum in device pixels rather than growing to 2.75rem
+    // (88 px), so the row never widens the 390 px document (WP4, mobile.spec 200 %).
     // The variable goes on the header's children: the query cannot style .ki-head itself (the next test).
     expect(rule('.ki-head > *', header)).toContain('--target: 44px');
     expect(rule('.ki-weather', header)).toContain('padding-inline: var(--sp-1)');
     expect(rule('.ki-weather > span', header), 'the chip keeps its glyph; the temperature stays in the aria-label').toContain('clip: rect(0 0 0 0)');
-    expect(rule('.ki-share', header)).toContain('padding-inline: var(--sp-1)');
     expect(rule('.ki-wordmark-text', header)).toContain('font-size: 0');
     expect(rule('.ki-wordmark-mark', header)).toContain('font-size: var(--type-title)');
     const tabs = /@container tabs \(max-width: 18rem\) \{([\s\S]*?)\n\}/.exec(CSS)?.[1] ?? '';
@@ -346,10 +308,7 @@ describe('every :hover lives under @media (hover: hover); :active gives instant 
   it('presses give instant feedback on the controls this task owns, across the three files that define them', () => {
     const dash = /@media \(hover: none\) \{([\s\S]*?)\n\}/.exec(CSS)?.[1] ?? '';
     expect(dash).toContain('.ki-tab:active');
-    expect(dash).toContain('.ki-session:active');
-    expect(dash).toContain('.ki-safety:active');
     expect(dash).toContain('.ki-more:active');
-    expect(dash).toContain('.ki-share:active');
     const base = /@media \(hover: none\) \{([\s\S]*?)\n\}/.exec(BASE_CSS)?.[1] ?? '';
     expect(base).toContain('.btn:active');
     expect(base).toContain('.chip:active');
@@ -372,7 +331,7 @@ describe('touch: the main scrolls vertically only; controls get the browser out 
     expect(rule('.ki-main')).toContain('touch-action: pan-y');
   });
   it('every S-owned control is touch-action: manipulation (no 300 ms tap delay)', () => {
-    for (const selector of ['.ki-session', '.ki-safety', '.ki-tab']) expect(rule(selector)).toContain('touch-action: manipulation');
+    for (const selector of ['.ki-tab', '.ki-weather']) expect(rule(selector)).toContain('touch-action: manipulation');
     expect(rule('.ki-more', DESKTOP)).toContain('touch-action: manipulation');
     for (const selector of ['.btn, .btn-ghost, .btn-quiet', '.chip']) expect(rule(selector, BASE_CSS)).toContain('touch-action: manipulation');
     for (const selector of ['.row-button', '.route-link', '.dir-item', '.link-arrow, .link-ext', '.source-link']) {

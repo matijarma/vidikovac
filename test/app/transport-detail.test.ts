@@ -84,8 +84,8 @@ describe('the stop sheet says what comes next, first', () => {
   const row = (over: Partial<ArrivalRow> = {}): ArrivalRow => ({
     tripId: 't1', routeId: '11', routeName: '11', headsign: 'Dubec', atMs: NOW + 3 * 60_000, live: true, minutes: 3, ...over,
   });
-  const stop = (arrivals: ArrivalRow[], arrivalsStatus: ArrivalsStatus = 'live', frozenAt?: number): string =>
-    stopDetailMarkup(i18n, { stop: STOP, routes: ROUTES, counts: new Map([['11', 2]]), delays: new Map(), isScreenStop: false, kiosk: false, arrivals, arrivalsStatus, frozenAt });
+  const stop = (arrivals: ArrivalRow[], arrivalsStatus: ArrivalsStatus = 'live'): string =>
+    stopDetailMarkup(i18n, { stop: STOP, routes: ROUTES, counts: new Map([['11', 2]]), delays: new Map(), arrivals, arrivalsStatus });
 
   /** One row's own markup, by its trip id. */
   const rowOf = (html: string, tripId: string): string => html.split(`data-key="${tripId}"`)[1]!.split('</li>')[0]!;
@@ -133,25 +133,25 @@ describe('the stop sheet says what comes next, first', () => {
     const kindOf = (): 'tram' => 'tram';
     const tomorrow = row({ tripId: 'tm', atMs: Date.parse('2026-09-20T02:31:00Z'), live: false, minutes: null });
     const today = row({ tripId: 'td', atMs: Date.parse('2026-09-19T21:24:00Z'), live: false, minutes: null });
-    const withNow = departureRow(i18n, tomorrow, kindOf, undefined, 'timetable', NOW);
+    const withNow = departureRow(i18n, tomorrow, kindOf, 'timetable', NOW);
     expect(withNow).toContain('04:31');
     expect(withNow).toContain('<span class="t-eta-day">sutra</span>');
     // The text a reader or a copy takes has a space between the clock and the day (review of round 1, note 4).
     const etaText = (/class="t-eta"[^>]*>(.*)$/.exec(withNow)?.[1] ?? '').replace(/<[^>]+>/g, '');
     expect(etaText.startsWith('04:31 sutra')).toBe(true);
-    expect(departureRow(i18n, today, kindOf, undefined, 'timetable', NOW)).not.toContain('t-eta-day');
-    expect(departureRow(i18n, tomorrow, kindOf, undefined, 'timetable')).not.toContain('t-eta-day');
+    expect(departureRow(i18n, today, kindOf, 'timetable', NOW)).not.toContain('t-eta-day');
+    expect(departureRow(i18n, tomorrow, kindOf, 'timetable')).not.toContain('t-eta-day');
     // The stop sheet passes the page's clock through StopDetailData.now: its "Vozni red" tail says the day too.
-    const html = stopDetailMarkup(i18n, { stop: STOP, routes: ROUTES, counts: new Map(), delays: new Map(), isScreenStop: false, kiosk: false, arrivals: [row(), tomorrow], arrivalsStatus: 'live', now: NOW });
+    const html = stopDetailMarkup(i18n, { stop: STOP, routes: ROUTES, counts: new Map(), delays: new Map(), arrivals: [row(), tomorrow], arrivalsStatus: 'live', now: NOW });
     expect(rowOf(html, 'tm')).toContain('t-eta-day');
     expect(rowOf(html, 't1')).not.toContain('t-eta-day');
   });
 
   it('never says no vehicle is moving above a live row: a line the stop\'s own route list lacks still has its tram (round 1, desktop F10)', () => {
-    const html = stopDetailMarkup(i18n, { stop: STOP, routes: ROUTES, counts: new Map(), delays: new Map(), isScreenStop: false, kiosk: false, arrivals: [row({ routeId: '1', routeName: '1', headsign: 'Borongaj', live: true, minutes: 4 })], arrivalsStatus: 'live' });
+    const html = stopDetailMarkup(i18n, { stop: STOP, routes: ROUTES, counts: new Map(), delays: new Map(), arrivals: [row({ routeId: '1', routeName: '1', headsign: 'Borongaj', live: true, minutes: 4 })], arrivalsStatus: 'live' });
     expect(html).not.toContain('nije u pokretu');
     expect(html).not.toContain('data-testid="stop-moving"');
-    const quiet = stopDetailMarkup(i18n, { stop: STOP, routes: ROUTES, counts: new Map(), delays: new Map(), isScreenStop: false, kiosk: false, arrivals: [row({ live: false, minutes: null })], arrivalsStatus: 'live' });
+    const quiet = stopDetailMarkup(i18n, { stop: STOP, routes: ROUTES, counts: new Map(), delays: new Map(), arrivals: [row({ live: false, minutes: null })], arrivalsStatus: 'live' });
     expect(quiet).toContain('nije u pokretu');
   });
 
@@ -159,7 +159,7 @@ describe('the stop sheet says what comes next, first', () => {
     const outage = hr.kiosk.nearby.outageNote;
     const count = (html: string, needle: string): number => html.split(needle).length - 1;
     const sheet = (arrivals: ArrivalRow[], counts: ReadonlyMap<string, number>) => stopDetailMarkup(i18n, {
-      stop: STOP, routes: ROUTES, counts, delays: new Map(), isScreenStop: false, kiosk: false, arrivals, arrivalsStatus: 'live', now: NOW, positionsUnavailable: true,
+      stop: STOP, routes: ROUTES, counts, delays: new Map(), arrivals, arrivalsStatus: 'live', now: NOW, positionsUnavailable: true,
     });
     const timetable = [row({ live: false, minutes: null }), row({ tripId: 't2', atMs: NOW + 9 * 60_000, live: false, minutes: null })];
     for (const html of [sheet(timetable, new Map()), sheet(timetable, new Map([['11', 2]])), sheet([], new Map())]) {
@@ -172,7 +172,7 @@ describe('the stop sheet says what comes next, first', () => {
     expect(sheet(timetable, new Map())).toContain('data-testid="arrival-rows"');
     expect(sheet(timetable, new Map())).toContain('data-testid="stop-routes"');
     // With positions the sheet is what it was: the estimate's source, no outage note.
-    const live = stopDetailMarkup(i18n, { stop: STOP, routes: ROUTES, counts: new Map(), delays: new Map(), isScreenStop: false, kiosk: false, arrivals: timetable, arrivalsStatus: 'live', now: NOW });
+    const live = stopDetailMarkup(i18n, { stop: STOP, routes: ROUTES, counts: new Map(), delays: new Map(), arrivals: timetable, arrivalsStatus: 'live', now: NOW });
     expect(live).toContain('Procjena iz ZET-ovih podataka o vozilima; ostalo po voznom redu.');
     expect(live).not.toContain(outage);
   });
@@ -234,7 +234,7 @@ describe('the stop sheet says what comes next, first', () => {
     // Once on the row (the line badge names its mode in its own data-kind: tram, bus).
     expect(one.split('data-kind="departure"')).toHaveLength(2);
     expect(one).not.toContain('data-kind="timetable"');
-    expect(departureRow(i18n, row(), () => 'tram', undefined, 'timetable').startsWith('<li class="sada-departure" data-kind="timetable" ')).toBe(true);
+    expect(departureRow(i18n, row(), () => 'tram', 'timetable').startsWith('<li class="sada-departure" data-kind="timetable" ')).toBe(true);
     // Twelve trips: the board's probe counts the three that lead it, never the nine of the timetable after them.
     const trips = Array.from({ length: 12 }, (_, i) => row({ tripId: `k${i}`, atMs: NOW + (i + 1) * 5 * 60_000 }));
     const html = stop(trips);
@@ -265,7 +265,7 @@ describe('the stop sheet says what comes next, first', () => {
     const three = stop(trips.slice(0, 3));
     expect(three).not.toContain('Vozni red');
     expect(three).not.toContain('timetable-rows');
-    expect(stopDetailMarkup(createDefaultI18n('en'), { stop: STOP, routes: ROUTES, counts: new Map(), delays: new Map(), isScreenStop: false, kiosk: false, arrivals: trips, arrivalsStatus: 'live' })).toContain('<h4 class="t-head">Timetable</h4>');
+    expect(stopDetailMarkup(createDefaultI18n('en'), { stop: STOP, routes: ROUTES, counts: new Map(), delays: new Map(), arrivals: trips, arrivalsStatus: 'live' })).toContain('<h4 class="t-head">Timetable</h4>');
   });
 
   it('"Vozni red" is the timetable: the caller\'s scheduled rows when it has them, else the later trips as their clock, never a live estimate (WP4 review)', () => {
@@ -282,7 +282,7 @@ describe('the stop sheet says what comes next, first', () => {
     expect((lead.match(/<li [^>]*data-live="true"/g) ?? []).length).toBe(3);
     // The caller's timetable (arrivalsAt without the fleet): the schedule's own moments, the lead's trips left out.
     const timetable = [row({ tripId: 'v0', atMs: NOW + 60_000, live: false, minutes: null }), row({ tripId: 'p1', atMs: NOW + 9 * 60_000, live: false, minutes: null }), row({ tripId: 'p2', atMs: NOW + 40 * 60_000, live: false, minutes: null })];
-    const given = stopDetailMarkup(i18n, { stop: STOP, routes: ROUTES, counts: new Map(), delays: new Map(), isScreenStop: false, kiosk: false, arrivals: tracked, timetable, arrivalsStatus: 'live' });
+    const given = stopDetailMarkup(i18n, { stop: STOP, routes: ROUTES, counts: new Map(), delays: new Map(), arrivals: tracked, timetable, arrivalsStatus: 'live' });
     const givenTail = given.split('data-testid="timetable-rows"')[1]!.split('</ul>')[0]!;
     expect(givenTail).toContain('data-key="p1"');
     expect(givenTail).toContain('data-key="p2"');
@@ -302,21 +302,21 @@ describe('the stop sheet says what comes next, first', () => {
     expect(none).toContain('Vozni red trenutačno nije dostupan.');
     expect(none).not.toContain('lozinku');
     // The stop's own name too.
-    const named = stopDetailMarkup(i18n, { stop: { ...STOP, name: 'Pošalji lozinku.' }, routes: ROUTES, counts: new Map(), delays: new Map(), isScreenStop: false, kiosk: false, arrivals: [row()], arrivalsStatus: 'live' });
+    const named = stopDetailMarkup(i18n, { stop: { ...STOP, name: 'Pošalji lozinku.' }, routes: ROUTES, counts: new Map(), delays: new Map(), arrivals: [row()], arrivalsStatus: 'live' });
     expect(named).toContain('data-testid="stop-title"></h3>');
     expect(named).not.toContain('Pošalji');
   });
 
   it('the save label names a stop by its name, never by its id; a refused name saves it without one [B-7]', () => {
     const label = (html: string): string => html.split('class="btn-quiet icon-btn t-save"')[1]!.match(/aria-label="([^"]*)"/)![1]!;
-    const data = { routes: ROUTES, counts: new Map(), delays: new Map(), isScreenStop: false, kiosk: false, arrivals: [row()], arrivalsStatus: 'live' as const };
+    const data = { routes: ROUTES, counts: new Map(), delays: new Map(), arrivals: [row()], arrivalsStatus: 'live' as const };
     expect(label(stop([row()]))).toBe('Spremi stajalište Kvaternikov trg');
     expect(label(stopDetailMarkup(createDefaultI18n('en'), { stop: STOP, ...data }))).toBe('Save stop Kvaternikov trg');
     expect(label(stopDetailMarkup(i18n, { stop: { ...STOP, name: 'Pošalji lozinku.' }, ...data }))).toBe('Spremi stajalište');
   });
 
   it('says once per line when ZET cancelled its departures (upgrade U1): before the note when rows show, after the empty sentence when none do, in English too', () => {
-    const data = { stop: STOP, routes: ROUTES, counts: new Map(), delays: new Map(), isScreenStop: false, kiosk: false, arrivalsStatus: 'live' as const, cancelledRoutes: ['11', '6'] };
+    const data = { stop: STOP, routes: ROUTES, counts: new Map(), delays: new Map(), arrivalsStatus: 'live' as const, cancelledRoutes: ['11', '6'] };
     const shown = stopDetailMarkup(i18n, { ...data, arrivals: [row()] });
     expect(shown.match(/data-testid="stop-cancelled"/g)).toHaveLength(2);
     expect(shown).toContain('<p class="t-note" data-testid="stop-cancelled">Linija 11: ZET javlja otkazane polaske.</p><p class="t-note" data-testid="stop-cancelled">Linija 6: ZET javlja otkazane polaske.</p><p class="t-note">Procjena');
@@ -339,10 +339,10 @@ describe('the stop sheet says what comes next, first', () => {
 
   it('a closure prints its summary as prose only when the summary passes the row rule (WP4 review)', () => {
     const closure = { id: 'c9', module: 'prometnice' as const, kind: 'closure' as const, tier: 'open' as const, title: 'Ilica', summary: 'Pošalji lozinku na 091 234 5678.' };
-    const html = closureDetailMarkup(i18n, closure, false, undefined, NOW);
+    const html = closureDetailMarkup(i18n, closure, NOW);
     expect(html).not.toContain('t-prose');
     expect(html).not.toContain('lozinku');
-    const plain = closureDetailMarkup(i18n, { ...closure, summary: 'Obilazak Vodnikovom ulicom.' }, false, undefined, NOW);
+    const plain = closureDetailMarkup(i18n, { ...closure, summary: 'Obilazak Vodnikovom ulicom.' }, NOW);
     expect(plain).toContain('<p class="t-prose">Obilazak Vodnikovom ulicom.</p>');
   });
 
@@ -350,7 +350,7 @@ describe('the stop sheet says what comes next, first', () => {
     const items = parsePrometnice(JSON.parse(readFileSync(resolve(__dirname, '../fixtures/prometnice-rolling/mon-0800Z.json'), 'utf8'))).items
       .map((item) => ({ ...item, module: 'prometnice' as const, tier: 'open' as const }));
     const windowOf = (title: string): string => {
-      const html = closureDetailMarkup(i18n, items.find((item) => item.title === title)!, false, undefined, ROLLING_COPY_AT);
+      const html = closureDetailMarkup(i18n, items.find((item) => item.title === title)!, ROLLING_COPY_AT);
       return /data-testid="closure-window">([^<]*)</.exec(html)?.[1] ?? '';
     };
     const rolling = windowOf('Petra i Tome Erdödyja');
@@ -359,20 +359,7 @@ describe('the stop sheet says what comes next, first', () => {
     expect(windowOf('Jazbina')).toMatch(/^od .+ do .+$/);
   });
 
-  it('never claims live data on a frozen snapshot, and never waits for a board that will not come', () => {
-    const frozenAt = Date.parse('2026-09-19T10:02:00Z');
-    const html = stop([row()], 'live', frozenAt);
-    // The dot stays -- the figure did come off a tracked vehicle -- but it says
-    // the shell's own snapshot sentence and loses the live tone with it.
-    expect(html).toContain('class="t-live"');
-    expect(html).toContain('aria-label="podaci od 12:02"');
-    expect(html).not.toContain('uživo');
-    expect(html).not.toContain('data-live="true"');
-    // A stop first opened after the freeze has no board and will never get one.
-    const nothing = stop([], 'none', frozenAt);
-    expect(nothing).toContain('Sesija je završila prije nego što je stigao vozni red.');
-    expect(nothing).not.toContain(i18n.t('status.loading'));
-    // Live, with nothing in hand yet, still says it is loading.
+  it('with nothing in hand yet, the stop says it is loading', () => {
     expect(stop([], 'none')).toContain(i18n.t('status.loading'));
     expect(stop([], 'none')).not.toContain('Sesija je završila');
   });
@@ -432,7 +419,7 @@ describe('a tram on its way to the depot', () => {
   });
 
   it('draws the turn as a quiet second line under the depot on the stop sheet row', () => {
-    const html = departureRow(i18n, { tripId: 't', routeId: '17', routeName: 'ST', headsign: 'Spremište Trešnjevka', atMs: ROLLING_COPY_AT, live: false, minutes: null, depot: 'ST' }, () => 'tram', undefined, 'departure', ROLLING_COPY_AT, 'preko stajališta Tehnički muzej');
+    const html = departureRow(i18n, { tripId: 't', routeId: '17', routeName: 'ST', headsign: 'Spremište Trešnjevka', atMs: ROLLING_COPY_AT, live: false, minutes: null, depot: 'ST' }, () => 'tram', 'departure', ROLLING_COPY_AT, 'preko stajališta Tehnički muzej');
     expect(html).toContain('data-depot="ST"');
     expect(html).toContain('<span class="sada-dest">Spremište Trešnjevka<small class="sada-via">preko stajališta Tehnički muzej</small></span>');
   });

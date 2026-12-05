@@ -202,3 +202,13 @@ export function nextCollectorWakeAt(state: PollState, nowMs: number): number {
   if (fetchAt > nowMs && fetchAt < ageAt) return Math.max(fetchAt, nowMs + 1);
   return ageAt;
 }
+
+/**
+ * The address the twin polls: ZET's live feed, except under APP_ENV=test with ZET_RT_URL set, where a local stand-in
+ * answers instead (scripts/replay-server.mjs replays a sealed recorded day). Production never reads ZET_RT_URL, so a
+ * stray variable on a deployed Worker changes nothing.
+ */
+export function upstreamUrl(env: { APP_ENV?: string; ZET_RT_URL?: string } | undefined, live: string): string {
+  const replay = env?.APP_ENV === 'test' ? env.ZET_RT_URL?.trim() : undefined;
+  return replay ? replay : live;
+}

@@ -1,7 +1,6 @@
 import { resolve } from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 import { renderIzvoriHtml } from './app/src/izvori-render';
-import { withDashboardGraph, type BundleChunkLike } from './app/src/prefetch-dashboard';
 import { markPrintStylesheets } from './app/src/print-media';
 
 // Multi-page static build. Every HTML entry listed here becomes a real static
@@ -44,42 +43,24 @@ function printMediaPlugin(): Plugin {
   };
 }
 
-/** The /s/ page carries /d/'s static graph as inert modulepreload links, activated only while the page idles (app/src/prefetch-dashboard.ts). */
-function dashboardGraphPlugin(): Plugin {
-  return {
-    name: 'vidikovac-dashboard-graph',
-    apply: 'build',
-    transformIndexHtml: {
-      order: 'post',
-      handler(html, ctx) {
-        const bundle = ctx.bundle;
-        if (!bundle || !/\/s\/index\.html$/.test(ctx.path)) return html;
-        return withDashboardGraph(html, bundle as unknown as Record<string, BundleChunkLike>);
-      },
-    },
-  };
-}
-
 export default defineConfig({
   root: 'app',
   publicDir: 'public',
-  plugins: [izvoriHtmlPlugin(), printMediaPlugin(), dashboardGraphPlugin()],
+  plugins: [izvoriHtmlPlugin(), printMediaPlugin()],
   build: {
     outDir: 'dist',
     emptyOutDir: true,
     rollupOptions: {
       input: {
+        // The app itself, at / (Sada · Karta · Još).
         index: page('app/index.html'),
-        s: page('app/s/index.html'),
-        d: page('app/d/index.html'),
-        kiosk: page('app/kiosk/index.html'),
         izvori: page('app/izvori/index.html'),
         privatnost: page('app/privatnost/index.html'),
         pristupacnost: page('app/pristupacnost/index.html'),
         prijava: page('app/prijava/index.html'),
         statistika: page('app/statistika/index.html'),
         snimka: page('app/snimka/index.html'),
-        // DEV mode's grid (worker/routes/dev.ts): built like every page, linked from none.
+        // The owner's review grid (/dev/): / at phone and desk widths, linked from none.
         dev: page('app/dev/index.html'),
       },
     },

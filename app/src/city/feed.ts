@@ -92,7 +92,7 @@ export function externalTextReady(): boolean {
 
 /** The page's place, else one resolved from the context (a unit context, a surface with no dashboard). */
 export function feedPlace(ctx: LayerContext): PlaceContext {
-  return ctx.place ?? resolvePlace({ screen: ctx.screen, saved: ctx.saved, stops: ctx.stops, location: ctx.location });
+  return ctx.place ?? resolvePlace({ saved: ctx.saved, stops: ctx.stops, location: ctx.location });
 }
 
 /**
@@ -116,10 +116,10 @@ function frameTable(stops: readonly ScreenStop[], lines: readonly FrameLine[] | 
   return table;
 }
 
-/** The circle around the place, metres: the screen's Kadar measured per place (shared/city/frame.ts frameRadiusM). */
+/** The circle around the place, metres: the default Kadar measured per place (shared/city/frame.ts frameRadiusM). */
 export function feedRadiusM(ctx: LayerContext, place: ScreenPlace): number {
   const table = ctx.stops?.length ? frameTable(ctx.stops, ctx.frameLines) : [];
-  return frameRadiusM(place, table, frameStopsOf(ctx.frame));
+  return frameRadiusM(place, table, frameStopsOf(undefined));
 }
 
 /** The boards the page already holds for the departures stop's platforms. */
@@ -167,10 +167,9 @@ export function railStationsNear(places: readonly Place[], place: { lon: number;
 /**
  * Asks for what the facts-breadth rows read (U3 S3, S6): the HŽ stations (the catalogue's hz-schedule), the boards of
  * the nearest two inside the circle once they are in hand, and the OpenStreetMap hours (core/open-hours.ts, once a
- * session). The page redraws when a board or the hours land. Nothing is asked once the session ended.
+ * page). The page redraws when a board or the hours land.
  */
 export function askNearby(ctx: LayerContext, placeContext: PlaceContext = feedPlace(ctx)): void {
-  if (ctx.frozenAt !== undefined || ctx.session?.frozen) return;
   ctx.ensureCity?.(['hz-schedule']);
   const place = nearbyPlace(placeContext);
   const stations = railStationsNear(ctx.city?.places ?? [], place, feedRadiusM(ctx, place));
@@ -181,23 +180,22 @@ export function askNearby(ctx: LayerContext, placeContext: PlaceContext = feedPl
 /**
  * Asks the page's board cache for the departures stop's platforms, so the list leads with the departures wherever it
  * is first drawn: Sada's block asks for them itself, Karta's default sheet did not, and a phone opening on Karta (a
- * reload, a saved link) listed the place without them until Sada was visited. Nothing is asked once the session ended.
+ * reload, a saved link) listed the place without them until Sada was visited.
  */
 export function askBoards(ctx: LayerContext, placeContext: PlaceContext = feedPlace(ctx)): void {
   askNearby(ctx, placeContext);
   const stop = placeContext.departuresStop;
-  if (!stop || !ctx.boards || ctx.frozenAt !== undefined || ctx.session?.frozen) return;
+  if (!stop || !ctx.boards) return;
   ctx.boards.ensure('zet', platformIds(stop, ctx.stops), ctx.onLocalData);
 }
 
 /**
  * Everything selectNearby reads, from the layer context: the place, its
  * circle, the boards and vehicles the departures block reads, the feeds, the
- * city, the place's last-run file, one clock (the frozen moment once the
- * session ended). Pure: it asks for nothing.
+ * city, the place's last-run file, one clock. Pure: it asks for nothing.
  */
 export function nearbyInput(ctx: LayerContext, placeContext: PlaceContext = feedPlace(ctx)): NearbyInput {
-  const now = ctx.frozenAt ?? ctx.now;
+  const now = ctx.now;
   const place = nearbyPlace(placeContext);
   // Upgrade U2: rail moves forward while ZET's fleet deviates, as on the wall (U3's policy field).
   const policy = railPolicy(serviceStateOf(ctx.snapshots['zet-rt'], now).kind);
@@ -248,12 +246,11 @@ const holds = new WeakMap<object, number | true>();
  * under the reader's eyes (lane/v-perf: layout shifts on /d/ Sada); holding until they have all answered draws the
  * rows once. The hold ends for good at the first draw that finds nothing pending or NEARBY_HOLD_MS after it began,
  * so a later catalogue load (Karta asking for streets) never takes drawn rows back and a slow source never hides
- * the list for long. A context with no page behind it (no onLocalData: a unit context) and an ended session
- * never hold.
+ * the list for long. A context with no page behind it (no onLocalData: a unit context) never holds.
  */
 export function nearbyHeld(ctx: LayerContext): boolean {
   const page = ctx.onLocalData;
-  if (!page || ctx.frozenAt !== undefined || ctx.session?.frozen) return false;
+  if (!page) return false;
   const state = holds.get(page);
   if (state === true) return false;
   const pending = Boolean(ctx.city?.loading)

@@ -4,8 +4,8 @@
 //
 //   start  {surface} -> 200 {token, serverNow, notBefore, expiresAt}, or 204 with
 //          no body for a request that is not counted (automation, DNT/GPC, an
-//          explicit DEV/test/monitor marker, an operator, a DEV session, a
-//          session with under ENGAGEMENT_VISIBLE_MS left).
+//          explicit DEV/test/monitor marker, an operator). Every surface is
+//          counted under the one `public` cohort; no credential is read.
 //   event  {token, milestone} -> 204 once stored, a duplicate included: the
 //          answer says nothing about counts.
 //
@@ -13,7 +13,7 @@
 // Fetch Metadata of an ordinary same-origin fetch when present, a JSON body of at
 // most ENGAGEMENT_BODY_MAX_BYTES with no unknown field, RL_OPEN under its own key
 // per route (a missing or failing limiter refuses, 429: telemetry is never worth
-// failing open for). No CORS headers, no cookies, no redirects, Cache-Control:
+// failing open for). No CORS headers, no cookies, no redirects, no Authorization read, Cache-Control:
 // no-store on every answer. Nothing from the request (identity, headers, token,
 // body, address) is stored or logged; a failure logs a constant slug and a
 // constant reason only (never the caught throwable, its message or its stack)
@@ -23,10 +23,8 @@ import {
   ENGAGEMENT_BODY_MAX_BYTES,
   ENGAGEMENT_EVENT_PATH,
   ENGAGEMENT_START_PATH,
-  type EngagementCohort,
   type EngagementStartResponse,
 } from '../../shared/engagement';
-import { roomStub } from '../do/room-do';
 import {
   engagementRequestRefusal,
   engagementTiming,
@@ -44,7 +42,6 @@ import { logError } from '../log';
 import { metricsStub } from '../metrics';
 import type { EngagementWriteResult } from '../metrics-do';
 import { verifyAccess } from '../access';
-import { verifyDataToken } from '../pairing/tokens';
 
 /** Test seams only; the dispatcher calls the handler with four arguments. */
 export interface EngagementDeps {
@@ -53,7 +50,7 @@ export interface EngagementDeps {
   verifyAccess?: (env: Env, request: Request) => Promise<boolean>;
 }
 
-/** RL_OPEN keys, one per route, so the two never share a budget with each other or with /hitno, /open and DEV. */
+/** RL_OPEN keys, one per route, so the two never share a budget with each other or with /open and the data API. */
 export const ENGAGEMENT_START_LIMIT_KEY = 'engagement-start';
 export const ENGAGEMENT_EVENT_LIMIT_KEY = 'engagement-event';
 
@@ -87,12 +84,6 @@ export async function engagementRateLimited(env: Env, key: string, request: Requ
   }
 }
 
-/** A dashboard's data token from `Authorization: Bearer` only (never the query: the URL is not read). */
-function bearerToken(request: Request): string | null {
-  const match = /^Bearer ([A-Za-z0-9_.-]{1,256})$/.exec(request.headers.get('authorization') ?? '');
-  return match ? match[1]! : null;
-}
-
 /** The header gates, the rate limit and the capped body, in that order; the body text or the refusal. */
 async function admit(request: Request, env: Env, url: URL, limitKey: string): Promise<{ text: string } | { response: Response }> {
   if (request.method !== 'POST') return { response: refuse(405, 'method-not-allowed', { allow: 'POST' }) };
@@ -119,24 +110,9 @@ async function start(request: Request, env: Env, url: URL, deps: EngagementDeps)
   if (body === null) return refuse(400, 'bad-request');
   if (await excluded(request, env, url, deps)) return noContent();
 
-  let cohort: EngagementCohort = 'public';
-  let ceiling = Number.POSITIVE_INFINITY;
-  if (body.surface === 'dashboard') {
-    const bearer = bearerToken(request);
-    const session = bearer === null ? null : await verifyDataToken(env, bearer);
-    if (session === null) return refuse(401, 'unauthorized');
-    // The room is asked once, for its scope only; its id goes no further than this call.
-    const scope = await roomStub(env, session.roomId).scope();
-    if (scope === 'dev') return noContent();
-    if (scope !== 'venue' && scope !== 'evaluation') throw new Error('engagement-unknown-scope');
-    cohort = scope === 'evaluation' ? 'session-evaluation' : 'session-venue';
-    ceiling = session.expiresAt;
-  }
-
   // The authoritative issue time: read after every check above has finished.
   const issuedAt = (deps.now ?? Date.now)();
-  const claims = issueEngagementClaims(body.surface, cohort, issuedAt, ceiling);
-  if (claims === null) return noContent();
+  const claims = issueEngagementClaims(body.surface, 'public', issuedAt);
   const token = await signEngagementToken(env, claims);
   const answer: EngagementStartResponse = { token, serverNow: issuedAt, notBefore: claims.notBefore, expiresAt: claims.expiresAt };
   return json(answer, 200);
@@ -179,8 +155,8 @@ export async function handleEngagement(
   try {
     return path === ENGAGEMENT_START_PATH ? await start(request, env, url, deps) : await event(request, env, url, deps);
   } catch {
-    // The throwable is deliberately not bound: a dependency's message or stack may quote the token, the body, the
-    // address or a room, so only the constant slug and the constant reason are logged.
+    // The throwable is deliberately not bound: a dependency's message or stack may quote the token, the body or the
+    // address, so only the constant slug and the constant reason are logged.
     logError(path === ENGAGEMENT_START_PATH ? ENGAGEMENT_START_FAILED : ENGAGEMENT_EVENT_FAILED, ENGAGEMENT_FAILURE_REASON);
     return refuse(503, 'unavailable');
   }

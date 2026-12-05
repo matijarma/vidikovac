@@ -1,6 +1,11 @@
 // Pure helpers for the Playwright tier. No Playwright import here so vitest can
 // cover them in node; e2e/helpers.ts wraps them with page-level actions.
-import { CODE_ALPHABET, CODE_DISPLAY_SPLIT, CODE_LENGTH } from '../worker/protocol';
+
+/** The retired screen codes' alphabet and shape (the Worker's contract until December 2026), for the specs that still
+ *  read a code off a page; they go with the screen-era specs. */
+export const CODE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+const CODE_LENGTH = 8;
+const CODE_DISPLAY_SPLIT = 4;
 
 /** The layout breakpoints, so no spec carries a width literal of its own (test/app/breakpoints.test.ts ties them to the CSS). */
 export { DESKTOP_MIN_PX, KIOSK_HANDHELD_MAX_PX, KIOSK_WIDE_MIN_PX } from '../app/src/core/breakpoints';

@@ -14,11 +14,9 @@
 // floor, targets) come from ./geometry, the one source this gate shares with
 // scripts/audit-production.mjs.
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { expect, test, type CDPSession, type Page } from '@playwright/test';
-import type { LayerId } from '../worker/protocol';
-import { experienceSnapshots, FIXTURE_DASHBOARD, installExperienceFixture, type FixtureSession } from './experience-fixtures';
+import type { LayerId } from '../shared/layers';
+import { appReady, experienceSnapshots, FIXTURE_DASHBOARD, installExperienceFixture, type FixtureApp } from './experience-fixtures';
 import { EDGE_TOLERANCE_PX, geometryIssues, PHONE_SHELL, PHONE_TYPE_FLOOR, ruleViolations, SOURCE_LINK_TARGETS, TARGET_MIN_PX, TYPE_FLOOR_PX } from './geometry';
 
 // --- the numbers the plan fixes ------------------------------------------------
@@ -28,7 +26,8 @@ const LANDSCAPE = { width: 844, height: 390 };
 const DESK = { width: 1440, height: 900 };
 type Viewport = typeof PHONE;
 
-const LAYERS: readonly LayerId[] = ['grad-sada', 'u-pokretu', 'zrak-i-nebo', 'sigurnost', 'uprava-i-pravo', 'kultura'];
+/** Every workspace the app keeps (rework 2026-12: the Sigurnost layer goes; DHMZ warnings and EMSC stay under Zrak i nebo). */
+const LAYERS: readonly LayerId[] = ['grad-sada', 'u-pokretu', 'zrak-i-nebo', 'uprava-i-pravo', 'kultura'];
 const DETENTS = ['peek', 'half', 'open'] as const;
 type Detent = (typeof DETENTS)[number];
 /** Sheet detents: peek 5rem; half 50% of the stage; open leaves 2.5rem of the stage. */
@@ -46,7 +45,6 @@ const LANE_SNAP_PX = 2;
 const LANE_SWIPE_FRACTION = 0.6;
 /** Bounded page heights with fixtures (plan, "Test updates", new test 7): the document a reader scrolls, layer and shell together. */
 const GRAD_MAX_HEIGHT_PX = 3_000;
-const SIGURNOST_MAX_HEIGHT_PX = 2_500;
 /** The phone FAB's clearance (B.5): with data-fab main's foot is calc(var(--ki-tabs) + 5rem) against the base calc(var(--ki-tabs) + var(--sp-6)), 5rem − 1.5rem = 56 px more document under the last row, so the FAB never covers it. The bounds above predate the FAB; the allowance is granted only when the FAB is on the page. */
 const FAB_CLEARANCE_PX = 56;
 /** A long scroll, past any first viewport. */
@@ -61,12 +59,6 @@ const SWIPE_HOLD_MS = 200;
 const SETTLE_MS = 600;
 /** A line whose whole stop list is longer than the open sheet's body: what the body swipe scrolls. */
 const LONG_ROUTE = '6';
-/** Session clock marks the notices hang on: 600 s session, 60 s and 20 s warnings. */
-const SESSION_MS = 600_000;
-const WARN_60_MS = 60_000;
-const WARN_20_MS = 20_000;
-
-const HR = JSON.parse(readFileSync(fileURLToPath(new URL('../app/src/i18n/hr.json', import.meta.url)), 'utf8')) as { session: { connecting: string } };
 
 // --- helpers -------------------------------------------------------------------
 interface Box { x: number; y: number; width: number; height: number; top: number; bottom: number; left: number; right: number; cx: number; cy: number }
@@ -86,13 +78,13 @@ const fmt = (n: number): string => `${Math.round(n * 10) / 10} px`;
 const boxText = (b: Box): string => `top ${fmt(b.top)}, bottom ${fmt(b.bottom)}, left ${fmt(b.left)}, right ${fmt(b.right)}`;
 const insideViewport = (b: Box, vp: Viewport): boolean => b.top >= -1 && b.left >= -1 && b.bottom <= vp.height + 1 && b.right <= vp.width + 1;
 
-/** The fixture-backed session at the given viewport, with Sada painted. */
-async function openDashboard(page: Page, viewport: Viewport, url = FIXTURE_DASHBOARD): Promise<FixtureSession> {
+/** The fixture-backed app at the given viewport, with Sada painted. */
+async function openDashboard(page: Page, viewport: Viewport, url = FIXTURE_DASHBOARD): Promise<FixtureApp> {
   await page.setViewportSize(viewport);
   const fixture = await installExperienceFixture(page, await experienceSnapshots());
   await page.goto(url);
   await expect(page.getByTestId('sada-place'), 'Sada must paint from the fixture').toBeVisible();
-  await expect(page.getByTestId('session-label')).toBeVisible();
+  await appReady(page);
   return fixture;
 }
 
@@ -116,7 +108,7 @@ async function openLayer(page: Page, layer: LayerId): Promise<void> {
 }
 
 /** The layer's own data has arrived and been painted: the fixture's request count stops moving, then a frame passes. */
-async function settle(page: Page, fixture: FixtureSession): Promise<void> {
+async function settle(page: Page, fixture: FixtureApp): Promise<void> {
   let seen = -1;
   await expect.poll(async () => {
     const count = fixture.requests.length;
@@ -225,7 +217,7 @@ async function waitForStillMap(page: Page): Promise<string> {
 
 // --- 1. geometry at three sizes ----------------------------------------------------
 for (const viewport of [PHONE, SMALL, LANDSCAPE]) {
-  test(`the shell fits a ${viewport.width}×${viewport.height} phone: nothing overlays Sada, the tab bar is flush with the bottom, and the session pill and safety control survive a long scroll on Događanja and Sigurnost`, async ({ page }) => {
+  test(`the shell fits a ${viewport.width}×${viewport.height} phone: nothing overlays Sada, the tab bar is flush with the bottom, and the wordmark and Još survive a long scroll on Događanja and Vrijeme`, async ({ page }) => {
     const fixture = await openDashboard(page, viewport);
     await settle(page, fixture);
     expect(await geometryIssues(page, PHONE_SHELL), `Sada at ${viewport.width}×${viewport.height}`).toEqual([]);
@@ -240,17 +232,18 @@ for (const viewport of [PHONE, SMALL, LANDSCAPE]) {
       expect(inFold.length, `at least ${SADA_DEPARTURES_IN_FOLD} departures ([data-testid=day-departures] > li.sada-departure) must reach into the first ${SADA_FOLD_PX} px of Sada at ${PHONE.width}×${PHONE.height}; the rows measure ${rows.map((t) => `${t.id} ${t.top}→${t.bottom}`).join(', ') || 'nothing'}`).toBeGreaterThanOrEqual(SADA_DEPARTURES_IN_FOLD);
     }
 
-    for (const layer of ['kultura', 'sigurnost'] as const) {
+    for (const layer of ['kultura', 'zrak-i-nebo'] as const) {
       await openLayer(page, layer);
       await settle(page, fixture);
       await scrollDocument(page, SCROLL_PX);
       const scrolled = await scrollY(page);
-      for (const testid of ['session-label', 'safety-shortcut'] as const) {
-        const box = await boxOf(page, `[data-testid=${testid}]`);
-        expect(box, `after scrolling to ${scrolled} px on ${layer} at ${viewport.width}×${viewport.height}, [data-testid=${testid}] must still be rendered`).not.toBeNull();
-        expect(insideViewport(box!, viewport), `after scrolling to ${scrolled} px on ${layer} at ${viewport.width}×${viewport.height}, [data-testid=${testid}] must stay in the viewport; its box is ${boxText(box!)}`).toBe(true);
+      for (const selector of ['[data-testid=status-line] .ki-wordmark', '[data-testid=tab-more]'] as const) {
+        const box = await boxOf(page, selector);
+        expect(box, `after scrolling to ${scrolled} px on ${layer} at ${viewport.width}×${viewport.height}, ${selector} must still be rendered`).not.toBeNull();
+        expect(insideViewport(box!, viewport), `after scrolling to ${scrolled} px on ${layer} at ${viewport.width}×${viewport.height}, ${selector} must stay in the viewport; its box is ${boxText(box!)}`).toBe(true);
       }
     }
+    expect(fixture.forbidden).toEqual([]);
   });
 }
 
@@ -288,7 +281,7 @@ test('the header stays pinned: after scrolling 1,500 px on Sada, .ki-head still 
   await scrollDocument(page, SCROLL_PX);
   const scrolled = await scrollY(page);
   const head = await boxOf(page, PHONE_SHELL.header);
-  expect(head, `the sticky header ${PHONE_SHELL.header} must exist so the session pill and the safety control never scroll away; none is rendered`).not.toBeNull();
+  expect(head, `the sticky header ${PHONE_SHELL.header} must exist so the wordmark and the weather chip never scroll away; none is rendered`).not.toBeNull();
   expect(Math.abs(head!.top), `after scrolling to ${scrolled} px the header ${PHONE_SHELL.header} must start at 0 ± 1 px; it starts at ${fmt(head!.top)}`).toBeLessThanOrEqual(1);
 });
 
@@ -432,15 +425,6 @@ test(`with fixtures at 390 px Grad stays under ${GRAD_MAX_HEIGHT_PX} px of docum
   expect(height, `Grad renders ${height} px of document; the plan bounds it under ${GRAD_MAX_HEIGHT_PX} px (paged lists, "Prikaži još")${fab ? ` plus the FAB's ${FAB_CLEARANCE_PX} px clearance` : ''}`).toBeLessThan(bound);
 });
 
-test(`with fixtures at 390 px Sigurnost stays under ${SIGURNOST_MAX_HEIGHT_PX} px of document height`, async ({ page }) => {
-  const fixture = await openDashboard(page, PHONE);
-  await openLayer(page, 'sigurnost');
-  await settle(page, fixture);
-  const { height, fab } = await documentHeight(page);
-  const bound = SIGURNOST_MAX_HEIGHT_PX + (fab ? FAB_CLEARANCE_PX : 0);
-  expect(height, `Sigurnost renders ${height} px of document; the plan bounds it under ${SIGURNOST_MAX_HEIGHT_PX} px (assembly points paged)${fab ? ` plus the FAB's ${FAB_CLEARANCE_PX} px clearance` : ''}`).toBeLessThan(bound);
-});
-
 // --- 7. zoom-compact ----------------------------------------------------------------------
 /**
  * The zoom-compact facts at 200% text. The document keeps the viewport's width
@@ -491,76 +475,25 @@ test('at 200% text the document keeps its width, the header and the tab bar have
 });
 
 // --- 8. landing -----------------------------------------------------------------------------
-test('the landing at 390 px leads with purpose, product imagery and a route to trial without a code', async ({ page }) => {
-  await page.setViewportSize(PHONE);
-  const response = await page.goto('/');
-  expect(response?.status(), '/ must answer 200').toBe(200);
-  const found = await page.evaluate(() => {
-    const story = document.querySelector('[data-testid=cta-story]');
-    const kiosk = document.querySelector('[data-testid=cta-kiosk]');
-    const product = document.querySelector('.ld-hero-visual');
-    return {
-      story: story?.getAttribute('href'),
-      kiosk: kiosk?.getAttribute('href'),
-      productTop: product?.getBoundingClientRect().top,
-      overflow: document.documentElement.scrollWidth - innerWidth,
-    };
-  });
-  expect(found.story).toBe('#kako-radi');
-  expect(found.kiosk).toBe('/kiosk/');
-  expect(found.productTop).toBeLessThan(PHONE.height - 100);
-  expect(found.overflow).toBeLessThanOrEqual(1);
-  await page.getByTestId('cta-try').click();
-  await expect(page.getByTestId('cta-kiosk')).toBeVisible();
-  await expect(page.locator('.ld-nav a[href="/s/"]')).toHaveCount(1);
-});
-
-// --- 9. notice row ------------------------------------------------------------------------------
-test('the expiry notices sit in the banners row without covering content: expiring60 at one minute, expiring20 at twenty seconds, then the frozen card and no notice', async ({ page }) => {
-  const fixture = await openDashboard(page, PHONE);
-  await settle(page, fixture);
-  const notice = page.locator('[data-testid=notice]');
-  const kinds = async (): Promise<string[]> => notice.evaluateAll((els) => els.map((el) => el.getAttribute('data-kind') ?? '(none)'));
-
-  await page.clock.fastForward(SESSION_MS - WARN_60_MS);
-  await page.waitForTimeout(150);
-  const at60 = await kinds();
-  expect(at60, `at 60 s before expiry a [data-testid=notice][data-kind=expiring60] must be in the banners row (plan: Session lifecycle); found ${at60.length ? at60.join(', ') : 'no notice'}`).toEqual(['expiring60']);
-  await expect(notice.first(), 'the expiring60 notice must be visible').toBeVisible();
-  expect(await geometryIssues(page, { ...PHONE_SHELL, rules: ['overlay'] }), 'the notice must not intersect any child of main').toEqual([]);
-
-  await page.clock.fastForward(WARN_60_MS - WARN_20_MS);
-  await page.waitForTimeout(150);
-  const at20 = await kinds();
-  expect(at20, `at 20 s before expiry the notice must read data-kind=expiring20; found ${at20.length ? at20.join(', ') : 'no notice'}`).toEqual(['expiring20']);
-  expect(await geometryIssues(page, { ...PHONE_SHELL, rules: ['overlay'] }), 'the notice must not intersect any child of main').toEqual([]);
-
-  fixture.expire();
-  await expect(page.getByTestId('session-ended'), 'after expiry the closing card must stand in the workspace').toBeVisible();
-  await expect(page.getByTestId('frozen-line'), 'the frozen banner is retired (WP4 step 11)').toHaveCount(0);
-  const afterExpiry = await kinds();
-  expect(afterExpiry, `after expiry no notice may remain; found ${afterExpiry.join(', ')}`).toEqual([]);
-});
-
 // --- 10. desktop first paint ------------------------------------------------------------------------
-/** The desk's directory (D10, [O-60]): the same four rows as the phone's Još, the week's agenda first. */
-const DESK_DIRECTORY: readonly LayerId[] = ['kultura', 'zrak-i-nebo', 'uprava-i-pravo', 'sigurnost'];
+/** The desk's directory (D10, [O-60]): the same rows as the phone's Još, the week's agenda first. */
+const DESK_DIRECTORY: readonly LayerId[] = ['kultura', 'zrak-i-nebo', 'uprava-i-pravo'];
 
-test('at 1440 the desk paints before the session joins, keeps the screen control in the header and opens the domain directory', async ({ page }) => {
+test('at 1440 the desk paints at once, with no code and no session, keeps Još in the header and opens the domain directory', async ({ page }) => {
   await page.setViewportSize(DESK);
-  // A room that never answers: the join is swallowed, so the page stays in its first paint.
-  await page.routeWebSocket('**/ws/room/**', () => {});
+  // No data at all: the first paint stands on its own (rework 2026-12: nothing waits for a join any more).
+  await page.route('**/api/data/**', (route) => route.abort());
   await page.goto(FIXTURE_DASHBOARD);
-  const label = page.getByTestId('session-label');
-  await expect(label, 'the session card must be part of the first paint').toBeVisible();
-  await expect(label, `before the join the session card reads "${HR.session.connecting}"`).toContainText(HR.session.connecting);
+  await appReady(page);
+  await expect(page.locator('[data-testid=session-label], [data-testid=share-city], [data-testid=safety-shortcut]'), 'no session chrome in the header').toHaveCount(0);
   await expect(page.locator('nav[data-region=side]'), 'the rail is gone at the desk (D10)').toHaveCount(0);
   const more = page.getByTestId('status-more');
   await expect(more, 'Još must stand in the desk status line before any data arrives').toBeVisible();
   await more.click();
   const rows = page.locator('[data-testid=dash-view] .dir-item[data-layer]');
-  await expect(rows, 'the directory lists the four extra domains').toHaveCount(DESK_DIRECTORY.length);
-  expect(await rows.evaluateAll((els) => els.map((el) => el.getAttribute('data-layer'))), 'the directory rows in order').toEqual(DESK_DIRECTORY);
+  // The three domains the app keeps, in the owner's order, lead the list (the Sigurnost row goes with its layer).
+  const listed = await rows.evaluateAll((els) => els.map((el) => el.getAttribute('data-layer')));
+  expect(listed.slice(0, DESK_DIRECTORY.length), 'the directory rows in order').toEqual([...DESK_DIRECTORY]);
   for (const layer of DESK_DIRECTORY) await expect(page.getByTestId(`dir-${layer}`), `the directory row dir-${layer}`).toBeVisible();
   await expect(page.getByTestId('kvart-aside'), 'the kvart aside is gone entirely, not merely hidden').toHaveCount(0);
   await expect(page.getByTestId('dir-kultura').locator('.row-title'), 'the agenda row names the week').toHaveText('Događanja ovaj tjedan');

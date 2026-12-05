@@ -19,10 +19,8 @@ import type { FeedItem } from '../../../worker/feed/schema';
 import { closureWords as workerClosureWords } from '../../../worker/feed/modules/prometnice';
 import { vetExternal } from '../../../shared/kiosk/external-text-boundary';
 import { externalTextReady } from '../city/feed';
-import type { CastState } from '../core/contracts';
 import type { SavedRef } from '../core/saved-store';
 import { lineBadge } from '../experience/blocks';
-import { snapshotLine } from '../experience/chrome';
 import { delayTone, type DelayTone } from '../experience/delay';
 import { zagrebDateTime, zagrebDayKey, zagrebTime } from '../format';
 import { dayLabel } from '../experience/text';
@@ -237,10 +235,8 @@ function saveButton(i18n: I18n, save: SavedRef & { on: boolean; name?: string })
   return `<button type="button" class="btn-quiet icon-btn t-save" data-action="${save.on ? 'unsave' : 'save'}" data-kind="${attr(save.kind)}" data-id="${attr(save.id)}" aria-pressed="${save.on ? 'true' : 'false'}" aria-label="${attr(label)}">${iconMarkup('star')}</button>`;
 }
 
-/** Every detail opens the same way: the way back, the save toggle (route and stop), then the title.
- *  A public screen has no finger to press any of them. */
-function detailHead(i18n: I18n, title: string, kiosk: boolean, extras?: DetailHeadExtras): string {
-  if (kiosk) return title;
+/** Every detail opens the same way: the way back, the save toggle (route and stop), then the title. */
+function detailHead(i18n: I18n, title: string, extras?: DetailHeadExtras): string {
   const buttons = [back(i18n)];
   if (extras?.save) buttons.push(saveButton(i18n, extras.save));
   // Presentation lives in the shared header on every workspace.
@@ -268,13 +264,10 @@ export interface VehicleDetailData {
   ahead?: string | null;
   delay: number | undefined;
   following: boolean;
-  kiosk: boolean;
   /** Whether the map is showing this line alone (core/line-focus-store.ts);
    *  null where there is no device store to write the choice to, and the
    *  switch is then not offered at all. */
   lineFocus: boolean | null;
-  /** Unread since the ghost cast button went (WP5 A3); transport/workspace.ts still passes it (plan/WP5/handoff.md). */
-  cast?: CastState;
 }
 
 /** One vehicle: the l badge and its name, where it faces at body, its line and the line's delay, its state; "Prati vozilo" as the 48 px primary. */
@@ -288,27 +281,25 @@ export function vehicleDetailMarkup(i18n: I18n, d: VehicleDetailData): string {
   const nextStop = d.nextStop ? vetExternal('title', d.nextStop, 'row') : null;
   const ahead = d.ahead ? vetExternal('title', d.ahead, 'row') : null;
   const state = vehicleState(i18n, v);
-  const follow = d.kiosk
-    ? ''
-    : button({
-        action: d.following ? 'unfollow' : 'follow',
-        label: tr(i18n, d.following ? 'unfollow' : 'follow'),
-        id: 't-follow',
-        data: { id: v.id },
-        pressed: d.following,
-        className: d.following ? 'btn-ghost t-action' : 'btn btn-primary',
-      });
+  const follow = button({
+    action: d.following ? 'unfollow' : 'follow',
+    label: tr(i18n, d.following ? 'unfollow' : 'follow'),
+    id: 't-follow',
+    data: { id: v.id },
+    pressed: d.following,
+    className: d.following ? 'btn-ghost t-action' : 'btn btn-primary',
+  });
   // A pull-in is no longer its line (shared/city/depot-run.ts): no "Prikaži liniju", no line-only switch.
   const route = d.route && !v.depot ? button({ action: 'select-route', label: tr(i18n, 'showRoute'), data: { id: d.route.id } }) : '';
   return (
-    detailHead(i18n, `<h3 class="t-title" data-testid="vehicle-title">${badge(v.short, v.type, 'l')}<span>${esc(vehicleTitle(i18n, v))}</span></h3>`, d.kiosk) +
+    detailHead(i18n, `<h3 class="t-title" data-testid="vehicle-title">${badge(v.short, v.type, 'l')}<span>${esc(vehicleTitle(i18n, v))}</span></h3>`) +
     `<p class="t-lead" data-testid="vehicle-direction">${esc(capital(direction, locale))}</p>` +
     (nextStop ? `<p class="t-meta" data-testid="vehicle-next-stop">${esc(capital(nextStop, locale))}</p>` : '') +
     (ahead ? `<p class="t-meta" data-testid="vehicle-ahead">${esc(capital(ahead, locale))}</p>` : '') +
     `<p class="t-meta">${esc(line)}</p>` +
     (state ? `<p class="t-meta">${esc(capital(state, locale))}</p>` : '') +
-    (d.kiosk ? '' : actions([follow, route])) +
-    (d.kiosk || d.lineFocus === null || v.depot ? '' : lineFocusSwitch(i18n, d.lineFocus)) +
+    actions([follow, route]) +
+    (d.lineFocus === null || v.depot ? '' : lineFocusSwitch(i18n, d.lineFocus)) +
     (d.following ? `<p class="t-hint" data-testid="following-note">${esc(tr(i18n, 'followingNote'))}</p>` : '')
   );
 }
@@ -322,7 +313,6 @@ export interface RouteDetailData {
   stops: RouteStop[];
   /** The network artefact is in: an empty stop list means the route has none, not "still loading". */
   hasNetwork: boolean;
-  kiosk: boolean;
   /** The stop-sequence fold is open: every stop shown. */
   stopsOpen: boolean;
   /** Whether the map is showing this line alone (core/line-focus-store.ts);
@@ -331,8 +321,6 @@ export interface RouteDetailData {
   lineFocus: boolean | null;
   /** Whether this route is in the reader's saved-store list; the head's save toggle reflects it. */
   saved?: boolean;
-  /** Unread since the ghost cast button went (WP5 A3); transport/workspace.ts still passes it (plan/WP5/handoff.md). */
-  cast?: CastState;
 }
 
 /** Vehicles listed on a route before "još n vozila". */
@@ -370,10 +358,10 @@ export function routeDetailMarkup(i18n: I18n, d: RouteDetailData): string {
       ? `<ol class="t-list t-stops" id="${listId('stops')}" data-testid="route-stops">${stopRows}</ol>${stopsFold}`
       : `<p class="t-empty">${esc(i18n.t(d.hasNetwork ? 'status.empty' : 'status.loading'))}</p>`;
   return (
-    detailHead(i18n, `<h3 class="t-title" data-testid="route-title">${badge(route.short, route.type, 'l')}<span>${esc(vetExternal('name', route.long, 'row') || tr(i18n, 'routeTitle', { short: vetExternal('headsign', route.short, 'row') ?? '' }))}</span></h3>`, d.kiosk, { save: { kind: 'route', id: route.id, on: d.saved ?? false } }) +
+    detailHead(i18n, `<h3 class="t-title" data-testid="route-title">${badge(route.short, route.type, 'l')}<span>${esc(vetExternal('name', route.long, 'row') || tr(i18n, 'routeTitle', { short: vetExternal('headsign', route.short, 'row') ?? '' }))}</span></h3>`, { save: { kind: 'route', id: route.id, on: d.saved ?? false } }) +
     `<p class="t-lead" data-testid="route-meta">${esc(meta)}</p>` +
-    (d.kiosk ? '' : actions([showOnMap(i18n)])) +
-    (d.kiosk || d.lineFocus === null ? '' : lineFocusSwitch(i18n, d.lineFocus)) +
+    actions([showOnMap(i18n)]) +
+    (d.lineFocus === null ? '' : lineFocusSwitch(i18n, d.lineFocus)) +
     `<section class="t-block">${sectionHead(tr(i18n, 'routeVehicles'), 4)}${vehicles}</section>` +
     `<section class="t-block">${sectionHead(tr(i18n, 'routeStops'), 4)}${stops}</section>`
   );
@@ -384,12 +372,8 @@ export interface StopDetailData {
   routes: RouteEntry[];
   counts: ReadonlyMap<string, number>;
   delays: ReadonlyMap<string, number>;
-  isScreenStop: boolean;
-  kiosk: boolean;
   /** Whether this stop is in the reader's saved-store list; the head's save toggle reflects it. */
   saved?: boolean;
-  /** Unread since the ghost cast button went (WP5 A3); transport/workspace.ts still passes it (plan/WP5/handoff.md). */
-  cast?: CastState;
   /** What comes next here, already merged across the stop's platforms and
    *  sorted (shared/city/arrivals.ts). Never computed in this file: the view
    *  only says, row by row, whether a time is an estimate or the timetable. */
@@ -401,10 +385,6 @@ export interface StopDetailData {
   arrivalsStatus: ArrivalsStatus;
   /** The page's clock, so a clock row on another Zagreb day says which day (round 1 finding F12); absent, no day word. */
   now?: number;
-  /** The moment the view froze (LayerContext.frozenAt), when it has. A frozen
-   *  sheet never says "uživo" -- the live marker reads the shell's own snapshot
-   *  sentence instead -- and never waits for a board that will not come. */
-  frozenAt?: number;
   /** "Vozni red": the timetable alone, the same boards read without the fleet
    *  (arrivalsAt with no vehicles), so the tail under the three departures is
    *  the schedule and never a live estimate. Absent, the later trips are shown
@@ -412,7 +392,7 @@ export interface StopDetailData {
   timetable?: readonly ArrivalRow[];
   /** Lines whose departures ZET cancelled with a no-service alert and that this
    *  sheet therefore leaves out (arrivalsAt's `cancelledRoutes`, at most three):
-   *  one note each. The sheet says it; the wall never does. */
+   *  one note each. */
   cancelledRoutes?: readonly string[];
   /** While ZET's fleet deviates (upgrade U2): the note under the rows in place of arrivals.note, with the two
    *  numbers and that the times are the timetable's (arrivals.noteReduced, filled by transport/workspace.ts). */
@@ -439,13 +419,8 @@ function routeTypeAt(routes: readonly RouteEntry[], routeId: string): number {
  *  reader) and the blue tone, and a tracked row's clock is the schedule plus
  *  ZET's delay, so it keeps the dot exactly as its countdown would; a
  *  timetable row is a plain grey `<time>`. The note under the stop's list
- *  says once where the estimate comes from.
- *
- *  Frozen, the marker stays -- the figure did come off a tracked vehicle -- but
- *  it says the shell's own snapshot sentence (chrome.ts snapshotLine, "podaci
- *  od 13:57") and loses the live tone with it: "uživo" is never said once the
- *  view has stopped. */
-export function arrivalTime(i18n: I18n, row: ArrivalRow, frozenAt: number | undefined, now?: number): string {
+ *  says once where the estimate comes from. */
+export function arrivalTime(i18n: I18n, row: ArrivalRow, now?: number): string {
   const clock = !row.live || row.minutes === null;
   // A clock on another Zagreb day says which ("sutra" under 04:31 read at 19:00, round 1 finding F12); a countdown
   // needs none, and a caller without a clock of its own (the wall's touch board) prints none.
@@ -456,8 +431,7 @@ export function arrivalTime(i18n: I18n, row: ArrivalRow, frozenAt: number | unde
     // A space before the day word, so the cell reads "04:31 sutra" in the text a reader or a copy takes, not "04:31sutra".
     + (day ? ` <span class="t-eta-day">${esc(day)}</span>` : '');
   if (!row.live) return `<span class="t-eta">${time}</span>`;
-  const label = frozenAt === undefined ? i18n.t('arrivals.live') : snapshotLine(i18n, frozenAt);
-  return `<span class="t-eta"${frozenAt === undefined ? ' data-live="true"' : ''}><span class="t-live" role="img" aria-label="${attr(label)}"></span>${time}</span>`;
+  return `<span class="t-eta" data-live="true"><span class="t-live" role="img" aria-label="${attr(i18n.t('arrivals.live'))}"></span>${time}</span>`;
 }
 
 /**
@@ -466,15 +440,14 @@ export function arrivalTime(i18n: I18n, row: ArrivalRow, frozenAt: number | unde
  * its kind for the probe: `departure` for the rows that lead (§15.6, §16.4
  * `[data-kind=departure]`, at most three), `timetable` for the "Vozni red" rows
  * under them, so a board's probe counts its lead alone. `data-live` says whether a tracked
- * vehicle carries the trip right now; it reads "false" once the view is frozen,
- * like the time's own marker. `kindOf` gives the badge its mode's shape. The
+ * vehicle carries the trip right now. `kindOf` gives the badge its mode's shape. The
  * line and the headsign are ZET's text: a row that fails the row-surface check
  * (common/arrivals.ts vettedArrival) is not drawn at all.
  */
-export function departureRow(i18n: I18n, row: ArrivalRow, kindOf: (routeId: string) => 'tram' | 'bus' | 'other', frozenAt?: number, kind: 'departure' | 'timetable' = 'departure', now?: number, via?: string, link?: string): string {
+export function departureRow(i18n: I18n, row: ArrivalRow, kindOf: (routeId: string) => 'tram' | 'bus' | 'other', kind: 'departure' | 'timetable' = 'departure', now?: number, via?: string, link?: string): string {
   if (!vettedArrival(row)) return '';
-  const live = row.live && frozenAt === undefined;
-  const cells = `${lineBadge(row.routeName, kindOf(row.routeId), 'm')}<span class="sada-dest">${esc(row.headsign || row.routeName)}${via ? `<small class="sada-via">${esc(via)}</small>` : ''}</span>${arrivalTime(i18n, row, frozenAt, now)}`;
+  const live = row.live;
+  const cells = `${lineBadge(row.routeName, kindOf(row.routeId), 'm')}<span class="sada-dest">${esc(row.headsign || row.routeName)}${via ? `<small class="sada-via">${esc(via)}</small>` : ''}</span>${arrivalTime(i18n, row, now)}`;
   // Keyed by the trip, so a poll that moves its estimate by a few seconds changes the time in place instead of drawing
   // the row again (a trip passes a stop once; a row without a trip id falls back to its line and time). `link` is the
   // attributes of an anchor that wraps the cells (the train rows open their station on Karta); the caller escapes them.
@@ -488,8 +461,8 @@ export function departureRow(i18n: I18n, row: ArrivalRow, kindOf: (routeId: stri
  *  the sheet under the stop's name with no heading of their own. */
 function arrivalsSection(i18n: I18n, d: StopDetailData): string {
   const kindOf = (routeId: string): 'tram' | 'bus' | 'other' => vehicleKind(routeTypeAt(d.routes, routeId));
-  const row = (r: ArrivalRow): string => departureRow(i18n, r, kindOf, d.frozenAt, 'departure', d.now, d.via?.get(r.tripId));
-  const timetableRow = (r: ArrivalRow): string => departureRow(i18n, r, kindOf, d.frozenAt, 'timetable', d.now, d.via?.get(r.tripId));
+  const row = (r: ArrivalRow): string => departureRow(i18n, r, kindOf, 'departure', d.now, d.via?.get(r.tripId));
+  const timetableRow = (r: ArrivalRow): string => departureRow(i18n, r, kindOf, 'timetable', d.now, d.via?.get(r.tripId));
   const key = (r: ArrivalRow): string => r.tripId || `${r.routeId}|${r.atMs}`;
   // Every row's line and headsign are ZET's text: a row that fails the check is left out (departureRow draws none).
   const vetted = d.arrivals.filter(vettedArrival);
@@ -500,15 +473,13 @@ function arrivalsSection(i18n: I18n, d: StopDetailData): string {
   const scheduled = (r: ArrivalRow): ArrivalRow => ({ ...r, live: false, minutes: null });
   const tail = (d.timetable ? d.timetable.filter(vettedArrival).filter((r) => !leadKeys.has(key(r))) : vetted.slice(STOP_DEPARTURES_FIRST))
     .slice(0, STOP_ARRIVAL_ROWS - STOP_DEPARTURES_FIRST).map(scheduled);
-  // 'none' is "no board in hand", which live means "still on its way" and
-  // frozen means "the session ended first, and none is coming": a frozen sheet
-  // that said "učitavanje" would say it for good. Rows in hand that all failed
-  // the text check say the timetable is unavailable, once the policy is here
-  // to judge them; before that the list is still loading.
+  // 'none' is "no board in hand", which means "still on its way". Rows in hand
+  // that all failed the text check say the timetable is unavailable, once the
+  // policy is here to judge them; before that the list is still loading.
   const empty = d.arrivals.length > 0
     ? i18n.t(externalTextReady() ? 'arrivals.down' : 'status.loading')
     : d.arrivalsStatus === 'none'
-      ? (d.frozenAt === undefined ? i18n.t('status.loading') : i18n.t('arrivals.frozen'))
+      ? i18n.t('status.loading')
       : i18n.t(d.arrivalsStatus === 'down' ? 'arrivals.down' : 'arrivals.none');
   const timetable = tail.length
     ? `${sectionHead(i18n.t('arrivals.timetable'), 4)}<ul class="t-list sada-departure-list t-timetable" data-testid="timetable-rows">${tail.map(timetableRow).join('')}</ul>`
@@ -525,7 +496,7 @@ function arrivalsSection(i18n: I18n, d: StopDetailData): string {
   // A board still on its way holds the room its three lead rows will take (Sada's held list does the same,
   // city/nearby-markup.ts RESERVED_NEARBY_ROW), so the routes under it stand still when the rows land instead of
   // being pushed down by them; the loading word stays for a reader who cannot see the reserved rows.
-  const held = d.arrivals.length === 0 && d.arrivalsStatus === 'none' && d.frozenAt === undefined;
+  const held = d.arrivals.length === 0 && d.arrivalsStatus === 'none';
   const body = lead.length > 0
     ? `<ul class="t-list sada-departure-list" data-testid="arrival-rows">${lead.map(row).join('')}</ul>${timetable}${cancelled}${outage || `<p class="t-note">${esc(d.serviceNote ?? i18n.t('arrivals.note'))}</p>`}`
     : held
@@ -536,7 +507,7 @@ function arrivalsSection(i18n: I18n, d: StopDetailData): string {
 
 /** One stop: its name at title, then its next three departures and the timetable, then "3 perona" and its lines as rows with their count and delay word. */
 export function stopDetailMarkup(i18n: I18n, d: StopDetailData): string {
-  const meta = [trPlural(i18n, 'platforms', d.stop.ids.length), d.isScreenStop ? tr(i18n, 'screenStop') : ''].filter(Boolean).join(' · ');
+  const meta = trPlural(i18n, 'platforms', d.stop.ids.length);
   const rows = d.routes.map((r) => rowButton({ kind: 'route', id: r.id, action: 'select-route', inner: routeRowInner(i18n, r, d.counts.get(r.id) ?? 0, d.delays.get(r.id)) })).join('');
   const moving = d.routes.reduce((sum, r) => sum + (d.counts.get(r.id) ?? 0), 0);
   // "No vehicle of these lines is moving" is said only when no row above is live either: the rows read the boards
@@ -551,11 +522,11 @@ export function stopDetailMarkup(i18n: I18n, d: StopDetailData): string {
   const name = vetExternal('name', d.stop.name, 'row') ?? '';
   return (
     `<div class="t-stop-board" data-testid="stop-board">` +
-    detailHead(i18n, `<h3 class="t-title" data-testid="stop-title">${esc(name)}</h3>`, d.kiosk, { save: { kind: 'stop', id: d.stop.id, name, on: d.saved ?? false } }) +
+    detailHead(i18n, `<h3 class="t-title" data-testid="stop-title">${esc(name)}</h3>`, { save: { kind: 'stop', id: d.stop.id, name, on: d.saved ?? false } }) +
     arrivalsSection(i18n, d) +
     '</div>' +
     `<p class="t-meta" data-testid="stop-meta">${esc(meta)}</p>` +
-    (d.kiosk ? '' : actions([showOnMap(i18n)])) +
+    actions([showOnMap(i18n)]) +
     `<section class="t-block">${sectionHead(tr(i18n, 'stopRoutes'), 4)}${lead}<ul class="t-list" data-testid="stop-routes">${rows}</ul></section>`
   );
 }
@@ -596,17 +567,16 @@ function closureDescription(item: FeedItem): string {
 }
 
 /** One closure: the mark and the street at title, the type words at body, the window as one sentence, then the
- *  description as prose when the module has one (closureDescription). `_cast` is unread since the ghost cast
- *  button went (WP5 A3); transport/workspace.ts still passes it (plan/WP5/handoff.md). `now` decides whether the
- *  end is a fact (closureEndKnown). */
-export function closureDetailMarkup(i18n: I18n, item: FeedItem, kiosk: boolean, _cast: CastState | undefined, now: number): string {
+ *  description as prose when the module has one (closureDescription). `now` decides whether the end is a fact
+ *  (closureEndKnown). */
+export function closureDetailMarkup(i18n: I18n, item: FeedItem, now: number): string {
   const window = closureWindow(i18n, item, now);
   const description = closureDescription(item);
   return (
-    detailHead(i18n, `<h3 class="t-title" data-testid="closure-title">${closureMark()}<span>${esc(vetExternal('name', item.title, 'row') ?? '')}</span></h3>`, kiosk) +
+    detailHead(i18n, `<h3 class="t-title" data-testid="closure-title">${closureMark()}<span>${esc(vetExternal('name', item.title, 'row') ?? '')}</span></h3>`) +
     `<p class="t-lead">${esc(closureWords(i18n, item))}</p>` +
     (window ? `<p class="t-meta" data-testid="closure-window">${esc(window)}</p>` : '') +
     (description ? `<p class="t-prose">${esc(description)}</p>` : '') +
-    (kiosk ? '' : actions([showOnMap(i18n)]))
+    actions([showOnMap(i18n)])
   );
 }

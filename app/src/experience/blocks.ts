@@ -4,7 +4,7 @@
 // so the reconciler can keep nodes without keeping stale closures.
 import { isDepotCode } from '../../../shared/city/depot-run';
 import type { FeedItem, ModuleId, ModuleSnapshot } from '../../../worker/feed/schema';
-import type { LayerId } from '../../../worker/protocol';
+import type { LayerId } from '../../../shared/layers';
 import { publicItemKey, selectionParams, type PublicSelection } from '../core/contracts';
 import type { I18n } from '../i18n/i18n';
 import { escapeAttribute, escapeHtml } from '../ui/dom/escape';
