@@ -179,6 +179,45 @@ describe('pull-recordings CLI', () => {
     expect(files(root).map((f) => [f, sha(readFileSync(join(root, f)))])).toEqual(snapshot);
   });
 
+  it('reconciles completed days of the last 3 against R2: a late batch rebuilds the day, an expired one never shrinks it', () => {
+    const keys = seedBatches();
+    expect(run(args('--catch-up', '0')).status).toBe(0);
+    const dayDir = join(root, 'corpus-v2', DAY);
+    expect(JSON.parse(readFileSync(join(dayDir, '.complete.json'), 'utf8')).listing).toEqual(
+      keys.map((k) => [k.split('/').at(-1), statSync(join(cfRoot, ACCOUNT, BUCKET, k)).size]).sort());
+
+    // A batch the twin flushed late (after the first mirror) appears in R2.
+    const at = Date.parse(`${DAY}T23:58:00Z`);
+    const late = record(99, at, true);
+    const lateKey = batchKey(at, 99);
+    put(lateKey, gzipSync(Buffer.from(encodeRecord(late.entry, late.raw))));
+    rmSync(join(cfRoot, 'calls.ndjson'));
+    const rebuilt = run(args('--catch-up', '0'));
+    expect(rebuilt.status, rebuilt.stdout).toBe(0);
+    expect(rebuilt.json.days[0]).toMatchObject({ day: DAY, status: 'rebuilt', batches: 3 });
+    expect(files(join(dayDir, 'batches'))).toHaveLength(3);
+    expect(files(join(dayDir, 'zet-rt')).filter((f) => f.endsWith('.pb'))).toHaveLength(3);
+    expect(JSON.parse(readFileSync(join(dayDir, '.complete.json'), 'utf8'))).toMatchObject({ batches: 3 });
+    expect(files(join(root, 'corpus-v2', '.staging'))).toEqual([]);  // no staging copy or set-aside old day left
+    expect(readdirSync(join(root, 'corpus-v2')).filter((n) => n !== '.staging' && n !== DAY)).toEqual([]);
+
+    // R2 expires a batch: the mirror keeps what it has, nothing is fetched.
+    rmSync(join(cfRoot, ACCOUNT, BUCKET, keys[0]));
+    rmSync(join(cfRoot, 'calls.ndjson'));
+    const expired = run(args('--catch-up', '0'));
+    expect(expired.json.days[0]).toMatchObject({ day: DAY, status: 'complete' });
+    expect(files(join(dayDir, 'batches'))).toHaveLength(3);
+    expect(calls().some((c) => c.argv[2] === 'get')).toBe(false);
+
+    // A completed day older than the last three is not listed again.
+    const old = '2026-12-10';
+    mkdirSync(join(root, 'corpus-v2', old), { recursive: true });
+    writeFileSync(join(root, 'corpus-v2', old, '.complete.json'), JSON.stringify({ day: old, batches: 1, bytes: 1 }));
+    rmSync(join(cfRoot, 'calls.ndjson'));
+    run(args('--catch-up', '4'));
+    expect(calls().some((c) => c.argv[2] === 'list' && c.argv.includes('zet-rt/v2/2026/12/10/'))).toBe(false);
+  });
+
   it('a history export whose bytes miss custom_metadata.sha256 fails and is not written', () => {
     seedBatches();
     const good = gzipSync('good\n');

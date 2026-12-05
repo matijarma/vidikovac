@@ -16,9 +16,13 @@
 // marker. A day is downloaded into <root>/corpus-v2/.staging/<day>/batches/
 // (sizes checked against the listing), unpacked there by
 // scripts/unpack-recordings.mjs (zet-rt/... next to batches/), given its
-// .complete.json {day, batches, bytes, mirroredAt} and only then renamed to
-// <root>/corpus-v2/<day>/, so a crash never leaves a half day that looks
-// complete. A day with the marker is skipped without a cf call. A target day
+// .complete.json {day, batches, bytes, listing, mirroredAt} and only then renamed
+// to <root>/corpus-v2/<day>/, so a crash never leaves a half day that looks
+// complete. A completed day of the last 3 (the target and two before it) is
+// reconciled against a fresh listing: a batch the twin flushed late (a new name,
+// or another size) rebuilds the whole day in staging, swapped in only when
+// complete (`rebuilt`); batches gone from R2 (its expiry) never shrink the
+// mirror. An older completed day is skipped without a cf call. A target day
 // without any batch is an alarm (exit 1); an empty catch-up day is reported.
 //
 // History exports: private/history/<day>.jsonl.gz, Zagreb days, written by
@@ -35,7 +39,7 @@
 // Output: a summary line, then one JSON line
 //   {"bucket","account","root","days":[{"day","role","status","batches","bytes","reason"?}],
 //    "history":{"from","to","archived":[day],"present","failed":[{"day","reason"}]},"ok"}
-// role is target|catch-up; status is mirrored|complete|empty|failed.
+// role is target|catch-up; status is mirrored|rebuilt|complete|empty|failed.
 // Exit 0 ok, 1 any failure (or an empty target day), 2 usage.
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -54,6 +58,8 @@ export const BATCH_NAME = /^\d{4}-\d+\.kjr\.gz$/;
 export const POLICY = Object.freeze(['list', 'get']);
 export const PER_PAGE = 1000;
 const DAY_MS = 86_400_000;
+/** Completed days reconciled against R2 each run: the target day and the two before it. */
+export const RECONCILE_DAYS = 3;
 const SCRIPT = fileURLToPath(import.meta.url);
 const UNPACK = join(dirname(SCRIPT), 'unpack-recordings.mjs');
 
@@ -291,18 +297,40 @@ async function pool(items, jobs, fn) {
 const message = (error) => (error instanceof Error ? error.message : String(error));
 
 /** Mirrors one UTC day of batches. */
-export async function mirrorDay({ cf, root, day, role, log = console.log, perPage = PER_PAGE }) {
+/** [name, size] of every batch, sorted: what a completed day's marker records of its listing. */
+const listingOf = (items, prefix) => items.map((item) => [item.key.slice(prefix.length), item.size]).sort((a, b) => (a[0] < b[0] ? -1 : 1));
+
+/** Whether R2 now holds a batch the mirror lacks (a new name, or another size). Fewer batches (expiry) is no change. */
+export function listingGrew(marker, listing) {
+  if (Array.isArray(marker?.listing)) {
+    const known = new Map(marker.listing.map(([name, size]) => [name, size]));
+    return listing.some(([name, size]) => known.get(name) !== size);
+  }
+  // A marker from before listings were recorded: compare what it counted.
+  return listing.length > (marker?.batches ?? 0) || listing.reduce((n, [, size]) => n + size, 0) > (marker?.bytes ?? 0);
+}
+
+export async function mirrorDay({ cf, root, day, role, reconcile = false, log = console.log, perPage = PER_PAGE }) {
   const corpus = join(root, 'corpus-v2');
   const final = join(corpus, day);
   const base = { day, role, batches: 0, bytes: 0 };
-  if (existsSync(join(final, '.complete.json'))) return { ...base, status: 'complete' };
-  if (existsSync(final)) return { ...base, status: 'failed', reason: `${final} exists without .complete.json; left alone, move it away to mirror the day again` };
+  const markerPath = join(final, '.complete.json');
+  const complete = existsSync(markerPath);
+  if (complete && !reconcile) return { ...base, status: 'complete' };
+  if (!complete && existsSync(final)) return { ...base, status: 'failed', reason: `${final} exists without .complete.json; left alone, move it away to mirror the day again` };
   const prefix = `zet-rt/v2/${day.replaceAll('-', '/')}/`;
   let items;
   try {
     items = (await listAll(cf, prefix, perPage)).filter((item) => BATCH_NAME.test(item.key.slice(prefix.length)));
   } catch (error) {
-    return { ...base, status: 'failed', reason: message(error) };
+    return { ...base, status: complete ? 'complete' : 'failed', ...(complete ? { note: `not reconciled: ${message(error)}` } : { reason: message(error) }) };
+  }
+  const listing = listingOf(items, prefix);
+  if (complete) {
+    let marker = null;
+    try { marker = JSON.parse(readFileSync(markerPath, 'utf8')); } catch { /* unreadable: rebuilt below */ }
+    if (marker && !listingGrew(marker, listing)) return { ...base, status: 'complete', batches: marker.batches ?? 0, bytes: marker.bytes ?? 0 };
+    if (items.length === 0) return { ...base, status: 'complete' };
   }
   if (items.length === 0) return { ...base, status: 'empty' };
   const staging = join(corpus, '.staging', day);
@@ -318,10 +346,19 @@ export async function mirrorDay({ cf, root, day, role, log = console.log, perPag
     const unpack = spawnSync(process.execPath, [UNPACK, '--in', join(staging, 'batches'), '--out', staging], { encoding: 'utf8' });
     if (unpack.status !== 0) throw new Error(`unpack-recordings failed: ${redact(unpack.stderr || unpack.stdout || String(unpack.error))}`);
     const bytes = items.reduce((n, i) => n + i.size, 0);
-    writeFileSync(join(staging, '.complete.json'), JSON.stringify({ day, batches: items.length, bytes, mirroredAt: new Date().toISOString() }) + '\n', { mode: 0o600 });
-    renameSync(staging, final);
-    log(`pull-recordings: ${day} mirrored, ${items.length} batches, ${bytes} bytes; ${unpack.stdout.trim()}`);
-    return { ...base, status: 'mirrored', batches: items.length, bytes };
+    writeFileSync(join(staging, '.complete.json'), JSON.stringify({ day, batches: items.length, bytes, listing, mirroredAt: new Date().toISOString() }) + '\n', { mode: 0o600 });
+    if (complete) {
+      // The rebuilt day replaces the old one only now, whole: the old copy is set aside, then removed.
+      const aside = join(corpus, '.staging', `${day}.replaced`);
+      rmSync(aside, { recursive: true, force: true });
+      renameSync(final, aside);
+      renameSync(staging, final);
+      rmSync(aside, { recursive: true, force: true });
+    } else {
+      renameSync(staging, final);
+    }
+    log(`pull-recordings: ${day} ${complete ? 'rebuilt (a late batch)' : 'mirrored'}, ${items.length} batches, ${bytes} bytes; ${unpack.stdout.trim()}`);
+    return { ...base, status: complete ? 'rebuilt' : 'mirrored', batches: items.length, bytes };
   } catch (error) {
     rmSync(staging, { recursive: true, force: true });
     return { ...base, status: 'failed', reason: message(error) };
@@ -411,8 +448,8 @@ export async function main(argv) {
   const unlock = lock(options.root);
   try {
     const days = [];
-    for (const { day, role } of mirrorDays(options)) {
-      const result = await mirrorDay({ cf, root: options.root, day, role });
+    for (const [i, { day, role }] of mirrorDays(options).entries()) {
+      const result = await mirrorDay({ cf, root: options.root, day, role, reconcile: i < RECONCILE_DAYS });
       if (result.status === 'empty') console.log(`pull-recordings: ${day} (${role}) has no batches${role === 'target' ? ': ALARM, the recorder wrote nothing' : ''}`);
       if (result.status === 'failed') console.log(`pull-recordings: ${day} (${role}) failed: ${result.reason}`);
       days.push(result);
@@ -421,7 +458,7 @@ export async function main(argv) {
     for (const f of history.failed) console.log(`pull-recordings: history ${f.day ?? '(listing)'} failed: ${f.reason}`);
     const ok = days.every((d) => d.status !== 'failed' && !(d.role === 'target' && d.status === 'empty')) && history.failed.length === 0;
     const count = (status) => days.filter((d) => d.status === status).length;
-    console.log(`pull-recordings: ${ok ? 'ok' : 'FAILED'}; days ${count('mirrored')} mirrored, ${count('complete')} already complete, ${count('empty')} empty, ${count('failed')} failed; history ${history.from}..${history.to}: ${history.archived.length} archived, ${history.present} present, ${history.failed.length} failed`);
+    console.log(`pull-recordings: ${ok ? 'ok' : 'FAILED'}; days ${count('mirrored')} mirrored, ${count('rebuilt')} rebuilt, ${count('complete')} already complete, ${count('empty')} empty, ${count('failed')} failed; history ${history.from}..${history.to}: ${history.archived.length} archived, ${history.present} present, ${history.failed.length} failed`);
     console.log(JSON.stringify({ bucket: BUCKET, account, root: options.root, days, history, ok }));
     return ok ? 0 : 1;
   } finally {
