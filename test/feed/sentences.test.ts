@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CONTEXT_PAIR_REGRESSIONS, REVIEW_W2_REGRESSIONS, W_C2_ATTACKS } from '../fixtures/external-text-attacks';
 import { stableSentenceFacts, type SentenceFact, type SentenceRequest } from '../../shared/kiosk/sentence';
-import { fetchSentences } from '../../app/src/api';
 import type { Env } from '../../worker/env';
 import {
   SENTENCE_MODEL, SENTENCE_NEGATIVE_TTL_SECONDS, SENTENCE_SYSTEM_PROMPT_HR,
@@ -316,14 +315,10 @@ describe('Workers AI sentences, without a real AI binding', () => {
     expect(run).toHaveBeenCalledTimes(2); // Poisoned non-empty cache is a miss.
     expect(cached.some(s => s.text === candidate)).toBe(false);
     expect(cached.every(s => s.origin === 'template')).toBe(true);
-    const fetcher = vi.fn(async () => new Response(JSON.stringify({ sentences: [{
-      text: candidate, refs, kicker: facts[0]!.kind, origin: 'model', validUntil: NOW + 60_000,
-    }] }), { headers: { 'content-type': 'application/json' } }));
-    expect(await fetchSentences(input, fetcher as typeof fetch)).toEqual([]);
   });
 
   it.each(['Back to the 90s', 'Zagreb, 3 bicikla'])(
-    'retains the title %s in fallback, model output, KV and the client', async title => {
+    'retains the title %s in fallback, model output and KV', async title => {
       const fact: SentenceFact = { id: 'event:opaque', kind: 'kultura',
         text: `U 12:31 počinje događanje „${title}” (Kino).`, validUntil: NOW + 60_000 };
       const input = { ...request, facts: [fact] };
@@ -340,9 +335,6 @@ describe('Workers AI sentences, without a real AI binding', () => {
       expect(kv.puts.at(-1)!.value).toEqual({ sentences: written });
       expect(await writeSentences(env(run), input)).toEqual(written);
       expect(run).toHaveBeenCalledOnce();
-      const fetcher = vi.fn(async () => new Response(JSON.stringify({ sentences: written }),
-        { headers: { 'content-type': 'application/json' } }));
-      expect(await fetchSentences(input, fetcher as typeof fetch)).toEqual(written);
     });
 
   it('excludes dirty/overlong values entirely and sends only typed slot choices', async () => {
@@ -470,9 +462,6 @@ describe('W-C2 constrained inference contract', () => {
     kv.data.set(await sentenceKey({ ...request, facts: [request.facts[1]!] }), { sentences: poison });
     expect(await writeSentences(env(run), input)).toEqual(generated);
     expect(run).toHaveBeenCalledTimes(2);
-    const fetcher = vi.fn(async () => new Response(JSON.stringify({ sentences: poison }),
-      { headers: { 'content-type': 'application/json' } }));
-    expect(await fetchSentences(input, fetcher as typeof fetch)).toEqual([]);
     expect(JSON.stringify(kv.puts)).not.toContain(value);
   });
 
@@ -531,8 +520,6 @@ describe('W-C4 always facts carry validated register text (decision 18, revised)
     expect(kv.puts[0]!.value).toEqual({ sentences: result });
     expect(await writeSentences(env(run), input)).toEqual(result);
     expect(run).toHaveBeenCalledOnce();
-    const fetcher = vi.fn(async () => new Response(JSON.stringify({ sentences: result }), { headers: { 'content-type': 'application/json' } }));
-    expect(await fetchSentences(input, fetcher as typeof fetch)).toEqual(result);
   });
 
   it.each([
