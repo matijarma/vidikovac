@@ -46,6 +46,11 @@
 // listing is a `conflict` and not written; after the put, a read-back with other
 // bytes is a `conflict` too (another write landed). Conflicts exit 1. What stays
 // open is the moment between that check and the put itself.
+// Manifests are published last (a reader never meets one that names a payload not
+// there yet): payloads first, then index manifests (`.../manifests/...`), then the
+// roots (`manifest.json`, `transit/releases/retained.json`). A phase runs only
+// when every object of the earlier phases ended `same` or `copied`; otherwise its
+// objects are `held` (not written, exit 1) for a rerun.
 // Otherwise (missing at the destination) the source is downloaded into a private temp dir (removed at the end, also on
 // error), its size checked against the listing, put with the source's
 // content-type (custom metadata cannot be carried by cf), read back and compared
@@ -56,7 +61,7 @@
 //   {"prefix","from":{"account","bucket"},"to":{"account","bucket"},"dryRun","before",
 //    "source":{"objects","bytes"},"excluded","present":{"objects","bytes"},
 //    "toCopy":{"objects","bytes"},"otherSize":{"objects","bytes"},"overwrite","overLimit":[key],
-//    "same":{"objects","bytes"},"copied":{"objects","bytes"},"differs":[key],"conflicts":[{"key","reason"}],
+//    "same":{"objects","bytes"},"copied":{"objects","bytes"},"differs":[key],"conflicts":[{"key","reason"}],"held":[key],
 //    "failed":[{"key","reason"}]}
 // `present` = at the destination with the same size (verified by hash in a real
 // run), `toCopy` = missing or of another size, `otherSize` = the part of toCopy
@@ -375,6 +380,14 @@ function checkSize(path, size, what) {
   if (actual !== size) throw new Error(`${what} is ${actual} bytes, the listing says ${size}`);
 }
 
+/** 0 payload, 1 index manifest, 2 root manifest: the order of publication. */
+export function phaseOf(key) {
+  const name = key.slice(key.lastIndexOf('/') + 1);
+  if (name === 'manifest.json' || key === 'transit/releases/retained.json') return 2;
+  if (key.includes('/manifests/')) return 1;
+  return 0;
+}
+
 /** Whether the destination holds exactly this key now (a list with the key as prefix). */
 async function exists(cf, bucket, key) {
   const page = JSON.parse(await cf('to', 'list', { bucket, prefix: key, perPage: 10 }));
@@ -429,7 +442,7 @@ export async function migratePrefix({ cf, prefix, accounts, before, dryRun, over
     prefix, from: { account: accounts.from, bucket: entry.from }, to: { account: accounts.to, bucket: entry.to }, dryRun,
     before: entry.history ? before : null, source: zero, excluded: 0, present: zero, toCopy: zero, otherSize: zero, overwrite,
     /** @type {string[]} */ overLimit: [], same: zero, copied: zero, /** @type {string[]} */ differs: [],
-    /** @type {{ key: string, reason: string }[]} */ conflicts: [],
+    /** @type {{ key: string, reason: string }[]} */ conflicts: [], /** @type {string[]} */ held: [],
     /** @type {{ key: string | null, reason: string }[]} */ failed: [],
   };
   log(`migrate-r2: ${prefix} ${entry.from} (${accounts.from}) -> ${entry.to} (${accounts.to})${dryRun ? ', dry run' : ''}${result.before ? `, days before ${result.before}` : ''}`);
@@ -459,17 +472,34 @@ export async function migratePrefix({ cf, prefix, accounts, before, dryRun, over
   if (!tmp) throw new Error('a real run needs a temp dir');
 
   const work = [...plan.present, ...plan.toCopy];
-  const outcomes = await pool(work, jobs, async (item, n) => {
-    const outcome = await migrateObject(cf, entry, item, tmp, n, overwrite);
+  const outcomes = [];
+  let n = 0;
+  for (const phase of [0, 1, 2]) {
+    const items = work.filter((item) => phaseOf(item.src.key) === phase);
+    if (!items.length) continue;
+    if (outcomes.some((o) => o.state !== 'same' && o.state !== 'copied')) {
+      for (const item of items) {
+        outcomes.push({ state: 'held', key: item.src.key });
+        log(`  held ${item.src.key} (an earlier payload or manifest did not land; not published)`);
+      }
+      continue;
+    }
+    const base = n;
+    n += items.length;
+    outcomes.push(...await pool(items, jobs, async (item, i) => migrate(item, base + i)));
+  }
+  async function migrate(item, k) {
+    const outcome = await migrateObject(cf, entry, item, tmp, k, overwrite);
     log(`  ${outcome.state} ${outcome.key}${outcome.state === 'failed' || outcome.state === 'conflict' ? `: ${outcome.reason}` : outcome.state === 'differs' ? ' (other bytes at the destination; kept without --overwrite)' : ` (${outcome.size} bytes)`}`);
     return outcome;
-  });
+  }
+  result.held = outcomes.filter((o) => o.state === 'held').map((o) => o.key);
   result.same = tally(outcomes.filter((o) => o.state === 'same'));
   result.copied = tally(outcomes.filter((o) => o.state === 'copied'));
   result.differs = outcomes.filter((o) => o.state === 'differs').map((o) => o.key);
   result.conflicts = outcomes.filter((o) => o.state === 'conflict').map((o) => ({ key: o.key, reason: o.reason }));
   result.failed = outcomes.filter((o) => o.state === 'failed').map((o) => ({ key: o.key, reason: o.reason }));
-  log(`  done: ${result.copied.objects} copied, ${result.same.objects} same, ${result.differs.length} differ (kept), ${result.conflicts.length} conflicts (kept), ${result.failed.length} failed`);
+  log(`  done: ${result.copied.objects} copied, ${result.same.objects} same, ${result.differs.length} differ (kept), ${result.conflicts.length} conflicts (kept), ${result.held.length} held, ${result.failed.length} failed`);
   return result;
 }
 
@@ -503,7 +533,7 @@ export async function main(argv) {
   try {
     for (const prefix of options.prefixes) {
       const result = await migratePrefix({ cf, prefix, accounts, before: options.before, dryRun: options.dryRun, overwrite: options.overwrite, jobs: options.jobs, tmp });
-      if (result.failed.length || result.differs.length || result.conflicts.length) failed = true;
+      if (result.failed.length || result.differs.length || result.conflicts.length || result.held.length) failed = true;
       console.log(JSON.stringify(result));
     }
   } finally {

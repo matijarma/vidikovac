@@ -226,13 +226,19 @@ describe('migrate-r2 CLI', () => {
     put(OLD, 'vidikovac-maps', 'city/v1/chunks/c.json', 'chunk');
     const kept = run([...accounts(), '--prefix', 'city/v1/']);
     expect(kept.status).toBe(1);
-    expect(kept.json[0]).toMatchObject({ overwrite: false, copied: { objects: 1 }, failed: [], otherSize: { objects: 1 } });
-    expect([...kept.json[0].differs].sort()).toEqual(['city/v1/manifest.json', 'city/v1/same.json']);
+    expect(kept.json[0]).toMatchObject({ overwrite: false, copied: { objects: 1 }, failed: [], otherSize: { objects: 1 },
+      differs: ['city/v1/same.json'], held: ['city/v1/manifest.json'] });  // a differing payload holds the manifest back
     expect(object(NEW, 'kajima-maps', 'city/v1/manifest.json').toString()).toBe('new catalogue written by CatalogueDO');
     expect(object(NEW, 'kajima-maps', 'city/v1/same.json').toString()).toBe('BBBB');
     expect(calls().filter((c) => c.argv[2] === 'put').map((c) => c.argv[3])).toEqual(['city/v1/chunks/c.json']);
     const dry = run([...accounts(), '--dry-run', '--prefix', 'city/v1/']);
     expect(dry.stdout).toContain('only --overwrite replaces them');
+    // With every payload in place, the new side's own catalogue manifest is reported and kept.
+    put(NEW, 'kajima-maps', 'city/v1/same.json', 'AAAA');
+    const again = run([...accounts(), '--prefix', 'city/v1/']);
+    expect(again.status).toBe(1);
+    expect(again.json[0]).toMatchObject({ differs: ['city/v1/manifest.json'], held: [] });
+    expect(object(NEW, 'kajima-maps', 'city/v1/manifest.json').toString()).toBe('new catalogue written by CatalogueDO');
   });
 
   it('copies missing objects, skips equal ones, with --overwrite re-copies other bytes, reads back', () => {
@@ -341,6 +347,36 @@ describe('migrate-r2 CLI', () => {
     const forced = run([...accounts(), '--prefix', 'city/v1/', '--overwrite']);
     expect(forced.status).toBe(0);
     expect(object(NEW, 'kajima-maps', 'city/v1/chunks/race.json').toString()).toBe('old bytes');
+  });
+
+  it('publishes a manifest only after every payload it names is copied and verified', () => {
+    const base = 'archive/strike-2026-09/public/v2/';
+    for (const name of ['series/a.json', 'motion/b.bin', 'motion/c.bin']) put(OLD, 'vidikovac-feed', base + name, `payload ${name}`);
+    put(OLD, 'vidikovac-feed', base + 'manifest.json', '{"version":2}', { contentType: 'application/json' });
+    const clean = run([...accounts(), '--prefix', 'archive/strike-2026-09/public/']);
+    expect(clean.status, clean.stdout).toBe(0);
+    const order = calls().filter((c) => c.account === NEW && (c.argv[2] === 'put' || c.argv[2] === 'get')).map((c) => `${c.argv[2]} ${c.argv[3]}`);
+    const manifestPut = order.indexOf(`put ${base}manifest.json`);
+    expect(manifestPut).toBe(order.length - 2);  // then only its own read-back
+    expect(order.slice(0, manifestPut).filter((o) => o.startsWith('get ')).length).toBe(3);  // every payload read back first
+
+    // One payload fails: the manifest is held back, the destination never names a missing payload.
+    rmSync(join(cfRoot, NEW), { recursive: true, force: true });
+    rmSync(join(cfRoot, 'calls.ndjson'));
+    const broken = run([...accounts(), '--prefix', 'archive/strike-2026-09/public/'], { FAKE_CF_GET_MISSING: base + 'motion/b.bin' });
+    expect(broken.status).toBe(1);
+    expect(broken.json[0].held).toEqual([base + 'manifest.json']);
+    expect(has(NEW, 'kajima-recordings', base + 'manifest.json')).toBe(false);
+    expect(has(NEW, 'kajima-recordings', base + 'motion/c.bin')).toBe(true);
+  });
+
+  it('orders transit/ and city/v1/ the same way: chunks, then release manifests, then the registry and catalogue', () => {
+    put(OLD, 'vidikovac-maps', 'transit/releases/retained.json', '{"schema":1}');
+    put(OLD, 'vidikovac-maps', 'transit/releases/manifests/r1.json', '{"r":1}');
+    put(OLD, 'vidikovac-maps', 'transit/releases/artefacts/r1/zet-trips.json', '{}');
+    expect(run([...accounts(), '--prefix', 'transit/']).status).toBe(0);
+    const puts = calls().filter((c) => c.argv[2] === 'put').map((c) => c.argv[3]);
+    expect(puts).toEqual(['transit/releases/artefacts/r1/zet-trips.json', 'transit/releases/manifests/r1.json', 'transit/releases/retained.json']);
   });
 
   it('a key gone between list and get is a failure with the 10007 reason, not a crash', () => {
