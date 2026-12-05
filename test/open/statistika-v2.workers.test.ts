@@ -10,6 +10,7 @@ import { historyMonth } from '../../worker/twin/history-batch';
 import { twinStub } from '../../worker/do/twin-do';
 import { handleStatistikaV2, STATISTIKA_V2_API, type StatistikaV2Deps } from '../../worker/routes/statistika-v2';
 import { TransitHistoryStore, transitStreamKey } from '../../worker/twin/transit-history-store';
+import { HISTORY_DELIVERY_MS } from '../../worker/twin/history-delivery';
 import { START, context, lookupOf, report, stopContext } from '../motion/episode-fixture';
 
 const ENV = env as unknown as Env;
@@ -108,26 +109,25 @@ describe('/api/statistika/v2', () => {
     const obj = stub();
     const archive = historyStub(ENV, historyMonth(START));
     const read = async (q: TransitReportQuery) => readTransitHistory(ENV, q, now().getTime());
-    const batches = await runInDurableObject(obj, async (_instance, ctx) => {
-      const store = new TransitHistoryStore(ctx.storage, options);
-      const times = [0, 10, 50, 60], positions = [80, 140, 140, 220];
-      const crossing = context();
-      const stop = stopContext({ pathIdx: 1 });
-      const terminal = stopContext({ runKey: 'terminal', pathIdx: 1, platforms: [{ ...stop.platforms[0], terminal: 'outbound' }] });
-      const crossingLookup = lookupOf();
-      const lookup = {
-        traversalsOnPath: (path: number) => path ? [] : crossingLookup.traversalsOnPath(path),
-        traversalAt: (path: number, s: number) => path ? null : crossingLookup.traversalAt(path, s),
-        traversalsBetween: (path: number, a: number, b: number) => path ? [] : crossingLookup.traversalsBetween(path, a, b),
-      };
-      expect(store.consumeFrame([crossing, stop, terminal].map((c, i) => ({
-        streamKey: transitStreamKey('private-vehicle-' + i), reports: times.map((t, j) => report(t, positions[j], c)),
-      })), lookup, START + 60_000).episodes).toBe(3);
-      expect(ctx.storage.sql.exec("SELECT key FROM transit_observation_meta WHERE key GLOB 'outbox:*'").toArray()).toHaveLength(1);
-      const batches: HistoryBatch[] = [];
-      await store.outbox.flush(async batch => { batches.push(batch); }, START + 60_000);
-      return batches;
-    });
+    const store = new TransitHistoryStore(options, { rootSalt: 'c'.repeat(64), salt: 'd'.repeat(64) });
+    const times = [0, 10, 50, 60], positions = [80, 140, 140, 220];
+    const crossing = context();
+    const stop = stopContext({ pathIdx: 1 });
+    const terminal = stopContext({ runKey: 'terminal', pathIdx: 1, platforms: [{ ...stop.platforms[0], terminal: 'outbound' }] });
+    const crossingLookup = lookupOf();
+    const lookup = {
+      traversalsOnPath: (path: number) => path ? [] : crossingLookup.traversalsOnPath(path),
+      traversalAt: (path: number, s: number) => path ? null : crossingLookup.traversalAt(path, s),
+      traversalsBetween: (path: number, a: number, b: number) => path ? [] : crossingLookup.traversalsBetween(path, a, b),
+    };
+    expect(store.consumeFrame([crossing, stop, terminal].map((c, i) => ({
+      streamKey: transitStreamKey('private-vehicle-' + i), reports: times.map((t, j) => report(t, positions[j], c)),
+    })), lookup, START + 60_000).episodes).toBe(3);
+    // The first tick of the next 15-minute window closes this one into one delivery.
+    store.beginTick(START + HISTORY_DELIVERY_MS);
+    expect(store.pendingDeliveries()).toHaveLength(1);
+    // The history object on this branch takes version-1 batches; a delivery's fields are a superset.
+    const batches: HistoryBatch[] = store.pendingDeliveries().map((delivery) => ({ ...delivery, version: 1 }));
     for (const batch of batches) await archive.ingest(batch);
     const history = (_e: Env, q: TransitReportQuery) => read(q);
     const response = await api('stats-v2-cells', '?days=7&route=3&direction=0&platform=platform&proxy=arrival&crossing=crossing', { history });

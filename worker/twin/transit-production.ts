@@ -11,8 +11,8 @@ import {
   type ObservationRelease,
 } from './transit-context';
 import { createTransitObservationRuntime } from './transit-runtime';
-import { historyStub } from '../do/history-do';
-import { recordMetric } from '../metrics';
+import { TransitHistoryStore, type ObservationSalts, type ObservationSnapshot, type TransitStoreOptions } from './transit-history-store';
+import type { HistoryDelivery, HistoryDeliveryAck } from './history-delivery';
 
 /** Collection starts only with the verified release and its bound source timetable. */
 export async function loadObservationRelease(
@@ -53,35 +53,38 @@ export async function loadObservationRelease(
     },
   };
 }
-export async function wireProductionObservations(ctx: DurableObjectState, env: Env, engine: Engine): Promise<void> {
-  if (!env.HISTORY_DO) return;
+
+export interface ObservationWiring {
+  salts: ObservationSalts;
+  /** The store as the last checkpoint left it, if any. */
+  restored: ObservationSnapshot | null;
+  nowMs: number;
+  deliver: (delivery: HistoryDelivery) => Promise<HistoryDeliveryAck>;
+  background: (promise: Promise<void>) => void;
+  failure: () => void;
+}
+
+/** Wires episode extraction into the engine; the store it runs on, or null without a verified release. */
+export async function wireProductionObservations(env: Env, engine: Engine, wiring: ObservationWiring): Promise<TransitHistoryStore | null> {
+  if (!env.HISTORY_DO) return null;
   const loaded = await loadObservationRelease(env, engine);
-  if (!loaded) return;
+  if (!loaded) return null;
   const { release, crossings } = loaded;
-  engine.transitObservation = createTransitObservationRuntime(
-    ctx.storage,
-    {
-      learningVersion: 'restored',
-      catalogueVersion: crossings.graphHash,
-      releaseId: release.releaseId,
-      learningEpoch: null,
-    },
-    observationCrossings(crossings),
-    () => null,
-    {
-      deploymentId: env.CF_VERSION_METADATA?.id,
-      context: (salt) => createProductionContext(engine.net, engine.index, release, salt),
-      expected: (from, to, salt) => expectedOpportunities(engine.index, release, salt, from, to),
-      send: async (batch) => {
-        try {
-          return await historyStub(env, batch.month).ingest(batch);
-        } catch (error) {
-          recordMetric(env, 'twin_measurement', 'history', 'failed');
-          throw error;
-        }
-      },
-      background: (promise) => ctx.waitUntil(promise),
-      failure: () => recordMetric(env, 'twin_measurement', 'episodes', 'failed'),
-    },
-  );
+  const options: TransitStoreOptions = {
+    learningVersion: 'restored',
+    catalogueVersion: crossings.graphHash,
+    releaseId: release.releaseId,
+    learningEpoch: null,
+  };
+  const store = wiring.restored ? TransitHistoryStore.fromJSON(wiring.restored, wiring.salts) : new TransitHistoryStore(options, wiring.salts);
+  // A release or catalogue change closes every open visit first (a no-op when unchanged).
+  store.transitionEpoch(options, wiring.nowMs);
+  engine.transitObservation = createTransitObservationRuntime(store, observationCrossings(crossings), () => null, {
+    context: (salt) => createProductionContext(engine.net, engine.index, release, salt),
+    expected: (from, to, salt) => expectedOpportunities(engine.index, release, salt, from, to),
+    deliver: wiring.deliver,
+    background: wiring.background,
+    failure: wiring.failure,
+  });
+  return store;
 }

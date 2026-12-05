@@ -48,6 +48,10 @@ export const SERVER_EVENTS = [
   // driven off, `eta_bound_skipped` a TripUpdate's "you have departed" the
   // planner refused to believe about the very next stop.
   'twin_plan',
+  // Rework L5: a 15-minute history delivery the twin dropped because more
+  // than HISTORY_UNACKED_CAP were waiting for the history object (dim1 the
+  // month of its shard).
+  'twin_history_dropped',
   // R-TE18: the hourly HEAD of ZET's static GTFS against the artefacts' build
   // time (dim1 current|newer|unknown|error); "newer" is the call to rebuild.
   'static_watch',
