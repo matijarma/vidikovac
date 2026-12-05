@@ -133,7 +133,7 @@ describe('i18n orphans: every catalogue leaf is read (WP5 A1)', () => {
     // landing.actions.stats, the landing's link to the public statistics: 1,045 hr, 1,017 en; round 2 F9 +2
     // kiosk.legend.bikesEmpty and kiosk.legend.bikesFar, the wall legend's BAJS entries by what the map draws
     // (kiosk/invitation.ts): 1,047 hr, 1,019 en; the closure row's sub (kiosk.nearby.closed): 1,048 hr, 1,020 en;
-    // U0 step 6 +2 kiosk.nearby.ongoing and panels.ongoing, a rolling closure end (kiosk/timeline.ts, layers/sigurnost.ts):
+    // U0 step 6 +2 kiosk.nearby.ongoing and panels.ongoing, a rolling closure end (common/timeline.ts, layers/sigurnost.ts):
     // 1,050 hr, 1,022 en.
     // upgrade U1 +3 arrivals.cancelledRoute (the phone stop sheet's note), kiosk.nearby.zetSays (the notice row's
     // time cell), kiosk.sentence.notice (its header sentence): 1,053 hr, 1,025 en.
@@ -153,7 +153,7 @@ describe('i18n orphans: every catalogue leaf is read (WP5 A1)', () => {
     // directory.languageName, languageAction, languageCurrent, -1 directory.languageNext: 1,119 hr, 1,090 en.
     // The reveal pass R0 +7: kiosk.sentence.airIndex, warningUntil, safety.cuts, cutsNone, roads, roadsNone,
     // weather.hourly: 1,126 hr, 1,097 en.
-    // The reveal pass R2 +1 kiosk.nearby.zatim, the advanced departures line's label (kiosk/timeline.ts): 1,127 hr, 1,098 en.
+    // The reveal pass R2 +1 kiosk.nearby.zatim, the advanced departures line's label (common/timeline.ts): 1,127 hr, 1,098 en.
     // The reveal pass R3 +14: kiosk.nearby.rainRadar, cut.plin, cut.plinDay, kiosk.sentence.utility.plin, the six families
     // (rainNow, bioToday, heatWave, coldWave, dryUntil, hourlyTemp), kiosk.map.radarCredit, weather.bio, weather.waves,
     // events.filter.kids: 1,141 hr, 1,112 en.

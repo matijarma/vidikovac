@@ -9,7 +9,7 @@ import type { Place } from '../../shared/city/types';
 import { createDefaultI18n } from '../../app/src/i18n/create-default-i18n';
 import { eventCardRows, exceptionRows, prometPanel, tonightPanel, untilDay, type FrontInput } from '../../app/src/kiosk/front';
 import { pairedMarkup } from '../../app/src/kiosk/paired';
-import { kioskStrings } from '../../app/src/kiosk/strings';
+import { kioskStrings } from '../../app/src/common/strings';
 import hrCatalogue from '../../app/src/i18n/hr.json';
 import enCatalogue from '../../app/src/i18n/en.json';
 

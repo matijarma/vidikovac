@@ -1,4 +1,4 @@
-// worker/pairing/access.ts
+// worker/access.ts
 // Two gates, both required. In production Cloudflare Access sits in front of
 // /api/admin/* and /stats and injects a signed Cf-Access-Jwt-Assertion on every
 // request it lets through; this module re-verifies that JWT in full, signature
@@ -7,9 +7,10 @@
 // plain false and the caller answers the same 404: an unauthenticated caller
 // cannot even learn the route exists.
 // Ported from D:\scratch\psdlat\worker\src\stats.ts (AGPL-3.0-or-later).
-import { isTestEnvironment } from '../config';
-import type { Env } from '../env';
-import { constantTimeEqual, hexEncode, hmacSha256, requireSecret, utf8 } from './tokens';
+import { isTestEnvironment } from './config';
+import type { Env } from './env';
+import { constantTimeEqual, hexEncode, hmacSha256, utf8 } from './crypto';
+import { requireSecret } from './pairing/tokens';
 
 export interface JwksDocument {
   keys?: Array<JsonWebKey & { kid?: string }>;

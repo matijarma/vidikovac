@@ -511,7 +511,7 @@ const STRICT = ((): boolean => {
   try { return import.meta.env.MODE === 'test' || Boolean(import.meta.env.DEV); } catch { return false; }
 })();
 
-/** Replaces every `{name}` of `vars` in the template, as fill() in app/src/kiosk/strings.ts does. */
+/** Replaces every `{name}` of `vars` in the template, as fill() in app/src/common/strings.ts does. */
 export function fill(template: string, vars: Record<string, string | number>): string {
   let out = template;
   for (const [key, value] of Object.entries(vars)) out = out.split(`{${key}}`).join(String(value));

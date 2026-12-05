@@ -8,7 +8,7 @@ import en from '../../app/src/i18n/en.json';
 import hr from '../../app/src/i18n/hr.json';
 import { createDefaultI18n } from '../../app/src/i18n/create-default-i18n';
 import { MORE_LAYERS, PHONE_TABS, statusLineMarkup, tabbarMarkup, type ShellState } from '../../app/src/experience/chrome';
-import { kioskStrings } from '../../app/src/kiosk/strings';
+import { kioskStrings } from '../../app/src/common/strings';
 
 /** The destination word for u-pokretu (WP6's trust guard carries the same constant in the accept tier). */
 export const TRANSPORT_TAB_WORD = 'Karta';

@@ -34,7 +34,9 @@
       { "name": "METRICS_DO", "class_name": "MetricsDO" }, // singleton: identifier-free counters
       { "name": "TWIN_DO", "class_name": "TwinDO" },
       { "name": "HISTORY_DO", "class_name": "HistoryDO" }, // Zagreb-month observation archive
-      { "name": "CATALOGUE_DO", "class_name": "CatalogueDO" } // serialized reference/schedule ingestion
+      { "name": "CATALOGUE_DO", "class_name": "CatalogueDO" }, // serialized reference/schedule ingestion
+      { "name": "FEED_DO", "class_name": "FeedDO" }, // stub (501) until the rework's feed lane
+      { "name": "CITY_DO", "class_name": "CityDO" } // stub (501) until the rework's city lane
     ]
   },
   // Never edit an existing tag; a new class arrives with a new tag (R-TE14).
@@ -42,7 +44,10 @@
     { "tag": "v1", "new_sqlite_classes": ["BeaconDO", "RoomDO", "IndexDO", "MetricsDO"] },
     { "tag": "v2", "new_sqlite_classes": ["TwinDO"] },
     { "tag": "v3", "new_sqlite_classes": ["CatalogueDO"] },
-    { "tag": "v4", "new_sqlite_classes": ["HistoryDO"] }
+    { "tag": "v4", "new_sqlite_classes": ["HistoryDO"] },
+    // Temporary, so this config stays valid on the old account while the rework branch builds;
+    // the rework replaces the whole list with fresh tags for the new account.
+    { "tag": "v5", "new_sqlite_classes": ["FeedDO", "CityDO"] }
   ],
   "kv_namespaces": [
     { "binding": "FEED", "id": "8cb66336f0424a8ea1246bfc6a4ae29b" } // last-good copy of every feed module

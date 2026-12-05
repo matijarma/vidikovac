@@ -87,7 +87,7 @@
 .sada-departure-list[data-line='1'] > .sada-departure-empty { grid-column: 1 / -1; border-block-end: 0; }
 .sada-departure-list[data-line='1'][aria-busy='true'] > .sada-departure-empty { min-block-size: 3.5rem; }
 /* "U blizini · 2 km · ~15 min" (city/nearby-markup.ts): the wall's rows
-   (kiosk/timeline.ts rowMarkup) in the phone's type, time in the first
+   (common/timeline.ts rowMarkup) in the phone's type, time in the first
    column; the pill a chip whose words stay the head's. A blue time is a
    tracked departure, as everywhere; a row with a subject is one link. */
 .nearby { display: grid; gap: var(--sp-2); min-inline-size: 0; }
@@ -100,7 +100,7 @@
 .nearby-link:active { background: var(--tone-surface-2); }
 .nearby-link:focus-visible { outline: 2px solid var(--tone-focus-ring); outline-offset: -2px; border-radius: var(--r-sm); }
 .nearby-row .k-nearby-mark { display: none; }
-/* The wall draws a row's line badge at its own size (kiosk/timeline.ts kBadge, data-size k: 46 x 60 px); on the phone the
+/* The wall draws a row's line badge at its own size (common/timeline.ts kBadge, data-size k: 46 x 60 px); on the phone the
    badge takes the phone's m geometry (signage.css .line[data-size='m']) so a departure row in Karta's sheet is one row tall
    (round 1 finding F14). */
 .nearby-row .k-line-badge[data-size='k'] { block-size: 2rem; min-inline-size: 2.75rem; font-size: var(--type-head); margin-inline-end: var(--sp-2); vertical-align: middle; }

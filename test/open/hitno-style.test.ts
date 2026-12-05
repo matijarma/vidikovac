@@ -1,11 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { OUTPUT_PATH, PALETTE, TOKENS_PATH, buildStyles, readPalette } from '../../scripts/build-hitno-style.mjs';
+import { OUTPUT_PATH, PALETTE, TOKENS_PATH, buildStyles, readPalette } from '../../scripts/build-open-style.mjs';
 
 // /hitno and /open/ paint the app's palette, but they may not load tokens.css
-// (default-src 'none', one inline <style>). scripts/build-hitno-style.mjs
-// copies the sRGB literals into worker/hitno/style.generated.ts at build time;
+// (default-src 'none', one inline <style>). scripts/build-open-style.mjs
+// copies the sRGB literals into worker/open/style.generated.ts at build time;
 // this file proves the committed copy is that copy, so the palette cannot drift.
 const ROOT = join(import.meta.dirname, '..', '..');
 const TOKENS = readFileSync(TOKENS_PATH, 'utf8');
@@ -33,10 +33,10 @@ function declared(block: string, property: string): string {
   return m[1]!.trim();
 }
 
-const { HITNO_STYLE, OPEN_STYLE, PAGE_PALETTE } = await import('../../worker/hitno/style.generated');
+const { HITNO_STYLE, OPEN_STYLE, PAGE_PALETTE } = await import('../../worker/open/style.generated');
 
 describe('the generated /hitno and /open/ style', () => {
-  it('is exactly what the generator writes from tokens.css today (run node scripts/build-hitno-style.mjs when this fails)', () => {
+  it('is exactly what the generator writes from tokens.css today (run node scripts/build-open-style.mjs when this fails)', () => {
     expect(GENERATED).toBe(buildStyles(TOKENS).source);
   });
 
@@ -109,6 +109,6 @@ describe('the generated /hitno and /open/ style', () => {
 
   it('runs first in npm run build so a palette change reaches the pages', () => {
     const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as { scripts: Record<string, string> };
-    expect(pkg.scripts.build.startsWith('node scripts/build-hitno-style.mjs && ')).toBe(true);
+    expect(pkg.scripts.build.startsWith('node scripts/build-open-style.mjs && ')).toBe(true);
   });
 });

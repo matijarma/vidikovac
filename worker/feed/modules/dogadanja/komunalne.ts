@@ -2,7 +2,7 @@ import type { FetchContext } from '../../schema';
 import { decodeEntities, stripTags } from '../../html';
 import { districtOf } from '../../geo/districts';
 import { parseHrDate, type Precision } from '../../hr-date';
-import type { AreaSlug } from '../../../pairing/areas';
+import type { AreaSlug } from '../../../city/areas';
 
 // data.zagreb.hr's "Plan komunalnih aktivnosti" -- the live register of
 // neighbourhood public works the City agrees with the mjesni odbori, the one

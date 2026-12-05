@@ -35,7 +35,7 @@ import en from '../../app/src/i18n/en.json';
 import hr from '../../app/src/i18n/hr.json';
 import * as kioskModule from '../../app/src/kiosk';
 import * as frame from '../../app/src/kiosk/frame';
-import { kioskStrings } from '../../app/src/kiosk/strings';
+import { kioskStrings } from '../../app/src/common/strings';
 import { clusterLabel, PILL_MAX_CHARS_CLUSTER, PILL_MAX_LINES, pillChars, pillRows, pillWidthPx } from '../../app/src/motion/pills';
 import type { ThemeController, ThemePreference } from '../../app/src/ui/theme';
 import { emptyCity, type Place as CityPlace } from '../../shared/city/types';

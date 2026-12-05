@@ -203,7 +203,7 @@ describe('the §11 rewrite of PRODUCT.md, DESIGN.md, docs/kiosk.md and INTEGRATI
   });
 
   it('INTEGRATION.md names the catalogue adapter and none of the retired testids', () => {
-    expect(integration).toContain('kiosk/strings.ts');
+    expect(integration).toContain('common/strings.ts');
     for (const re of [/kiosk-ticker/, /kiosk-lastrun/, /strings-hr\.ts/, /strings-en\.ts/]) expect(integration).not.toMatch(re);
     expect(integration).toContain('[data-testid=stop-board]');
   });

@@ -58,12 +58,12 @@ import { EARTH_CIRCUMFERENCE_M, metresPerPixel } from '../map/scale';
 import { vehicleFixes } from '../motion/fixes';
 import { ROUTE_TYPE_TRAM } from '../motion/schematic';
 import { dataNumber, dataText } from '../panels/panel';
-import { districtBySlug } from './districts';
-import { fmtNumber, sameZagrebDay } from './format';
+import { districtBySlug } from '../common/districts';
+import { fmtNumber, sameZagrebDay } from '../common/format';
 import { zagrebHour } from '../format';
 import { FIELD_DESIGN_HEIGHT, FIELD_DESIGN_WIDTH } from './layout';
-import { isLive, kioskQuakes, nearestPharmacy, PHARMACY_POINTS, recentQuakes, windowOf } from './local';
-import { stopDistanceM } from './stops';
+import { isLive, kioskQuakes, nearestPharmacy, PHARMACY_POINTS, recentQuakes, windowOf } from '../common/local';
+import { stopDistanceM } from '../common/stops';
 import { MAP_PRESENTATIONS } from '../map/presentation';
 
 export const KIOSK_MAP_SLOT_ID = 'kiosk-map';
@@ -425,7 +425,7 @@ export function quakePoints(emsc: ModuleSnapshot | undefined, now: number, local
   return recentQuakes(emsc, now).map((quake) => quakePoint(quake, locale)).filter((point): point is MapPoint => point !== null);
 }
 
-/** The quakes the kiosk's own rule selects (R-KP9: kiosk/local.ts
+/** The quakes the kiosk's own rule selects (R-KP9: common/local.ts
  *  kioskQuakes -- magnitude 3.0 or more within the last 24 hours, on top of
  *  recentQuakes()'s 150 km), as places; cityPoints lights them on both
  *  phases. One rule for the map and the panels (front.ts reads the same
@@ -494,7 +494,7 @@ export function pharmacyPoint(stop: ScreenStop | null, labelled = true): MapPoin
 }
 
 /** The seat of the stop's own gradska cetvrt, from the real seat coordinates
- *  the district table carries (kiosk/districts.ts) -- never from the ckan-geo
+ *  the district table carries (common/districts.ts) -- never from the ckan-geo
  *  polygon centroid the open feed serves, which is a label anchor and not a
  *  venue, and which for a concave district need not even lie inside it. The
  *  kiosk never lights it (KIOSK_EMPHASIS, R-KP9); it exists for the layer

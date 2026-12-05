@@ -1,7 +1,7 @@
 // The kiosk frame: the safety strip (the verdict, the trail, the pharmacy,
 // the /hitno pill). Pure builders over ModuleSnapshot[] -- no fetch, no DOM
 // and no clock of their own -- mirroring
-// kiosk/local.ts's split between "no snapshot yet" (loading), "the source is
+// common/local.ts's split between "no snapshot yet" (loading), "the source is
 // down" (unknown/down) and a true, confirmed answer, because a public screen
 // that guesses for an outage is lying (PRODUCT.md, principle 4). kiosk.ts
 // calls these from paintStrip. Nothing here counts down and nothing is a tile
@@ -14,9 +14,9 @@ import { SAFETY_ICON, safetyState, type SafetyLevel } from '../experience/safety
 import type { I18n } from '../i18n/i18n';
 import { escapeAttribute, escapeHtml } from '../ui/dom/escape';
 import { iconMarkup } from '../ui/icons';
-import { byModule, safetyStrip, type SafetyStrip } from './local';
-import { fill, type KioskStrings } from './strings';
-import { externalHtml } from './external';
+import { byModule, safetyStrip, type SafetyStrip } from '../common/local';
+import { fill, type KioskStrings } from '../common/strings';
+import { externalHtml } from '../common/external';
 import { vetExternal } from '../../../shared/kiosk/external-text-boundary';
 
 // --- The safety strip: the verdict, the trail, the pharmacy -----------------

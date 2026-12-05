@@ -6,7 +6,7 @@
 // selection side touches nothing else.
 //
 // No fallback of its own: the rows are WP1's selection, the markup is the
-// wall's (kiosk/timeline.ts), the sentence WP1's templates. They carry the
+// wall's (common/timeline.ts), the sentence WP1's templates. They carry the
 // external-text policy and the kiosk's helpers, more than the phone's first
 // screen may weigh (test/app/budget.test.ts, the 200 kB promise), so they
 // load as one chunk once Sada first asks, and the page draws again when it
@@ -23,8 +23,8 @@ import type { ScreenPlace } from '../../../shared/city/place';
 import { emptyCity, type DepartureBoard, type Place } from '../../../shared/city/types';
 import type { ScreenStop } from '../core/contracts';
 import { loadOpenHours, openHoursIndex, venueNameFor, venuePointFor } from '../core/open-hours';
-import { platformIds } from '../kiosk/arrivals';
-import { routeType } from '../kiosk/stops';
+import { platformIds } from '../common/arrivals';
+import { routeType } from '../common/stops';
 import type { LayerContext } from '../layers/types';
 import { vehicleFixes } from '../motion/fixes';
 import { zagrebDayKey } from '../format';

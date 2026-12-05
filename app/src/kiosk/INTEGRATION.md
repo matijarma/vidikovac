@@ -108,7 +108,7 @@ note over the map, and `.k-map-legend` holds the three legend items of
 `kiosk.legend.*`. The front page carries no panel: beside the field it has the
 "U blizini" list (`nearby` > `nearby-head` + `nearby-rows` > `li.nearby-row`
 with `data-id`, `data-kind`, `data-when` or `data-always`, `data-live` and
-`data-source`, drawn by `kiosk/timeline.ts` from `city/nearby.ts`
+`data-source`, drawn by `common/timeline.ts` from `city/nearby.ts`
 `selectNearby`) over the pairing card (`kiosk-invite`, `kiosk-qr`,
 `kiosk-code`). The list's fitter measures candidate rows in a hidden, inert
 sibling of the same width inside `.k-nearby-host`, outside the `nearby`
@@ -172,7 +172,7 @@ for a schema field. The schema renderer itself does not load MapLibre.
   lands, alias `--k-canvas`, `--k-surface`, `--k-ink`, `--k-action` to it in
   one place at the top of `kiosk.css`; nothing else has to change.
 - Kiosk copy lives in the one catalogue, `i18n/hr.json` / `en.json`, under
-  `kiosk.*`, and is read through `kiosk/strings.ts`: a thin typed adapter
+  `kiosk.*`, and is read through `common/strings.ts`: a thin typed adapter
   that builds the `KioskStrings` tree once per locale and checks every key it
   names against the Croatian catalogue at compile time (hr/en parity is
   `test/app/i18n.test.ts`'s). Shared vocabulary is read where it lives, so
@@ -180,7 +180,7 @@ for a schema field. The schema renderer itself does not load MapLibre.
   (`layers.*`), the compass words and the canonical sentences; severity
   words, delay words, closure types and plurals, `panels.temperature` and
   `status.loading` go through `i18n.t` at the call site.
-- The header of `kiosk/strings.ts` names who owns which key group (the
+- The header of `common/strings.ts` names who owns which key group (the
   wall's `kiosk.nearby.*`, `kiosk.sentence.*`, `kiosk.handheld.*`,
   `kiosk.legend.*`, `kiosk.setup.*` and `kiosk.settings.*`); a package adds
   keys only inside its own group, and a key nothing reads any more is
@@ -283,7 +283,7 @@ reports, and returns the nearest within `KIOSK_HIT_TOLERANCE_PX`; a delegated
 camera. The same click on a row of `nearby-rows` or on `strip-pharmacy` opens
 a panel without the map: a departure, last or first row opens the place's own
 board, the pharmacy row and the footer item the pharmacy's detail. A stop
-opens `kiosk/timeline.ts` `mountTouchPanel` with `stopBoardVariants`: the
+opens `common/timeline.ts` `mountTouchPanel` with `stopBoardVariants`: the
 next `STOP_BOARD_ROWS` (3) departures in the phone's `departureRow` (loaded
 as its own chunk on the first touch, `loadStopBoardRows`), then one "Vozni
 red" line of `TIMETABLE_LINE_TRIPS` (4) later trips; a row of the list opens

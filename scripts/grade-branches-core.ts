@@ -727,7 +727,7 @@ interface NextMove {
   source: string;
   /** The stop was published before on this trip and left for a later one: the wall's row leaving and returning. */
   returns: boolean;
-  /** From and to carry one stop name: the wall's one place (kiosk/arrivals.ts platformIds). */
+  /** From and to carry one stop name: the wall's one place (common/arrivals.ts platformIds). */
   samePlace: boolean;
   nearestStop: string | null;
 }
@@ -2083,7 +2083,7 @@ export function createBranchGrader(engine: Engine, options: BranchGraderOptions)
     // ---- the next stop on the wire (rail round 3) ----------------------------------
     const nextReturns = nextMoves.filter((m) => m.returns);
     const nextStopReport = {
-      definition: 'per tram vehicle item with a nextStopId, within one trip and one matched path: a change of the published next stop to a served platform EARLIER on the path is a backward move; one onto a platform the trip\'s wire already named and left is a return (the wall\'s "sada" row vanishing and coming back); a move between two platforms of one stop name, the wall\'s one place (kiosk/arrivals.ts platformIds), is counted apart as samePlace',
+      definition: 'per tram vehicle item with a nextStopId, within one trip and one matched path: a change of the published next stop to a served platform EARLIER on the path is a backward move; one onto a platform the trip\'s wire already named and left is a return (the wall\'s "sada" row vanishing and coming back); a move between two platforms of one stop name, the wall\'s one place (common/arrivals.ts platformIds), is counted apart as samePlace',
       ticks: nextTicks,
       forwardMoves: nextForwardMoves,
       backwardMoves: nextMoves.length,

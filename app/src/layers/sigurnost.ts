@@ -16,8 +16,8 @@ import { coverageText, listState, provenanceBlock, stateBlock } from '../experie
 import { numberText, pointOf, relativeTime } from '../experience/text';
 import { zagrebDateTime, zagrebTime, zagrebWeekdayDate } from '../format';
 import type { I18n } from '../i18n/i18n';
-import { DISTRICTS, type District } from '../kiosk/districts';
-import { pharmaciesByDistance } from '../kiosk/local';
+import { DISTRICTS, type District } from '../common/districts';
+import { pharmaciesByDistance } from '../common/local';
 import { dataText } from '../panels/panel';
 import { createElementFromHTML, escapeAttribute, escapeHtml } from '../ui/dom/escape';
 import { iconMarkup } from '../ui/icons';
@@ -255,7 +255,7 @@ function pharmacyRow(i18n: I18n, p: Pharmacy, nearest: boolean): string {
 }
 
 /**
- * All six, nearest this screen's stop first (kiosk/local.ts ranks them by
+ * All six, nearest this screen's stop first (common/local.ts ranks them by
  * approximate geocodes, so the nearest is badged and no distance is printed);
  * the source's order when the page has no stop. The list is hand-maintained,
  * so it carries the "provjeriti" mark and the date it was last checked.
@@ -348,7 +348,7 @@ function pagedRows(i18n: I18n, ctx: LayerContext, points: readonly FeedItem[], f
 
 interface DistrictGroup { label: string; slug: string; order: number; points: FeedItem[] }
 
-/** Groups in the order of kiosk/districts.ts; a district the table does not know follows in first-seen order; points without one come last. */
+/** Groups in the order of common/districts.ts; a district the table does not know follows in first-seen order; points without one come last. */
 function groupByDistrict(i18n: I18n, points: readonly FeedItem[]): DistrictGroup[] {
   const groups = new Map<string, DistrictGroup>();
   let unknownOrder = DISTRICTS.length;

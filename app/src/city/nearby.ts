@@ -1,5 +1,5 @@
 // Seam S5 (docs/companion-2026-09-22.md §15.2 and §12): the "U blizini"
-// timeline's selection layer, shared by the wall (app/src/kiosk/timeline.ts)
+// timeline's selection layer, shared by the wall (app/src/common/timeline.ts)
 // and the phone's Sada and Karta sheet (WP4). Owned by WP1. Pure: no DOM, no
 // fetch, no clock of its own; every surface passes the same boards, vehicles,
 // snapshots and `now`, so every surface lists the same rows at the same second.
@@ -55,9 +55,9 @@ import { firstDepartureOn, gtfsMinutes, lastDeparture, lastDepartureOn, nightSer
 import { ZET_ROUTES } from '../data/routes';
 import { zagrebDayKey, zagrebHour, zagrebTime } from '../format';
 import type { I18n } from '../i18n/i18n';
-import { closuresByDistance, nearestHourlySteps, PHARMACY_POINTS, pharmaciesByDistance, radarNow } from '../kiosk/local';
-import { sortRouteIds } from '../kiosk/stops';
-import { kioskStrings } from '../kiosk/strings';
+import { closuresByDistance, nearestHourlySteps, PHARMACY_POINTS, pharmaciesByDistance, radarNow } from '../common/local';
+import { sortRouteIds } from '../common/stops';
+import { kioskStrings } from '../common/strings';
 import type { MapHighlight } from '../map/city-map';
 import { dataNumber, dataText } from '../panels/panel';
 import { sunTimes } from '../ui/solar';
@@ -81,7 +81,7 @@ export type RainWord = 'slaba' | 'kisa' | 'jaka';
 /** A HAK road state (kiosk.nearby.road.*). */
 export type RoadState = 'radovi' | 'regulacija' | 'zatvoreno' | 'zastoj';
 /** What a rain, cut, road, open or exhibition row says, typed, so the header sentence (city/sentence.ts) and the wall's time
- *  column (kiosk/timeline.ts) never read it back from the row's words. */
+ *  column (common/timeline.ts) never read it back from the row's words. */
 export type NearbyDetail =
   | { kind: 'rain'; word: RainWord; percent: number | null }
   | { kind: 'cut'; utility: 'struja' | 'voda' | 'plin'; street: string; fromMs: number; untilMs: number; allDay: boolean }
@@ -117,7 +117,7 @@ export interface NearbyRow {
   sub: string;
   /**
    * A shorter title, complete in itself, that the wall prints where the full
-   * one runs long (app/src/kiosk/timeline.ts): the source's own shorter words,
+   * one runs long (app/src/common/timeline.ts): the source's own shorter words,
    * never a cut and never "…". Absent when no complete shorter label exists.
    */
   titleShort?: string;
@@ -155,7 +155,7 @@ export interface NearbyRow {
   untilMs?: number;
   /** A rain, cut, road, open or rail row's typed facts. */
   detail?: NearbyDetail;
-  /** The wall's compositions draw this rail row as a line of cells (kiosk/timeline.ts groupRail sets it); the phone
+  /** The wall's compositions draw this rail row as a line of cells (common/timeline.ts groupRail sets it); the phone
    *  and the handheld wall draw the same row as a row, its later trains after "zatim". */
   asLine?: boolean;
 }
@@ -671,7 +671,7 @@ function closureRows(input: NearbyInput): NearbyRow[] {
       // both surfaces: the phone's row reads the same sub (city/nearby-markup.ts).
       const closed = input.i18n.t('kiosk.nearby.closed');
       const sub = brief || (summaryOk ? summary : '') || closed;
-      // The wall prints a closure's sub on one line or not at all (kiosk/timeline.ts, decision 66): its shorter twin
+      // The wall prints a closure's sub on one line or not at all (common/timeline.ts, decision 66): its shorter twin
       // is the shortest complete alternative, the wall's own words before the feed's summary, so the twin fits a line
       // wherever the sub does not (release smoke run 5: the summary "zatvoreno zbog radova, oba smjera" wrapped at
       // 1920 x 1080, every closure row was two lines and the second and third departures went for them).
@@ -734,7 +734,7 @@ function eventRows(input: NearbyInput): NearbyRow[] {
     const title = oneLine(item.brief ?? item.title);
     // The source's own title where a machine brief stands in for it; nothing else. The words before a colon
     // or a dash are not a name the source gave ("Javno predavanje: Povijest Zagreba" is not "Javno
-    // predavanje"), so without one the wall wraps the whole title (app/src/kiosk/timeline.ts).
+    // predavanje"), so without one the wall wraps the whole title (app/src/common/timeline.ts).
     const titleShort = shorterLabel(title, [item.brief ? item.title : undefined]);
     const until = Date.parse(item.until ?? '');
     const row: NearbyRow = {
@@ -1239,7 +1239,7 @@ function railRows(input: NearbyInput): NearbyRow[] {
 function rainRows(input: NearbyInput): NearbyRow[] {
   const snapshot = u3Snapshot(input.snapshots, 'dhmz-hourly');
   const { now, place, i18n } = input;
-  // The station is chosen as the inset and the dry-spell fact choose it (kiosk/local.ts nearestHourlySteps).
+  // The station is chosen as the inset and the dry-spell fact choose it (common/local.ts nearestHourlySteps).
   const hourly = snapshot ? nearestHourlySteps(snapshot, place) : null;
   if (hourly) {
     const words = kioskStrings(i18n.getLocale()).nearby.rain;

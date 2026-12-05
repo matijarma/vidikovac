@@ -11,7 +11,7 @@
 import type { ModuleSnapshot } from '../../../worker/feed/schema';
 import { routeName } from '../data/routes';
 import type { MapLine, MapPoint } from '../map/city-map';
-import { windowOf } from '../kiosk/local';
+import { windowOf } from '../common/local';
 import { vehicleFixes } from '../motion/fixes';
 import { createLayerSection, dataNumber, dataText } from '../panels/panel';
 import { workspaceFor } from '../transport/workspace';

@@ -9,7 +9,7 @@ import { ct } from './strings';
 import { publicItemKey } from '../core/contracts';
 import {bikeAvailability} from '../../../shared/city/bikes';
 import { vetExternal } from '../../../shared/kiosk/external-text-boundary';
-import { externalHtml } from '../kiosk/external';
+import { externalHtml } from '../common/external';
 import { intlLocale } from '../experience/text';
 /** What a distance is measured from: the phone's place (city/place.ts PlaceContext) or a map reference (city/location.ts). */
 export interface DistanceReference { lon: number; lat: number; name: string }

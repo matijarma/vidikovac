@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AREAS, CITY_AREA, SCREEN_AREAS, VENUE_TYPES, areaName, isAreaSlug, isVenueType } from '../../worker/pairing/areas';
+import { AREAS, CITY_AREA, SCREEN_AREAS, VENUE_TYPES, areaName, isAreaSlug, isVenueType } from '../../worker/city/areas';
 
 describe('areas', () => {
   it('has the 17 gradske četvrti with ASCII slugs', () => {

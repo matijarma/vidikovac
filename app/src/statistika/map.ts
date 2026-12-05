@@ -4,7 +4,7 @@
 // map is about to scroll into view. Plain equirectangular projection at the
 // city's latitude: at this size and this far from the poles the difference
 // from Web Mercator is under a pixel.
-import { DISTRICTS } from '../kiosk/districts';
+import { DISTRICTS } from '../common/districts';
 import { escapeHtml } from '../ui/dom/escape';
 import { hideTip, showTip } from './charts';
 

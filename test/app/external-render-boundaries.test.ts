@@ -1,12 +1,12 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from 'vitest';
 import { createDefaultI18n } from '../../app/src/i18n/create-default-i18n';
-import { kioskStrings } from '../../app/src/kiosk/strings';
+import { kioskStrings } from '../../app/src/common/strings';
 import { arrivalCells, arrivalFrontRows } from '../../app/src/kiosk/arrival-cells';
 import { essentialsMarkup } from '../../app/src/kiosk/essentials';
 import { selectionCard, fitSentences, pairedMarkup, type PairedContext } from '../../app/src/kiosk/paired';
 import { panelMarkup } from '../../app/src/kiosk/front';
-import { kBadge } from '../../app/src/kiosk/markup';
+import { kBadge } from '../../app/src/ui/badge';
 import { mountPlaceField } from '../../app/src/kiosk/place-field';
 import { placeDetail, streetDetail } from '../../app/src/city/markup';
 import { emptyCity, type Place, type StreetStory } from '../../shared/city/types';
@@ -16,8 +16,8 @@ import { pointsToGeoJson, linesToGeoJson } from '../../app/src/map/external-feat
 import { vettedTileLabels, wallLabelLayers } from '../../app/src/map/external-labels';
 import { vetExternal } from '../../shared/kiosk/external-text';
 import { selectNearby, type NearbyInput } from '../../app/src/city/nearby';
-import { rowMarkup, type TimelineRow } from '../../app/src/kiosk/timeline';
-import { itemTitleKind, presentationLabelKind } from '../../app/src/kiosk/external';
+import { rowMarkup, type TimelineRow } from '../../app/src/common/timeline';
+import { itemTitleKind, presentationLabelKind } from '../../app/src/common/external';
 import { presentationTargetLabel } from '../../app/src/experience/presentation';
 import { LAYERS } from '../../worker/protocol';
 import { PRESENTATION_TIMES } from '../../worker/presentation';

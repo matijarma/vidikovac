@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Env } from '../../worker/env';
-import { accessPrincipal, verifyAccess, type JwksDocument } from '../../worker/pairing/access';
+import { accessPrincipal, verifyAccess, type JwksDocument } from '../../worker/access';
 
 const TEAM = 'vidikovac.cloudflareaccess.com';
 const AUD = 'aud-0123456789abcdef';

@@ -15,12 +15,12 @@ import type { ScreenStop } from '../../../worker/protocol';
 import { normalName } from '../../../shared/city/geo';
 import { derivePlace, placeFromStop, type ScreenPlace } from '../../../shared/city/place';
 import { escapeAttribute, escapeHtml } from '../ui/dom/escape';
-import { externalHtml } from './external';
+import { externalHtml } from '../common/external';
 import { vetExternal } from '../../../shared/kiosk/external-text';
-import { fmtDistance } from './format';
+import { fmtDistance } from '../common/format';
 import { anchorOf, suggestPlaces, type PlaceSuggestion, type StreetGeo } from './places';
-import { sortRouteIds } from './stops';
-import { fill, type KioskStrings } from './strings';
+import { sortRouteIds } from '../common/stops';
+import { fill, type KioskStrings } from '../common/strings';
 
 /** Typing has to rest this long before the suggestions are worked out again. */
 export const PLACE_DEBOUNCE_MS = 120;

@@ -47,7 +47,7 @@ import { DESK_FRAME_UNTIL_ZOOM } from '../../app/src/map/overlays';
 import { evaluateExpression } from '../../app/src/map/name-census';
 import type { MapPoint } from '../../app/src/map/city-map';
 import { pointsToGeoJson } from '../../app/src/map/external-features';
-import { DISTRICTS } from '../../app/src/kiosk/districts';
+import { DISTRICTS } from '../../app/src/common/districts';
 import { ASSEMBLY_CAP, assemblyPoints, placedEvents, quakePoints, seatPoint } from '../../app/src/kiosk/mapview';
 import type { FeedItem, ModuleId, ModuleSnapshot } from '../../worker/feed/schema';
 import { ROUTE_TYPE_BUS, ROUTE_TYPE_TRAM } from '../../app/src/motion/schematic';

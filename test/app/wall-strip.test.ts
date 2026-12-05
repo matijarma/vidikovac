@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { compactArrangement, mountInvitation } from '../../app/src/kiosk/invitation';
 import { createKioskMapAdapter, FIELD_SPAN_M, legendKinds, requestKioskMap } from '../../app/src/kiosk/mapview';
 import { createDefaultI18n } from '../../app/src/i18n/create-default-i18n';
-import { kioskStrings } from '../../app/src/kiosk/strings';
+import { kioskStrings } from '../../app/src/common/strings';
 import { createMapSlots } from '../../app/src/map/map-slots';
 import { MAP_MIN_HEIGHT_PX } from '../../app/src/map/frame';
 import { pillOverlaps, pillsClipped } from '../../app/src/map/name-census';

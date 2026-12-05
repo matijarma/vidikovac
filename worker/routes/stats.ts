@@ -29,7 +29,7 @@ import { twinStub } from '../do/twin-do';
 import { EXPORT_PAGE_ROWS, METRICS_DO_NAME, type MetricsDO } from '../metrics-do';
 import type { MetricsRowKey, MetricsRowPage, MetricsSummary } from '../metrics-rows';
 import { zagrebHour, zagrebWindow } from '../open/time';
-import { verifyAccess } from '../pairing/access';
+import { verifyAccess } from '../access';
 import { STATS_SECURITY_HEADERS, withSecurityHeaders } from '../security-headers';
 import { cityCsvFromCells, exportHeaders, streamRawCsv, streamRawJson, type CityRow, type ExportWindow } from '../stats/export';
 import { DEFAULT_DAYS, MAX_DAYS, renderStatsPage, type OpsView } from '../stats/page';
@@ -43,7 +43,7 @@ export const STATS_PATHS = ['/stats', '/stats/data.json', '/stats/export.csv', '
 type StatsPath = (typeof STATS_PATHS)[number];
 
 export interface StatsDeps {
-  /** Test seam; production uses worker/pairing/access.ts. */
+  /** Test seam; production uses worker/access.ts. */
   verify?: (env: Env, request: Request) => Promise<boolean>;
   /** Test seam; production asks the MetricsDO singleton for summary(since, until). */
   loadSummary?: (env: Env, sinceDay: string, untilDay: string) => Promise<MetricsSummary>;

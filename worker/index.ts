@@ -32,6 +32,8 @@ export { IndexDO } from './do/index-do';
 export { MetricsDO } from './metrics-do';
 export { TwinDO } from './do/twin-do';
 export { CatalogueDO } from './do/catalogue-do';
+export { FeedDO } from './do/feed-do';
+export { CityDO } from './do/city-do';
 export { json } from './http';
 
 export type RouteHandler = (

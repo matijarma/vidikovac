@@ -9,7 +9,7 @@
 // a stacked cell (the landscape walls) is the badge line (44 px, or the destination's lines at 32 px where taller)
 // over the time (44 px); an inline cell (the totem) is the badge and the time (44 px) over the destination (32 px a
 // line, none where it prints none); 8 px of padding, never below the row budget.
-import { EVENT_TITLE_MAX_LINES, type TimelineMeasure } from '../../app/src/kiosk/timeline';
+import { EVENT_TITLE_MAX_LINES, type TimelineMeasure } from '../../app/src/common/timeline';
 
 export interface Layout { boxPx: number; titleChars: number; subChars: number; cellHeadChars?: number; cellTimeChars?: number; line?: 'stacked' | 'inline' }
 /** The line's cells at the three compositions (§0.2(e): 203, 180 and 328 px). */

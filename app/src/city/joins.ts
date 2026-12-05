@@ -8,7 +8,7 @@
 //      has some: the sentence names both, and the plain bikes fact is not said that tick.
 import { distanceM, located } from '../../../shared/city/geo';
 import type { Place } from '../../../shared/city/types';
-import { dayKey } from '../kiosk/format';
+import { dayKey } from '../common/format';
 import type { NearbyRow } from './nearby';
 
 /** The last tram is offered after an event only when it leaves this soon after the event's end. */

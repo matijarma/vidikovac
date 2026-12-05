@@ -7,13 +7,12 @@
 import { beaconStub, BEACON_ID_SHAPE } from '../do/beacon-do';
 import { indexStub } from '../do/index-do';
 import type { Env } from '../env';
-import { json } from '../http';
+import { json, readCappedBody } from '../http';
 import type { RouteHandler } from '../index';
 import { logError, logInfo } from '../log';
-import { verifyAccess } from '../pairing/access';
-import { SCREEN_AREAS, isVenueType, type AreaSlug } from '../pairing/areas';
+import { verifyAccess } from '../access';
+import { SCREEN_AREAS, isVenueType, type AreaSlug } from '../city/areas';
 import type { CreateBeaconRequest } from '../protocol';
-import { readCappedBody } from './pairing';
 import { parseFrame } from '../pairing/place';
 import { provisionScreen } from '../pairing/provision';
 import { handleAuthorizedRecovery } from './recovery';

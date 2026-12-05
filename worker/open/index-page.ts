@@ -1,9 +1,9 @@
 // /open/ as HTML: the catalogue for people, with the same facts the JSON-LD
 // carries and the standing offer to the City. Zero JS, one inline <style>,
 // no external request (page security set, Task D4). The style is generated
-// from the app's tokens (scripts/build-hitno-style.mjs); this file paints no
+// from the app's tokens (scripts/build-open-style.mjs); this file paints no
 // colour of its own.
-import { OPEN_STYLE } from '../hitno/style.generated';
+import { OPEN_STYLE } from './style.generated';
 import { escapeHtml } from './html';
 import { ARCHIVE_DATASETS, OPEN_DATASETS, OPEN_LICENCE, PUBLISHER, type OpenArchiveDataset, type OpenDataset } from './catalog';
 import { formatZagrebDateTime, zagrebParts } from './time';

@@ -19,22 +19,23 @@ import { isAllDay } from '../layers/kultura';
 import { delayWord } from '../layers/shared';
 import { dataNumber, dataText } from '../panels/panel';
 import { escapeAttribute, escapeHtml } from '../ui/dom/escape';
-import { clock, dayKey, dayTime, fmtAmount, fmtNumber, weekdayDayMonth, zagrebDayAfter } from './format';
-import { kBadge, kicker, linesMarkup, weatherMarkup } from './markup';
-import { activeWarnings, cityDateLine, cityKicker, cleanCondition, closuresByDistance, closuresNear, isLive, linesAtStop, pharmaciesByDistance, plausibleDelay, recentQuakes, sunToday, upcomingWarnings, weatherNow, type SunToday } from './local';
+import { clock, dayKey, dayTime, fmtAmount, fmtNumber, weekdayDayMonth, zagrebDayAfter } from '../common/format';
+import { kBadge } from '../ui/badge';
+import { kicker, linesMarkup, weatherMarkup } from './markup';
+import { activeWarnings, cityDateLine, cityKicker, cleanCondition, closuresByDistance, closuresNear, isLive, linesAtStop, pharmaciesByDistance, plausibleDelay, recentQuakes, sunToday, upcomingWarnings, weatherNow, type SunToday } from '../common/local';
 import { arrivalCells } from './arrival-cells';
-import { arrivalsEmptyText, ARRIVAL_ROWS, platformIds, vettedArrival, type StopArrivals } from './arrivals';
-import { routeLongName, routeType, sortRouteIds, stopDistanceM } from './stops';
-import { fill, plural, type KioskStrings } from './strings';
+import { arrivalsEmptyText, ARRIVAL_ROWS, platformIds, vettedArrival, type StopArrivals } from '../common/arrivals';
+import { routeLongName, routeType, sortRouteIds, stopDistanceM } from '../common/stops';
+import { fill, plural, type KioskStrings } from '../common/strings';
 import { cardMarkup } from './invitation';
 import { frontPanels, panelMarkup, untilDay } from './front';
-import { kindOfRoute } from './exceptions';
+import { kindOfRoute } from '../common/exceptions';
 import { columnsFor } from './columns';
 import type { CityState } from '../../../shared/city/types';
 import { dynamicPlaces } from '../city/discovery';
 import { placeDetail,streetDetail } from '../city/markup';
 import { locatedEvents } from '../../../shared/city/events';
-import { externalHtml, itemTitleKind, optionalExternal } from './external';
+import { externalHtml, itemTitleKind, optionalExternal } from '../common/external';
 import { vetExternal } from '../../../shared/kiosk/external-text-boundary';
 import { aboutExpected, serviceNumbers } from '../../../shared/city/service-state';
 
@@ -478,7 +479,7 @@ function selectionStatus(ctx: PairedContext): 'loading' | 'displayed' | 'unavail
 
 /** What comes next at the tapped stop, as the card's first block: the rows
  *  the controller's board cache and the live fleet already agreed on
- *  (kiosk/arrivals.ts); the colour and the accessible word of each row say
+ *  (common/arrivals.ts); the colour and the accessible word of each row say
  *  tracked or timetable, so no note stands under them on the wall. Four rows on a wide screen, three in a narrow column; in a paired
  *  composition the row fitter hides any the block still cannot hold, and in
  *  the exploration slot the column scrolls under a finger.

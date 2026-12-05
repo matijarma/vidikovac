@@ -11,7 +11,7 @@ import { metricScope, recordMetric, zagrebDayHour } from '../metrics';
 import { DEFAULT_FRAME, type Frame } from '../../shared/city/frame';
 import { placeFromStop, type ScreenPlace } from '../../shared/city/place';
 import { districtOf } from '../feed/geo/districts';
-import { areaName, CITY_AREA, isAreaSlug, isVenueType, type AreaSlug } from '../pairing/areas';
+import { areaName, CITY_AREA, isAreaSlug, isVenueType, type AreaSlug } from '../city/areas';
 import { alignSlotStart, codeWindow, mintBatch } from '../pairing/codes';
 import { canonicalPlace, enrichPlace, isTramRoute, parseFrame, parsePlaceInput, parseStoredFrame, resolvePlace, storedPlaceOf } from '../pairing/place';
 import { screenStop, withDistrict } from '../pairing/stops';

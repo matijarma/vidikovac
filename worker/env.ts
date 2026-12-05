@@ -13,6 +13,10 @@ export interface Env {
   TWIN_DO: DurableObjectNamespace;
   HISTORY_DO?: DurableObjectNamespace;
   CATALOGUE_DO?: DurableObjectNamespace;
+  /** Stub until the rework's feed lane (worker/do/feed-do.ts). */
+  FEED_DO?: DurableObjectNamespace;
+  /** Stub until the rework's city lane (worker/do/city-do.ts). */
+  CITY_DO?: DurableObjectNamespace;
   RL_SCAN: RateLimiter;
   RL_DATA: RateLimiter;
   RL_OPEN: RateLimiter;

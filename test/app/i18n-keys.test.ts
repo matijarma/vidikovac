@@ -118,11 +118,11 @@ describe('the missing-key check', () => {
   it('accepts a plural base only with every form of the locale', () => {
     expect(missingIn({
       'app/src/a.ts': "i18n.t('time.minutesAgo', { count }); i18n.t('time.noSuchCount', { count });",
-      'app/src/kiosk/strings.ts': "forms('lines', 'nearby'); forms('lines', 'noSuchBase');",
+      'app/src/common/strings.ts': "forms('lines', 'nearby'); forms('lines', 'noSuchBase');",
     })).toEqual([
-      'en: kiosk.lines.noSuchBase_one, kiosk.lines.noSuchBase_other (app/src/kiosk/strings.ts:1)',
+      'en: kiosk.lines.noSuchBase_one, kiosk.lines.noSuchBase_other (app/src/common/strings.ts:1)',
       'en: time.noSuchCount (app/src/a.ts:1)',
-      'hr: kiosk.lines.noSuchBase_few, kiosk.lines.noSuchBase_one, kiosk.lines.noSuchBase_other (app/src/kiosk/strings.ts:1)',
+      'hr: kiosk.lines.noSuchBase_few, kiosk.lines.noSuchBase_one, kiosk.lines.noSuchBase_other (app/src/common/strings.ts:1)',
       'hr: time.noSuchCount (app/src/a.ts:1)',
     ]);
   });

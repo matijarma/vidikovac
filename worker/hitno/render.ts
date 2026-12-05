@@ -5,9 +5,9 @@
 //
 // Every value from a feed passes through escapeHtml. Severity, freshness and
 // status are always a word plus a shape; colour only reinforces. The style is
-// generated from the app's tokens (scripts/build-hitno-style.mjs), so this
+// generated from the app's tokens (scripts/build-open-style.mjs), so this
 // file paints no colour of its own.
-import { DISTRICTS, type District } from '../../app/src/kiosk/districts';
+import { DISTRICTS, type District } from '../../app/src/common/districts';
 import type { FeedItem, Severity } from '../feed/schema';
 import { fillAttribution } from '../open/attribution';
 import { escapeHtml } from '../open/html';
@@ -16,7 +16,7 @@ import { formatZagrebDateTime, formatZagrebTime, parseIso, zagrebDay } from '../
 import { EMERGENCY_NUMBERS, EMERGENCY_NUMBERS_SOURCE } from './brojevi';
 import { LJEKARNE, LJEKARNE_CHECKED_ON, LJEKARNE_SOURCE } from './ljekarne';
 import { SEVERITY_WORDS, isActiveWarning, type HitnoData, type HitnoPanel } from './select';
-import { HITNO_STYLE, PAGE_PALETTE } from './style.generated';
+import { HITNO_STYLE, PAGE_PALETTE } from '../open/style.generated';
 
 /** "Živo" while the last fetch is younger than this; "Danas" otherwise. */
 export const LIVE_WINDOW_MS = 5 * 60 * 1000;
@@ -253,7 +253,7 @@ interface DistrictGroup {
   points: FeedItem[];
 }
 
-/** Groups in the order of kiosk/districts.ts; a district the table does not know follows in first-seen order; points without one come last. */
+/** Groups in the order of common/districts.ts; a district the table does not know follows in first-seen order; points without one come last. */
 function groupByDistrict(points: readonly FeedItem[]): DistrictGroup[] {
   const groups = new Map<string, DistrictGroup>();
   let unknownOrder = DISTRICTS.length;

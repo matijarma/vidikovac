@@ -262,13 +262,13 @@ describe.each(['dark', 'light'] as const)('%s badge words on their tints as rend
 });
 
 // /hitno and /open/ cannot load tokens.css (default-src 'none'); their inline
-// style is generated from the same hex literals (scripts/build-hitno-style.mjs
-// -> worker/hitno/style.generated.ts). These are the pairs those pages paint:
+// style is generated from the same hex literals (scripts/build-open-style.mjs
+// -> worker/open/style.generated.ts). These are the pairs those pages paint:
 // ink and muted text on the canvas, muted labels on the number tiles
 // (surface-2), the accent as link colour, the three state colours as the
 // severity and freshness words. Measured on the generated copy, not on
 // tokens.css, so a stale copy fails here as well as in the parity test.
-const GENERATED_STYLE = readFileSync(join(import.meta.dirname, '..', '..', 'worker', 'hitno', 'style.generated.ts'), 'utf8');
+const GENERATED_STYLE = readFileSync(join(import.meta.dirname, '..', '..', 'worker', 'open', 'style.generated.ts'), 'utf8');
 
 /** `--<name>:<hex>` inside the light `:root{}` or the dark `@media` block of the generated page palette. */
 function generated(theme: 'dark' | 'light', name: string): string {

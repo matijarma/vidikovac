@@ -22,7 +22,7 @@ import {
   bindDoubleTap, bindLongPress, LONG_PRESS_SLOP_PX, mountSettings, placeText, samePlace, SAVE_TIMEOUT_MS, SETTINGS_IDLE_MS, SETTINGS_SEND_DELAY_MS,
   wallPlaceOf, wallSpanM, type PlaceFieldOptions, type SettingsScreen,
 } from '../../app/src/kiosk/settings';
-import { kioskStrings } from '../../app/src/kiosk/strings';
+import { kioskStrings } from '../../app/src/common/strings';
 import type { ThemePreference } from '../../app/src/ui/theme';
 
 const NOW = Date.parse('2026-09-11T12:32:00Z'); // 14:32 in Zagreb

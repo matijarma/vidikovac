@@ -6,7 +6,7 @@
 // an outage, anything else taking the stage) or on a second tap on the detail
 // or on what it shows. A press held on any of them opens Postavke instead
 // (5 Oct 2026). Proven at three levels: the hit
-// arithmetic (kiosk/mapview.ts), the panel and its builders (kiosk/timeline.ts)
+// arithmetic (kiosk/mapview.ts), the panel and its builders (common/timeline.ts)
 // and the controller's wiring (kiosk.ts) with every dependency faked.
 import '../../shared/kiosk/external-text';
 import { readFileSync } from 'node:fs';
@@ -20,7 +20,7 @@ import { BEACON_STORAGE_KEY } from '../../app/src/beacon';
 import * as scheduler from '../../shared/kiosk/takt';
 import * as sentenceRuntime from '../../app/src/city/sentence';
 import * as nearbyRuntime from '../../app/src/city/nearby';
-import * as timelineRuntime from '../../app/src/kiosk/timeline';
+import * as timelineRuntime from '../../app/src/common/timeline';
 import { simulated, WALL_1920 } from './timeline-measure';
 import { createBoardCache, type BoardCache } from '../../app/src/city/boards';
 import type { ScreenStop } from '../../app/src/core/contracts';
@@ -29,11 +29,11 @@ import { CODE_TICK_MS, mountKiosk, type KioskDeps } from '../../app/src/kiosk';
 import { LONG_PRESS_BEAT_MS, LONG_PRESS_MS } from '../../app/src/kiosk/constants';
 import { FIELD_DESIGN_HEIGHT, FIELD_DESIGN_WIDTH } from '../../app/src/kiosk/layout';
 import { drawnStops, fieldPixel, KIOSK_HIT_TOLERANCE_PX, pharmacyRing, touchAt } from '../../app/src/kiosk/mapview';
-import { nearestPharmacy, pharmaciesByDistance, type OnDutyPharmacy } from '../../app/src/kiosk/pharmacies';
-import { kioskStrings } from '../../app/src/kiosk/strings';
+import { nearestPharmacy, pharmaciesByDistance, type OnDutyPharmacy } from '../../app/src/common/pharmacies';
+import { kioskStrings } from '../../app/src/common/strings';
 import {
   mountTouchPanel, TOUCH_FITS, TOUCH_MS, type TimelineMeasure, type TimelineRow, type TouchFit,
-} from '../../app/src/kiosk/timeline';
+} from '../../app/src/common/timeline';
 import * as touchContent from '../../app/src/kiosk/touch-content';
 import { loadStopBoardRows, pharmacyDetailVariants, rowDetailVariants, STOP_BOARD_ROWS, stopBoardVariants, TIMETABLE_LINE_TRIPS } from '../../app/src/kiosk/touch-content';
 import { STOP_DEPARTURES_FIRST } from '../../app/src/transport/view';
@@ -106,7 +106,7 @@ const doc = (markup: string): HTMLElement => {
   return host;
 };
 
-describe('the stop board (kiosk/timeline.ts stopBoardVariants)', () => {
+describe('the stop board (common/timeline.ts stopBoardVariants)', () => {
   it('says it is loading until Sada\'s row renderer (its own chunk, off the wall\'s first screen) is in hand', async () => {
     const board = doc(stopBoardVariants(i18n, { name: STOP.name, rows: [arrival('t1', '6', 'Črnomerec', 3, true)], timetable: [], status: 'live' })[0]!);
     expect(text(board.querySelector('.k-touch-title'))).toBe('Trg bana J. Jelačića');
@@ -169,7 +169,7 @@ function row(extra: Partial<TimelineRow> & Pick<TimelineRow, 'id' | 'kind'>): Ti
   return { atMs: NOW + 3_600_000, always: false, title: '', sub: '', live: false, source: 'test', ...extra };
 }
 
-describe('a row\'s detail and the pharmacy (kiosk/timeline.ts)', () => {
+describe('a row\'s detail and the pharmacy (common/timeline.ts)', () => {
   it('prints the row\'s whole title and sub with its time and, for an event, the venue\'s address', () => {
     const event = row({ id: 'event:e1', kind: 'event', atMs: NOW + 26 * 3_600_000, title: 'Koncert gudačkog kvarteta u velikoj dvorani', titleShort: 'Koncert', sub: 'Kino Europa · tramvaj 6', subShort: 'Kino Europa' });
     const variants = rowDetailVariants(i18n, event, NOW, 'Varšavska 3');
@@ -210,7 +210,7 @@ describe('a row\'s detail and the pharmacy (kiosk/timeline.ts)', () => {
   });
 });
 
-describe('the touch panel (kiosk/timeline.ts mountTouchPanel)', () => {
+describe('the touch panel (common/timeline.ts mountTouchPanel)', () => {
   /** A box that holds only markup under `limit` characters. */
   const measureUnder = (limit: number): TimelineMeasure => ({
     box: (el) => ({ height: 400, width: 600, overflow: el.innerHTML.length > limit }),

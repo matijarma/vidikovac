@@ -14,7 +14,7 @@
     "build:prijava": "node scripts/build-prijava.mjs",
     "build:snimka": "node scripts/snimka/build.mjs",
     "snimka:upload": "node scripts/snimka/upload.mjs",
-    "build": "node scripts/build-hitno-style.mjs && vite build && tsc --noEmit -p worker/tsconfig.json",
+    "build": "node scripts/build-open-style.mjs && vite build && tsc --noEmit -p worker/tsconfig.json",
     "dev": "wrangler dev",
     "typecheck": "tsc --noEmit -p worker/tsconfig.json && tsc --noEmit -p app/tsconfig.json",
     "test": "vitest run --project unit --project workers",

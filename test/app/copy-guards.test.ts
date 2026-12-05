@@ -16,7 +16,7 @@ import type { ArrivalRow } from '../../shared/city/arrivals';
 import { stopDetailMarkup } from '../../app/src/transport/view';
 import * as sentenceModule from '../../app/src/city/sentence';
 import { acceptSentence, SENTENCE_FAMILIES } from '../../shared/kiosk/sentence';
-import { fill, kioskStrings } from '../../app/src/kiosk/strings';
+import { fill, kioskStrings } from '../../app/src/common/strings';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const read = (rel: string): string => readFileSync(join(ROOT, rel), 'utf8');

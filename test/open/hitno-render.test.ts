@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DISTRICTS } from '../../app/src/kiosk/districts';
+import { DISTRICTS } from '../../app/src/common/districts';
 import { ATTRIBUTION } from '../../worker/feed/registry';
 import type { FeedItem, ModuleSnapshot } from '../../worker/feed/schema';
 import { ASSEMBLY_PAGE, renderHitnoPage } from '../../worker/hitno/render';

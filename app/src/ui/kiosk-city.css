@@ -24,7 +24,7 @@
 .k-legend-dot{display:inline-block;width:.45em;height:.45em;border-radius:50%;background:var(--tone-bike)}
 /* The pharmacy's mark is a hollow ring in ink (map/overlays.ts placePharmacy), on the map at night only. */
 .k-legend-ring{display:inline-block;width:.9em;height:.9em;border-radius:50%;border:.14em solid currentColor;box-sizing:border-box}
-/* "U blizini" (kiosk/timeline.ts): the aside's list over the QR card. Whole rows, whole words: nothing here is cut
+/* "U blizini" (common/timeline.ts): the aside's list over the QR card. Whole rows, whole words: nothing here is cut
    with an ellipsis or clipped. Titles and subs wrap and a row takes the height its words need, never less than
    --k-nearby-row (64-92 px at the design size, times the zoom; the row's min-height, while the track is min-content
    so a crowded box never squeezes a row under its words and the overflow shows); timeline.ts measures the rows, prints a shorter
@@ -82,7 +82,7 @@
 .kiosk .k-nearby .k-dep-cell[data-headsign='0'] .k-dep-headsign{display:none}
 .kiosk[data-portrait='1'] .k-nearby .k-dep-cell{grid-template-areas:'badge time' 'head head'}
 .kiosk .k-nearby .nearby-row[data-kind='departures']+.nearby-row .k-nearby-mark::before{top:50%}
-/* The rail line (one row for every train, kiosk/timeline.ts railLineMarkup): the train badge over the station in the
+/* The rail line (one row for every train, common/timeline.ts railLineMarkup): the train badge over the station in the
    time column, the station as narrow as its longest word (so "Glavni kolodvor" stacks and never widens the column every
    row shares), the spine's mark as on any row, then one cell per train, its destination (whole words, at most two
    lines) over its time, both at the sub size: quieter than the trams. As the departures line's cells, none of it grows
@@ -151,7 +151,7 @@
 .k-settings .k-basics-head,.k-settings>.k-setup-actions,.k-settings>.k-setup-error{flex:none}
 .k-settings .k-settings-rows{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
 .k-eta-kind{display:block;font-size:var(--k-credit-size);font-weight:400}
-/* The read-only touch (WP2 step 9, [O-58]; kiosk/timeline.ts mountTouchPanel): a stop's board, a row's detail or the
+/* The read-only touch (WP2 step 9, [O-58]; common/timeline.ts mountTouchPanel): a stop's board, a row's detail or the
    pharmacy stands in the aside's box for 60 s, over the "U blizini" list, which keeps its layout under it (visibility,
    never display) so the wall returns to the list exactly as it was. The panel is in the DOM only while it shows
    something. Read tier for the title, the three departures, their line badges and their times, times the dark read

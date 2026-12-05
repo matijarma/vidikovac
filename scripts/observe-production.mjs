@@ -552,7 +552,7 @@ export const DESKTOP_READ_IN_PAGE = (spec) => {
  * selection left out for their third-party text and why, "count:2;link:1;instruction:1"
  * (app/src/city/nearby.ts skippedTextCensus, reasons in shared/kiosk/external-text.ts order); the
  * "U blizini" timeline (`nearby`) writes how many rows its render check dropped, a bare "1"
- * (app/src/kiosk/timeline.ts). Read on every rotation reading, recorded in rotation.jsonl and counted in
+ * (app/src/common/timeline.ts). Read on every rotation reading, recorded in rotation.jsonl and counted in
  * report.md; no threshold reads it, so it never moves the exit code.
  */
 export const SKIPPED_TEXT_SPEC = Object.freeze({ selector: '[data-skipped-text]' });

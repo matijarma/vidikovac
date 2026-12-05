@@ -1,7 +1,7 @@
 // Public presentation vocabulary. Deliberately separate from private browser
 // state: no query text, favorites, device coordinates, HTML or arbitrary camera.
 import type { LayerId } from './protocol';
-import { isAreaSlug } from './pairing/areas';
+import { isAreaSlug } from './city/areas';
 import { parseSelection, validLayer, type PublicSelection } from './public-selection';
 
 export const PRESENTATION_VERSION = 1 as const;

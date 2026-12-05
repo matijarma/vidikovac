@@ -1,7 +1,7 @@
 import type { PresentationState, PresentationTarget } from '../../../worker/presentation';
 import { publicItemKey, type CastState, type FeedSnapshots, type ScreenStop } from '../core/contracts';
 import type { I18n } from '../i18n/i18n';
-import { routeLongName } from '../kiosk/stops';
+import { routeLongName } from '../common/stops';
 import { escapeAttribute, escapeHtml } from '../ui/dom/escape';
 import { iconMarkup } from '../ui/icons';
 import type { CityState } from '../../../shared/city/types';

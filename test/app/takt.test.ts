@@ -9,7 +9,7 @@ import {
   ADVANCE_EVERY_BEATS, ADVANCE_LEAD_MS, beatIndex, candidateValue, EMPTY_HISTORY, FRESH_AFTER_MS, FRESH_MS, PAGE_EVERY_BEATS, PAGE_MAX_ROWS,
   REVEAL_EXEMPT_KINDS, REVEAL_GAP_BEATS, REVEAL_IMMINENT_MS, SOON_MS, takt, type TaktCandidate, type TaktHistory, type TaktKind, type TaktOptions,
 } from '../../shared/kiosk/takt';
-import { groupDepartures, taktCandidates } from '../../app/src/kiosk/timeline';
+import { groupDepartures, taktCandidates } from '../../app/src/common/timeline';
 import type { NearbyRow } from '../../app/src/city/nearby';
 import { sunTimes } from '../../app/src/ui/solar';
 

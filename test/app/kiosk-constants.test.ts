@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import en from '../../app/src/i18n/en.json';
 import hr from '../../app/src/i18n/hr.json';
 import { DOUBLE_TAP_MS, DOUBLE_TAP_SLOP_PX, LONG_PRESS_MS } from '../../app/src/kiosk/constants';
-import { TOUCH_FITS, TOUCH_MS } from '../../app/src/kiosk/timeline';
+import { TOUCH_FITS, TOUCH_MS } from '../../app/src/common/timeline';
 
 const APP = join(import.meta.dirname, '..', '..', 'app', 'src');
 const read = (rel: string): string => readFileSync(join(APP, rel), 'utf8');
@@ -34,8 +34,8 @@ describe('lane S constants', () => {
 });
 
 describe('S9 key groups', () => {
-  it('states the ownership at the top of kiosk/strings.ts', () => {
-    const head = read('kiosk/strings.ts').split('\n').slice(0, 12).join('\n');
+  it('states the ownership at the top of common/strings.ts', () => {
+    const head = read('common/strings.ts').split('\n').slice(0, 12).join('\n');
     for (const group of ['kiosk.nearby.*', 'kiosk.sentence.*', 'kiosk.handheld.*', 'kiosk.legend.{tram,bikes,culture}', 'kiosk.setup.*', 'kiosk.settings.*', 'sada.*', 'directory.*', 'arrivals.timetable', 'layers.u-pokretu']) {
       expect(head).toContain(group);
     }

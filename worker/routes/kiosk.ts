@@ -1,8 +1,7 @@
 import { SENTENCE_KICKERS, type SentenceRequest } from '../../shared/kiosk/sentence';
 import { SENTENCE_MAX_FACTS, SENTENCE_MAX_FACT_CHARS, writeSentences } from '../feed/sentences';
-import { clientIp, json } from '../http';
+import { clientIp, isSameOrigin, json, readCappedBody } from '../http';
 import type { RouteHandler } from '../index';
-import { isSameOrigin, readCappedBody } from './pairing';
 
 export const SENTENCE_BODY_MAX_BYTES = 8192;
 const PRIVATE = { 'cache-control': 'private, no-store' };

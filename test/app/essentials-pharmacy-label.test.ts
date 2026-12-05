@@ -4,12 +4,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import '../../shared/kiosk/external-text';
 import { createDefaultI18n } from '../../app/src/i18n/create-default-i18n';
-import { fill, kioskStrings } from '../../app/src/kiosk/strings';
+import { fill, kioskStrings } from '../../app/src/common/strings';
 import type { ModuleSnapshot } from '../../worker/feed/schema';
 
 const onDuty = vi.hoisted(() => ({ label: 'Trg bana J. Jelačića 3' }));
-vi.mock('../../app/src/kiosk/pharmacies', async (actual) => {
-  const real = await actual<typeof import('../../app/src/kiosk/pharmacies')>();
+vi.mock('../../app/src/common/pharmacies', async (actual) => {
+  const real = await actual<typeof import('../../app/src/common/pharmacies')>();
   return {
     ...real,
     nearestPharmacy: (stop: Parameters<typeof real.nearestPharmacy>[0]) => ({ ...real.nearestPharmacy(stop), label: onDuty.label }),

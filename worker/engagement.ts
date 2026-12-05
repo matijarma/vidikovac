@@ -29,7 +29,8 @@
 // that passed these filters, not a measure of people.
 import type { Env } from './env';
 import { isBot, isSpeculative } from './open/http';
-import { base64UrlDecode, base64UrlEncode, constantTimeEqual, hexEncode, hmacSha256, requireSecret, sha256, utf8 } from './pairing/tokens';
+import { base64UrlDecode, base64UrlEncode, constantTimeEqual, hexEncode, hmacSha256, sha256, utf8 } from './crypto';
+import { requireSecret } from './pairing/tokens';
 import {
   ENGAGEMENT_TOKEN_TTL_MS,
   ENGAGEMENT_VISIBLE_MS,
@@ -66,7 +67,7 @@ export const ENGAGEMENT_TOKEN_MAX_CHARS = 400;
  */
 export const ENGAGEMENT_EXCLUDE_HEADER = 'x-engagement-exclude';
 export const ENGAGEMENT_EXCLUDE_VALUES = ['dev', 'test', 'monitor'] as const;
-/** The e2e bypass header (worker/pairing/access.ts): a request carrying it is test traffic, whatever the environment. */
+/** The e2e bypass header (worker/access.ts): a request carrying it is test traffic, whatever the environment. */
 const E2E_BYPASS_HEADER = 'x-e2e-admin-bypass';
 
 /** The counter each milestone writes. */

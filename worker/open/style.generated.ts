@@ -1,77 +1,16 @@
-#!/usr/bin/env node
-// The inline stylesheets of /hitno and /open/, generated from tokens.css.
-//
-// Both pages answer under `default-src 'none'` with one inline <style> and no
-// other request (worker/security-headers.ts), so they cannot load
-// app/src/ui/tokens.css. Until wave 6 they carried a hand-copied palette that
-// drifted from the app's. This script copies the sRGB literals of the thirteen
-// colours the pages paint into worker/hitno/style.generated.ts, so the palette
-// has one source; test/open/hitno-style.test.ts fails when the committed copy
-// is behind, and test/app/contrast.test.ts measures the copy, not the source.
-//
-//   node scripts/build-hitno-style.mjs      (npm run build runs it first)
-//
-// The layout rules live here as well, next to the colours they use, because
-// the generated file is not edited by hand. The pages keep the system font
-// stack (R-K2): identity comes from the palette, the spacing and the badge
-// grammar, never from a font request.
-import { readFileSync, writeFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+// GENERATED FILE, do not edit. scripts/build-open-style.mjs writes it from the
+// sRGB literals of app/src/ui/tokens.css; `npm run build` runs the generator
+// first, and test/open/hitno-style.test.ts fails the moment this copy is
+// behind. /hitno and /open/ paint the app palette without loading a stylesheet.
 
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-export const TOKENS_PATH = resolve(ROOT, 'app/src/ui/tokens.css');
-export const OUTPUT_PATH = resolve(ROOT, 'worker/hitno/style.generated.ts');
+/** The palette, radii, targets and the system stack as custom properties, for a page that brings its own layout (the 429 page). */
+export const PAGE_PALETTE = `:root{color-scheme:light dark;--canvas:#f1f4f7;--canvas-deep:#e5eaf0;--surface-1:#fbfcfe;--surface-2:#eaf0f6;--ink:#142334;--muted:#47586d;--accent:#0751bf;--accent-deep:#093e8a;--warning:#89521a;--danger:#b72d39;--success:#176b56;--stroke:rgba(20, 35, 52, 0.15);--stroke-strong:rgba(20, 35, 52, 0.48);--r-lg:1rem;--r-md:.75rem;--target:2.75rem;--target-primary:3rem;--font:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+@media (prefers-color-scheme:dark){:root{--canvas:#111922;--canvas-deep:#0c131c;--surface-1:#192430;--surface-2:#23313f;--ink:#eef3fa;--muted:#b8c5d5;--accent:#84b5ff;--accent-deep:#b0cfff;--warning:#efbc76;--danger:#ff9aa5;--success:#79d5b4;--stroke:rgba(238, 243, 250, 0.16);--stroke-strong:rgba(238, 243, 250, 0.42)}}
+`;
 
-/** `[token name in tokens.css, custom property on the page]`, the thirteen colours the pages need. */
-export const PALETTE = Object.freeze([
-  ['canvas', 'canvas'],
-  ['canvas-deep', 'canvas-deep'],
-  ['surface-1', 'surface-1'],
-  ['surface-2', 'surface-2'],
-  ['text-primary', 'ink'],
-  ['text-muted', 'muted'],
-  ['accent', 'accent'],
-  ['accent-deep', 'accent-deep'],
-  ['warning', 'warning'],
-  ['danger', 'danger'],
-  ['success', 'success'],
-  ['border', 'stroke'],
-  ['border-strong', 'stroke-strong'],
-]);
-
-/**
- * The sRGB literal (`#hex` or `rgba(...)`) tokens.css writes for each palette
- * colour of one scheme. The OKLCH twins inside `@supports` never match: the
- * page states colour-scheme with plain sRGB, which every engine paints.
- * @returns {Record<string, string>}
- */
-export function readPalette(tokensCss, scheme) {
-  const out = {};
-  for (const [token, property] of PALETTE) {
-    const m = new RegExp(`--palette-${scheme}-${token}:\\s*(#[0-9a-fA-F]{6}|rgba?\\([^)]*\\))\\s*;`).exec(tokensCss);
-    if (!m) throw new Error(`tokens.css has no sRGB literal for --palette-${scheme}-${token}`);
-    out[property] = m[1].toLowerCase();
-  }
-  return out;
-}
-
-const declarations = (palette) => Object.entries(palette).map(([property, value]) => `--${property}:${value}`).join(';');
-
-/** Custom properties only: the palette, radii, targets and the system stack. */
-function paletteBlock(light, dark) {
-  return [
-    `:root{color-scheme:light dark;${declarations(light)};--r-lg:1rem;--r-md:.75rem;--target:2.75rem;--target-primary:3rem;` +
-      `--font:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}`,
-    `@media (prefers-color-scheme:dark){:root{${declarations(dark)}}}`,
-  ].join('\n');
-}
-
-// Shared by both pages: the canvas, links, the skip link, the wordmark with
-// its accent question mark, the h1 at display (1.75rem), the footer set.
-// Row titles are 600 because the system stack has no 500 face on Windows
-// (Segoe UI: 400, 600, 700); heads 700; prose 400.
-const BASE = `
+/** The one inline stylesheet of /hitno. */
+export const HITNO_STYLE = `:root{color-scheme:light dark;--canvas:#f1f4f7;--canvas-deep:#e5eaf0;--surface-1:#fbfcfe;--surface-2:#eaf0f6;--ink:#142334;--muted:#47586d;--accent:#0751bf;--accent-deep:#093e8a;--warning:#89521a;--danger:#b72d39;--success:#176b56;--stroke:rgba(20, 35, 52, 0.15);--stroke-strong:rgba(20, 35, 52, 0.48);--r-lg:1rem;--r-md:.75rem;--target:2.75rem;--target-primary:3rem;--font:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+@media (prefers-color-scheme:dark){:root{--canvas:#111922;--canvas-deep:#0c131c;--surface-1:#192430;--surface-2:#23313f;--ink:#eef3fa;--muted:#b8c5d5;--accent:#84b5ff;--accent-deep:#b0cfff;--warning:#efbc76;--danger:#ff9aa5;--success:#79d5b4;--stroke:rgba(238, 243, 250, 0.16);--stroke-strong:rgba(238, 243, 250, 0.42)}}
 *{box-sizing:border-box}
 html,body{margin:0;background:var(--canvas);color:var(--ink);font:1rem/1.4 var(--font);-webkit-text-size-adjust:100%}
 a{color:var(--accent);text-underline-offset:.15em}
@@ -88,12 +27,7 @@ footer.page{margin-top:2rem;padding-top:1rem;border-top:1px solid var(--stroke);
 footer.page p{max-width:68ch;margin:0 0 .5rem}
 .foot-links{display:flex;flex-wrap:wrap;gap:0 .5rem;list-style:none;margin:0;padding:0}
 .foot-links a{display:inline-flex;align-items:center;justify-content:center;min-height:var(--target);min-width:var(--target);padding:0 .25rem;border-radius:.25rem;font-weight:600}
-`;
 
-// /hitno: a 64rem measure, the sticky one-row table of contents at 48 px,
-// sections as content separated by hairlines, the emergency numbers as the
-// one set of tiles (the objects), 44 px targets on every link and summary.
-const HITNO = `
 html{scroll-padding-top:3.5rem}
 .wrap{max-width:64rem;margin:0 auto;padding:1rem 1rem 3rem}
 header{padding:0 0 1rem}
@@ -157,9 +91,26 @@ details[open]>summary::before{transform:translateY(.15rem) rotate(225deg)}
 @media print{html,body{background:#fff;color:#000;font-size:11pt}section{border-color:#999;break-inside:avoid}main,.safety-columns{display:block}nav.toc,.skip,.foot-links{display:none}a{color:#000}.numbers a,.numbers li:first-child a{background:transparent;color:#000;border:1px solid #999}a.ext[href]::after{content:" (" attr(href) ")";font-size:.8em;color:#555}}
 `;
 
-// /open/: a 46rem reading measure, one article per dataset separated by
-// hairlines, the downloads as 44 px buttons, the offer as a section.
-const OPEN = `
+/** The one inline stylesheet of /open/. */
+export const OPEN_STYLE = `:root{color-scheme:light dark;--canvas:#f1f4f7;--canvas-deep:#e5eaf0;--surface-1:#fbfcfe;--surface-2:#eaf0f6;--ink:#142334;--muted:#47586d;--accent:#0751bf;--accent-deep:#093e8a;--warning:#89521a;--danger:#b72d39;--success:#176b56;--stroke:rgba(20, 35, 52, 0.15);--stroke-strong:rgba(20, 35, 52, 0.48);--r-lg:1rem;--r-md:.75rem;--target:2.75rem;--target-primary:3rem;--font:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+@media (prefers-color-scheme:dark){:root{--canvas:#111922;--canvas-deep:#0c131c;--surface-1:#192430;--surface-2:#23313f;--ink:#eef3fa;--muted:#b8c5d5;--accent:#84b5ff;--accent-deep:#b0cfff;--warning:#efbc76;--danger:#ff9aa5;--success:#79d5b4;--stroke:rgba(238, 243, 250, 0.16);--stroke-strong:rgba(238, 243, 250, 0.42)}}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--canvas);color:var(--ink);font:1rem/1.4 var(--font);-webkit-text-size-adjust:100%}
+a{color:var(--accent);text-underline-offset:.15em}
+a:focus-visible,summary:focus-visible{outline:3px solid var(--accent);outline-offset:3px;border-radius:.25rem}
+.skip{position:absolute;left:-999px;top:1rem;z-index:3;display:inline-flex;align-items:center;min-height:var(--target);padding:0 1rem;border-radius:var(--r-md);background:var(--surface-1);color:var(--ink);font-weight:700}
+.skip:focus{left:1rem}
+.brand{display:inline-flex;align-items:center;min-height:var(--target);color:var(--ink);font-size:1.375rem;font-weight:700;letter-spacing:-.03em;text-decoration:none}
+.brand .mark{color:var(--accent)}
+h1{margin:.25rem 0 .5rem;font-size:1.75rem;line-height:1.2;font-weight:700;letter-spacing:-.02em}
+.lede{max-width:68ch;margin:0 0 .5rem;font-size:1rem;line-height:1.5}
+.stamp{margin:0;color:var(--muted);font-size:.8125rem}
+main{display:block}
+footer.page{margin-top:2rem;padding-top:1rem;border-top:1px solid var(--stroke);color:var(--muted);font-size:.8125rem;line-height:1.5}
+footer.page p{max-width:68ch;margin:0 0 .5rem}
+.foot-links{display:flex;flex-wrap:wrap;gap:0 .5rem;list-style:none;margin:0;padding:0}
+.foot-links a{display:inline-flex;align-items:center;justify-content:center;min-height:var(--target);min-width:var(--target);padding:0 .25rem;border-radius:.25rem;font-weight:600}
+
 .wrap{max-width:46rem;margin:0 auto;padding:1.5rem 1.5rem 4rem}
 header{padding:0 0 1rem}
 .lede{margin:0}
@@ -177,51 +128,3 @@ ul.dl a{display:inline-flex;align-items:center;min-height:var(--target);padding:
 @media (max-width:30rem){.wrap{padding:1rem 1rem 3rem}ul.dl li{flex:1 1 8rem}ul.dl a{width:100%;justify-content:center}}
 @media (min-width:60rem){.wrap{padding:3rem 2rem 5rem}header{padding-bottom:1.5rem}.lede{font-size:1.125rem}article,.offer{padding:2rem 0}}
 `;
-
-/** Backtick, `${` and backslash escaped so the CSS can sit inside a TypeScript template literal. */
-const literal = (css) => css.replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$\{/g, '\\${');
-
-/** The generated module's source and the palettes it embeds. */
-export function buildStyles(tokensCss) {
-  const light = readPalette(tokensCss, 'light');
-  const dark = readPalette(tokensCss, 'dark');
-  const palette = paletteBlock(light, dark);
-  const source = [
-    '// GENERATED FILE, do not edit. scripts/build-hitno-style.mjs writes it from the',
-    '// sRGB literals of app/src/ui/tokens.css; `npm run build` runs the generator',
-    '// first, and test/open/hitno-style.test.ts fails the moment this copy is',
-    '// behind. /hitno and /open/ paint the app palette without loading a stylesheet.',
-    '',
-    '/** The palette, radii, targets and the system stack as custom properties, for a page that brings its own layout (the 429 page). */',
-    `export const PAGE_PALETTE = \`${literal(palette)}\n\`;`,
-    '',
-    '/** The one inline stylesheet of /hitno. */',
-    `export const HITNO_STYLE = \`${literal(palette)}${literal(BASE)}${literal(HITNO)}\`;`,
-    '',
-    '/** The one inline stylesheet of /open/. */',
-    `export const OPEN_STYLE = \`${literal(palette)}${literal(BASE)}${literal(OPEN)}\`;`,
-    '',
-  ].join('\n');
-  return { source, light, dark };
-}
-
-function main() {
-  const { source } = buildStyles(readFileSync(TOKENS_PATH, 'utf8'));
-  let current = null;
-  try {
-    current = readFileSync(OUTPUT_PATH, 'utf8');
-  } catch {
-    current = null;
-  }
-  if (current === source) {
-    console.log('build-hitno-style: worker/hitno/style.generated.ts is current');
-    return;
-  }
-  writeFileSync(OUTPUT_PATH, source);
-  console.log('build-hitno-style: wrote worker/hitno/style.generated.ts');
-}
-
-const invoked = process.argv[1] ? resolve(process.argv[1]) : '';
-const self = fileURLToPath(import.meta.url);
-const isMain = process.platform === 'win32' ? invoked.toLowerCase() === self.toLowerCase() : invoked === self;
-if (isMain) main();
