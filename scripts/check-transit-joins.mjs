@@ -39,6 +39,15 @@ const ROOT = resolve(import.meta.dirname, '..');
 const BUCKET = 'kajima-recordings';
 const BATCH = /^zet-rt\/v2\/(\d{4})\/(\d{2})\/(\d{2})\/(\d{2})(\d{2})-\d+\.kjr\.gz$/;
 const BATCH_SECONDS = 120;
+/** How long after a boundary the twin may still be writing the batch that ended there. */
+const FLUSH_GRACE_SECONDS = 30;
+
+/** The clock the newest frame's age is measured against, for recordings listed at `listedAtSec`: the end of the
+ *  newest batch that can already be in R2 (the last 2-minute boundary at least FLUSH_GRACE before the listing).
+ *  Neither the open batch nor the time spent downloading counts as recorder lag. */
+export function freshnessClock(listedAtSec) {
+  return Math.floor((listedAtSec - FLUSH_GRACE_SECONDS) / BATCH_SECONDS) * BATCH_SECONDS;
+}
 export const JOIN_GATE = { overall: 0.98, route: 0.95, routeObservations: 30, frames: 10, spanSeconds: 600, observations: 100, latestAgeSeconds: 120,
   sourceUnscheduledMax: 0.05, deployedMargin: 0.005 };
 export const JOIN_EXIT = { pass: 0, 'join-regression': 1, 'candidate-inconsistent': 1, usage: 2, 'insufficient-evidence': 3, unavailable: 4 };
@@ -267,8 +276,8 @@ function graded(read, index, inDepot, grading = {}) {
 }
 
 export async function main(argv = process.argv.slice(2), deps = {}) {
-  const root = deps.root ?? ROOT, cfRead = deps.cf ?? cf;
-  const options = { frames: null, report: '.cache/transit-join-report.json', now: new Date().toISOString(), source: null };
+  const root = deps.root ?? ROOT, cfRead = deps.cf ?? cf, clock = deps.clock ?? (() => Date.now() / 1000);
+  const options = { frames: null, report: '.cache/transit-join-report.json', now: new Date(clock() * 1000).toISOString(), source: null };
   for (let i = 0; i < argv.length; i += 2) {
     const key = { '--frames': 'frames', '--report': 'report', '--now': 'now', '--source': 'source' }[argv[i]];
     if (!key || !argv[i + 1]) throw new GateError('usage', 'usage: check-transit-joins.mjs [--source <the candidate\'s source zip>] [--frames <private directory>] [--report <file>] [--now <ISO instant>]');
@@ -282,6 +291,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
   const grading = { source, deployed: deployedRelease?.index.tripsById ?? null };
   const since = Math.max(nowSec - 3600, Math.floor(Date.parse(release.builtAt) / 1000));
   const frames = [];
+  let listedAtSec = null;
   if (options.frames) {
     const dir = resolve(options.frames);
     let files;
@@ -312,6 +322,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
         if (page === 11) throw new GateError('unavailable', 'recording-list-page-limit');
       }
     }
+    listedAtSec = argv.includes('--now') ? nowSec : Math.floor(clock());
     const decoded = [];
     for (const item of batchesInWindow(items, since, nowSec)) {
       const started = Date.now();
@@ -331,11 +342,12 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     }
     for (const { feed } of sampleFrames(decoded, since, nowSec)) frames.push(graded(() => feed, index, inDepot, grading));
   }
-  const checkedAtSec = argv.includes('--now') ? nowSec : Math.floor(Date.now() / 1000);
+  // Recordings from R2: freshness at the listing, against the batch boundary; recorded frames: at the given clock.
+  const checkedAtSec = listedAtSec !== null ? freshnessClock(listedAtSec) : argv.includes('--now') ? nowSec : Math.floor(clock());
   const assessed = assessJoins(frames, checkedAtSec);
   const report = { ...assessed, ...(assessed.deployed ? { deployed: { releaseId: deployedRelease.releaseId, ...assessed.deployed } } : {}),
     sourceArchive: source ? release.sourceZipSha256 : null, releaseId: release.releaseId, feedVersion: release.feedVersion,
-    checkedAt: new Date(checkedAtSec * 1000).toISOString(), source: options.frames ? 'private-recordings' : 'production-recordings' };
+    checkedAt: new Date(checkedAtSec * 1000).toISOString(), ...(listedAtSec !== null ? { listedAt: new Date(listedAtSec * 1000).toISOString() } : {}), source: options.frames ? 'private-recordings' : 'production-recordings' };
   const file = resolve(root, options.report);
   await mkdir(dirname(file), { recursive: true }); await writeFile(file, JSON.stringify(report, null, 2) + '\n');
   console.log(JSON.stringify(report));
