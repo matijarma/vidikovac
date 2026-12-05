@@ -212,6 +212,7 @@ The broader proposal would reuse screens venues already own, bring local publish
 `app/` holds the interfaces, `worker/` the services, and `shared/` their common city and motion logic. `test/` and `e2e/` hold checks; `scripts/` contains builders, replay and review tools. `video/` holds the Remotion title and end cards of the demo video, cut to its [shot list](docs/video/shot-list.md).
 
 - [Product](PRODUCT.md) and [design](DESIGN.md): governing decisions.
+- [Rework, December 2026](docs/rework-2026-12.md): after the City declined the application on 4 December 2026, the app becomes a free, open web app run personally on Cloudflare's free plan, without public screens or sessions; its [execution plan](docs/rework-2026-12-plan/README.md) is in progress.
 - [Statistics recovery](docs/statistics-recovery-2026-11.md): the implementation waves, measurement contracts and qualification gates; [recovery operations](docs/recovery-operations.md): private state snapshots and isolated restore verification.
 - [Transit episodes](docs/transit-episodes.md): bounded passage evidence, independent history, planner candidates and integration requirements.
 - [P4 integration](docs/x4-integration.md): production observation wiring, validation and release boundaries.
