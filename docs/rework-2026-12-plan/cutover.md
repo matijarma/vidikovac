@@ -46,7 +46,7 @@ Its runner pushes timetable releases to `main` four times a day, and its seal re
 1. Stop and disable the old runner, and let a run already in progress finish. Disabling the timer does not stop its service:
    - `systemctl --user disable --now vidikovac-transit-maintenance.timer`;
    - wait for the service: `until [ "$(systemctl --user is-active vidikovac-transit-maintenance.service)" = inactive ]; do sleep 30; done` (`failed` also means no run is in progress; read its log first);
-   - verify: `systemctl --user is-enabled vidikovac-transit-maintenance.timer` prints `disabled`, and `is-active` prints `inactive` for both the timer and the service. The new installer refuses otherwise (step 6).
+   - verify: `systemctl --user is-enabled vidikovac-transit-maintenance.timer` prints `disabled`, and `is-active` prints `inactive` for both the timer and the service. The new installer refuses otherwise (step 7).
    
    Only then does the final R2 sync below start, so no old release lands after it.
 2. **Owner:**
@@ -58,18 +58,24 @@ Its runner pushes timetable releases to `main` four times a day, and its seal re
    - resync `transit/` with `--overwrite` (its registry `retained.json` was written only by the old runner until step 1), and `city/v1/` without it (the new CatalogueDO's `city/v1/manifest.json` is kept; chunks are content-addressed);
    - verify counts and hashes.
 4. Merge `rework/2026-12` into `main` and `git push origin main`. Verify the `Workers Builds: kajima` check and `/api/health`.
-5. Install the retargeted runner:
-   - `python3 scripts/install-transit-maintenance.py --access-env /data/projects/kajima/rework-private/new-account.env --account-id <new>` (dry run: check the units and the `config.json` it prints);
-   - the same with `--enable`: units `kajima-transit-maintenance.*`, their own state directory `~/.local/state/kajima-transit-maintenance`, check-only. It refuses while `vidikovac-transit-maintenance.timer` is still enabled (step 1);
+5. **Clear `LEGACY_ORIGIN`** before anything publishes: unset it on `kajima` in one commit on `main`, push, and verify the build check and `/api/health` again. From here on every chunk is served from `kajima-maps` alone, so the check below proves the migration, not the pull-through.
+6. **Verify the migrated chunks**, still before the new runner may publish:
+   - `node scripts/migrate-r2.mjs --from-account <old> --to-account <new> --prefix transit/ --prefix city/v1/ --dry-run`: `toCopy` is 0 for both, and `otherSize` names at most `city/v1/manifest.json`;
+   - for every chunk hash in the served `/data/transit-release.json` and in `transit/releases/retained.json`, `GET /api/city/chunks/<hash>.json` answers 200 and the body's SHA-256 is the hash;
+   - `/api/admin/transit/health` (Access) answers `ready` for the served release.
+
+   If any of this fails, stop: rerun step 3's resync, never publish over a gap.
+7. Install the retargeted runner, only after steps 5 and 6:
+   - `python3 scripts/install-transit-maintenance.py --access-env /data/projects/kajima/rework-private/new-account.env --account-id <new>` (dry run: check the units and the effective `config.json` it prints);
+   - the same with `--enable`: units `kajima-transit-maintenance.*`, their own state directory `~/.local/state/kajima-transit-maintenance`, check-only. It refuses unless systemd confirms the old timer and service are off (step 1). It also refuses a state directory overlapping the old runner's, and a config that names the old deployment;
    - one run without `--publish`: `systemctl --user start kajima-transit-maintenance.service`, then read `last-run.json`;
    - then `--enable --publish`. Each publish keeps the twin's checkpoint receipt in `runs/<id>/checkpoint.json`.
-6. **Owner:**
+8. **Owner:**
    - remove the `zagreb.aningfilm.hr` custom domain from the old Worker;
    - add a single redirect rule on the `aningfilm.hr` zone: `zagreb.aningfilm.hr/*` → `https://kajima.matijar.info/${1}`, 301, path and query kept.
    
    Then check that `/d/#layer=kultura` lands on `/#layer=kultura`, `/hitno` on `/`, and `/statistika/` on `/statistika/`.
-7. **Follow-up commit:**
-   - unset `LEGACY_ORIGIN`;
+9. **Follow-up commit** (`LEGACY_ORIGIN` is already cleared in step 5):
    - move `docs/statistics-recovery-2026-11.md`, `docs/recovery-operations.md`, `docs/rework-2026-12.md` and `docs/rework-2026-12-plan/` to `docs/history/`, with index lines;
    - update `docs/maintenance/transit-maintenance.md` for the new runner;
    - point the qualification seal at the unpacked v2 mirror.
@@ -88,4 +94,4 @@ Statistics keep accruing on whichever side is live.
 - the owner deletes the old Worker (and with it its Durable Objects);
 - the old buckets are deleted later, at the owner's discretion.
 
-**Memory and records:** close the run in `RUN.md`; update the project memory; move this plan to `docs/history/` (step 7 above).
+**Memory and records:** close the run in `RUN.md`; update the project memory; move this plan to `docs/history/` (step 9 above).
