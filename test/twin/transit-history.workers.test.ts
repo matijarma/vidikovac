@@ -461,7 +461,9 @@ describe('HistoryDO', () => {
     });
     expect(await h.exportDay('2026-11-23', at)).toBe(false);
     expect(await e.RECORDINGS!.head('private/history/2026-11-23.jsonl.gz')).not.toBeNull();
-    expect(await h.ingest(batch(2))).toMatchObject({ rejected: 'refused' });
+    // A late batch for the exported day is acknowledged (never retried) and nothing of it is kept.
+    expect(await h.ingest(batch(2))).toEqual({ duplicate: false });
+    expect((await h.read(query())).cells).toMatchObject([{ samples: 1 }]);
     await expect(Promise.resolve(h.exportDay('2026-11-25', at))).rejects.toThrow('not closed');
   });
   it('retains boarding bounds as actual passenger-wait kernel input and original expectations', async () => {
@@ -520,8 +522,10 @@ describe('HistoryDO', () => {
     })) });
     await runInDurableObject(h, (_i, ctx) => {
       const store = new HistoryStore(ctx.storage);
-      expect(store.finalizeDue(START + 4 * HOUR_MS)).toEqual({ hours: 2, more: false });
-      expect(store.finalizeDue(START + 4 * HOUR_MS)).toEqual({ hours: 0, more: false });
+      // One delivery only: its hours are finalised by the six-hour fallback.
+      expect(store.finalizeDue(START + 4 * HOUR_MS)).toMatchObject({ hours: 0, more: false });
+      expect(store.finalizeDue(START + 7 * HOUR_MS)).toMatchObject({ hours: 2, more: false });
+      expect(store.finalizeDue(START + 7 * HOUR_MS)).toMatchObject({ hours: 0, more: false });
       const cells = store.readCells({ ...query(START, START + 2 * HOUR_MS), platformId: 'platform' }).cells;
       expect(cells).toHaveLength(1); // the reader merges the two hourly cells
       for (const cell of cells) {

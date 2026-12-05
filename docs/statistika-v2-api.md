@@ -281,12 +281,18 @@ TwinDO extracts episodes in memory and delivers them every 15 minutes, one
 delivery per Zagreb month touched; a repeated delivery (same source and
 sequence) is recognised and never applied twice. HistoryDO owns expected
 opportunities, boarding evidence, coverage, completed waiting hours and
-civil-day/band rollups. An expectation is linked to the earliest stop visit
-that names it, by evidence time and then event, whatever order they arrived
-in. Its 15-minute alarm finalises an hour's passenger waits two hours after the
-hour ends (a waiting hour the kernel cannot resolve is counted and skipped, so
-it never holds back the others), and rolls up and exports a day six hours after
-it closes. Hourly partitions are kept 14 days, visits and expected boardings
+civil-day/band rollups. An expectation is linked to the latest stop visit that
+names it, by evidence time and then event, whatever order they arrived in: at
+an outbound terminal the twin first reports a stand without a departure and
+then the departure itself, and the departure is the passage. Its 15-minute
+alarm finalises the passenger waits of an hour once the twin has delivered
+its observations through two and a half hours after the hour starts, or six
+hours after the hour starts if deliveries stop; a waiting hour the kernel
+cannot resolve is counted and skipped, so it never holds back the others. A
+finalised hour is not recomputed. Night-line waits after midnight (lines 31
+to 34) are reported as unknown: the twin dates those passages by the calendar
+day while their timetable belongs to the previous service day. A day is rolled
+up and exported six hours after it closes. Hourly partitions are kept 14 days, visits and expected boardings
 3 days, rollups 91 days, and the daily private exports 120 days in R2 (older
 days are archived off-line). GET routes are read-only. The source timetable
 provides service spells and occurrence identities; a report request never

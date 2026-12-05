@@ -7,12 +7,15 @@
 // many routes it touches, and a read for one route decodes only that route's segment. Measured on the
 // sealed day 2026-12-03: a row per (hour, route) would have cost ~20 rows per delivery.
 //
-// Semantics are those of the pre-rewrite archive, reproduced exactly (test/twin/history-golden.workers.test.ts):
-// cells merge per (cell key, hour) in arrival order; coverage merges per (route, start); a visit is kept
-// once per event; an expectation's linked event is resolved from the ordered facts the old ingest applied
-// eagerly (the first visit naming it before its last insert, else the last one after); passenger waits
-// are finalised per (scope, hour) once the hour is two hours old; days roll up and export six hours after
-// they close; reports read rollups for whole-band days and hourly partitions otherwise.
+// Semantics are those of the pre-rewrite archive (test/twin/history-golden.workers.test.ts, and on the sealed
+// day 2026-12-03 scripts/history-sealed-day.mjs): cells merge per (cell key, hour) in arrival order; coverage
+// merges per (route, start); a visit is kept once per event; reports read rollups for whole-band days and
+// hourly partitions otherwise. Three rules are explicit where the old archive depended on arrival order or
+// stalled: an expectation links to the latest visit that names it (by evidence time, then event id); an
+// hour's passenger waits are finalised once the twin has delivered through 2 h 30 after the hour starts (or
+// 6 h after it starts, if deliveries stop), and a job the kernel refuses is counted and skipped; at the
+// service-date boundary of night lines a refused hour is retried with its own service spell only. Days roll
+// up and export six hours after they close.
 import { createHash } from 'node:crypto';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import {
@@ -49,6 +52,12 @@ export const DUPLICATE_WINDOW_MS = HOUR_MS;
 export const HISTORY_DELIVERY_BYTES = 24_000_000;
 /** Passenger-wait hours finalised per alarm turn; the rest continue one second later. */
 export const FINALIZE_HOURS_PER_TURN = 6;
+/** An hour [H, H+1h) is finalised once deliveries reach H + 2 h 30 (the guard hour after it, plus the
+ * twin's late finals and its send held until a checkpoint), or at H + 6 h whatever was delivered. */
+export const FINALIZE_AFTER_DELIVERED_MS = 2.5 * HOUR_MS;
+export const FINALIZE_FALLBACK_MS = 6 * HOUR_MS;
+/** Attempts at an hour whose finalisation itself fails before it is dropped and counted. */
+export const FINALIZE_HOUR_ATTEMPTS = 3;
 const FLEET = '';
 const LINKS = '#links';
 const BANDS = Object.keys(TRANSIT_BAND_HOURS) as TransitTimeBand[];
@@ -173,13 +182,21 @@ export interface HistoryState {
   /** Waiting jobs the kernel refused (counted, never retried), and the last few of them. */
   waitErrors: number;
   waitFailures: [string, string, string][];
+  /** An hour whose finalisation itself failed: attempts so far; dropped (and counted) after three. */
+  waitHourAttempts: Record<string, number>;
   /** Delivered items dropped: malformed, another month, or a day already exported. */
   dropped: number;
+  /** Dropped and ignored items by reason (invalid, other-month, sealed, floor), and deliveries left empty. */
+  droppedBy: Record<string, number>;
+  emptyDeliveries: number;
+  /** The largest throughMs of an accepted delivery: what the twin has sent so far. */
+  deliveredThroughMs: number | null;
   /** The day whose default report was last precomputed. */
   defaultReportThrough: string | null;
 }
 const EMPTY_STATE: HistoryState = { order: 0, firstCell: null, lastCell: null, through: null, firstVisit: null, waitHours: [],
-  openDays: [], prunedOn: null, lastDeliveryMs: null, waitErrors: 0, waitFailures: [], dropped: 0, defaultReportThrough: null };
+  openDays: [], prunedOn: null, lastDeliveryMs: null, waitErrors: 0, waitFailures: [], waitHourAttempts: {}, dropped: 0, droppedBy: {},
+  emptyDeliveries: 0, deliveredThroughMs: null, defaultReportThrough: null };
 
 export interface StorageCounters {
   rowsRead: number;
@@ -324,7 +341,8 @@ export class HistoryStore {
   }
   state(): HistoryState {
     const text = this.meta('state');
-    return text ? { ...EMPTY_STATE, ...(JSON.parse(text) as HistoryState) } : { ...EMPTY_STATE, waitHours: [], openDays: [], waitFailures: [] };
+    return text ? { ...EMPTY_STATE, ...(JSON.parse(text) as HistoryState) }
+      : { ...EMPTY_STATE, waitHours: [], openDays: [], waitFailures: [], waitHourAttempts: {}, droppedBy: {} };
   }
   saveState(state: HistoryState) {
     this.setMeta('state', JSON.stringify(state));
@@ -348,9 +366,11 @@ export class HistoryStore {
   // ---- delivery ----------------------------------------------------------------------------------
 
   /** Idempotent on (source, sequence): a repeated pair is a duplicate whatever its body, and writes nothing.
-   * Never throws: a malformed delivery is refused, a malformed item, an item of another month and an item of
-   * a day already rolled up and exported are dropped and counted. One transaction; one upsert per touched row. */
-  deliver(d: HistoryDelivery, nowMs: number): HistoryDeliveryAck {
+   * Never throws on content: a malformed delivery or one for another month is refused; a malformed item, an
+   * item of another month and an item of a day already exported are dropped, and an item before the floor is
+   * ignored, each counted by reason. A well-formed delivery is acknowledged even when nothing in it is kept,
+   * so the twin never retries it. One transaction; one upsert per touched row. */
+  deliver(d: HistoryDelivery, nowMs: number): HistoryDeliveryAck & { dropped?: Record<string, number> } {
     const refused = { accepted: false, duplicate: false };
     if (
       !d || d.version !== 2 || typeof d.source !== 'string' || !/^[\da-f]{64}$/.test(d.source) || !/^\d{4}-\d{2}$/.test(d.month)
@@ -386,38 +406,43 @@ export class HistoryStore {
         if (inMonth(at)) days.add(zagrebDate(at));
       const sorted = [...days].sort();
       const sealed = sorted.length ? this.sealedDays(sorted[0], sorted.at(-1)!) : new Set<string>();
-      let dropped = 0;
+      const dropped: Record<string, number> = {};
+      const drop = (reason: string) => ((dropped[reason] = (dropped[reason] ?? 0) + 1), false);
       // Days before the floor belong to legacy imports; days already exported are closed.
       const keep = (at: unknown): at is number => {
-        if (!inMonth(at)) return (dropped++, false);
+        if (!Number.isSafeInteger(at) || (at as number) <= 0) return drop('invalid');
+        if (!inMonth(at)) return drop('other-month');
         const day = zagrebDate(at);
-        if (sealed.has(day)) return (dropped++, false);
-        return floor === null || day >= floor;
+        if (sealed.has(day)) return drop('sealed');
+        return floor === null || day >= floor || drop('floor');
       };
-      const cells = d.cells.filter((c) => c && typeof c.routeId === 'string' && keep(c.bucketStartMs));
-      const visits: { visit: StoredVisit; scope: BoardingScope; index: number }[] = [];
-      d.visits.forEach((visit, index) => {
-        if (!visit || !keep(visit.evidenceThroughMs)) return;
+      const cells = d.cells.filter((c) => (c && typeof c.routeId === 'string' ? keep(c.bucketStartMs) : drop('invalid')));
+      const visits: { visit: StoredVisit; scope: BoardingScope }[] = [];
+      for (const visit of d.visits) {
+        if (!visit || !keep(visit.evidenceThroughMs)) continue;
         let projection: ReturnType<typeof projectBoardingProxy>;
         try { projection = projectBoardingProxy(visit); }
-        catch { dropped++; return; }
-        if (projection.kind === 'excluded' || visit.mode === null || visit.direction === null) return;
-        visits.push({ visit, index, scope: { ...projection.value.scope, mode: visit.mode, direction: visit.direction } });
-      });
-      const expected = d.expected.filter((e) => e && typeof e.key === 'string' && e.scope && typeof e.scope.routeId === 'string'
-        && keep(e.originalScheduledMs));
+        catch { drop('invalid'); continue; }
+        if (projection.kind === 'excluded' || visit.mode === null || visit.direction === null) continue;
+        visits.push({ visit, scope: { ...projection.value.scope, mode: visit.mode, direction: visit.direction } });
+      }
+      const expected = d.expected.filter((e) => (e && typeof e.key === 'string' && e.scope && typeof e.scope.routeId === 'string'
+        && e.epoch && typeof e.epoch === 'object' && typeof e.epoch.methodVersion === 'string' && typeof e.serviceSpellId === 'string'
+        ? keep(e.originalScheduledMs) : drop('invalid')));
       const coverage = d.coverage.filter((c) => {
         if (!c || !keep(c.fromMs)) return false;
-        if (!Number.isSafeInteger(c.toMs) || c.toMs <= c.fromMs || c.toMs - c.fromMs > HOUR_MS) return (dropped++, false);
+        if (!Number.isSafeInteger(c.toMs) || c.toMs <= c.fromMs || c.toMs - c.fromMs > HOUR_MS) return drop('invalid');
         return true;
       });
-      if (dropped) console.error(`[history] dropped-items count=${dropped} sequence=${d.sequence}`);
-      const items = d.cells.length + d.visits.length + d.expected.length + d.coverage.length;
-      if (items && !cells.length && !visits.length && !expected.length && !coverage.length) return refused;
+      const count = Object.entries(dropped).reduce((n, [reason, k]) => n + (reason === 'floor' ? 0 : k), 0);
+      if (count) console.error(`[history] dropped-items ${JSON.stringify(dropped)} sequence=${d.sequence}`);
       if (!month) this.setMeta('month', d.month);
       const state = this.state();
       state.order++;
-      state.dropped += dropped;
+      state.dropped += count;
+      for (const [reason, k] of Object.entries(dropped)) state.droppedBy[reason] = (state.droppedBy[reason] ?? 0) + k;
+      if (!cells.length && !visits.length && !expected.length && !coverage.length) state.emptyDeliveries++;
+      state.deliveredThroughMs = state.deliveredThroughMs === null ? d.throughMs : Math.max(state.deliveredThroughMs, d.throughMs);
       const partitions = new Map<number, SegmentRow>(), slots = new Map<number, SegmentRow>(), expectedRows = new Map<number, SegmentRow>();
       const open = new Set(state.openDays);
       // Cells, then visits, then expectations, then coverage: the old ingest's order.
@@ -427,6 +452,8 @@ export class HistoryStore {
         } catch {
           // A cell that cannot merge with the stored one of its key (another kind) would fail every retry.
           state.dropped++;
+          state.droppedBy.invalid = (state.droppedBy.invalid ?? 0) + 1;
+          dropped.invalid = (dropped.invalid ?? 0) + 1;
           continue;
         }
         state.firstCell = state.firstCell === null ? cell.bucketStartMs : Math.min(state.firstCell, cell.bucketStartMs);
@@ -492,7 +519,7 @@ export class HistoryStore {
       state.lastDeliveryMs = nowMs;
       this.saveState(state);
       this.q('INSERT INTO receipts VALUES (?,?,?,?)', d.source, d.sequence, hash, nowMs);
-      return { accepted: true, duplicate: false };
+      return { accepted: true, duplicate: false, ...(Object.keys(dropped).length ? { dropped } : {}) };
     });
   }
   private addCell(row: SegmentRow, cell: HistoryCell) {
@@ -634,9 +661,10 @@ export class HistoryStore {
 
   // ---- links and waiting -------------------------------------------------------------------------
 
-  /** The link rule: an expectation is linked to the earliest stored visit that names it, by evidence time
+  /** The link rule: an expectation is linked to the latest stored visit that names it, by evidence time
    * and then event id, among the month's visits from fromMs (27 hours before the earliest expectation asked
-   * about) to now. Arrival order plays no part. */
+   * about) to now. Arrival order plays no part. At an outbound terminal the twin first emits a stub visit
+   * and later one with the real departure, both naming the expectation: the later one is the passage. */
   linkedEvents(keys: ReadonlySet<string>, fromMs: number): Map<string, string> {
     const best = new Map<string, [number, string]>();
     if (!keys.size) return new Map();
@@ -646,7 +674,7 @@ export class HistoryStore {
         if (!keys.has(key)) continue;
         const event = row.get<VisitEntry[]>(route)![index].eventId;
         const prior = best.get(key);
-        if (!prior || at < prior[0] || (at === prior[0] && compareText(event, prior[1]) < 0)) best.set(key, [at, event]);
+        if (!prior || at > prior[0] || (at === prior[0] && compareText(event, prior[1]) > 0)) best.set(key, [at, event]);
       }
     }
     return new Map([...best].map(([key, [, event]]) => [key, event]));
@@ -749,8 +777,9 @@ export class HistoryStore {
         const message = error instanceof Error ? error.message : String(error);
         try {
           // Night lines at the service-date boundary: the twin labels a visit after midnight with the calendar
-          // date while the expectation it serves carries the trip's service date, so the two spells overlap.
-          // The hour's own spell is kept: its expectations, its visits, and visits linked to its expectations.
+          // date while the hour's expectations carry the trip's service date, so the two spells overlap. The
+          // hour keeps its own spell: its expectations and visits. Those mislabelled visits then count as not
+          // observed, so such an hour reads as unknown, never as a measured wait.
           cell = /different service spells overlaps/.test(message) ? this.waitCell(scope, hour, versions,
             ...HistoryStore.ownSpell(hour, expected, episodes), partitionRows) : null;
           if (!cell) throw error;
@@ -772,42 +801,66 @@ export class HistoryStore {
     void nowMs;
     return { added, errors, failures };
   }
-  /** The expectations and visits of the hour's own service spell (the spell most of its expectations carry,
-   * the earliest on a tie); a visit linked to one of those expectations takes the expectation's spell. */
+  /** The expectations and visits of the hour's own service spell: the spell most of its expectations carry,
+   * the earliest on a tie. */
   static ownSpell(hour: number, expected: ExpectedBoardingOccurrence[], episodes: StopVisit[]): [ExpectedBoardingOccurrence[], StopVisit[]] {
     const counts = new Map<string, number>();
     for (const e of expected) if (e.originalScheduledMs >= hour && e.originalScheduledMs < hour + HOUR_MS)
       counts.set(e.serviceSpellId, (counts.get(e.serviceSpellId) ?? 0) + 1);
     const spell = [...counts].sort((a, b) => b[1] - a[1])[0]?.[0];
     if (spell === undefined) return [[], []];
-    const own = expected.filter((e) => e.serviceSpellId === spell);
-    const served = new Set(own.map((e) => e.eventId).filter((id): id is string => id !== null));
-    const visits = episodes.flatMap((v) => v.serviceSpellId === spell ? [v]
-      : served.has(v.eventId) ? [{ ...v, serviceSpellId: spell }] : []);
-    return [own, visits];
+    return [expected.filter((e) => e.serviceSpellId === spell), episodes.filter((v) => v.serviceSpellId === spell)];
   }
 
-  /** Finalise due waiting hours (at or before now minus 2 h); returns whether more are due. */
-  finalizeDue(nowMs: number, limit = FINALIZE_HOURS_PER_TURN): { hours: number; more: boolean } {
+  /** Whether hour H can be finalised: its evidence has been delivered (and it is past the old archive's two
+   * hours after its start), or the fallback has passed. */
+  static finalizable(hour: number, nowMs: number, deliveredThroughMs: number | null): boolean {
+    return (nowMs >= hour + 2 * HOUR_MS && deliveredThroughMs !== null && deliveredThroughMs >= hour + FINALIZE_AFTER_DELIVERED_MS)
+      || nowMs >= hour + FINALIZE_FALLBACK_MS;
+  }
+
+  /** Finalise the hours that are due; returns whether more are due. An hour whose finalisation fails as a
+   * whole is retried on the next turns and dropped, counted, after FINALIZE_HOUR_ATTEMPTS: never a stall. */
+  finalizeDue(nowMs: number, limit = FINALIZE_HOURS_PER_TURN): { hours: number; more: boolean; failures: [string, string, string][] } {
     const state = this.state();
-    const due = state.waitHours.filter((h) => h < nowMs - 2 * HOUR_MS);
+    const due = state.waitHours.filter((h) => HistoryStore.finalizable(h, nowMs, state.deliveredThroughMs));
     let hours = 0;
-    for (const hour of due.slice(0, limit))
-      this.storage.transactionSync(() => {
-        const result = this.finalizeHour(hour, nowMs);
-        const next = this.state();
-        next.waitHours = next.waitHours.filter((h) => h !== hour);
-        next.waitErrors += result.errors;
-        if (result.failures.length) next.waitFailures = [...next.waitFailures, ...result.failures].slice(-50);
-        if (result.added) {
-          next.firstCell = next.firstCell === null ? hour : Math.min(next.firstCell, hour);
-          next.lastCell = next.lastCell === null ? hour : Math.max(next.lastCell, hour);
-          if (!next.openDays.includes(zagrebDate(hour))) next.openDays = [...next.openDays, zagrebDate(hour)].sort();
-        }
+    const failures: [string, string, string][] = [];
+    for (const hour of due.slice(0, limit)) {
+      try {
+        this.storage.transactionSync(() => {
+          const result = this.finalizeHour(hour, nowMs);
+          const next = this.state();
+          next.waitHours = next.waitHours.filter((h) => h !== hour);
+          delete next.waitHourAttempts[String(hour)];
+          next.waitErrors += result.errors;
+          if (result.failures.length) next.waitFailures = [...next.waitFailures, ...result.failures].slice(-50);
+          failures.push(...result.failures);
+          if (result.added) {
+            next.firstCell = next.firstCell === null ? hour : Math.min(next.firstCell, hour);
+            next.lastCell = next.lastCell === null ? hour : Math.max(next.lastCell, hour);
+            if (!next.openDays.includes(zagrebDate(hour))) next.openDays = [...next.openDays, zagrebDate(hour)].sort();
+          }
+          this.saveState(next);
+        });
+      } catch (error) {
+        // Rolled back; the attempt is counted outside the failed transaction.
+        const message = error instanceof Error ? error.message : String(error);
+        console.error(`[history] wait-hour-failed hour=${new Date(hour).toISOString()} ${message.slice(0, 160)}`);
+        const next = this.state(), key = String(hour), attempts = (next.waitHourAttempts[key] ?? 0) + 1;
+        if (attempts >= FINALIZE_HOUR_ATTEMPTS) {
+          const failure: [string, string, string] = [new Date(hour).toISOString(), '*', message.slice(0, 160)];
+          next.waitHours = next.waitHours.filter((h) => h !== hour);
+          delete next.waitHourAttempts[key];
+          next.waitErrors++;
+          next.waitFailures = [...next.waitFailures, failure].slice(-50);
+          failures.push(failure);
+        } else next.waitHourAttempts[key] = attempts;
         this.saveState(next);
-        hours++;
-      });
-    return { hours, more: due.length > limit };
+      }
+      hours++;
+    }
+    return { hours, more: due.length > limit, failures };
   }
 
   /** Waiting hours still open for a day (the old 25-hour job window). */

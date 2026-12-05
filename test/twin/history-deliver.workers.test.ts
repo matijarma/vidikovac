@@ -8,7 +8,7 @@ import { readTransitHistory } from '../../worker/twin/history-reader';
 import { HISTORY_DELIVERY_MS } from '../../worker/twin/history-delivery';
 import type { HistoryCoverage } from '../../worker/twin/history-batch';
 import { delivery } from './history-delivery-fixture';
-import { HistoryStore } from '../../worker/twin/history-archive';
+import { HistoryStore, SegmentRow, type ExpectedSegment } from '../../worker/twin/history-archive';
 import { crossingWait, expected, selection, stopDwell, visit } from './history-today-fixture';
 
 const ENV = env as unknown as Env;
@@ -67,23 +67,31 @@ describe('HistoryDO.deliver', () => {
     expect(cells.filter((c) => c.kind === 'stop-dwell')).toMatchObject([{ samples: 2 }]);
   });
 
-  it('never throws: refuses another month and a malformed delivery, drops bad items and closed days', async () => {
+  it('never throws: refuses another month and a malformed delivery, drops bad items, acknowledges what it cannot keep', async () => {
     const h = isolated();
     await h.deliver(full());
-    const refused = { accepted: false, duplicate: false };
+    const refused = { accepted: false, duplicate: false }, accepted = { accepted: true, duplicate: false };
     expect(await h.deliver({ ...delivery(2, at), month: '2026-12' })).toEqual(refused);
     expect(await h.deliver({ ...delivery(3, at), source: 'not-hex' })).toEqual(refused);
-    expect(await h.deliver(delivery(4, at, { cells: [stopDwell(Date.parse('2026-12-02T08:00:00Z'), 1, 2)] }))).toEqual(refused);
-    // A malformed visit and a slice of more than an hour are dropped; the rest of the delivery is kept.
+    // Well formed, but nothing in it can be kept (an item of another month): acknowledged, so never retried.
+    expect(await h.deliver(delivery(4, at, { cells: [stopDwell(Date.parse('2026-12-02T08:00:00Z'), 1, 2)] }))).toEqual(accepted);
+    // A malformed visit, an expectation without its epoch and a slice of more than an hour are dropped; the rest is kept.
+    const { epoch: _epoch, ...bare } = expected(at + 60_000);
     const mixed = await h.deliver(delivery(5, at, { visits: [{ ...visit(at, 'bad'), kind: 'nonsense' } as never, visit(at, 'good')],
-      coverage: [{ routeId: '17', fromMs: at, toMs: at + 2 * HOUR_MS, fresh: true, joined: true, sourceThroughMs: at }] }));
-    expect(mixed).toEqual({ accepted: true, duplicate: false });
+      expected: [bare as never], coverage: [{ routeId: '17', fromMs: at, toMs: at + 2 * HOUR_MS, fresh: true, joined: true, sourceThroughMs: at }] }));
+    expect(mixed).toEqual(accepted);
     expect((await h.tick(Date.parse('2026-11-26T12:00:00Z'))).exported).toEqual(['2026-11-24']);
+    // The day is exported: a late delivery for it is acknowledged and nothing of it is written but the receipt and state.
     const late = await measured(h, (i) => i.deliver(delivery(6, at, { visits: [visit(at, 'late')] })));
-    expect(late).toEqual({ result: refused, written: 0, alarms: 0 });
+    expect(late).toEqual({ result: accepted, written: 2, alarms: 0 });
+    expect(await measured(h, (i) => i.deliver(delivery(6, at, { visits: [visit(at, 'late')] })))).toEqual({ result: { accepted: false, duplicate: true }, written: 0, alarms: 0 });
     const lines = await exportLines(h, '2026-11-24');
     expect(lines.filter((l) => l.kind === 'visit').map((l) => (l.value as { eventId: string }).eventId))
       .toEqual(['private-event-a', 'private-event-good']);
+    await runInDurableObject(h, (_i, ctx) => {
+      expect(new HistoryStore(ctx.storage).state()).toMatchObject({ dropped: 5, emptyDeliveries: 2,
+        droppedBy: { 'other-month': 1, invalid: 3, sealed: 1 } });
+    });
   });
 
   it('ignores deliveries for days before the floor and keeps the rest of the delivery', async () => {
@@ -111,13 +119,14 @@ async function exportLines(h: DurableObjectStub<HistoryDO>, day: string) {
 }
 
 describe('the visit-to-expectation link rule', () => {
-  it('links an expectation to the earliest visit naming it, by evidence time then event id, whatever the arrival order', async () => {
+  it('links an expectation to the latest visit naming it, by evidence time then event id, whatever the arrival order', async () => {
     // The same visits and expectation on three days (exports are immutable and this file shares one bucket).
     const at = (day: number) => Date.parse('2026-11-20T07:00:00Z') + day * 86_400_000;
     const occurrence = (day: number) => ({ ...expected(at(day) + 20_000), key: `k${day}` });
     const named = (day: number) => (id: string, offset: number) => ({ ...visit(at(day) + offset, id), expectedKey: `k${day}` });
     const orders = [0, 1, 2].map((day) => {
       const v = named(day), e = occurrence(day);
+      // b has the latest evidence time; a and c share an earlier one.
       return day === 0 ? [{ visits: [v('b', 30_000)] }, { expected: [e] }, { visits: [v('c', 0)] }, { visits: [v('a', 0)] }]
         : day === 1 ? [{ visits: [v('a', 0), v('c', 0)] }, { expected: [e] }, { visits: [v('b', 30_000)] }]
           : [{ expected: [e] }, { visits: [v('c', 0), v('b', 30_000), v('a', 0)] }];
@@ -129,7 +138,7 @@ describe('the visit-to-expectation link rule', () => {
       // The alarm finalises the waits (which opens the day) and then rolls up and exports it.
       expect((await h.tick(Date.parse('2026-11-26T12:00:00Z'))).exported).toEqual([date]);
       const linked = (await exportLines(h, date)).filter((l) => l.kind === 'expected').map((l) => l.value);
-      expect(linked, date).toEqual([{ ...occurrence(day), eventId: 'private-event-a', observedService: true }]);
+      expect(linked, date).toEqual([{ ...occurrence(day), eventId: 'private-event-b', observedService: true }]);
     }
   });
 });
@@ -160,10 +169,15 @@ describe('waiting-time finalisation', () => {
       expect(() => store.waitCell(scope, hour, { learningVersion: 'restored', catalogueVersion: 'compat' }, occurrences,
         [ride(hour + 12 * 60_000, 'mislabeled', 'next-night', '2026-11-24')], new Map())).toThrow('different service spells overlaps');
     });
-    await h.tick(hour + 4 * HOUR_MS);
+    await h.tick(hour + 7 * HOUR_MS); // one delivery only: the six-hour fallback finalises its hours
     const { cells } = await h.read({ fromMs: hour, toMs: hour + HOUR_MS, windows: [{ fromMs: hour, toMs: hour + HOUR_MS }], resolution: 'hour',
       platformId: 'platform' });
     expect(cells.map((c) => c.kind)).toEqual(['passenger-wait']);
+    // The mislabelled passage is not counted, so the hour reads as unknown: never a measured wait.
+    const summary = cells[0].kind === 'passenger-wait' ? cells[0].summary : null;
+    expect(summary?.accounting).toMatchObject({ relevantExpected: 2, observed: 1 });
+    expect(summary?.whole).toMatchObject({ exposureMs: HOUR_MS, unknownMs: HOUR_MS, meanUpperSec: null });
+    expect(summary?.supported.exposureMs).toBe(0);
     await runInDurableObject(h, (_i, ctx) => {
       expect(new HistoryStore(ctx.storage).state()).toMatchObject({ waitErrors: 0, waitHours: [] });
     });
@@ -176,7 +190,7 @@ describe('waiting-time finalisation', () => {
       epoch: { ...expected(hour).epoch, compatibilityKey: null } };
     await h.deliver(delivery(1, hour, { expected: [broken, { ...expected(hour + 120_000), key: 'ok' }],
       cells: [stopDwell(hour, 1, 2)] }));
-    expect((await h.tick(hour + 3 * HOUR_MS)).more).toBe(false);
+    expect((await h.tick(hour + 6 * HOUR_MS)).more).toBe(false);
     await runInDurableObject(h, (_i, ctx) => {
       const state = new HistoryStore(ctx.storage).state();
       expect(state).toMatchObject({ waitErrors: 1, waitHours: [] });
@@ -185,6 +199,69 @@ describe('waiting-time finalisation', () => {
     const { cells } = await h.read({ fromMs: hour, toMs: hour + HOUR_MS, windows: [{ fromMs: hour, toMs: hour + HOUR_MS }], resolution: 'hour' });
     expect(cells.map((c) => c.kind).sort()).toEqual(['passenger-wait', 'stop-dwell']);
     expect((await h.tick(Date.parse('2026-11-20T06:00:00Z'))).exported).toEqual(['2026-11-19']);
+  });
+});
+
+describe('finalisation timing and stalls', () => {
+  it('finalises an hour once deliveries reach 2 h 30 after its start, or at 6 h without them', async () => {
+    const h = isolated();
+    const hour = Date.parse('2026-11-18T07:00:00Z');
+    await h.deliver(delivery(1, hour, { expected: [expected(hour + 60_000)] }));
+    const waiting = async () => runInDurableObject(h, (_i, ctx) => new HistoryStore(ctx.storage).state().waitHours);
+    await h.tick(hour + 2.5 * HOUR_MS);
+    expect(await waiting()).toEqual([hour]); // the old rule (2 h after the start) would have finalised it before its last delivery
+    let sequence = 2;
+    for (let t = hour + 900_000; t < hour + 2.25 * HOUR_MS; t += 900_000) await h.deliver(delivery(sequence++, t));
+    await h.tick(hour + 2.5 * HOUR_MS);
+    expect(await waiting()).toEqual([hour]);
+    await h.deliver(delivery(sequence++, hour + 2.25 * HOUR_MS)); // delivered through 2 h 30
+    await h.tick(hour + 2.5 * HOUR_MS);
+    expect(await waiting()).toEqual([]);
+    const other = isolated();
+    await other.deliver(delivery(1, hour, { expected: [expected(hour + 60_000)] }));
+    await other.tick(hour + 6 * HOUR_MS - 1);
+    expect(await runInDurableObject(other, (_i, ctx) => new HistoryStore(ctx.storage).state().waitHours)).toEqual([hour]);
+    await other.tick(hour + 6 * HOUR_MS);
+    expect(await runInDurableObject(other, (_i, ctx) => new HistoryStore(ctx.storage).state().waitHours)).toEqual([]);
+  });
+
+  it('drops an hour whose finalisation fails three times, counts it, and finishes the other hours and the export', async () => {
+    const h = isolated();
+    const hour = Date.parse('2026-11-17T07:00:00Z');
+    const later = hour + 4 * HOUR_MS;
+    await h.deliver(delivery(1, hour, { expected: [expected(hour + 60_000), expected(later + 60_000)], cells: [stopDwell(hour, 1, 2)] }));
+    // A job entry the finaliser cannot even parse: the hour throws outside the per-job catch.
+    await runInDurableObject(h, (_i, ctx) => {
+      const body = ctx.storage.sql.exec<{ body: ArrayBuffer }>('SELECT body FROM expected WHERE bucket=?', hour).one().body;
+      const row = new SegmentRow(body), segment = row.get<ExpectedSegment>(selection.routeId)!;
+      segment.jobs.push(['{not json', { learningVersion: 'restored', catalogueVersion: 'compat' }]);
+      row.set(selection.routeId, segment);
+      ctx.storage.sql.exec('UPDATE expected SET body=? WHERE bucket=?', row.encode().buffer as ArrayBuffer, hour);
+    });
+    const state = () => runInDurableObject(h, (_i, ctx) => new HistoryStore(ctx.storage).state());
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      await h.tick(later + 7 * HOUR_MS);
+      expect((await state()).waitHours, `attempt ${attempt}`).toEqual(attempt < 3 ? [hour] : []);
+    }
+    expect(await state()).toMatchObject({ waitErrors: 1, waitHourAttempts: {} });
+    expect((await state()).waitFailures.at(-1)).toEqual([new Date(hour).toISOString(), '*', expect.any(String)]);
+    const { cells } = await h.read({ fromMs: later, toMs: later + HOUR_MS, windows: [{ fromMs: later, toMs: later + HOUR_MS }], resolution: 'hour' });
+    expect(cells.map((c) => c.kind)).toEqual(['passenger-wait']);
+    expect((await h.tick(Date.parse('2026-11-18T06:00:00Z'))).exported).toEqual(['2026-11-17']);
+  });
+
+  it('ensureRunning re-arms a missing alarm only when the month has work, and is read-only otherwise', async () => {
+    const empty = isolated();
+    expect(await empty.ensureRunning()).toEqual({ alarmMs: null, armed: false });
+    const h = isolated();
+    await h.deliver(delivery(1, at, { cells: [stopDwell(at, 1, 2)] }));
+    const armed = await h.ensureRunning();
+    expect(armed.armed).toBe(false);
+    expect(armed.alarmMs).not.toBeNull();
+    await runInDurableObject(h, async (_i, ctx) => ctx.storage.deleteAlarm());
+    const again = await h.ensureRunning();
+    expect(again.armed).toBe(true);
+    expect(await runInDurableObject(h, (_i, ctx) => ctx.storage.getAlarm())).toBe(again.alarmMs);
   });
 });
 

@@ -36,17 +36,37 @@ export class HistoryDO extends DurableObject<Env> {
     this.store = new HistoryStore(ctx.storage);
   }
 
-  /** The twin's 15-minute delivery. Idempotent on (source, sequence); a day already rolled up and
-   * exported is answered {accepted:false, duplicate:false} and nothing is written. */
+  /** The clock of deliveries and alarms (a test drives the real alarm() through it). */
+  now(): number {
+    return Date.now();
+  }
+
+  /** The twin's 15-minute delivery. Idempotent on (source, sequence): a repeated pair is a duplicate and
+   * writes nothing. A well-formed delivery is acknowledged even when nothing in it is kept (items of an
+   * exported day or before the floor); only a malformed one, or one for another month, is refused. */
   async deliver(d: HistoryDelivery): Promise<HistoryDeliveryAck> {
-    const nowMs = Date.now();
-    const ack = this.store.deliver(d, nowMs);
+    const nowMs = this.now();
+    const { dropped, ...ack } = this.store.deliver(d, nowMs);
+    // One counter per reason a delivery lost items to; the exact counts stay in the month's state.
+    for (const reason of Object.keys(dropped ?? {})) recordMetric(this.env, 'twin_measurement', 'history-dropped', reason);
+    if (!ack.accepted && !ack.duplicate) recordMetric(this.env, 'twin_measurement', 'history-delivery', 'refused');
     if (ack.accepted) {
       // Normally a read: the alarm is already set within the next 15 minutes.
       const at = await this.ctx.storage.getAlarm();
       if (at === null || at > nowMs + HISTORY_DELIVERY_MS) await this.ctx.storage.setAlarm(nowMs + HISTORY_DELIVERY_MS);
     }
     return ack;
+  }
+
+  /** The cron watchdog's poke (it calls the last four months): re-arms a missing alarm when the month still
+   * has work or data to prune. Read-only when the alarm is set. */
+  async ensureRunning(): Promise<{ alarmMs: number | null; armed: boolean }> {
+    const at = await this.ctx.storage.getAlarm();
+    if (at !== null) return { alarmMs: at, armed: false };
+    if (this.store.empty() && !this.store.state().waitHours.length) return { alarmMs: null, armed: false };
+    const next = this.now() + 1000;
+    await this.ctx.storage.setAlarm(next);
+    return { alarmMs: next, armed: true };
   }
   /** Version-1 batches of the pre-rewrite twin outbox, applied as one delivery. Kept only until the
    * twin's own rewrite (lane L5) replaces the outbox; nothing in production calls it after that. */
@@ -162,6 +182,9 @@ export class HistoryDO extends DurableObject<Env> {
    * daily prune. `more` asks for another turn straight away. */
   async tick(nowMs: number): Promise<{ more: boolean; finalized: number; exported: string[] }> {
     const finalized = this.store.finalizeDue(nowMs);
+    for (const [, , reason] of finalized.failures.slice(0, 20))
+      recordMetric(this.env, 'twin_measurement', 'history-wait', /different service spells/.test(reason) ? 'spell-overlap'
+        : /null-time/.test(reason) ? 'null-time' : 'refused');
     const exported: string[] = [];
     let more = finalized.more;
     if (!more) {
@@ -230,7 +253,7 @@ export class HistoryDO extends DurableObject<Env> {
       [EDGE_TTL_HEADER]: String(TRANSIT_REPORT_TTL_SECONDS) } });
   }
   async alarm() {
-    const nowMs = Date.now(), state = this.store.state();
+    const nowMs = this.now(), state = this.store.state();
     const active = state.waitHours.length > 0 || state.openDays.length > 0
       || (state.lastDeliveryMs !== null && nowMs - state.lastDeliveryMs < 2 * HOUR_MS);
     // Re-armed first, so a failure below never leaves the month without its alarm. A month that only
@@ -238,7 +261,7 @@ export class HistoryDO extends DurableObject<Env> {
     const delay = active ? HISTORY_DELIVERY_MS : this.store.empty() ? null : DAY_MS;
     if (delay !== null) await this.ctx.storage.setAlarm(nowMs + delay);
     const result = await this.tick(nowMs);
-    if (result.more) await this.ctx.storage.setAlarm(Date.now() + 1000);
+    if (result.more) await this.ctx.storage.setAlarm(this.now() + 1000);
   }
 
   /** A legacy day (history-jsonl-v1, gzip) before the floor: its cells and coverage become the day's
@@ -299,7 +322,7 @@ export class HistoryDO extends DurableObject<Env> {
   }
 
   async fetch(request: Request): Promise<Response> {
-    const url = new URL(request.url), nowMs = Date.now();
+    const url = new URL(request.url), nowMs = this.now();
     const months = this.months();
     if (url.pathname === HISTORY_REPORT_PATH || url.pathname === STATISTIKA_V2_TODAY_PATH) {
       if (request.method !== 'GET' && request.method !== 'HEAD') return json({ error: 'method-not-allowed' }, 405, { allow: 'GET, HEAD' });
