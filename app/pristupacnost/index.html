@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Kaj ima? · Izjava o pristupačnosti</title>
-<meta name="description" content="Dobrovoljna izjava o pristupačnosti za Kaj ima?, s jednim prijavljenim odstupanjem.">
+<meta name="description" content="Dobrovoljna izjava o pristupačnosti za Kaj ima?: što je provjereno, poznata ograničenja i kako prijaviti prepreku.">
 <meta name="color-scheme" content="light dark">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/src/ui/tokens.css">
@@ -18,25 +18,25 @@
 </header>
 <main class="page">
   <h1 id="sadrzaj">Izjava o pristupačnosti</h1>
-  <p>Aning Film d.o.o. razvija Kaj ima? (zagreb.aningfilm.hr) s ciljem pristupačnosti prema smjernicama WCAG 2.2, razina AA. Ova izjava opisuje javno dostupan prototip i poznata ograničenja. Nije potvrda neovisne revizije pristupačnosti.</p>
-  <nav class="page-nav" aria-label="Na ovoj stranici"><a href="#uskladenost">Usklađenost</a><a href="#odstupanje">Vremensko ograničenje</a><a href="#podrska">Podržane mogućnosti</a><a href="#kontakt">Povratne informacije</a></nav>
+  <p>Matija Radeljak razvija i održava Kaj ima? s ciljem pristupačnosti prema smjernicama WCAG 2.2, razina AA. Izjava je dobrovoljna i nije potvrda neovisne revizije pristupačnosti.</p>
+  <nav class="page-nav" aria-label="Na ovoj stranici"><a href="#uskladenost">Usklađenost</a><a href="#ogranicenja">Poznata ograničenja</a><a href="#podrska">Podržane mogućnosti</a><a href="#kontakt">Povratne informacije</a></nav>
   <h2 id="uskladenost">Stupanj usklađenosti</h2>
-  <p>Prototip se provjerava automatiziranim testovima i pregledom u pregledniku. Posebno je prijavljeno vremensko ograničenje sesije. Provjera na fizičkim uređajima i s korisnicima pomoćnih tehnologija ostaje dio daljnje evaluacije.</p>
-  <h2 id="odstupanje">Prijavljeno odstupanje</h2>
-  <p>Odstupanje: vremensko ograničenje sesije. Prikaz nadzorne ploče traje najviše 10 minuta po skeniranju i ne može se produljiti, isključiti ni prilagoditi (WCAG 2.2, kriterij uspješnosti 2.2.1 Prilagodljivo vrijeme). Prije otključavanja prikazuje se trajanje, a sesija upozorava 60 i 20 sekundi prije isteka. Nakon isteka posljednji prikaz ostaje zamrznut, a dostupni izvozi ostaju uporabivi. Sigurnosni sloj /hitno radi javno, bez skeniranja i bez ograničenja trajanja; zaslon pruža pregled bez telefona, a dopušteni izvedeni podaci i poveznice na izvorne objave dostupni su bez kratke sesije. Posljednji otvoreni sloj čuva se lokalno u kartici i vraća pri sljedećem skeniranju. Tekst pretrage i filtri čuvaju se samo u sessionStorage te kartice kako bi preživjeli osvježavanje.</p>
-  <h2 id="podrska">Što smo napravili</h2>
+  <p>Aplikacija se provjerava automatiziranim testovima pristupačnosti i pregledom u pregledniku, u svijetloj i tamnoj temi, na širinama telefona i računala. Provjera s korisnicima pomoćnih tehnologija i na više fizičkih uređaja još nije provedena.</p>
+  <h2 id="ogranicenja">Poznata ograničenja</h2>
+  <p>Vozila i oznake na karti crtaju se kao slika, pa ih čitač zaslona ne čita pojedinačno. Isti polasci, stajališta i mjesta dostupni su kao popisi i kroz pretragu, bez karte.</p>
+  <h2 id="podrska">Što je napravljeno</h2>
   <ul>
     <li>Upozorenja i stanja izvora imaju tekstualne oznake, ne oslanjaju se samo na boju.</li>
-    <li>QR kod ima tekstualnu zamjenu, a kod se uvijek može upisati rukom; slova I, L i O ne postoje u kodu.</li>
-    <li>Odbrojavanje se može sakriti, a osvježavanje zaustaviti.</li>
-    <li>Izmjena istaknutog sadržaja na javnom zaslonu može se zaustaviti. Skeniranje ne mijenja njegov javni prikaz.</li>
-    <li>Raspored se provjerava do 200 posto zumiranja; poštuje se postavka smanjenog kretanja. Lagani prikaz ne učitava kartu ni web-fontove.</li>
+    <li>Aplikacija se može koristiti tipkovnicom, s vidljivim fokusom; ciljevi dodira veliki su najmanje 44 piksela.</li>
+    <li>Raspored se provjerava do 200 posto povećanja teksta; poštuje se postavka smanjenog kretanja.</li>
+    <li>Postoje svijetla i tamna tema. Lagani prikaz ne učitava kartu ni web-fontove.</li>
+    <li>Nema vremenskog ograničenja: ništa ne istječe i aplikacija se ne zatvara sama.</li>
   </ul>
   <h2 id="kontakt">Povratne informacije</h2>
-  <p>Ako naiđeš na prepreku, javi se na <a href="mailto:kontakt@aningfilm.hr">kontakt@aningfilm.hr</a>. Odgovaramo u roku od 15 dana.</p>
+  <p>Ako naiđeš na prepreku, opiši je u prijavi na GitHubu: <a href="https://github.com/matijarma/vidikovac/issues" rel="noopener noreferrer">github.com/matijarma/vidikovac/issues</a>. Prijave su javne, pa u njih ne upisuj osobne podatke.</p>
 </main>
 <footer class="page-foot">
-  <nav class="page-nav" aria-label="Stranice"><a href="/hitno">Sigurnost</a> <a href="/s/">Upiši kod</a> <a href="/izvori/">Izvori</a> <a href="/open/">Otvoreni podaci</a> <a href="/privatnost/">Privatnost</a> <a href="/pristupacnost/" aria-current="page">Pristupačnost</a></nav>
+  <nav class="page-nav" aria-label="Stranice"><a href="/">Aplikacija</a> <a href="/o-aplikaciji/">O aplikaciji</a> <a href="/statistika/">Statistika</a> <a href="/izvori/">Izvori</a> <a href="/open/">Otvoreni podaci</a> <a href="/privatnost/">Privatnost</a> <a href="/pristupacnost/" aria-current="page">Pristupačnost</a></nav>
 </footer>
 <script type="module" src="/src/entries/static.ts"></script>
 </body>

@@ -60,6 +60,7 @@ export default defineConfig({
         prijava: page('app/prijava/index.html'),
         statistika: page('app/statistika/index.html'),
         snimka: page('app/snimka/index.html'),
+        'o-aplikaciji': page('app/o-aplikaciji/index.html'),
         // The owner's review grid (/dev/): / at phone and desk widths, linked from none.
         dev: page('app/dev/index.html'),
       },

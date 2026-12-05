@@ -1,15 +1,32 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import config from '../../vite.config';
+import { SITE } from '../../shared/site';
+import { PAGE_LINKS, renderOpenIndex } from '../../worker/open/index-page';
+import { staticPageSurface } from '../../app/src/engagement-hooks';
 
 const read = (path: string): string => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
-const DEVIATION =
-  'Odstupanje: vremensko ograničenje sesije. Prikaz nadzorne ploče traje najviše 10 minuta po skeniranju i ne može se produljiti, isključiti ni prilagoditi (WCAG 2.2, kriterij uspješnosti 2.2.1 Prilagodljivo vrijeme).';
+
+/** The shared page nav ("Stranice") of a page: each link's href, its label and whether it is the current page. */
+function pageNav(html: string): { href: string; label: string; current: boolean }[] {
+  const nav = /<nav class="page-nav" aria-label="Stranice">([\s\S]*?)<\/nav>/.exec(html)?.[1];
+  if (nav === undefined) throw new Error('no page nav');
+  return [...nav.matchAll(/<a href="([^"]+)"( aria-current="page")?>([^<]+)<\/a>/g)].map((m) => ({ href: m[1]!, label: m[3]!, current: Boolean(m[2]) }));
+}
+/** Every page with the shared nav, and the page it marks as current (null: none of the seven). */
+const NAV_PAGES = [
+  ['app/o-aplikaciji/index.html', '/o-aplikaciji/'],
+  ['app/izvori/index.html', '/izvori/'],
+  ['app/privatnost/index.html', '/privatnost/'],
+  ['app/pristupacnost/index.html', '/pristupacnost/'],
+  ['app/statistika/index.html', '/statistika/'],
+  ['app/snimka/index.html', null],
+] as const;
 
 describe('vite multi-page inputs', () => {
   it('builds every page of the product', () => {
     const input = (config as { build?: { rollupOptions?: { input?: Record<string, string> } } }).build!.rollupOptions!.input!;
-    expect(Object.keys(input).sort()).toEqual(['dev', 'index', 'izvori', 'prijava', 'pristupacnost', 'privatnost', 'snimka', 'statistika'].sort());
+    expect(Object.keys(input).sort()).toEqual(['dev', 'index', 'izvori', 'o-aplikaciji', 'prijava', 'pristupacnost', 'privatnost', 'snimka', 'statistika'].sort());
     for (const path of Object.values(input)) expect(path.endsWith('index.html')).toBe(true);
   });
   it('injects the source list into /izvori at build time', () => {
@@ -42,8 +59,9 @@ describe('static pages', () => {
     expect(html).toContain('<!--IZVORI-->');
     expect(html).not.toMatch(/<script(?![^>]*\bsrc=)/);
   });
-  it('every prose page has a skip link, the accent wordmark, one h1 and the shared six-link footer, the current page marked', () => {
+  it('every prose page has a skip link, the accent wordmark, one h1 and the shared seven-link footer, the current page marked', () => {
     for (const [path, current] of [
+      ['app/o-aplikaciji/index.html', '/o-aplikaciji/'],
       ['app/izvori/index.html', '/izvori/'],
       ['app/privatnost/index.html', '/privatnost/'],
       ['app/pristupacnost/index.html', '/pristupacnost/'],
@@ -56,13 +74,10 @@ describe('static pages', () => {
       expect(skip, path).toBeTruthy();
       expect(html, path).toContain(`id="${skip![1]}"`);
       expect(html, path).toContain('Kaj ima<span class="mark">?</span>');
-      for (const href of ['/hitno', '/s/', '/izvori/', '/open/', '/privatnost/', '/pristupacnost/']) {
-        expect(html, `${path} ${href}`).toContain(`href="${href}"`);
-      }
       expect(html, path).toContain(`href="${current}" aria-current="page"`);
       expect(html, path).not.toContain('data-testid="lang-slot"');
       expect(html, path).toContain('<html lang="hr">');
-      // D-F19: the chrome sits outside main, as on / and /statistika: the wordmark in the banner, the six links in the contentinfo.
+      // D-F19: the chrome sits outside main, as on / and /statistika: the wordmark in the banner, the seven links in the contentinfo.
       const [head, rest] = html.split('<main class="page">');
       expect(rest, path).toBeDefined();
       expect(head, path).toMatch(/<header class="page-head">\s*<p class="page-nav"><a class="page-brand" href="\/">/);
@@ -72,7 +87,7 @@ describe('static pages', () => {
       expect(after, path).toMatch(/^\s*<footer class="page-foot">\s*<nav class="page-nav" aria-label="Stranice">/);
     }
   });
-  it('/statistika is a prose-family page: skip link, wordmark, one h1, the six-link footer, a GET form in search, method prose that stands without JS', () => {
+  it('/statistika is a prose-family page: skip link, wordmark, one h1, the shared footer, a GET form in search, method prose that stands without JS', () => {
     const html = read('app/statistika/index.html');
     expect(html).toContain('<html lang="hr">');
     expect(html).not.toContain('<style>');
@@ -83,7 +98,6 @@ describe('static pages', () => {
     expect(html).toContain('Kaj ima<span class="mark">?</span>');
     expect(html).toContain('<link rel="stylesheet" href="/src/ui/tokens.css">');
     expect(html).toContain('src="/src/entries/statistika.ts"');
-    for (const href of ['/hitno', '/s/', '/izvori/', '/open/', '/privatnost/', '/pristupacnost/']) expect(html, href).toContain(`href="${href}"`);
     // The filters are one native GET form inside <search>, submitted explicitly.
     const search = html.split('<search')[1]!.split('</search>')[0]!;
     expect(search).toMatch(/<form [^>]*method="get"[^>]*action="\/statistika\/"/);
@@ -100,7 +114,7 @@ describe('static pages', () => {
     const code = ['app/src/entries/statistika.ts', ...readdirSync(new URL('../../app/src/statistika/', import.meta.url)).filter((f) => f.startsWith('v2-')).map((f) => `app/src/statistika/${f}`)].map(read).join('\n');
     expect(code).not.toMatch(/sendBeacon|\/api\/(?!statistika|city\/arrivals)/);
   });
-  it('/snimka follows /statistika: skip link, wordmark, one h1, the six-link footer, the five chips and seven sections, prose and sources that stand without JS', () => {
+  it('/snimka follows /statistika: skip link, wordmark, one h1, the shared footer, the five chips and seven sections, prose and sources that stand without JS', () => {
     const html = read('app/snimka/index.html');
     expect(html).toContain('<html lang="hr">');
     expect(html).not.toContain('<style>');
@@ -114,7 +128,7 @@ describe('static pages', () => {
     }
     expect(html).toContain('src="/src/entries/theme-init.ts"');
     expect(html).toContain('src="/src/entries/snimka.ts"');
-    for (const href of ['/hitno', '/s/', '/izvori/', '/open/', '/privatnost/', '/pristupacnost/', '/statistika/', '/prijava/']) expect(html, href).toContain(`href="${href}"`);
+    for (const href of ['/statistika/', '/prijava/']) expect(html, href).toContain(`href="${href}"`);
     expect(html).toContain('<noscript>');
     // v3 (V3-20): five chips in the bar, in order; the hero has none. Seven sections in reading order.
     const chips = ['snimka', 'pokazuje', 'zaslon', 'tijek', 'podaci'];
@@ -166,34 +180,87 @@ describe('static pages', () => {
       }
     }
   });
-  it('/privatnost lists the ten privacy points and no inline script', () => {
+  // Rework 2026-12: the privacy and accessibility pages are rewritten short for a personally run app without screens or sessions.
+  it('/privatnost is short: what stays on the device, what reaches the server, Cloudflare, logs, the operator and the contact', () => {
     const html = read('app/privatnost/index.html');
-    for (let i = 1; i <= 10; i += 1) expect(html).toContain(`id="tocka-${i}"`);
-    expect(html).toContain('Voditelj obrade je Aning Film d.o.o.');
-    expect(html).toContain('evaluation (aktivnosti privremenih zaslona');
-    expect(html).toContain('U aplikaciji ne pohranjujemo IP adresu, korisnički agent ni trajni identifikator posjetitelja.');
+    const points = [...html.matchAll(/<li id="tocka-(\d+)">/g)].map((m) => Number(m[1]));
+    expect(points).toEqual([1, 2, 3, 4, 5, 6]);
+    for (const text of [
+      'Spremljene linije, stajališta i mjesta',
+      'ne šalje se poslužitelju',
+      'Cloudflare',
+      'page_visible',
+      'page_engaged',
+      'bez identifikatora',
+      'Do Not Track',
+      'Global Privacy Control',
+      'najviše 3 dana',
+      `Voditelj obrade je ${SITE.operator}`,
+      `href="${SITE.contactUrl}"`,
+      'učitavaju se s iste domene',
+    ]) expect(html, text).toContain(text);
     expect(html).not.toContain('tile.openstreetmap.org');
-    expect(html).toContain('učitavaju se s iste domene');
-    expect(html).toContain('Zaslon i telefon smiju biti na istom Wi-Fiju.');
-    expect(html).not.toContain('Cloudflare Access');
-    expect(html).toContain('Stvaranje zaslona je javno, bez prijave.');
-    expect(html).toContain('sažetak mrežne adrese');
-    expect(html).toContain('nema prijave ni autentikacijskog kolačića');
-    expect(html).toContain('Izvorni kod prototipa javan je od 15. rujna 2026.');
-    expect(html).toContain('token za nastavak sesije, token kojim ta sesija dohvaća podatke');
-    expect(html).toContain('U localStorage ostaju tema, jezik, lagani prikaz, spremljene linije, stajališta i mjesta te prekidači isticanja u aplikaciji');
-    expect(html).toContain('Tekst pretrage i filtri ostaju u sessionStorage');
-    expect(html).toContain('pri izričitom prikazivanju šalje se samo odabrani javni pogled');
-    expect(html).toContain('zaokruženi na 5, a ćelije s manje od 10 presavijene u „ostalo“');
+    expect(html).not.toMatch(/Aning|kontakt@|zaslon|sesij|skenir|kamer|Grad Zagreb dobiva|grad\.csv|session_start|hitno/i);
     expect(html).not.toMatch(/<script(?![^>]*\bsrc=)/);
   });
-  it('/pristupacnost carries the deviation clause verbatim from the spec', () => {
+  it('/pristupacnost names the operator and the contact and declares no session deviation', () => {
     const html = read('app/pristupacnost/index.html');
-    expect(html).toContain(DEVIATION);
-    expect(html).toContain('Sigurnosni sloj /hitno radi javno, bez skeniranja i bez ograničenja trajanja');
-    expect(html).toContain('Posljednji otvoreni sloj čuva se lokalno u kartici i vraća pri sljedećem skeniranju.');
-    expect(html).not.toContain('kvaliteta zraka');
-    expect(html).not.toContain('izvorni kod objavljen');
+    expect(html).toContain(`${SITE.operator} razvija i održava Kaj ima?`);
+    expect(html).toContain(`href="${SITE.contactUrl}"`);
+    expect(html).toContain('WCAG 2.2, razina AA');
+    expect(html).not.toMatch(/2\.2\.1|10 minuta|Odstupanje: vremensko|Aning|kontakt@|javn\w* zaslon|sesij|skenir|QR|hitno|15 dana/i);
     expect(html).not.toMatch(/<script(?![^>]*\bsrc=)/);
+  });
+  // The about page replaces the landing page: the seven sections of the definition's /o-aplikaciji/ row, in order, plain.
+  it('/o-aplikaciji has the seven sections in order, links what is inside and takes contact through GitHub Issues only', () => {
+    const html = read('app/o-aplikaciji/index.html');
+    expect(html).toContain('<html lang="hr">');
+    const ids = [...html.matchAll(/<section id="([\w-]+)"/g)].map((m) => m[1]);
+    expect(ids).toEqual(['sto-je', 'tko', 'nastanak', 'sadrzaj-aplikacije', 'privatnost', 'kod', 'kontakt']);
+    expect((html.match(/<section\b/g) ?? []).length).toBe(7);
+    const section = (id: string) => html.slice(html.indexOf(`<section id="${id}"`), html.indexOf('</section>', html.indexOf(`<section id="${id}"`)));
+    expect(section('tko')).toContain(SITE.operator);
+    expect(section('nastanak')).toContain('4. prosinca 2026.');
+    expect(section('nastanak')).toContain('href="/prijava/"');
+    for (const href of ['/izvori/', '/statistika/', '/open/', '/snimka/']) expect(section('sadrzaj-aplikacije'), href).toContain(`href="${href}"`);
+    expect(section('privatnost')).toContain('href="/privatnost/"');
+    expect(section('kod')).toContain(`href="${SITE.repo}"`);
+    expect(section('kod')).toContain('AGPL-3.0-or-later');
+    expect(section('kontakt')).toContain(`href="${SITE.contactUrl}"`);
+    expect(html).not.toMatch(/mailto:|@[a-z]+\.[a-z]/i);
+    expect(html).toContain('src="/src/entries/static.ts"');
+    expect(staticPageSurface('/o-aplikaciji/')).toBe('about');
+  });
+});
+
+describe('the shared page nav (rework 2026-12)', () => {
+  it('PAGE_LINKS is the seven pages, with no /hitno and no /s/', () => {
+    expect(PAGE_LINKS.map(([href]) => href)).toEqual(['/', '/o-aplikaciji/', '/statistika/', '/izvori/', '/open/', '/privatnost/', '/pristupacnost/']);
+  });
+  it.each(NAV_PAGES)('%s carries the same seven links as /open/, in order, the current page marked', (path, current) => {
+    const nav = pageNav(read(path));
+    expect(nav.map(({ href, label }) => [href, label])).toEqual(PAGE_LINKS.map(([href, label]) => [href, label]));
+    expect(nav.filter((l) => l.current).map((l) => l.href)).toEqual(current ? [current] : []);
+  });
+  it('/open/ renders the same seven links', () => {
+    const nav = pageNav(renderOpenIndex(SITE.origin, new Date('2026-12-05T12:00:00Z')).replace('<nav aria-label="Stranice"><ul class="foot-links">', '<nav class="page-nav" aria-label="Stranice">').replace(/<\/?li>/g, ''));
+    expect(nav.map(({ href, label }) => [href, label])).toEqual(PAGE_LINKS.map(([href, label]) => [href, label]));
+  });
+});
+
+describe('no page tells the old story (rework 2026-12)', () => {
+  // /prijava/ and /snimka/ are records of their time and keep their wording; every other page tells the new truth.
+  const FORBIDDEN = /aningfilm|kontakt@|\/hitno|\/s\/|sesij|skenir|javni zaslon/i;
+  const pages = [
+    'app/index.html', 'app/dev/index.html', 'app/o-aplikaciji/index.html', 'app/izvori/index.html', 'app/privatnost/index.html',
+    'app/pristupacnost/index.html', 'app/statistika/index.html',
+  ];
+  it.each(pages)('%s', (path) => {
+    expect(read(path)).not.toMatch(FORBIDDEN);
+  });
+  it('/open/, and the wording of the /izvori/ render', () => {
+    expect(renderOpenIndex(SITE.origin, new Date('2026-12-05T12:00:00Z'))).not.toMatch(FORBIDDEN);
+    // The processing note (izvori.json "obrada") and the source rows are lane L8's; this lane owns the page's own wording.
+    expect(read('app/src/izvori-render.ts')).not.toMatch(/javn\w* zaslon|—/);
   });
 });

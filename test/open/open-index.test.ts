@@ -87,8 +87,9 @@ describe('renderOpenIndex', () => {
     expect(html).not.toMatch(/Sve što (nadzorna ploča|kiosk)[^.]*bez skeniranja[^.]*objavljeno/i);
     expect(html).toMatch(/otvorene? razine[^.]*objavljen/i);
     expect(html).not.toContain('Grad javlja');
-    expect(html).toContain('Iznimka su podaci modula sesijske razine koje javni zaslon prikazuje prije skeniranja, poput vozila, vremena i događanja: ovdje se ne objavljuju.');
-    expect(html).toMatch(/sesijske razine/i);
+    // Rework 2026-12: no screen and no session any more; the exception is named by what the app only shows.
+    expect(html).toContain('Podaci ostalih modula, poput vozila, vremena i događanja, aplikacija samo prikazuje: ovdje se ne objavljuju.');
+    expect(/<p class="lede">([\s\S]*?)<\/p>/.exec(html)![1]).not.toMatch(/sesij|zaslon|skenir/i);
     expect(html).toMatch(/(ne objavljuj[eu]|nije objavlj)/i);
   });
 });
@@ -104,8 +105,10 @@ describe('renderOpenIndex composition (T6.1)', () => {
 
   it('ends with the shared footer set, the current page marked', () => {
     const footer = html.slice(html.indexOf('<footer'));
-    expect(footer).toContain('<a href="/hitno">Sigurnost</a>');
-    expect(footer).toContain('<a href="/s/">Upiši kod</a>');
+    expect(footer).toContain('<a href="/">Aplikacija</a>');
+    expect(footer).toContain('<a href="/o-aplikaciji/">O aplikaciji</a>');
+    expect(footer).toContain('<a href="/statistika/">Statistika</a>');
+    expect(footer).not.toMatch(/\/hitno|\/s\//);
     expect(footer).toContain('<a href="/izvori/">Izvori</a>');
     expect(footer).toContain('<a href="/open/" aria-current="page">Otvoreni podaci</a>');
     expect(footer).toContain('<a href="/privatnost/">Privatnost</a>');

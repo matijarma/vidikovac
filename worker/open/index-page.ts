@@ -37,10 +37,15 @@ export function staticAttribution(text: string): string {
     .trim();
 }
 
-/** The footer set every public page shares (/hitno, /open/, the prose pages, /s/): href and label, in this order. */
+/**
+ * The page nav every public page shares (/open/ and the static pages: o-aplikaciji, statistika, izvori, privatnost,
+ * pristupacnost, snimka), href and label, in this order. The static pages copy it by hand; test/app/pages.test.ts holds
+ * them to this list.
+ */
 export const PAGE_LINKS: readonly (readonly [href: string, label: string])[] = [
-  ['/hitno', 'Sigurnost'],
-  ['/s/', 'Upiši kod'],
+  ['/', 'Aplikacija'],
+  ['/o-aplikaciji/', 'O aplikaciji'],
+  ['/statistika/', 'Statistika'],
   ['/izvori/', 'Izvori'],
   ['/open/', 'Otvoreni podaci'],
   ['/privatnost/', 'Privatnost'],
@@ -121,7 +126,7 @@ export function renderOpenIndex(origin: string, now: Date): string {
 <header>
 <a class="brand" href="/">Kaj ima<span class="mark">?</span></a>
 <h1>Otvoreni podaci</h1>
-<p class="lede">Svaki modul otvorene razine objavljen je i kao strojno čitljiv skup: isti podaci, isti izvori, ista atribucija, bez ograničenja trajanja. Iznimka su podaci modula sesijske razine koje javni zaslon prikazuje prije skeniranja, poput vozila, vremena i događanja: ovdje se ne objavljuju. Katalog u obliku DCAT-AP: <a href="/open/catalog.json">catalog.json</a>.</p>
+<p class="lede">Svaki modul otvorene razine objavljen je i kao strojno čitljiv skup: isti podaci, isti izvori, ista atribucija. Podaci ostalih modula, poput vozila, vremena i događanja, aplikacija samo prikazuje: ovdje se ne objavljuju. Katalog u obliku DCAT-AP: <a href="/open/catalog.json">catalog.json</a>.</p>
 </header>
 <main id="sadrzaj">
 ${OPEN_DATASETS.map(datasetCard).join('\n')}

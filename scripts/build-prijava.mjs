@@ -29,6 +29,10 @@
 // it (test/docs/prijava.test.ts). The hosted page's status line also carries a link
 // to the live public statistics (docs/prijava/src/statistika.html), which the script
 // opens in a dialog; it sits outside the document and the file never has it.
+// Since 4 December 2026 the hosted page also carries the City's decision on the
+// application (docs/prijava/src/odluka.html): a band between the status line and
+// <main>, outside the article, linking the official letter at
+// /prijava/odluka-2026-12-04.pdf. The article itself is still the one submitted.
 //
 // The Markdown is the master text: nothing in this script writes prose. Run with
 // `node scripts/build-prijava.mjs` after editing any master; commit the outputs.
@@ -41,6 +45,8 @@ const P = (...parts) => join(ROOT, ...parts);
 const read = (rel) => readFileSync(P(rel), 'utf8');
 
 const SRC = 'docs/prijava/src';
+/** The app's identity (shared/site.json): the script refreshes the live tiles only on this host. */
+const SITE = JSON.parse(read('shared/site.json'));
 const FIG = 'docs/prijava/figures';
 
 // ---------------------------------------------------------------------------
@@ -321,7 +327,7 @@ export function render({ notes = true } = {}) {
   const placement = JSON.parse(read(`${SRC}/figures.json`));
   const snapshot = read(`${SRC}/snapshot.json`).trim();
   const template = read(`${SRC}/template.html`);
-  const script = read(`${SRC}/prijava.js`);
+  const script = read(`${SRC}/prijava.js`).replaceAll('__SITE_HOST__', SITE.host);
 
   const main = parseBlocks(read('docs/prijava/prijedlog-projekta.md'));
   const title = main.find((b) => b.type === 'h' && b.level === 1)?.text ?? 'Kaj ima?';
@@ -367,6 +373,8 @@ export function render({ notes = true } = {}) {
       .replace('<!--@TOC-->', () => toc)
       // The layer sits on the hosted page only; in the file the marker leaves no trace.
       .replace('<!--@NOTES-->', () => (variant === 'hosted' && notesHtml ? `${notesHtml}\n  ` : ''))
+      // The decision band sits between the status line and the document, on the hosted page only.
+      .replace('<!--@DECISION-->', () => (variant === 'hosted' ? `${read(`${SRC}/odluka.html`).trim()}\n` : ''))
       .replace('<!--@STATS-->', () => (variant === 'hosted' ? `${read(`${SRC}/statistika.html`).trim()}\n      ` : ''))
       .replace('<!--@COVER_META-->', () => coverMetaHtml)
       .replace('<!--@BODY-->', () => bodyHtml)

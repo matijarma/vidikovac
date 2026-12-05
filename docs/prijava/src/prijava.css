@@ -203,6 +203,11 @@ strong { font-weight: var(--weight-bold); }
 .notes-layer a { color: var(--tone-text-brand-on-tint); }
 @media print { .notes-bar { display: none; } }
 
+/* --- The decision (hosted page only): a band between the status line and the document, outside the article --- */
+.decision { background: var(--tone-surface-2); border-block-end: 1px solid var(--tone-stroke); }
+.decision-row { max-inline-size: 80rem; margin: 0 auto; padding: var(--sp-3) var(--sp-4); }
+.decision strong { font-weight: var(--weight-bold); }
+
 /* --- Print: A4, light palette, every figure whole ----------------------------- */
 @media print {
   @page { size: A4; margin: 18mm 16mm 20mm; }

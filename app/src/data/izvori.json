@@ -204,7 +204,7 @@
       "url": "https://www.openstreetmap.org/copyright",
       "text": "© OpenStreetMap contributors · Protomaps",
       "licence": "ODbL 1.0",
-      "opis": "Nazivi i osi ulica za polje „Adresa ili stajalište” na javnom zaslonu, izvedeni iz karte koju aplikacija sama poslužuje. Izvedena baza podataka objavljuje se pod istom licencom."
+      "opis": "Nazivi i osi ulica za pretragu adresa u aplikaciji, izvedeni iz karte koju aplikacija sama poslužuje. Izvedena baza podataka objavljuje se pod istom licencom."
     },
     {
       "id": "osm-hours",

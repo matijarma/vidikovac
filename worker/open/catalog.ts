@@ -8,15 +8,17 @@
 // R-08's braced placeholders ({datum}, {naziv}, {vrijeme}) are filled at
 // render time from a live snapshot; this static catalogue keeps them literal.
 import type { ModuleId } from '../feed/schema';
+import { SITE } from '../../shared/site';
 
 export const OPEN_LICENCE = {
   title: 'Otvorena dozvola / Open Licence – Republika Hrvatska (NN 67/17)',
   url: 'https://data.gov.hr/otvorena-dozvola',
 } as const;
 
+/** The person who offers the app publishes its derived data (shared/site.json). */
 export const PUBLISHER = {
-  name: 'Aning Film d.o.o.',
-  homepage: 'https://zagreb.aningfilm.hr',
+  name: SITE.operator,
+  homepage: SITE.origin,
 } as const;
 
 /** The catalogue itself is static per deploy; an hour at the edge is generous and harmless. */

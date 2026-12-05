@@ -68,11 +68,11 @@ export const STATIC_SOURCES: StaticSourceEntry[] = data.staticSources;
 function renderDogadanjaSources(): string {
   const rows = DOGADANJA_SOURCES.map(
     (source) =>
-      `<li><a href="${escapeAttribute(source.url)}" rel="noopener noreferrer" target="_blank">${escapeHtml(source.naziv)}</a> — Licenca: ${escapeHtml(source.licence)}</li>`,
+      `<li><a href="${escapeAttribute(source.url)}" rel="noopener noreferrer" target="_blank">${escapeHtml(source.naziv)}</a> · Licenca: ${escapeHtml(source.licence)}</li>`,
   ).join('\n');
   const dropped = DOGADANJA_DROPPED.map(
     (entry) =>
-      `<li>${escapeHtml(entry.naziv)} (<a href="${escapeAttribute(entry.url)}" rel="noopener noreferrer" target="_blank">${escapeHtml(entry.url)}</a>) — ${escapeHtml(entry.reason)}</li>`,
+      `<li>${escapeHtml(entry.naziv)} (<a href="${escapeAttribute(entry.url)}" rel="noopener noreferrer" target="_blank">${escapeHtml(entry.url)}</a>): ${escapeHtml(entry.reason)}</li>`,
   ).join('\n');
   return `<h3>Sedam izvora modula, pojedinačno</h3>
   <ul class="izvor-podizvori">
