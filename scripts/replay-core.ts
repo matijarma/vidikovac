@@ -20,7 +20,7 @@
 // the real integrator (app/src/motion/integrator.ts) fed the very payloads
 // the twin published, on a client clock, counting what a viewer would see --
 // marks drawn backwards, marks drawn in the wrong order, marks holding still
-// while their plan moved. Definitions in docs/kaj-verification.md.
+// while their plan moved. Definitions in docs/history/kaj-verification.md.
 //
 // Kept separate from scripts/replay-twin.mjs (the CLI) so a vitest test can
 // import it directly (vitest transpiles TS on the fly) while the CLI, which
@@ -1232,7 +1232,7 @@ export function formatTable(report: ReplayReport): string {
   lines.push('');
   // The two grader labels carry their own constants, so they are padded to a
   // common width rather than spaced by hand: the table is pasted verbatim
-  // into docs/kaj-verification.md and has to line up there.
+  // into docs/history/kaj-verification.md and has to line up there.
   const graderLabel = (text: string): string => text.padEnd(38, ' ');
   lines.push(`${graderLabel(`between-plan regressions (>${REGRESSION_M} m):`)}${report.regressions.count}  (of ${report.regressions.pairs} consecutive plan pairs)`);
   lines.push(`${graderLabel(`fix-order violations (<=${ORDER_FIX_WINDOW_S} s, >${ORDER_MIN_GAP_M} m):`)}${report.orderViolations.count}  (of ${report.orderViolations.pairs} fresh pairs on shared rails)`);
