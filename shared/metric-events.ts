@@ -52,6 +52,10 @@ export const SERVER_EVENTS = [
   // than HISTORY_UNACKED_CAP were waiting for the history object (dim1 the
   // month of its shard).
   'twin_history_dropped',
+  // Rework L5: a 15-minute history delivery the history object refused for
+  // good (malformed, or for another month): dropped, never retried (dim1 the
+  // month of its shard).
+  'twin_history_refused',
   // Rework L5: a 429 or 503 from ZET carrying Retry-After, which the next
   // fetch waits out (dim1 the status).
   'twin_poll_backoff',

@@ -4,7 +4,7 @@ import type { TwinState } from './state';
 import { TransitHistoryStore } from './transit-history-store';
 import type { TransitObservationRuntime } from './transit-runtime-types';
 import type { HistoryCoverage } from './history-batch';
-import { HISTORY_UNACKED_CAP, type HistoryDelivery, type HistoryDeliveryAck } from './history-delivery';
+import type { HistoryDelivery, HistoryDeliveryAck } from './history-delivery';
 import type { ExpectedBoardingOccurrence } from '../../shared/motion/arrival-opportunities';
 import { HOUR_MS } from '../../shared/motion/transit-history';
 export type { TransitObservationRuntime } from './transit-runtime-types';
@@ -95,7 +95,8 @@ export function createTransitObservationRuntime(
         }
         const failures = store.failures();
         store.consumeFrame(frames, crossings, nowMs, coverage);
-        if (services.expected && store.pendingDeliveries().length < HISTORY_UNACKED_CAP) {
+        // Paused while a backlog waits (TransitHistoryStore.expectationsPaused): the cursor stays put.
+        if (services.expected && !store.expectationsPaused()) {
           const hour = Math.floor(nowMs / HOUR_MS) * HOUR_MS;
           const from = store.expectedThrough() ?? hour - HOUR_MS;
           const to = Math.min(from + 60_000, hour + 2 * HOUR_MS);
