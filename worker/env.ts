@@ -10,9 +10,9 @@ export interface Env {
   TWIN_DO: DurableObjectNamespace;
   HISTORY_DO?: DurableObjectNamespace;
   CATALOGUE_DO?: DurableObjectNamespace;
-  /** Stub until the rework's feed lane (worker/do/feed-do.ts). */
+  /** Feed modules, radar, city live data and /open/ (worker/do/feed-do.ts). */
   FEED_DO?: DurableObjectNamespace;
-  /** Stub until the rework's city lane (worker/do/city-do.ts). */
+  /** Manifest, departures, arrivals, the statistics catalogue and readiness (worker/do/city-do.ts). */
   CITY_DO?: DurableObjectNamespace;
   RL_OPEN: RateLimiter;
   MAPS?: R2Bucket;
@@ -23,6 +23,9 @@ export interface Env {
    *  retired (WP5 B1). Optional: unit tests and a `wrangler dev` without the
    *  binding must keep working, and the service then answers from its template fallback. */
   AI?: Ai;
+  /** Before cutover only (decision OD6): the old deployment's origin, from which CityDO pulls a city chunk that is
+   *  neither in R2 MAPS nor in ASSETS. Removed at cutover; unset means no pull-through. */
+  LEGACY_ORIGIN?: string;
   /** Unset means production. Test bypasses require exactly "test". */
   APP_ENV?: string;
   /** "off" pauses optional engagement ingestion; nonce cleanup remains active. */

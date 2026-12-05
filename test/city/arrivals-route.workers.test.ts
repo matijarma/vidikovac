@@ -1,12 +1,12 @@
-// GET /api/city/arrivals (worker/routes/arrivals.ts) and its timetable side
+// GET /api/city/arrivals (worker/city/arrivals.ts, answered in CityDO) and its timetable side
 // (worker/city/arrival-board.ts): the release-verified shard read, expiry,
 // the calls a shard row yields, the route's validation, cache and shadow log,
 // and a public answer with no private identity in it.
-import { SELF, createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
+import { SELF, env } from 'cloudflare:test';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Env } from '../../worker/env';
 import type { ModuleSnapshot } from '../../worker/feed/schema';
-import { ARRIVALS_API, handleArrivals, liveEvidence, type ArrivalsDeps } from '../../worker/routes/arrivals';
+import { ARRIVALS_API, arrivalsResponse, liveEvidence, type ArrivalsDeps } from '../../worker/city/arrivals';
 import { clearStopScheduleCache, loadStopSchedule, scheduledCalls, type StopSchedule } from '../../worker/city/arrival-board';
 import { arrivalQualificationProblems, arrivalRegistry, ARRIVAL_QUALIFICATIONS } from '../../worker/city/arrival-qualifications';
 import { CITY_PREFIX } from '../../worker/city/catalogue';
@@ -145,21 +145,17 @@ async function deps(over: Partial<ArrivalsDeps> = {}): Promise<{ deps: ArrivalsD
 }
 
 async function get(host: string, query: string, d: ArrivalsDeps, init?: RequestInit): Promise<Response> {
-  const request = new Request(`https://${host}.test${ARRIVALS_API}${query}`, init);
-  const ctx = createExecutionContext();
-  const response = await handleArrivals(request, ENV, ctx, new URL(request.url), d);
-  await waitOnExecutionContext(ctx);
-  return response;
+  return arrivalsResponse(new Request(`https://${host}.test${ARRIVALS_API}${query}`, init), ENV, d);
 }
 
 describe('GET /api/city/arrivals', () => {
   it('before promotion: timetable times, shadow forecasts logged, five seconds at the edge, no private identity', async () => {
+    // The router keeps the copy for those five seconds (test/budget/router.workers.test.ts); CityDO says how long.
     const { deps: d, logs, calls } = await deps();
     const response = await get('arrivals-shadow', `?platform=${PLATFORM}&route=17&direction=0`, d);
     expect(response.status).toBe(200);
     expect(response.headers.get('cache-control')).toBe('public, max-age=0, s-maxage=5');
     expect(response.headers.get('access-control-allow-origin')).toBe('*');
-    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
     const text = await response.text();
     const body = JSON.parse(text) as PublicArrivals;
     expect(publicArrivalsProblems(body)).toEqual([]);
@@ -175,8 +171,6 @@ describe('GET /api/city/arrivals', () => {
     const records = JSON.parse(String(logs[0]!.fields.predictions)) as Record<string, unknown>[];
     expect(records.map((r) => [r.source, r.status, r.horizon])).toEqual([['operator', 'shadow', '2-5m'], ['model', 'shadow', '2-5m']]);
     expect(records[0]).toMatchObject({ occurrence: `${TODAY}/${TRIP}/12`, releaseId: RELEASE_ID, issuedAtMs: NOW - 5_000, sourceObservedAtMs: NOW - 12_000 });
-    // A second read within five seconds is the edge's copy.
-    await get('arrivals-shadow', `?direction=0&route=17&platform=${PLATFORM}`, d);
     expect(calls.live).toBe(1);
   });
 

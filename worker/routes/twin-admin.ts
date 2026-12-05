@@ -14,7 +14,7 @@
 import { twinStub } from '../do/twin-do';
 import type { Env } from '../env';
 import { json } from '../http';
-import { IMPORT_MAX_BYTES } from '../twin/learned-import';
+import { IMPORT_MAX_BYTES } from '../twin/learned-import-limit';
 
 const PREFIX = '/api/admin/twin/';
 const ACQUISITION_BODY_MAX_BYTES = 64;

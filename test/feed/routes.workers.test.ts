@@ -26,12 +26,11 @@ describe('POST /api/kiosk/sentences', () => {
     if (!response) throw new Error('sentence route declined');
     return response;
   }
-  it('answers 405 for GET and is wired into the Worker dispatcher', async () => {
+  it('is no longer wired into the Worker: the router has no model-written sentences (lane L8 deletes the route)', async () => {
     const ctx = createExecutionContext();
-    const response = await worker.fetch(new Request('https://vidikovac.test/api/kiosk/sentences'), testEnv, ctx);
+    const response = await worker.fetch(new Request('https://vidikovac.test/api/kiosk/sentences', { method: 'POST' }), testEnv, ctx);
     await waitOnExecutionContext(ctx);
-    expect(response.status).toBe(405);
-    expect(response.headers.get('allow')).toBe('POST');
+    expect(response.status).toBe(404);
   });
   it('returns private, no-store 200 with zero AI calls under APP_ENV=test', async () => {
     const run = vi.fn(async () => { throw new Error('must never bill AI'); });

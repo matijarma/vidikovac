@@ -37,7 +37,7 @@ import { parseMaintenance, parseTransitHealth, type DeparturesRead, type Mainten
 import { observationSince } from '../stats/observation';
 import type { ObservationRecord } from '../metrics-rows';
 import { CITY_PREFIX, readManifest } from '../city/catalogue';
-import { handleAdmin } from './admin';
+import { handleAuthorizedAdmin } from './admin';
 
 export const STATS_PATHS = ['/stats', '/stats/data.json', '/stats/export.csv', '/stats/grad.csv', '/stats/forecasts.json'] as const;
 type StatsPath = (typeof STATS_PATHS)[number];
@@ -122,11 +122,11 @@ async function defaultLoadCityCells(env: Env, sinceDay: string): Promise<CityRow
 }
 
 /** The health endpoint's own answer, so /stats judges exactly what the
- *  maintenance runner and the soak monitor read; a 503 still has its body. */
-async function defaultLoadHealth(env: Env, request: Request, ctx: ExecutionContext): Promise<{ status: number; body: unknown } | null> {
+ *  maintenance runner and the soak monitor read; a 503 still has its body.
+ *  Only after this page's own Access check (handleStats verifies first). */
+async function defaultLoadHealth(env: Env, request: Request, _ctx: ExecutionContext): Promise<{ status: number; body: unknown } | null> {
   const url = new URL(HEALTH_PATH, request.url);
-  const response = await handleAdmin(new Request(url, { method: 'GET', headers: request.headers }), env, ctx, url);
-  if (response === null) return null;
+  const response = await handleAuthorizedAdmin(new Request(url, { method: 'GET' }), env, url);
   return { status: response.status, body: await response.json().catch(() => null) };
 }
 

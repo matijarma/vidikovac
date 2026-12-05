@@ -1,15 +1,16 @@
-// GET /api/city/arrivals?platform=<GTFS stop id>[&route=<route id>][&direction=0|1]
+// GET /api/city/arrivals?platform=<GTFS stop id>[&route=<route id>][&direction=0|1], answered in CityDO
+// (worker/do/city-do.ts) behind the router's five-second edge cache (worker/router.ts), which also keeps every
+// other query parameter out of the key and out of this request.
 //
 // The next calls at one ZET platform as PublicArrivals (shared/statistika-v2.ts),
 // decided by shared/city/arrival-evidence.ts from three inputs gathered here:
 // the platform's calls in the pinned timetable (worker/city/arrival-board.ts),
-// the twin's live fleet as the feed pipeline already caches it (module zet-rt),
+// the twin's live fleet (TwinDO.publishBytes, the zet-rt module's snapshot),
 // and the arrival qualification registry (worker/city/arrival-qualifications.ts).
 // Every forecast computed is written to the log as one `arrival_shadow` line,
 // whether or not it earned a countdown: the record the ETA gate pairs with
-// observed passages. Edge-cached for five seconds per selection; a computed
-// answer reads one platform's runs and one cached fleet snapshot, never a
-// whole timetable or a fresh upstream request.
+// observed passages. A computed answer reads one platform's runs and the
+// twin's in-memory fleet, never a whole timetable or a fresh upstream request.
 import type { ArrivalQualification, PublicArrivals, TransitCatalogueEnvelope } from '../../shared/statistika-v2';
 import type { TransitDirection } from '../../shared/transit-observations';
 import {
@@ -23,20 +24,17 @@ import {
 import type { Env } from '../env';
 import { json } from '../http';
 import { logError, logInfo } from '../log';
-import { cacheControl, edgeCached } from '../open/http';
-import { DATA_SECURITY_HEADERS, withSecurityHeaders } from '../security-headers';
+import { cacheControl } from '../open/http';
 import { loadTransitCatalogue } from '../stats/transit-catalogue';
-import { getModule } from '../feed/cache';
+import { twinStub } from '../do/twin-do';
 import type { ModuleSnapshot } from '../feed/schema';
-import { loadStopSchedule, scheduledCalls, type StopScheduleResult } from '../city/arrival-board';
-import { arrivalRegistry } from '../city/arrival-qualifications';
-import { loadTransitRelease, type TransitReleaseState } from '../city/transit-release';
+import { loadStopSchedule, scheduledCalls, type StopScheduleResult } from './arrival-board';
+import { arrivalRegistry } from './arrival-qualifications';
+import { loadTransitRelease, type TransitReleaseState } from './transit-release';
 
 export const ARRIVALS_API = '/api/city/arrivals';
 /** At most this old at the edge: a countdown's own expiry (validUntilMs) bounds the rest. */
 export const ARRIVALS_TTL_SECONDS = 5;
-/** Edge cache namespace of this answer's shape. */
-const ARRIVALS_SHAPE = 'x3b';
 const CORS = { 'access-control-allow-origin': '*' };
 const ID = /^[A-Za-z0-9_.-]{1,64}$/;
 const PARAMS = new Set(['platform', 'route', 'direction']);
@@ -48,8 +46,8 @@ export interface ArrivalsDeps {
   catalogue?: (env: Env) => Promise<Catalogue>;
   release?: (env: Env) => Promise<TransitReleaseState>;
   schedule?: (env: Env, platformId: string, release: TransitReleaseState, nowMs: number) => Promise<StopScheduleResult>;
-  /** The twin's payload as the feed pipeline serves it; null when it cannot be read. */
-  live?: (env: Env, ctx: ExecutionContext) => Promise<ModuleSnapshot | null>;
+  /** The twin's zet-rt snapshot (TwinDO.publishBytes); null when it cannot be read. */
+  live?: (env: Env) => Promise<ModuleSnapshot | null>;
   registry?: readonly ArrivalQualification[];
   log?: (event: string, fields: Record<string, string | number>) => void;
 }
@@ -106,22 +104,21 @@ export function liveEvidence(snapshot: Pick<ModuleSnapshot, 'status' | 'items' |
   };
 }
 
-function respond(request: Request, response: Response): Response {
-  const secured = withSecurityHeaders(response, DATA_SECURITY_HEADERS);
-  return request.method === 'HEAD' ? new Response(null, secured) : secured;
+/** The twin's published wire, as the zet-rt module serves it. */
+export async function twinLive(env: Env): Promise<ModuleSnapshot | null> {
+  const { body } = await twinStub(env).publishBytes();
+  return JSON.parse(new TextDecoder().decode(body)) as ModuleSnapshot;
 }
 
-export async function handleArrivals(request: Request, env: Env, ctx: ExecutionContext, url: URL, deps: ArrivalsDeps = {}): Promise<Response> {
-  if (request.method !== 'GET' && request.method !== 'HEAD') return respond(request, json({ error: 'method-not-allowed' }, 405, { ...CORS, allow: 'GET, HEAD' }));
-  const query = parse(url);
-  if (typeof query === 'string') return respond(request, json({ error: query }, 400, CORS));
-  const key = new Request(`${url.origin}${ARRIVALS_API}?platform=${encodeURIComponent(query.platform)}&route=${encodeURIComponent(query.route ?? '')}`
-    + `&direction=${query.direction ?? ''}&shape=${ARRIVALS_SHAPE}`);
-  const { response } = await edgeCached(ctx, key, () => produce(env, ctx, query, deps));
-  return respond(request, response);
+export async function arrivalsResponse(request: Request, env: Env, deps: ArrivalsDeps = {}): Promise<Response> {
+  if (request.method !== 'GET' && request.method !== 'HEAD') return json({ error: 'method-not-allowed' }, 405, { ...CORS, allow: 'GET, HEAD' });
+  const query = parse(new URL(request.url));
+  if (typeof query === 'string') return json({ error: query }, 400, CORS);
+  const response = await produce(env, query, deps);
+  return request.method === 'HEAD' ? new Response(null, response) : response;
 }
 
-async function produce(env: Env, ctx: ExecutionContext, query: Query, deps: ArrivalsDeps): Promise<Response> {
+async function produce(env: Env, query: Query, deps: ArrivalsDeps): Promise<Response> {
   const nowMs = (deps.now ?? Date.now)();
   const log = deps.log ?? logInfo;
   const ok = (body: PublicArrivals) => json(body, 200, { ...CORS, 'cache-control': cacheControl(ARRIVALS_TTL_SECONDS) });
@@ -155,7 +152,7 @@ async function produce(env: Env, ctx: ExecutionContext, query: Query, deps: Arri
 
   let live: LiveEvidence | null = null;
   if (board.kind === 'ok') {
-    try { live = liveEvidence(await (deps.live ?? ((e, c) => getModule(e, c, 'zet-rt')))(env, ctx)); }
+    try { live = liveEvidence(await (deps.live ?? twinLive)(env)); }
     catch (error) { logError('arrivals-live-failed', error); }
   }
   const registry = arrivalRegistry(deps.registry);

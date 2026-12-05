@@ -48,6 +48,6 @@ describe('screen provisioning is gone', () => {
   });
 
   it('mints no kiosk URL: the provisioning origin and the area parser are gone', () => {
-    expect(Object.keys(adminRoute)).toEqual(['handleAdmin']);
+    expect(Object.keys(adminRoute).sort()).toEqual(['TRANSIT_HEALTH_PATH', 'handleAuthorizedAdmin']);
   });
 });

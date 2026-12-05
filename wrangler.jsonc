@@ -6,6 +6,9 @@
   // Runtime values (secrets such as ENGAGEMENT_SECRET, the Access team and audience) live in the Cloudflare
   // dashboard, not in git. Without keep_vars a Git-connected build would wipe them.
   "keep_vars": true,
+  // LEGACY_ORIGIN (decision OD6): until cutover, CityDO pulls a city chunk missing from R2 MAPS and ASSETS through
+  // from the old deployment. A later commit removes it at cutover.
+  "vars": { "LEGACY_ORIGIN": "https://zagreb.aningfilm.hr" },
   "version_metadata": { "binding": "CF_VERSION_METADATA" },
   "main": "worker/index.ts",
   "compatibility_date": "2026-07-01",
@@ -29,8 +32,8 @@
       { "name": "TWIN_DO", "class_name": "TwinDO" },
       { "name": "HISTORY_DO", "class_name": "HistoryDO" }, // Zagreb-month observation archive
       { "name": "CATALOGUE_DO", "class_name": "CatalogueDO" }, // serialized reference/schedule ingestion
-      { "name": "FEED_DO", "class_name": "FeedDO" }, // stub (501) until the rework's feed lane
-      { "name": "CITY_DO", "class_name": "CityDO" } // stub (501) until the rework's city lane
+      { "name": "FEED_DO", "class_name": "FeedDO" }, // feed modules, radar, city live data, /open/
+      { "name": "CITY_DO", "class_name": "CityDO" } // manifest, departures, arrivals, statistics catalogue, readiness
     ]
   },
   // The new account starts clean, so the list starts again at v1. Never edit an existing tag; a new class arrives
