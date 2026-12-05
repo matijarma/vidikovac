@@ -27,6 +27,7 @@
 // - "u stvarnom vremenu" for real-time data; "uživo" only on the I danas band.
 // - stanica BAJS-a (bikes), stajalište (trams and buses); Grad: the administration; građani: the people.
 import type { Speed } from '../../../shared/snimka';
+import { SITE } from '../../../shared/site';
 
 export const SN = {
   page: {
@@ -450,7 +451,7 @@ export const SN = {
       bikes: 'Bicikli po stanici svakih pet minuta',
     },
     others: 'Ostale datoteke ({n})',
-    cite: 'Kako navesti: „Kaj ima? · Snimka, zagreb.aningfilm.hr/snimka/”, Otvorena dozvola.',
+    cite: `Kako navesti: „Kaj ima? · Snimka, ${SITE.origin}/snimka/”, Otvorena dozvola.`,
     catalog: 'Katalog (DCAT-AP): /open/catalog.json',
     /** The commit and the pipeline brief are links; reproBrief is the brief link's text. */
     repro: 'Ponovljivo: npm run build:snimka iz inačice koda {commit}',

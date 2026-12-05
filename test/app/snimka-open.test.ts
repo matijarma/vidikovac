@@ -8,6 +8,7 @@
 import { Window } from 'happy-dom';
 import { describe, expect, it } from 'vitest';
 import { SNIMKA_API } from '../../shared/snimka';
+import { SITE } from '../../shared/site';
 import { attributionHtml, downloadsOf, mountOpen, notesHtml, notesOf, shortCommit, sizeWords, type SourceEntry } from '../../app/src/snimka/open';
 import type { SnimkaContext } from '../../app/src/snimka/context';
 import { buildSnimkaFixture } from '../../e2e/snimka-fixtures';
@@ -88,7 +89,7 @@ describe('the section', () => {
     expect(hrefs).toContain('https://github.com/matijarma/vidikovac/commit/0123456789abcdef0123456789abcdef01234567');
     expect(hrefs).toContain('https://github.com/matijarma/vidikovac/blob/main/docs/snimka-2026-10.md');
     expect(details.querySelector('[data-sn="repro"]')!.textContent).toContain('npm run build:snimka iz inačice koda 0123456789ab');
-    expect(details.textContent).toContain('Kako navesti: „Kaj ima? · Snimka, zagreb.aningfilm.hr/snimka/”, Otvorena dozvola.');
+    expect(details.textContent).toContain(`Kako navesti: „Kaj ima? · Snimka, ${SITE.origin}/snimka/”, Otvorena dozvola.`);
     expect(root.textContent).toContain('Nema u preuzimanjima');
     off();
   });

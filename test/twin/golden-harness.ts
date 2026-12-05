@@ -7,14 +7,17 @@
 //
 // The world is fixed by the fixtures alone, never by app/public/data (which the
 // transit runner rewrites):
-// - frames: test/fixtures/frames/<fixture>/*.pb, served by a fake upstream that
-//   answers each fetch with the newest frame published two seconds before it;
-// - static assets: feed 000395's trip index and network (the 21 September
-//   fixture's own copies) and expectation, no dwell overrides, a pinned copy of
-//   the route list;
-// - the observation release: a fixed release naming feed 000395 and its graph,
-//   the crossings cut from that graph (test/fixtures/golden/twin), and an
-//   observation timetable derived here from the trip index and the calendar;
+// - frames: test/fixtures/frames/<fixture>/*.pb (or *.pb.gz), served by a fake
+//   upstream that answers each fetch with the newest frame published two
+//   seconds before it;
+// - static assets, per feed: the trip index, network and expectation the
+//   fixture's frames join (feed 000395 for the September samples, the 21
+//   September fixture's own copies; feed 000398 for the 3 December sample, the
+//   sealed day's release, gzipped beside its frames), no dwell overrides, a
+//   pinned copy of the route list;
+// - the observation release: a fixed release naming that feed and its graph,
+//   the crossings cut from that graph, and an observation timetable derived
+//   here from the trip index and the calendar;
 // - identity: a fixed deployment id and fixed processing salts.
 //
 // The clock advances in 10-second steps from two seconds after the first
@@ -26,6 +29,7 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { vi } from 'vitest';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
+import { gunzipSync } from 'node:zlib';
 import type { Env } from '../../worker/env';
 import { twinStub, type TwinDO } from '../../worker/do/twin-do';
 import {
@@ -39,17 +43,27 @@ import { decodeTripIndex, type TripIndex } from '../../shared/motion/trips';
 import { decodeExpectIndex, type ExpectIndex } from '../../shared/motion/expect';
 import type { ObservationTimetable } from '../../shared/motion/observation-timetable';
 import type { ZetRoutes } from '../../worker/feed/modules/zet-routes';
-import type { MetricsBatchRow } from '../../worker/metrics-do';
+/** One entry of the legacy recordMany fallback (MetricsDO before lane L9 removed it). */
+interface MetricsEntry { event: string; dim1?: string; dim2?: string; count?: number }
 import type { HistoryBatch } from '../../worker/twin/history-batch';
 import type { HistoryDelivery } from '../../worker/twin/history-delivery';
+import type { HourCounterRow } from '../../worker/twin/hour-counters';
 import network000395 from '../fixtures/frames/2026-09-21-1715-1744/artefacts/zet-network.json';
 import trips000395 from '../fixtures/frames/2026-09-21-1715-1744/artefacts/zet-trips.json';
 import expect000395 from '../fixtures/frames/zet-expect-000395.json';
 import crossings000395 from '../fixtures/golden/twin/crossings-000395.json';
 import goldenRoutes from '../fixtures/golden/twin/zet-routes.json';
 
-export const GOLDEN_FIXTURES = ['2026-09-21-1715-1744', '2026-09-28-0530-0630-peak'] as const;
+export const GOLDEN_FIXTURES = ['2026-09-21-1715-1744', '2026-09-28-0530-0630-peak', '2026-12-03-0640-0704-all'] as const;
 export type GoldenFixture = (typeof GOLDEN_FIXTURES)[number];
+
+/** The static feed a fixture's trips join, which fixes its world. */
+export type GoldenFeed = '000395' | '000398';
+export const FIXTURE_FEED: Record<GoldenFixture, GoldenFeed> = {
+  '2026-09-21-1715-1744': '000395',
+  '2026-09-28-0530-0630-peak': '000395',
+  '2026-12-03-0640-0704-all': '000398',
+};
 
 /** A frame is on ZET's server this long after its header time. */
 export const AVAILABLE_AFTER_MS = 2_000;
@@ -60,9 +74,13 @@ export const GOLDEN_ROOT_SALT = 'a'.repeat(64);
 export const GOLDEN_SALT = 'b'.repeat(64);
 
 const FRAME_FILES = import.meta.glob(
-  ['../fixtures/frames/2026-09-21-1715-1744/*.pb', '../fixtures/frames/2026-09-28-0530-0630-peak/*.pb'],
+  ['../fixtures/frames/2026-09-21-1715-1744/*.pb', '../fixtures/frames/2026-09-28-0530-0630-peak/*.pb', '../fixtures/frames/2026-12-03-0640-0704-all/*.pb.gz'],
   { query: '?base64', import: 'default', eager: true },
 ) as Record<string, string>;
+
+/** Feed 000398's artefacts, gzipped beside the 3 December frames (the sealed day's release). */
+const ARTEFACTS_000398 = import.meta.glob('../fixtures/frames/2026-12-03-0640-0704-all/artefacts/*.json.gz',
+  { query: '?base64', import: 'default', eager: true }) as Record<string, string>;
 
 /** A `?base64` import (test/setup/base64-fixtures.ts) as bytes. */
 export function base64Bytes(text: string): Uint8Array {
@@ -79,15 +97,25 @@ export function fixtureFrames(fixture: GoldenFixture): ReplayFrame[] {
   const frames: ReplayFrame[] = [];
   for (const [path, url] of Object.entries(FRAME_FILES)) {
     if (!path.includes(`/${fixture}/`)) continue;
-    const match = /\/\d{6}-(\d+)\.pb$/.exec(path);
+    const match = /\/\d{6}-(\d+)\.pb(\.gz)?$/.exec(path);
     if (!match) throw new Error(`golden: unexpected frame name ${path}`);
-    frames.push({ headerTs: Number(match[1]), bytes: base64Bytes(url) });
+    const bytes = base64Bytes(url);
+    frames.push({ headerTs: Number(match[1]), bytes: match[2] ? new Uint8Array(gunzipSync(bytes)) : bytes });
   }
   if (frames.length === 0) throw new Error(`golden: no frames for ${fixture}`);
   return frames.sort((a, b) => a.headerTs - b.headerTs);
 }
 
 const sha256 = (bytes: Uint8Array | string) => createHash('sha256').update(bytes).digest('hex');
+
+const GOLDEN_FILES = import.meta.glob('../fixtures/golden/twin/*.json.gz', { query: '?base64', import: 'default', eager: true }) as Record<string, string>;
+
+/** A committed golden file of test/fixtures/golden/twin/, decoded. */
+export function loadGolden<T>(fixture: GoldenFixture, kind: 'twin' | 'deliveries'): T {
+  const entry = Object.entries(GOLDEN_FILES).find(([path]) => path.endsWith(`/${fixture}.${kind}.json.gz`));
+  if (!entry) throw new Error(`golden: no ${fixture}.${kind}`);
+  return JSON.parse(new TextDecoder().decode(gunzipSync(base64Bytes(entry[1])))) as T;
+}
 
 // ---- the fixed world ----------------------------------------------------------
 
@@ -101,11 +129,18 @@ export interface GoldenWorld {
   timetableBytes: Uint8Array;
 }
 
-let world: GoldenWorld | null = null;
+const worlds = new Map<GoldenFeed, GoldenWorld>();
+/** The world installSeams set up last; goldenEnv serves its assets. */
+let activeFeed: GoldenFeed = '000395';
+
+/** The service days a feed's replays fall on: the observation timetable covers them. */
+const FEED_DATES: Record<GoldenFeed, string[]> = {
+  '000395': ['2026-09-20', '2026-09-21', '2026-09-22', '2026-09-27', '2026-09-28', '2026-09-29'],
+  '000398': ['2026-12-02', '2026-12-03', '2026-12-04'],
+};
 
 /** Scheduled times for every tram trip of the services that run on the replay days. */
-function deriveTimetable(index: TripIndex, expect: ExpectIndex, sourceSha256: string): ObservationTimetable {
-  const dates = ['2026-09-20', '2026-09-21', '2026-09-22', '2026-09-27', '2026-09-28', '2026-09-29'];
+function deriveTimetable(index: TripIndex, expect: ExpectIndex, sourceSha256: string, dates: string[]): ObservationTimetable {
   const services: ObservationTimetable['services'] = {};
   const running = new Set<string>();
   for (const service of expect.services) {
@@ -136,15 +171,27 @@ function deriveTimetable(index: TripIndex, expect: ExpectIndex, sourceSha256: st
   return { version: 1, feedVersion: index.feedVersion, sourceSha256, services, trips };
 }
 
-export function goldenWorld(): GoldenWorld {
-  if (world) return world;
-  const net = decodeNetwork(network000395);
-  const index = decodeTripIndex(trips000395);
-  const expect = decodeExpectIndex(expect000395);
+/** One gzipped JSON artefact of feed 000398. */
+function artefact000398(name: string): unknown {
+  const entry = Object.entries(ARTEFACTS_000398).find(([path]) => path.endsWith(`/artefacts/${name}.gz`));
+  if (!entry) throw new Error(`golden: no artefact ${name} for feed 000398`);
+  return JSON.parse(new TextDecoder().decode(gunzipSync(base64Bytes(entry[1]))));
+}
+
+/** The fixed world of one feed (default: 000395, the September samples'). */
+export function goldenWorld(feed: GoldenFeed = activeFeed): GoldenWorld {
+  const cached = worlds.get(feed);
+  if (cached) return cached;
+  const sources = feed === '000395'
+    ? { network: network000395 as unknown, trips: trips000395 as unknown, expect: expect000395 as unknown, crossings: crossings000395 as unknown }
+    : { network: artefact000398('zet-network.json'), trips: artefact000398('zet-trips.json'), expect: artefact000398('zet-expect.json'), crossings: artefact000398('zet-crossings.json') };
+  const net = decodeNetwork(sources.network as Parameters<typeof decodeNetwork>[0]);
+  const index = decodeTripIndex(sources.trips as Parameters<typeof decodeTripIndex>[0]);
+  const expect = decodeExpectIndex(sources.expect as Parameters<typeof decodeExpectIndex>[0]);
   const encoder = new TextEncoder();
   const sourceZipSha256 = sha256(`golden-source-${index.feedVersion}`);
-  const crossingsBytes = encoder.encode(JSON.stringify(crossings000395));
-  const timetableBytes = encoder.encode(JSON.stringify(deriveTimetable(index, expect, sourceZipSha256)));
+  const crossingsBytes = encoder.encode(JSON.stringify(sources.crossings));
+  const timetableBytes = encoder.encode(JSON.stringify(deriveTimetable(index, expect, sourceZipSha256, FEED_DATES[feed])));
   const release = {
     schema: 1,
     builderVersion: 1,
@@ -164,7 +211,8 @@ export function goldenWorld(): GoldenWorld {
     departures: { from: '2026-09-01', through: '2026-12-31', validUntil: '2026-12-31T23:00:00Z' },
     zet: {},
   } as unknown as TransitRelease;
-  world = { net, index, expect, routes: goldenRoutes as ZetRoutes, release, crossingsBytes, timetableBytes };
+  const world = { net, index, expect, routes: goldenRoutes as ZetRoutes, release, crossingsBytes, timetableBytes };
+  worlds.set(feed, world);
   return world;
 }
 
@@ -172,9 +220,11 @@ export function goldenWorld(): GoldenWorld {
 
 /** What the twin sent out of itself during a replay. */
 export interface GoldenSinks {
-  /** recordBatch batches (rework L9), with the clock of the tick that sent them. */
-  metricBatches: { atMs: number; entries: MetricsBatchRow[] }[];
-  /** Single record() calls (none since rework L9: recordMetric is a one-row batch). */
+  /** recordMany batches, with the clock of the tick that sent them. */
+  metricBatches: { atMs: number; entries: MetricsEntry[] }[];
+  /** recordBatch calls (lane L9's MetricsDO): rows naming their own Zagreb day and hour. */
+  metricRows: { atMs: number; rows: HourCounterRow[] }[];
+  /** Single record() calls. */
   metricRecords: { atMs: number; event: string; dim1: string; dim2: string }[];
   /** Per-tick batches of the pre-rewrite history outbox. */
   batches: { atMs: number; batch: HistoryBatch }[];
@@ -186,14 +236,20 @@ export interface GoldenSinks {
 }
 
 export function emptySinks(): GoldenSinks {
-  return { metricBatches: [], metricRecords: [], batches: [], deliveries: [], puts: [], objects: new Map() };
+  return { metricBatches: [], metricRows: [], metricRecords: [], batches: [], deliveries: [], puts: [], objects: new Map() };
 }
 
 /** The replay's clock, read by the twin's `now()` and by every fake. */
 export const clock = { ms: 0 };
 
+/** The phase of the replay's tick grid (set by installSeams from the fixture's first tick). */
+export const replayPhase = { ms: AVAILABLE_AFTER_MS };
+
 /** Answers the history object's acknowledgement; a test may make it fail. */
 export const historyBehaviour: { fail: boolean } = { fail: false };
+
+/** The fake MetricsDO's recordBatch: present (lane L9), missing (a MetricsDO before it), or never answering. */
+export const metricsBehaviour: { batch: 'present' | 'missing' | 'hang' } = { batch: 'present' };
 
 function fakeNamespace(make: (name: string) => object): DurableObjectNamespace {
   return {
@@ -211,6 +267,12 @@ function bodyBytes(value: unknown): Uint8Array {
   throw new Error('golden: fake R2 takes bytes or strings only');
 }
 
+/** Makes the fake bucket's put of a matching key fail, as a failed R2 write does; and the next
+ *  `slowGets` gets of a matching key answer only after `slowMs`. */
+export const bucketBehaviour: { failPut: RegExp | null; slowGet: RegExp | null; slowGets: number; slowMs: number; gets: string[] } = {
+  failPut: null, slowGet: null, slowGets: 0, slowMs: 0, gets: [],
+};
+
 /** An in-memory bucket that counts its class A operations. */
 export function fakeBucket(sinks: GoldenSinks): R2Bucket {
   const objectOf = (key: string, bytes: Uint8Array) => ({
@@ -223,12 +285,18 @@ export function fakeBucket(sinks: GoldenSinks): R2Bucket {
   });
   return {
     put: async (key: string, value: unknown) => {
+      if (bucketBehaviour.failPut?.test(key)) throw new Error(`golden: R2 put of ${key} failed`);
       const bytes = bodyBytes(value);
       sinks.objects.set(key, bytes.slice());
       sinks.puts.push({ atMs: clock.ms, key, bytes: bytes.byteLength });
       return { key, size: bytes.byteLength };
     },
     get: async (key: string) => {
+      bucketBehaviour.gets.push(key);
+      if (bucketBehaviour.slowGets > 0 && bucketBehaviour.slowGet?.test(key)) {
+        bucketBehaviour.slowGets--;
+        await new Promise((resolve) => setTimeout(resolve, bucketBehaviour.slowMs));
+      }
       const bytes = sinks.objects.get(key);
       return bytes ? objectOf(key, bytes) : null;
     },
@@ -247,9 +315,17 @@ export function fakeBucket(sinks: GoldenSinks): R2Bucket {
 export function goldenEnv(base: Env, sinks: GoldenSinks): Env {
   const w = goldenWorld();
   const metrics = fakeNamespace(() => ({
-    recordBatch: async (entries: MetricsBatchRow[]) => {
+    recordMany: async (entries: MetricsEntry[]) => {
       sinks.metricBatches.push({ atMs: clock.ms, entries: structuredClone(entries) });
-      return { stored: entries.length, dropped: 0 };
+    },
+    recordBatch: async (rows: HourCounterRow[]) => {
+      if (metricsBehaviour.batch === 'missing') throw new TypeError('The RPC receiver does not implement the method "recordBatch".');
+      if (metricsBehaviour.batch === 'hang') return new Promise<never>(() => {});
+      sinks.metricRows.push({ atMs: clock.ms, rows: structuredClone(rows) });
+      return { stored: rows.length, dropped: 0 };
+    },
+    record: async (event: string, dim1 = '', dim2 = '') => {
+      sinks.metricRecords.push({ atMs: clock.ms, event, dim1, dim2 });
     },
   }));
   const history = fakeNamespace(() => ({
@@ -281,14 +357,18 @@ export function goldenEnv(base: Env, sinks: GoldenSinks): Env {
     ASSETS: assets,
     RECORDINGS: fakeBucket(sinks),
     CF_VERSION_METADATA: { id: GOLDEN_DEPLOYMENT, tag: '', timestamp: '' },
+    // The twin's poll phase on the replay's own tick grid, so its alarms and validUntil fall on the ticks.
+    ZET_POLL_PHASE_MS: String(replayPhase.ms),
   } as Env;
 }
 
 // ---- seams ----------------------------------------------------------------------
 
-/** Installs every module seam for a replay of `frames`; returns the upstream's call count. */
-export function installSeams(frames: ReplayFrame[], sinks: GoldenSinks): { calls: () => number } {
-  const w = goldenWorld();
+/** Installs every module seam for a replay of `frames` in the world of `feed`; returns the upstream's call count. */
+export function installSeams(frames: ReplayFrame[], sinks: GoldenSinks, feed: GoldenFeed = '000395'): { calls: () => number } {
+  activeFeed = feed;
+  const w = goldenWorld(feed);
+  replayPhase.ms = (frames[0].headerTs * 1000 + AVAILABLE_AFTER_MS) % TICK_MS;
   const deployed: TransitReleaseState = { mode: 'release', release: w.release };
   setDeployedTransitReleaseForTest(deployed);
   setTwinTransitReleaseForTest(async () => deployed);
@@ -324,7 +404,10 @@ export function clearSeams(): void {
   setTwinRoutesSourceForTest(null);
   setTwinRecordingBucketForTest(null);
   setTwinUpstreamForTest(null);
+  activeFeed = '000395';
   historyBehaviour.fail = false;
+  metricsBehaviour.batch = 'present';
+  Object.assign(bucketBehaviour, { failPut: null, slowGet: null, slowGets: 0, slowMs: 0, gets: [] });
   alarmBehaviour.fail = false;
 }
 
@@ -428,6 +511,7 @@ export function metricSums(sinks: GoldenSinks): Record<string, number> {
     sums.set(key, (sums.get(key) ?? 0) + n);
   };
   for (const { entries } of sinks.metricBatches) for (const e of entries) add(e.event, e.dim1, e.dim2, e.count ?? 1);
+  for (const { rows } of sinks.metricRows) for (const r of rows) add(r.event, r.dim1, r.dim2, r.count);
   for (const r of sinks.metricRecords) add(r.event, r.dim1, r.dim2);
   return Object.fromEntries([...sums.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 }

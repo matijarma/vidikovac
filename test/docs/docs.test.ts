@@ -38,10 +38,10 @@ describe('docs/izvori.md', () => {
     const emsc = izvori.split(NL).find((line) => line.startsWith('| `emsc` |'))!;
     expect(emsc.split('|').map((cell) => cell.trim())[4]).toBe(MODULES.emsc.attribution.licence);
   });
-  it('states TTL and maxStale for the seventeen modules exactly as the plan does', () => {
-    // The October modules of U3 follow (kultura-zg and programi share 3600 / 259200), then R3's radar (300 / 1800); its bio
-    // forecast and waves share 3600 / 86400.
-    for (const pair of ['10 / 300', '180 / 1800', '60 / 3600', '300 / 7200', '600 / 7200', '1800 / 86400', '3600 / 604800', '86400 / 2592000', '3600 / 259200', '600 / 21600', '3600 / 21600', '3600 / 172800', '300 / 1800', '3600 / 86400']) {
+  it('states TTL and maxStale for the fifteen modules exactly as the plan does', () => {
+    // The October modules of U3 follow (kultura-zg and programi share 3600 / 259200; hak and prekidi went with the
+    // rework of December 2026), then R3's radar (300 / 1800); its bio forecast and waves share 3600 / 86400.
+    for (const pair of ['10 / 300', '180 / 1800', '60 / 3600', '300 / 7200', '600 / 7200', '1800 / 86400', '3600 / 604800', '86400 / 2592000', '3600 / 259200', '3600 / 21600', '300 / 1800', '3600 / 86400']) {
       expect(izvori, `missing TTL pair ${pair}`).toContain(pair);
     }
   });
@@ -96,6 +96,35 @@ describe('docs/history/kiosk.md', () => {
     for (const re of [/Pokreni\s+zaslon/, /1,5\s+s\b/, /\b250\s+m\b/, /\*\*Spremi\*\*/, /nespremljeni\s+unos/, /jednim\s+gumbom/, /zupčanik\s+u\s+zaglavlju\s+otvara/i]) {
       expect(kiosk).not.toMatch(re);
     }
+  });
+});
+
+// Rework 2026-12: the README tells the product first, then how it works and runs, then the short history of the
+// application with the decline, and indexes the documents. Copyright is the operator's.
+describe('README.md after the rework (2026-12)', () => {
+  const readme = read('README.md');
+  it('reads product, under the hood, run locally, history and documents, in that order', () => {
+    const order = ['## What it does', '## Under the hood', '## Run locally', '## History', '## Documents'].map((h) => readme.indexOf(NL + h + NL));
+    expect(order.every((i) => i > 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+  });
+  it('tells the decline with the official letter and links the application as filed', () => {
+    const history = readme.slice(readme.indexOf(NL + '## History' + NL), readme.indexOf(NL + '## Documents' + NL));
+    expect(history).toContain('4 December 2026');
+    expect(history).toContain('118th');
+    expect(history).toContain('](docs/prijava/odluka-2026-12-04.pdf)');
+    expect(history).toMatch(/\]\(https:\/\/kajima\.matijar\.info\/prijava\/\)/);
+    expect(history).toContain('](docs/rework-2026-12.md)');
+  });
+  it('names Matija Radeljak as the copyright holder and no company', () => {
+    expect(readme).toContain('Copyright (C) 2026 Matija Radeljak.');
+    expect(readme).not.toMatch(/Aning|kontakt@/);
+    expect(readme).not.toMatch(/https:\/\/zagreb\.aningfilm\.hr/);
+  });
+  it('never "zid", no em dash, no ellipsis character', () => {
+    expect(readme).not.toMatch(/(?<![\p{L}\p{N}_])zid/iu);
+    expect(readme).not.toContain('\u2014');
+    expect(readme).not.toContain('\u2026');
   });
 });
 
@@ -179,15 +208,22 @@ describe('the §11 rewrite of PRODUCT.md, DESIGN.md and docs/history/kiosk.md', 
     }
   });
 
-  it('PRODUCT.md dates the approval, marks what it superseded and records the deferred vision', () => {
-    expect(product).toMatch(/On\s+22\s+September\s+2026\s+the\s+owner\s+approved\s+the\s+companion\s+round/);
-    expect(product).toContain('Superseded 22 September 2026:');
-    expect(product).toMatch(/"without\s+too\s+much\s+fuss"/);
-    expect(product).toMatch(/remain\s+pinned\s+so\s+that\s+a\s+person\s+can\s+easily\s+walk\s+with\s+it/);
+  // Rework 2026-12: PRODUCT.md dates the owner's approval of 5 December and keeps the September approvals as records.
+  it('PRODUCT.md dates the rework approval, states its decisions and points at the earlier approvals as history', () => {
+    expect(product).toMatch(/On\s+5\s+December\s+2026\s+the\s+owner\s+approved\s+the\s+rework/);
+    expect(product).toContain('docs/rework-2026-12.md');
+    expect(product).toContain('Matija Radeljak');
+    expect(product).toMatch(/GitHub\s+Issues/);
+    for (const record of ['redesign-2026-09-17.md', 'companion-2026-09-22.md']) expect(product, record).toContain(record);
+    expect(product).not.toMatch(/Superseded\s+22\s+September|ten\s+minutes\s+on\s+a\s+viewer|Same-Wi-Fi|funding\s+evaluators/);
   });
 
-  it('DESIGN.md states the "U blizini" wall and none of the retired rules', () => {
+  it('DESIGN.md states the "U blizini" list, the phone and the desk, and none of the retired rules', () => {
     expect(design).toContain('U blizini');
+    // Rework 2026-12: the public screen, presenting and the session are gone from the design.
+    for (const re of [/###\s+Public\s+screen/, /###\s+Presented\s+content/, /Podijeli\s+grad/, /session\s+pill/, /ten\s+minutes/, /\/hitno/, /pairing\s+codes/]) {
+      expect(design).not.toMatch(re);
+    }
     for (const re of [
       /one\s+map-linked\s+highlight\s+held\s+for\s+20\s+seconds/,
       /geographic\s+clusters\s+use\s+a\s+distinct\s+plus-count\s+mark/,

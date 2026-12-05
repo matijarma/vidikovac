@@ -50,8 +50,11 @@ async function restore(net: GraphNetwork | null, changed = true) {
     learned: emptyAggregates(), dwellRecent: {}, now: () => T * 1000,
     ensureAssets: async () => {}, loadLearnedOnce: () => {},
     joinsFor: () => new Map<string, TripJoin>([['t6', { direction: 1, headsign: 'Črnomerec', shapeId: null, pathId, service: 'wd' }]]),
-  }) as { restore(): Promise<void>; payload: FeedPayload; state: TwinState };
-  await twin.restore();
+  }) as { ageSafely(): Promise<unknown>; payload: FeedPayload; state: TwinState };
+  // The restore, then the first plan on the restored fleet: what the ageing
+  // pass (or the tick) that triggers a restore does. The restore itself only
+  // adopts the state; the plan, and the rematch to a new graph, come with it.
+  await twin.ageSafely();
   return twin;
 }
 

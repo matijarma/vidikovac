@@ -2,13 +2,16 @@
 """A local stand-in for production, to rehearse scripts/transit-maintenance.py end to end (Wave 2).
 
     python3 -I scripts/transit-maintenance-rehearsal.py --dir DIR setup --zip ZIP --last-modified HTTPDATE \\
-        --frames DIR --frames-now ISO --release0 MANIFEST.json --release0-chunks DIR
+        --frames DIR --frames-now ISO --release0 MANIFEST.json --release0-chunks DIR [--without-release]
     python3 -I scripts/transit-maintenance-rehearsal.py --dir DIR scenario NAME     # one of SCENARIOS
     python3 -I scripts/transit-maintenance-rehearsal.py --dir DIR stop
 
 Nothing here reaches production. "Production" is, all under DIR (keep it private: it holds a local admin
 bypass token and copies of the timetable data):
-- origin.git, a bare clone of this checkout's HEAD whose post-receive hook "deploys" every push to main, as
+- origin.git, a bare clone of this checkout's HEAD (with --without-release, plus one rehearsal-only commit that
+  removes app/public/data/transit-release.json, so "production" serves release 0 as before the first release;
+  a tree that already carries a release would otherwise be up to date with its own archive) whose post-receive
+  hook "deploys" every push to main, as
   Workers Builds does: `deploy SHA` checks the commit out into deploy/ and restarts `wrangler dev --local
   --port 8851 --inspector-port 8852 --persist-to DIR/persist` there (wrangler runs the repository's own
   `npm run build` first), then records the result in checks/SHA.json, which `check SHA` prints in the shape
@@ -17,7 +20,11 @@ bypass token and copies of the timetable data):
   manifest and its ZET chunks); the runner reads and writes it with `wrangler r2 object ... --local`;
 - source/zet.zip, served on http://127.0.0.1:8853/ with the archive's real Last-Modified;
 - a fresh random E2E_ADMIN_BYPASS in deploy/.dev.vars (APP_ENV=test) and access.env, the only Access the
-  local Worker honours.
+  local Worker honours; ZET_RT_URL points the twin at a closed local port, so nothing polls ZET.
+
+The bucket and the build check's name are the runner's own defaults (BUCKET, CHECK_NAME), so the local R2 is the
+one the local Worker binds and the injected check carries the name the runner looks for. A publish ends with the
+twin's checkpoint receipt (runs/<id>/checkpoint.json), checked here against the object in the local R2.
 
 Each scenario resets "production" to release 0 (origin main back to the base commit, deployed), gives the
 runner a fresh state directory and runs it as a subprocess, then records what the local app serves.
@@ -29,7 +36,9 @@ import argparse
 import datetime as dt
 import email.utils
 import fcntl
+import gzip
 import hashlib
+import importlib.util
 import json
 import os
 import secrets
@@ -44,10 +53,13 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 RUNNER = REPO / 'scripts' / 'transit-maintenance.py'
-APP_PORT, INSPECTOR_PORT, SOURCE_PORT = 8851, 8852, 8853
+APP_PORT, INSPECTOR_PORT, SOURCE_PORT, NO_ZET_PORT = 8851, 8852, 8853, 8854  # NO_ZET_PORT: nothing listens there
 APP = f'http://127.0.0.1:{APP_PORT}'
-CHECK_NAME = 'Workers Builds: vidikovac'  # scripts/transit-maintenance.py CHECK_NAME
-BUCKET = 'vidikovac-maps'
+_spec = importlib.util.spec_from_file_location('transit_maintenance', RUNNER)
+_runner = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_runner)
+CHECK_NAME, BUCKET = _runner.CHECK_NAME, _runner.BUCKET
+RECORDINGS_BUCKET = 'kajima-recordings'  # wrangler.jsonc RECORDINGS: where the twin keeps its checkpoints
 CATALOGUE_KEY = 'city/v1/manifest.json'
 CHUNK_PREFIX = 'city/v1/chunks/'
 DEPLOY_WAIT = 600
@@ -96,8 +108,8 @@ class Rig:
                 return value
         raise SystemExit('no bypass in access.env')
 
-    def r2(self, op: str, key: str, file: Path | None = None):
-        argv = ['node', self.wrangler, 'r2', 'object', op, f'{BUCKET}/{key}', '--local', '--persist-to', self.persist]
+    def r2(self, op: str, key: str, file: Path | None = None, bucket: str = BUCKET):
+        argv = ['node', self.wrangler, 'r2', 'object', op, f'{bucket}/{key}', '--local', '--persist-to', self.persist]
         if file is not None:
             argv += ['--file', file]
         if op == 'put':
@@ -125,6 +137,8 @@ class Rig:
         run(['git', 'clone', '--quiet', '--bare', '--no-tags', REPO, self.origin])
         run(['git', '-C', self.origin, 'update-ref', 'refs/heads/main', base])
         run(['git', '-C', self.origin, 'symbolic-ref', 'HEAD', 'refs/heads/main'])
+        if args.without_release:
+            base = self.release0_base(base)
         hook = self.origin / 'hooks' / 'post-receive'
         hook.write_text('#!/bin/sh\n# Workers Builds stand-in: every push to main is built and served (rehearsal only).\n'
                         'while read old new ref; do\n'
@@ -142,8 +156,8 @@ class Rig:
         token = secrets.token_urlsafe(36)
         old = os.umask(0o077)
         try:
-            (self.deploy_dir / '.dev.vars').write_text(f'SESSION_SECRET=rehearsal-{secrets.token_urlsafe(24)}\nAPP_ENV=test\nSESSION_MINUTES=10\n'
-                                                       f'PEER_MINUTES=5\nCODE_ROTATE_SECONDS=30\nSCAN_TURNSTILE=off\nE2E_ADMIN_BYPASS={token}\n')
+            (self.deploy_dir / '.dev.vars').write_text(f'ENGAGEMENT_SECRET=rehearsal-{secrets.token_urlsafe(24)}\nAPP_ENV=test\n'
+                                                       f'E2E_ADMIN_BYPASS={token}\nZET_RT_URL=http://127.0.0.1:{NO_ZET_PORT}/\n')
             self.access.write_text(f'E2E_ADMIN_BYPASS={token}\n')
         finally:
             os.umask(old)
@@ -163,6 +177,20 @@ class Rig:
         self.serve_source()
         self.deploy(base)
         print(json.dumps({'setup': doc, 'served': self.served_summary()}, indent=1))
+
+    def release0_base(self, head: str) -> str:
+        """A rehearsal-only commit on origin main without the transit release manifest: release 0 is served."""
+        work = self.root / 'release0-base'
+        if work.exists():
+            shutil.rmtree(work)
+        run(['git', 'clone', '--quiet', '--no-tags', self.origin, work])
+        run(['git', '-C', work, 'rm', '--quiet', 'app/public/data/transit-release.json'])
+        run(['git', '-C', work, '-c', 'user.name=Rehearsal', '-c', 'user.email=rehearsal@localhost.invalid', 'commit', '--quiet',
+             '--no-verify', '-m', 'Rehearsal base: no transit release deployed (release 0 served)'])
+        run(['git', '-C', work, 'push', '--quiet', 'origin', 'HEAD:main'])
+        base = run(['git', '-C', work, 'rev-parse', 'HEAD']).stdout.decode().strip()
+        shutil.rmtree(work)
+        return base
 
     def seed_release0(self, manifest: Path, chunks: Path):
         """The preserved production catalogue (release 0) and the ZET chunks it names, into the local R2."""
@@ -240,8 +268,7 @@ class Rig:
 
     def start_wrangler(self, sha: str) -> bool:
         log = open(self.logs / f'wrangler-{sha[:12]}-{int(time.time())}.log', 'ab')
-        # X_LOCAL_EXPLORER=false: no local explorer service. wrangler dev still wraps every SQLite Durable Object
-        # and adds __miniflare_do_name to it, which worker/recovery/store.ts treats as a runtime table.
+        # X_LOCAL_EXPLORER=false: no local explorer service.
         p = subprocess.Popen(['node', str(self.wrangler), 'dev', '--local', '--port', str(APP_PORT), '--inspector-port', str(INSPECTOR_PORT),
                               '--persist-to', str(self.persist)],
                              cwd=self.deploy_dir, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True,
@@ -350,9 +377,25 @@ class Rig:
         inflight = state / 'inflight.json'
         return {'flags': list(flags), 'exit': p.returncode, 'seconds': round(time.time() - started), 'outcome': result.get('outcome'),
                 'errors': (result.get('status') or {}).get('errors'), 'candidate': (result.get('candidate') or {}).get('releaseId'),
+                'checkpoint': result.get('checkpoint'), 'checkpointVerified': self.verify_checkpoint(result.get('checkpoint')),
                 'phases': [ph['phase'] for ph in result.get('phases', [])],
                 'inflight': json.loads(inflight.read_text()).get('state') if inflight.exists() else None,
                 'served': self.served_summary()}
+
+    def verify_checkpoint(self, receipt) -> bool | None:
+        """The receipt names an object the local twin really wrote: present in the local R2, with that SHA-256."""
+        if not isinstance(receipt, dict):
+            return None
+        dest = self.root / 'checkpoint-readback.gz'
+        dest.unlink(missing_ok=True)
+        p = self.r2('get', receipt['key'], dest, bucket=RECORDINGS_BUCKET)
+        try:
+            ok = p.returncode == 0 and hashlib.sha256(dest.read_bytes()).hexdigest() == receipt['sha256']
+            return ok and isinstance(json.loads(gzip.decompress(dest.read_bytes())), dict)
+        except (OSError, ValueError):
+            return False
+        finally:
+            dest.unlink(missing_ok=True)
 
     def refresh_base(self):
         """This checkout's HEAD becomes the base "production" deploys and resets to (the local R2 is kept)."""
@@ -422,6 +465,8 @@ def main(argv=None):
     s.add_argument('--frames-now', required=True, help='the join gate clock: just after the last frame')
     s.add_argument('--release0', required=True, help='the preserved catalogue manifest (release 0)')
     s.add_argument('--release0-chunks', required=True, help='the directory holding its chunks, <sha256>.json')
+    s.add_argument('--without-release', action='store_true',
+                   help='serve release 0: one rehearsal-only commit on origin main removes the transit release manifest')
     d = sub.add_parser('deploy')
     d.add_argument('sha')
     c = sub.add_parser('check')

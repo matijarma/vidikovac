@@ -20,7 +20,9 @@ import type { PathMotion } from '../../shared/motion/wire';
 const e = env as unknown as Env;
 const NET = syntheticNetwork(corridorSpec());
 const INDEX = corridorIndex(NET, [{ tripId: 'trip', pathId: '1_0' }]);
-const T = (Math.floor(Date.now() / 1000) + 86_400) * 1000;
+// On the twin's default poll grid (worker/twin/poll.ts DEFAULT_POLL_PHASE_MS: epoch % 10 000 === 5 000),
+// so every floor, backoff and Retry-After deadline below is already a grid instant.
+const T = (Math.floor((Date.now() / 1000 + 86_400) / 10) * 10 + 5) * 1000;
 const HOUR_MS = 3_600_000;
 let sequence = 0;
 const fresh = () => twinStub(e, `collector-test-${++sequence}`);
@@ -62,6 +64,9 @@ describe('the durable source collector', () => {
     const held = await stub.health();
     expect(held).toMatchObject({ state: 'backoff', lastHttpStatus: 429, consecutiveFailures: 1, nextFetchAtMs: T + 910_000,
       lastHttpSuccessAtMs: T, lastAcceptedHeaderSec: T / 1000 });
+    // ZET's pause is counted, once.
+    const paused = (await runInDurableObject(stub, (instance: TwinDO) => instance.countersForTest())).filter((r) => r.event === 'twin_poll_backoff');
+    expect(paused.map((r) => [r.dim1, r.count])).toEqual([['429', 1]]);
     // The 2-minute checkpoint, taken now rather than waited for; then an eviction.
     await stub.checkpointNow();
     await runInDurableObject(stub, (instance: TwinDO) => instance.forgetForTest());
@@ -112,9 +117,13 @@ describe('the durable source collector', () => {
     const long = fresh(); await pinClock(long, T); await long.tick();
     expect((await long.health()).nextFetchAtMs).toBe(deadline);
     expect((await long.health()).lastHttpSuccessAtMs).toBeNull();
+    expect((await runInDurableObject(long, (instance: TwinDO) => instance.countersForTest())).filter((r) => r.event === 'twin_poll_backoff')
+      .map((r) => [r.dim1, r.count])).toEqual([['503', 1]]);
     setTwinUpstreamForTest(async () => new Response('', { status: 429, headers: { 'retry-after': 'not-a-deadline' } }));
     const local = fresh(); await pinClock(local, T); await local.tick();
     expect((await local.health()).nextFetchAtMs).toBe(T + 30_000);
+    // No deadline to wait out: nothing counted as ZET's pause.
+    expect((await runInDurableObject(local, (instance: TwinDO) => instance.countersForTest())).some((r) => r.event === 'twin_poll_backoff')).toBe(false);
   });
 
   it('archives undecodable bytes and keeps HTTP success distinct from processing and data freshness', async () => {

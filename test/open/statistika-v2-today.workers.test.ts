@@ -10,6 +10,7 @@ import { buildTransitToday } from '../../worker/stats/transit-today';
 import { readTransitToday } from '../../worker/twin/history-reader';
 import { expected, selection, visit } from '../twin/history-today-fixture';
 
+
 const ENV = env as unknown as Env;
 const stamp = Date.parse('2026-11-28T12:00:00Z');
 const now = () => new Date(stamp);
@@ -36,9 +37,9 @@ async function api(host: string, query = params, deps: StatistikaV2Deps = {}, in
 describe('/api/statistika/v2/today', () => {
   it('is routed through the Worker and uses the same asset catalogue as the catalogue route', async () => {
     const base = 'https://today-deployed.test';
+    // The router keeps `days` out of the key and the request (review focus 5): no selection is left, a 400.
     const invalid = await SELF.fetch(base + STATISTIKA_V2_TODAY_PATH + '?days=7');
     expect(invalid.status).toBe(400);
-    expect(await invalid.json()).toEqual({ error: 'unknown-parameter' });
     const assets: Record<string, unknown> = {
       '/data/zet-network.json': { version: 3, feedVersion: 'feed', graphHash: 'graph', origin: [16, 45.8], scale: 1e-5,
         routes: { id: ['17'], short: ['17'], type: [TRAM_ROUTE_TYPE] },

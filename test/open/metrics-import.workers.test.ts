@@ -1,4 +1,4 @@
-// POST /api/admin/metrics/import end to end (cutover step 3): behind Access,
+// POST /api/admin/metrics/import end to end through the whole Worker (cutover step 3): behind Access,
 // the old site's /stats/data.json streams on to MetricsDO, which adds the
 // public openings at the day and hour the old store kept them. Importing the
 // same export twice adds nothing; a later export adds only what grew.
@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import type { Env } from '../../worker/env';
 import { metricsStub } from '../../worker/metrics';
 import type { MetricsDO } from '../../worker/metrics-do';
-import { handleAdmin } from '../../worker/routes/admin';
+import worker from '../../worker/index';
 
 const testEnv = env as unknown as Env;
 const BYPASS = { 'x-e2e-admin-bypass': 'test-admin-bypass-value-0123456789' };
@@ -21,9 +21,10 @@ const RECORDED = JSON.stringify(recorded);
 async function post(body: string, headers: Record<string, string> = BYPASS, method = 'POST'): Promise<Response> {
   const request = new Request(URL_IMPORT, { method, headers, body: method === 'POST' ? body : undefined });
   const ctx = createExecutionContext();
-  const response = await handleAdmin(request, testEnv, ctx, new URL(request.url));
+  // The whole Worker: the router checks Access, the admin route streams the body on to MetricsDO.fetch.
+  const response = await worker.fetch(request, testEnv, ctx);
   await waitOnExecutionContext(ctx);
-  return response!;
+  return response;
 }
 
 async function pinClock(): Promise<void> {

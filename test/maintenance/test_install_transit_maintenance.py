@@ -18,6 +18,10 @@ inst = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(inst)
 DIGEST = hashlib.sha256(inst.RUNNER.read_bytes()).hexdigest()
 tm = inst.load_runner_module()
+SITE = json.loads((SCRIPT.parents[1] / 'shared' / 'site.json').read_text())
+ACCOUNT = '0123456789abcdef0123456789abcdef'
+CONFIG = {'acceptanceCommand': ['node', 'scripts/check-artefacts.mjs', '--offline'], 'app': SITE['origin'], 'bucket': 'kajima-maps',
+          'checkName': 'Workers Builds: kajima', 'userAgent': SITE['userAgent']}
 
 
 def which(tool):
@@ -33,6 +37,8 @@ class Installer(unittest.TestCase):
         self.calls = []
         self.linger = 'yes'
         self.verify_rc = 0
+        # What systemd answers about the old runner's units: (is-enabled, is-active) per unit, rc as systemd's.
+        self.legacy = {'timer': ('disabled', 'inactive'), 'service': ('static', 'inactive')}
         self.units = self.home / '.config' / 'systemd' / 'user'
         self.state = self.home / '.local' / 'state' / inst.NAME
         self.frozen = self.state / 'lib' / DIGEST / 'transit-maintenance.py'
@@ -45,6 +51,14 @@ class Installer(unittest.TestCase):
         self.calls.append(argv)
         if argv[0] == 'loginctl':
             return 0, self.linger + '\n'
+        if argv[:3] in (['systemctl', '--user', 'is-enabled'], ['systemctl', '--user', 'is-active']):
+            # Reads only; the old units are never changed here.
+            assert argv[3] in ('vidikovac-transit-maintenance.timer', 'vidikovac-transit-maintenance.service'), argv
+            answer = self.legacy[argv[3].rsplit('.', 1)[1]][0 if argv[2] == 'is-enabled' else 1]
+            if isinstance(answer, tuple):
+                return answer
+            ok = answer in ('enabled', 'enabled-runtime', 'static', 'active', 'activating', 'reloading')
+            return (0 if ok else 4 if answer == 'not-found' else 1 if argv[2] == 'is-enabled' else 3), answer + '\n'
         if argv[0] == 'systemd-analyze':
             # What exists when the units are verified: the rendered files only, nothing installed yet.
             self.seen_at_verify = (self.files(), [Path(p).read_text() for p in argv[3:]])
@@ -102,7 +116,7 @@ class Installer(unittest.TestCase):
         code, out = self.install('--enable')
         self.assertEqual(code, 1)
         self.assertIn('Linger', out)
-        self.assertEqual([c[0] for c in self.calls], ['loginctl'])
+        self.assertEqual([c[:3] for c in self.calls], [['loginctl', 'show-user', self.calls[0][2]]] + [['systemctl', '--user', q] for q in ('is-enabled', 'is-active')] * 2)
         self.assertFalse((self.home / '.config').exists())
         self.assertFalse((self.home / '.local').exists())  # preflight does not even create the state directory
 
@@ -110,7 +124,7 @@ class Installer(unittest.TestCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             self.assertEqual(inst.main(['--enable'], run=self.run_fake, which=which, home=self.home, euid=0), 1)
-        self.assertFalse(any(c[0] in ('systemctl', 'systemd-analyze') for c in self.calls))
+        self.assertFalse(any(c[0] == 'systemd-analyze' or c[:3] == ['systemctl', '--user', 'enable'] for c in self.calls))
         self.assertEqual(self.files(), [])
 
     def test_enable_refuses_a_missing_tool(self):
@@ -121,7 +135,7 @@ class Installer(unittest.TestCase):
 
     def test_enable_refuses_a_group_readable_access_env(self):
         self.access_env(0o640)
-        code, out = self.install('--enable', '--publish')
+        code, out = self.install('--enable', '--publish', '--account-id', ACCOUNT)
         self.assertEqual(code, 1)
         self.assertIn('mode 0600', out)
         self.assertEqual(self.files(), ['projects/cloudflare.env'])
@@ -135,18 +149,18 @@ class Installer(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn('exists with other bytes', out)
         self.assertFalse(self.units.exists())
-        self.assertFalse(any(c[0] in ('systemctl', 'systemd-analyze') for c in self.calls))
+        self.assertFalse(any(c[0] == 'systemd-analyze' or c[:3] == ['systemctl', '--user', 'enable'] for c in self.calls))
 
     def test_units_that_do_not_verify_leave_nothing_written(self):
         self.verify_rc = 1
         code, out = self.install('--enable')
         self.assertEqual(code, 1)
         self.assertEqual(self.files(), [])
-        self.assertFalse(any(c[0] == 'systemctl' for c in self.calls))
+        self.assertFalse(any(c[:2] == ['systemctl', '--user'] and c[2] not in ('is-enabled', 'is-active') for c in self.calls))
 
     def test_enable_verifies_then_freezes_the_runner_and_enables_the_timer(self):
         access = self.access_env()
-        code, out = self.install('--enable', '--publish')
+        code, out = self.install('--enable', '--publish', '--account-id', ACCOUNT)
         self.assertEqual(code, 0, out)
         # Verified while only the access env existed, on the very text that was then installed.
         self.assertEqual(self.seen_at_verify[0], ['projects/cloudflare.env'])
@@ -158,18 +172,132 @@ class Installer(unittest.TestCase):
                       service.read_text())
         self.assertEqual(service.stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.state.stat().st_mode & 0o777, 0o700)
-        self.assertEqual([c[:3] for c in self.calls], [['loginctl', 'show-user', self.calls[0][2]], ['systemd-analyze', '--user', 'verify'],
+        self.assertEqual([c[:3] for c in self.calls], [['loginctl', 'show-user', self.calls[0][2]]]
+                                                      + [['systemctl', '--user', q] for q in ('is-enabled', 'is-active')] * 2
+                                                      + [['systemd-analyze', '--user', 'verify'],
                                                        ['systemctl', '--user', 'daemon-reload'], ['systemctl', '--user', 'enable']])
         self.assertEqual(self.calls[-1][-1], f'{inst.NAME}.timer')
-        # The reviewed acceptance command, which the runner reads and fails closed without.
+        # The reviewed acceptance command, which the runner reads and fails closed without, and the deployment it
+        # publishes to: shared/site.json's origin and User-Agent, the Worker's bucket and check, the new account.
         config = self.state / 'config.json'
-        self.assertEqual(json.loads(config.read_text()), {'acceptanceCommand': ['node', 'scripts/check-artefacts.mjs', '--offline']})
+        self.assertEqual(json.loads(config.read_text()), {**CONFIG, 'accountId': ACCOUNT})
         self.assertEqual(config.stat().st_mode & 0o777, 0o600)
+        # What the frozen copy (no site.json beside it) reads from that file is complete and is the new deployment.
+        frozen = tm.load_config(self.state)
+        self.assertEqual((frozen['app'], frozen['bucket'], frozen['checkName'], frozen['accountId']),
+                         ('https://kajima.matijar.info', 'kajima-maps', 'Workers Builds: kajima', ACCOUNT))
         # Re-running with the same runner is idempotent, and never rewrites an operator's own config.json.
-        config.write_text('{"acceptanceCommand": ["npm", "run", "accept:own"]}')
+        config.write_text(json.dumps({**CONFIG, 'acceptanceCommand': ['npm', 'run', 'accept:own'], 'accountId': ACCOUNT}))
         self.calls.clear()
-        self.assertEqual(self.install('--enable', '--publish')[0], 0)
-        self.assertEqual(json.loads(config.read_text()), {'acceptanceCommand': ['npm', 'run', 'accept:own']})
+        self.assertEqual(self.install('--enable', '--publish', '--account-id', ACCOUNT)[0], 0)
+        self.assertEqual(json.loads(config.read_text())['acceptanceCommand'], ['npm', 'run', 'accept:own'])
+
+    def test_the_units_are_the_new_runners_own_and_never_the_old_ones(self):
+        self.assertEqual(inst.NAME, 'kajima-transit-maintenance')
+        self.assertNotEqual(inst.NAME, inst.LEGACY_NAME)
+        code, out = self.install()
+        self.assertEqual(code, 0)
+        self.assertIn(f'{self.home}/.local/state/kajima-transit-maintenance', out)
+        self.assertNotIn('vidikovac-transit-maintenance.service', out)
+        self.assertNotIn('vidikovac-transit-maintenance/', out)
+
+    def test_enable_refuses_unless_systemd_confirms_the_old_runner_is_disabled_and_idle(self):
+        self.access_env()
+        refused = (
+            ({'timer': ('enabled', 'active')}, 'vidikovac-transit-maintenance.timer is enabled'),
+            ({'timer': ('disabled', 'active')}, 'vidikovac-transit-maintenance.timer is active'),
+            # Disabling the timer does not stop a run already in progress: wait until the service is inactive.
+            ({'service': ('static', 'active')}, 'vidikovac-transit-maintenance.service is active'),
+            ({'service': ('static', 'activating')}, 'vidikovac-transit-maintenance.service is activating'),
+            ({'service': ('enabled', 'inactive')}, 'vidikovac-transit-maintenance.service is enabled'),
+            # A query that fails or answers nothing systemd defines is never taken for "off".
+            ({'timer': ((1, 'Failed to connect to bus: No medium found\n'), 'inactive')}, 'could not confirm'),
+            ({'service': ('static', (127, 'systemctl: not found'))}, 'could not confirm'),
+            ({'timer': ('static', 'inactive')}, 'vidikovac-transit-maintenance.timer is static'),
+        )
+        for over, problem in refused:
+            with self.subTest(problem=problem):
+                self.legacy = {'timer': ('disabled', 'inactive'), 'service': ('static', 'inactive'), **over}
+                code, out = self.install('--enable', '--publish', '--account-id', ACCOUNT)
+                self.assertEqual(code, 1)
+                self.assertIn(problem, out)
+                self.assertEqual(self.files(), ['projects/cloudflare.env'])
+        for timer, service in ((('disabled', 'inactive'), ('static', 'inactive')), (('masked', 'inactive'), ('static', 'failed')),
+                               (('not-found', 'inactive'), ('not-found', 'inactive'))):
+            with self.subTest(timer=timer, service=service):
+                self.legacy = {'timer': timer, 'service': service}
+                code, out = self.install('--enable', '--publish', '--account-id', ACCOUNT)
+                self.assertEqual(code, 0, out)
+
+    def test_a_publishing_install_names_the_account_of_its_cf_calls(self):
+        self.access_env()
+        code, out = self.install('--enable', '--publish')
+        self.assertEqual(code, 1)
+        self.assertIn('--account-id', out)
+        self.assertEqual(self.files(), ['projects/cloudflare.env'])
+        for bad in ('xyz', 'A' * 32, '0' * 31):
+            self.assertNotEqual(self.install('--account-id', bad)[0], 0)
+
+    def test_an_existing_config_the_frozen_runner_cannot_run_on_is_refused(self):
+        self.access_env()
+        self.state.mkdir(parents=True, mode=0o700)
+        os.chmod(self.state.parent, 0o700)
+        config = self.state / 'config.json'
+        for doc, problem in (({'acceptanceCommand': CONFIG['acceptanceCommand']}, 'config-incomplete'),
+                             ({**CONFIG, 'app': 'https://zagreb.example.org/x', 'accountId': ACCOUNT}, 'config-invalid'),
+                             ({**CONFIG, 'accountId': 'f' * 32}, 'accountId')):
+            with self.subTest(problem=problem):
+                config.write_text(json.dumps(doc))
+                code, out = self.install('--enable', '--publish', '--account-id', ACCOUNT)
+                self.assertEqual(code, 1)
+                self.assertIn(problem, out)
+                self.assertFalse(self.units.exists())
+                self.assertEqual(json.loads(config.read_text()), doc)
+
+    def test_the_dry_run_shows_the_config_it_would_write(self):
+        code, out = self.install('--account-id', ACCOUNT)
+        self.assertEqual(code, 0)
+        written = next(line for line in out.splitlines() if 'config.json' in line)
+        for value in (SITE['origin'], 'kajima-maps', 'Workers Builds: kajima', ACCOUNT):
+            self.assertIn(value, written)
+
+    def test_the_state_directory_never_is_or_overlaps_the_old_runners(self):
+        legacy = self.home / '.local' / 'state' / 'vidikovac-transit-maintenance'
+        legacy.mkdir(parents=True, mode=0o700)
+        (legacy / 'inflight.json').write_text('{}')
+        link = self.home / 'alias'
+        link.symlink_to(legacy)
+        for state in (legacy, legacy / 'sub', legacy.parent, link, link / 'x', self.home / '.local' / 'state' / 'x' / '..' / 'vidikovac-transit-maintenance'):
+            for flags in ((), ('--enable', '--account-id', ACCOUNT)):
+                with self.subTest(state=state, flags=flags):
+                    before = self.files()
+                    code, out = self.install('--state-dir', str(state), *flags)
+                    self.assertEqual(code, 2, out)
+                    self.assertIn('old runner', out)
+                    self.assertEqual(self.files(), before)
+                    self.assertFalse(any(c[0] in ('systemctl', 'systemd-analyze') and c[2] != 'is-enabled' and c[2] != 'is-active' for c in self.calls))
+        self.assertEqual(self.install('--state-dir', str(self.home / '.local' / 'state' / 'kajima-other'))[0], 0)
+
+    def test_the_effective_config_is_printed_and_a_stale_one_is_refused(self):
+        code, out = self.install('--account-id', ACCOUNT)
+        self.assertIn('Effective config.json (to be written):', out)
+        self.access_env()
+        self.state.mkdir(parents=True, mode=0o700)
+        config = self.state / 'config.json'
+        for over, problem in (({'app': 'https://zagreb.aningfilm.hr'}, 'app'), ({'bucket': 'vidikovac-maps'}, 'bucket'),
+                              ({'checkName': 'Workers Builds: vidikovac'}, 'checkName'),
+                              ({'userAgent': 'vidikovac-transit-maintenance/1 (+https://zagreb.aningfilm.hr)'}, 'userAgent')):
+            with self.subTest(problem=problem):
+                config.write_text(json.dumps({**CONFIG, 'accountId': ACCOUNT, **over}))
+                code, out = self.install('--account-id', ACCOUNT)
+                self.assertIn('Effective config.json (existing, as the frozen runner reads it):', out)
+                self.assertIn(list(over.values())[0], out)
+                code, out = self.install('--enable', '--publish', '--account-id', ACCOUNT)
+                self.assertEqual(code, 1)
+                self.assertIn(f'stale {problem}', out)
+                self.assertFalse(self.units.exists())
+        config.write_text(json.dumps({**CONFIG, 'accountId': ACCOUNT}))
+        self.assertEqual(self.install('--enable', '--publish', '--account-id', ACCOUNT)[0], 0)  # the repository's own name is fine
 
     def test_the_acceptance_command_is_one_the_runner_accepts(self):
         self.assertIn(inst.ACCEPTANCE_COMMAND[0], ('npm', 'node'))

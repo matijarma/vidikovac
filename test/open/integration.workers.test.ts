@@ -1,35 +1,13 @@
-// Final check of Area D through the real dispatcher (worker/index.ts): the
+// Final check of Area D through the real Worker (worker/index.ts, the router; /open* answered by FeedDO): the
 // routes are reached, the headers are on, the 404s are uniform. /hitno is
 // gone: the Worker passes it to the asset layer, whose _redirects sends it to /.
 import { SELF, createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import type { Env } from '../../worker/env';
-import type { ModuleSnapshot } from '../../worker/feed/schema';
 import worker from '../../worker/index';
-import { handleOpen } from '../../worker/routes/open';
 import { DATA_SECURITY_HEADERS, PAGE_SECURITY_HEADERS, STATS_SECURITY_HEADERS } from '../../worker/security-headers';
 
 const testEnv = env as unknown as Env;
-
-const CAP: ModuleSnapshot = {
-  module: 'dhmz-cap',
-  tier: 'open',
-  status: 'live',
-  fetchedAt: new Date().toISOString(),
-  attribution: { text: 'Izvor: DHMZ, Otvorena dozvola', url: 'https://meteo.hr/upozorenja/cap_hr_today.xml', licence: 'Otvorena dozvola' },
-  items: [
-    {
-      id: 'w',
-      module: 'dhmz-cap',
-      kind: 'warning',
-      tier: 'open',
-      title: 'Crveno upozorenje za obilnu kišu',
-      severity: 'extreme',
-      at: new Date(Date.now() - 60_000).toISOString(),
-      until: new Date(Date.now() + 3_600_000).toISOString(),
-    },
-  ],
-};
 
 describe('Area D through the Worker', () => {
   it('/hitno is not the Worker\'s any more: every method goes to the asset layer, and no feed is read', async () => {
@@ -43,8 +21,6 @@ describe('Area D through the Worker', () => {
       expect(await response.text()).toBe('asset');
     }
     expect(seen).toEqual(['GET /hitno', 'GET /hitno/', 'POST /hitno']);
-    const request = new Request('https://integ-hitno.test/hitno');
-    expect(await handleOpen(request, testEnv, createExecutionContext(), new URL(request.url), { getModules: async () => [CAP] })).toBeNull();
   });
 
   it('GET /open/catalog.json answers as specified through SELF', async () => {

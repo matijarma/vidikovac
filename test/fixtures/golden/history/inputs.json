@@ -1,0 +1,13 @@
+{
+ "deliveries": 7,
+ "files": [
+  {
+   "path": "test/fixtures/golden/twin/2026-09-21-1715-1744.deliveries.json.gz",
+   "sha256": "b138b436baaee482a8e5d4a5d4bacd162c12c135d9fbcf83f124fa9c7cbb9eb5"
+  },
+  {
+   "path": "test/fixtures/golden/twin/2026-09-28-0530-0630-peak.deliveries.json.gz",
+   "sha256": "d422b9f49de6f9766fa7d3ee24462547888d532659c16dd1cf0d6256a4991047"
+  }
+ ]
+}

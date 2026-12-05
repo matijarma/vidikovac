@@ -1,0 +1,142 @@
+{
+ "twin": {
+  "version": 2,
+  "generatedAtMs": 1790577960000,
+  "serviceDate": "2026-09-28",
+  "timeZone": "Europe/Zagreb",
+  "provisional": true,
+  "selection": {
+   "platformId": "181_2",
+   "routeId": "6",
+   "direction": 0,
+   "mode": "tram",
+   "proxy": "arrival"
+  },
+  "status": "collecting",
+  "reasons": [
+   "no-observation-yet",
+   "no-passages-today",
+   "observation-stale"
+  ],
+  "observedSinceMs": null,
+  "observedThroughMs": 1790005493000,
+  "window": {
+   "fromMs": 1790546400000,
+   "toMs": 1790546400000
+  },
+  "passages": {
+   "observed": 0,
+   "scheduled": null,
+   "firstAtMs": null,
+   "lastAtMs": null,
+   "gaps": null
+  },
+  "dwell": null,
+  "crossings": [],
+  "truncated": false
+ },
+ "fixture": {
+  "version": 2,
+  "generatedAtMs": 1795867200000,
+  "serviceDate": "2026-11-28",
+  "timeZone": "Europe/Zagreb",
+  "provisional": true,
+  "selection": {
+   "mode": "tram",
+   "platformId": "platform",
+   "routeId": "17",
+   "direction": 0,
+   "proxy": "arrival"
+  },
+  "status": "ready",
+  "reasons": [],
+  "observedSinceMs": 1795849230000,
+  "observedThroughMs": 1795867195000,
+  "window": {
+   "fromMs": 1795820400000,
+   "toMs": 1795867195000
+  },
+  "passages": {
+   "observed": 2,
+   "scheduled": 3,
+   "firstAtMs": 1795849200000,
+   "lastAtMs": 1795849810000,
+   "gaps": {
+    "count": 1,
+    "medianSec": {
+     "lowerSec": 590,
+     "upperSec": 610
+    },
+    "longestSec": {
+     "lowerSec": 590,
+     "upperSec": 610
+    }
+   }
+  },
+  "dwell": {
+   "samples": 4,
+   "medianSec": {
+    "lowerSec": 15,
+    "upperSec": 20
+   }
+  },
+  "crossings": [
+   {
+    "crossingId": "x-current",
+    "approachId": "east",
+    "passages": 1,
+    "stoppedAtLeast": 1,
+    "standingLowerSec": 9
+   }
+  ],
+  "truncated": false
+ },
+ "fixture-terminal": {
+  "version": 2,
+  "generatedAtMs": 1795867200000,
+  "serviceDate": "2026-11-28",
+  "timeZone": "Europe/Zagreb",
+  "provisional": true,
+  "selection": {
+   "mode": "tram",
+   "platformId": "platform",
+   "routeId": "17",
+   "direction": 0,
+   "proxy": "terminal-departure"
+  },
+  "status": "collecting",
+  "reasons": [
+   "single-passage"
+  ],
+  "observedSinceMs": 1795849230000,
+  "observedThroughMs": 1795867195000,
+  "window": {
+   "fromMs": 1795820400000,
+   "toMs": 1795867195000
+  },
+  "passages": {
+   "observed": 1,
+   "scheduled": null,
+   "firstAtMs": 1795849220000,
+   "lastAtMs": 1795849230000,
+   "gaps": null
+  },
+  "dwell": {
+   "samples": 4,
+   "medianSec": {
+    "lowerSec": 15,
+    "upperSec": 20
+   }
+  },
+  "crossings": [
+   {
+    "crossingId": "x-current",
+    "approachId": "east",
+    "passages": 1,
+    "stoppedAtLeast": 1,
+    "standingLowerSec": 9
+   }
+  ],
+  "truncated": false
+ }
+}

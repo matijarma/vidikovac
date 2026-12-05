@@ -4,7 +4,7 @@
 // publishes a new static feed the realtime trip ids may move with it and the
 // join goes dark trip by trip. The twin itself counts unknown trips
 // (twin_tick stale_index); this watch tells the cause a day earlier: once an
-// hour, from the five-minute cron, one HEAD of the static archive, and its
+// hour, from CatalogueDO (worker/do/catalogue-do.ts, woken by the cron), one HEAD of the static archive, and its
 // Last-Modified compared with the build time of the artefacts. The runbook
 // when it says "newer": `npm run build:network && npm run build:trips`,
 // commit, push. Nothing here downloads the archive: the Worker never does.
@@ -19,8 +19,7 @@ export const STATIC_GTFS_URL = 'https://www.zet.hr/gtfs-scheduled/latest';
 
 /** Once an hour: ZET publishes a static feed a few times a month, so an
  *  hourly HEAD (24 requests a day) learns of it the same morning at no
- *  cost to anyone; the cron runs every five minutes, so the check keeps
- *  its own clock in KV. */
+ *  cost to anyone; the check keeps its own clock in one CatalogueDO meta row. */
 export const WATCH_INTERVAL_MS = 60 * 60 * 1000;
 
 export const WATCH_KEY = 'static-watch:checked-at';
@@ -68,17 +67,18 @@ export async function watchStaticFeed(deps: StaticWatchDeps): Promise<WatchOutco
   return outcome;
 }
 
-/** Production wiring: the KV namespace the feed modules already use keeps
- *  the clock, the shared upstream helper does the HEAD, MetricsDO counts.
- *  `ctx` is the scheduled handler's own (worker/index.ts): the static_watch
- *  write is handed to its `waitUntil`, so the cron invocation is not over
- *  before the counter has landed. */
-export function staticWatchDeps(env: Env, ctx: MetricLifetime): StaticWatchDeps {
+/** The storage the clock row lives in: CatalogueDO's own. */
+export type WatchStorage = Pick<DurableObjectStorage, 'get' | 'put'>;
+
+/** Production wiring: CatalogueDO's storage keeps the clock in one meta row,
+ *  the shared upstream helper does the HEAD, MetricsDO counts. `ctx` holds
+ *  the static_watch write until it lands. */
+export function staticWatchDeps(env: Env, storage: WatchStorage, ctx: MetricLifetime): StaticWatchDeps {
   return {
     head: (url) => upstreamFetch(url, { method: 'HEAD' }),
     now: () => Date.now(),
-    load: () => env.FEED.get(WATCH_KEY),
-    save: (value) => env.FEED.put(WATCH_KEY, value),
+    load: async () => (await storage.get<string>(WATCH_KEY)) ?? null,
+    save: (value) => storage.put(WATCH_KEY, value),
     record: (outcome) => recordMetric(env, 'static_watch', outcome, '', ctx),
     builtAt: BUILT_AT,
   };

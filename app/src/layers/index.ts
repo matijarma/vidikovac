@@ -30,7 +30,7 @@ export const LAYER_MODULES: Record<LayerId, ModuleId[]> = {
   // The five October 2026 modules (U3) are read by Sada's list beside the rest: the City's and the libraries' programmes,
   // DHMZ's hourly steps, HAK's road report and the planned power and water cuts.
   // R3 adds DHMZ's radar (the rain row), its biometeorological forecast and its wave warnings (the header's facts).
-  'grad-sada': ['dhmz-now', 'dhmz-forecast', 'dhmz-cap', 'zet-rt', 'prometnice', 'emsc', 'dogadanja', 'glasnik', 'kultura-zg', 'programi', 'dhmz-hourly', 'hak', 'prekidi', 'dhmz-radar', 'dhmz-bio', 'dhmz-waves'],
+  'grad-sada': ['dhmz-now', 'dhmz-forecast', 'dhmz-cap', 'zet-rt', 'prometnice', 'emsc', 'dogadanja', 'glasnik', 'kultura-zg', 'programi', 'dhmz-hourly', 'dhmz-radar', 'dhmz-bio', 'dhmz-waves'],
   // Transport notices (ZET's two feeds) ride in the dogadanja module.
   'u-pokretu': ['zet-rt', 'prometnice', 'dogadanja'],
   // DHMZ's hourly steps are Vrijeme's grid (R0); the bio forecast and the waves its two sections (R3); the radar its

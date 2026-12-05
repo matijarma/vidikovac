@@ -41,7 +41,7 @@ describe('export-learned-state', () => {
     const manifest = JSON.parse(readFileSync(MANIFEST, 'utf8')) as { tables: { name: string; rowCount: number; contentHash: string }[] };
     expect(createHash('sha256').update(readFileSync(MANIFEST)).digest('hex')).toBe(RECEIPT);
     const blob = readFileSync(out);
-    const parsed = JSON.parse(gunzipSync(blob).toString('utf8'));
+    const parsed = JSON.parse(new TextDecoder().decode(gunzipSync(blob)));
     expect(parsed.format).toBe(IMPORT_FORMAT);
     expect(parsed.snapshot).toMatchObject({ id: ID, manifestSha256: RECEIPT, profileVersion: 3 });
     expect(parsed.graphHash).toBe('7ad4834435980e22');
@@ -84,7 +84,7 @@ describe('export-learned-state', () => {
   it('refuses a blob whose rows no longer chain to the manifest', () => {
     work = mkdtempSync(join(tmpdir(), 'export-learned-'));
     const { out } = exportFrom(FIXTURE);
-    const parsed = JSON.parse(gunzipSync(readFileSync(out)).toString('utf8'));
+    const parsed = JSON.parse(new TextDecoder().decode(gunzipSync(readFileSync(out))));
     parsed.tables.stop_dwell.rows[0][3] = '[]';
     expect(() => importLearnedBlob(new Uint8Array(gzipSync(Buffer.from(JSON.stringify(parsed)))), '7ad4834435980e22')).toThrow('import-table-mismatch');
     expect(() => importLearnedBlob(new Uint8Array(gzipSync(Buffer.from('{}'))), null)).toThrow('import-format');

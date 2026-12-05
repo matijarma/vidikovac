@@ -54,9 +54,11 @@ describe('commands cited in the verification documents', () => {
     expect([...new Set(cited)].filter((file) => !existsSync(url(file)))).toEqual([]);
   });
 
-  it('README.md lists the test, acceptance, grader, sampler and observer commands', () => {
+  // Rework 2026-12: the production observer read a public screen and the acceptance tier measured the screen and the
+  // session, so the README no longer cites them; their records stay in docs/history/kaj-verification.md.
+  it('README.md lists the test, grader and sampler commands', () => {
     const readme = read('README.md');
-    for (const command of ['npm run typecheck', 'npm run typecheck:tests', 'npm test', 'npm run e2e', 'npm run review:visual', 'npm run accept', 'npm run accept:e2e', 'npm run replay:grade', 'npm run frames:sample', 'npm run observe:production']) {
+    for (const command of ['npm run typecheck', 'npm run typecheck:tests', 'npm test', 'npm run e2e', 'npm run review:visual', 'npm run replay:grade', 'npm run frames:sample']) {
       expect(readme, command).toContain(command);
     }
   });

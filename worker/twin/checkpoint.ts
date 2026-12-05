@@ -1,8 +1,11 @@
 // The twin's restore point (rework L5): everything it holds in memory between
 // two hourly SQLite flushes, as one gzipped JSON object in R2, rewritten every
 // 2 minutes. A fresh object (a deploy, an eviction) reads it back and carries
-// on; one older than 15 minutes is ignored, because the fleet it describes has
-// gone and the episodes it would resume would span a gap the twin never saw.
+// on. One older than 15 minutes is not resumed from, because the fleet it
+// describes has gone and the episodes it would resume would span a gap the
+// twin never saw; what it had accumulated for others (closed history
+// deliveries, unsent counters, unflushed learned evidence and forecast
+// rollups) is still owed, and the twin takes that from it (`fresh: false`).
 //
 // Keys: `private/twin/checkpoint.json.gz`, the one the twin reads; on-demand
 // copies (POST /api/admin/twin/checkpoint) go to
@@ -51,8 +54,8 @@ export async function writeCheckpoint(env: Env, snapshot: TwinCheckpoint, key: s
   return { key, sha256 };
 }
 
-/** The checkpoint, or null when there is none, it is unreadable, or it is older than 15 minutes. */
-export async function readCheckpoint(env: Env, nowMs: number): Promise<TwinCheckpoint | null> {
+/** The checkpoint at any age, `fresh` when it is at most 15 minutes old; null when there is none, it is unreadable or from the future. */
+export async function readCheckpointAtAnyAge(env: Env, nowMs: number): Promise<{ checkpoint: TwinCheckpoint; fresh: boolean } | null> {
   const bucket = twinRecordingBucket(env);
   if (!bucket) return null;
   try {
@@ -60,10 +63,16 @@ export async function readCheckpoint(env: Env, nowMs: number): Promise<TwinCheck
     if (!object) return null;
     const value = JSON.parse(new TextDecoder().decode(gunzipSync(Buffer.from(await object.arrayBuffer())))) as Partial<TwinCheckpoint>;
     if (value.version !== CHECKPOINT_VERSION || typeof value.savedAtMs !== 'number' || !value.collector || !value.counters) return null;
-    if (value.savedAtMs < nowMs - CHECKPOINT_MAX_AGE_MS || value.savedAtMs > nowMs + CHECKPOINT_MS) return null;
-    return value as TwinCheckpoint;
+    if (value.savedAtMs > nowMs + CHECKPOINT_MS) return null;
+    return { checkpoint: value as TwinCheckpoint, fresh: value.savedAtMs >= nowMs - CHECKPOINT_MAX_AGE_MS };
   } catch (error) {
     logError('twin_checkpoint_unreadable', error);
     return null;
   }
+}
+
+/** The checkpoint, or null when there is none, it is unreadable, or it is older than 15 minutes. */
+export async function readCheckpoint(env: Env, nowMs: number): Promise<TwinCheckpoint | null> {
+  const read = await readCheckpointAtAnyAge(env, nowMs);
+  return read?.fresh ? read.checkpoint : null;
 }

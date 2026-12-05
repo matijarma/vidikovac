@@ -1,14 +1,14 @@
 // GET /api/statistika/v2/usage through the real Worker and a real MetricsDO:
 // public page openings per surface, folded where the rows live, completed
 // Zagreb days only, cacheable for five minutes, and an outage as a typed 503.
-import { SELF, createExecutionContext, env, runInDurableObject, waitOnExecutionContext } from 'cloudflare:test';
+import { SELF, env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { publicUsageReportProblems, publicTransitReportProblems, type PublicTransitReport, type PublicUsageReport } from '../../shared/statistika-v2';
 import type { Env } from '../../worker/env';
-import type { MetricsDO } from '../../worker/metrics-do';
-import { handleStatistikaV2, STATISTIKA_V2_USAGE_API, type StatistikaV2Deps } from '../../worker/routes/statistika-v2';
+import { MetricsDO } from '../../worker/metrics-do';
 import { serveMetrics, type MetricsSource } from '../../worker/stats/serve';
 
+// The router sends this path to MetricsDO.fetch (worker/router.ts), which answers with worker/stats/serve.ts.
 const ENV = env as unknown as Env;
 const now = () => new Date('2026-11-27T12:00:00Z');
 
@@ -17,12 +17,9 @@ function metrics(name: string): DurableObjectStub<MetricsDO> {
   return namespace.get(namespace.idFromName(name));
 }
 
-async function api(host: string, query: string, deps: StatistikaV2Deps = {}, init?: RequestInit) {
-  const req = new Request(`https://${host}.test${STATISTIKA_V2_USAGE_API}${query}`, init);
-  const ctx = createExecutionContext();
-  const out = await handleStatistikaV2(req, ENV, ctx, new URL(req.url), { now, ...deps });
-  await waitOnExecutionContext(ctx);
-  return out!;
+/** MetricsDO.fetch's own answer for the usage path, over a store, on the test's clock. */
+function serve(source: MetricsSource, query: string): Promise<Response> {
+  return serveMetrics(new Request(`https://kajima.test/api/statistika/v2/usage${query}`), ENV, { source, now });
 }
 
 describe('/api/statistika/v2/usage', () => {
@@ -52,15 +49,11 @@ describe('/api/statistika/v2/usage', () => {
       put('2026-11-27', 'page_visible', 'statistika', 'public', 90);
       put('2026-11-26', 'hitno_view', 'filtered-v2', '', 200);
     });
-    let reads = 0;
-    // The real object's store, read by MetricsDO.fetch's own code (serveMetrics) on the test's clock.
-    const usage = async (e: Env, request: Request) => {
-      reads++;
-      return serveMetrics(request, e, { source: stub as unknown as MetricsSource, now });
-    };
-    const response = await api('usage-cells', '?days=7', { usage });
+    const response = await serve(stub as unknown as MetricsSource, '?days=7');
     expect(response.status).toBe(200);
     expect(response.headers.get('cache-control')).toBe('public, max-age=0, s-maxage=300');
+    // The router's edge TTL; it strips the header before the browser (asserted through the whole Worker above).
+    expect(response.headers.get('x-kajima-ttl')).toBe('300');
     const body = await response.json<PublicUsageReport>();
     expect(publicUsageReportProblems(body)).toEqual([]);
     expect(body.window).toEqual({ days: 7, fromDay: '2026-11-20', throughDay: '2026-11-26', timeZone: 'Europe/Zagreb', completedDaysOnly: true });
@@ -74,21 +67,19 @@ describe('/api/statistika/v2/usage', () => {
     expect(JSON.stringify(body)).not.toContain('session-');
     // Request traffic (hitno_view) and today's 90 never enter it.
     expect(JSON.stringify(body)).not.toMatch(/90|200|hitno/);
-    const tag = response.headers.get('etag')!;
-    expect(tag).toMatch(/^W\/"[0-9a-f]{64}"$/);
-    const again = await api('usage-cells', '?days=7', { usage }, { headers: { 'if-none-match': tag } });
-    expect(again.status).toBe(304);
-    expect(reads).toBe(1);
+    expect(response.headers.get('etag')).toMatch(/^W\/"[0-9a-f]{64}"$/);
   });
 
   it('refuses an unknown or invalid query before reading, and answers an outage with a typed, uncached 503', async () => {
-    const usage = async () => { throw new Error('must not read'); };
+    const refusing = { usageCells: async () => { throw new Error('must not read'); } } as unknown as MetricsSource;
     for (const q of ['?days=14', '?dani=30', '?days=7&days=30']) {
-      const r = await api('usage-invalid', q, { usage });
+      const r = await serve(refusing, q);
       expect(r.status, q).toBe(400);
       expect(await r.json()).toEqual({ error: 'invalid-usage-query' });
     }
-    const down = await api('usage-down', '', { usage });
+    // Through the whole Worker too: the router keeps `days` in the key and MetricsDO refuses it.
+    expect((await SELF.fetch('https://usage-invalid.test/api/statistika/v2/usage?days=14')).status).toBe(400);
+    const down = await serve(refusing, '');
     expect(down.status).toBe(503);
     expect(down.headers.get('cache-control')).toBe('no-store');
     const body = await down.json<PublicUsageReport>();

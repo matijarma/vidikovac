@@ -6,7 +6,6 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { FetchContext, ModuleId } from '../../worker/feed/schema';
-import { ZBORNA_MJESTA_URL } from '../../worker/feed/modules/ckan-geo';
 
 export const FIXTURE_NOW = new Date('2026-09-11T12:00:00.000Z');
 /** The instant of the U3 fixtures (test/fixtures/README-u3.md, saved 29 Sep 2026 between 15:42 and 15:47 UTC); the modules of
@@ -40,7 +39,6 @@ function fixtureContext(routes: [string, () => BodyInit, Record<string, string>?
 }
 
 const AKTI = JSON.stringify({ data: [{ id: 'a1b2', naziv: 'Odluka o proračunu Grada Zagreba' }] });
-const ZBORNA_RECORDS = JSON.stringify([{ naziv: 'Zrinjevac', adresa: 'Trg N. Š. Zrinskog', lat: 45.811, lon: 15.978 }]);
 
 // dogadanja's own real, saved fixtures (test/fixtures/dogadanja/*, task E1),
 // one route per real URL fragment. Both real Skupština session-page URLs
@@ -75,10 +73,7 @@ export const FIXTURE_CONTEXTS: Record<ModuleId, FetchContext> = {
     ['sifarnici', () => text('glasnik_sifarnici.json')],
     ['akti', () => AKTI],
   ]),
-  'ckan-geo': fixtureContext([
-    ['Gradske_cetvrti', () => text('gradske_cetvrti.geojson')],
-    [ZBORNA_MJESTA_URL, () => ZBORNA_RECORDS],
-  ]),
+  'ckan-geo': fixtureContext([['Gradske_cetvrti', () => text('gradske_cetvrti.geojson')]]),
   dogadanja: dogadanjaFixtureContext(),
   // The October 2026 modules (U3), each from the response saved on 29 Sep 2026 (test/fixtures/README-u3.md), read at U3_FIXTURE_NOW.
   'kultura-zg': fixtureContext([['api/chatbot/events', () => text('kultura-zagreb-events.json')]], U3_FIXTURE_NOW),
@@ -87,17 +82,6 @@ export const FIXTURE_CONTEXTS: Record<ModuleId, FetchContext> = {
     ['dogadjanja/10?page=2', () => text('kgz-dogadjanja-p2.html')],
   ], U3_FIXTURE_NOW),
   'dhmz-hourly': fixtureContext([['7d_graf_i_simboli.xml', () => text('dhmz-7d.xml')]], U3_FIXTURE_NOW),
-  hak: fixtureContext([['stanje-na-cestama', () => text('hak-stanje.html')]], U3_FIXTURE_NOW),
-  prekidi: fixtureContext([
-    ['datum=29.09.2026', () => text('hep-ods-bez-struje-today.html')],
-    ['datum=30.09.2026', () => text('hep-ods-bez-struje-tomorrow.html')],
-    ['obavijesti/1832', () => text('vio-obavijesti.html')],
-    // GPZ (R3): the list of 1 Oct and its notices; at U3_FIXTURE_NOW the newest notice (26 Aug) is more than 30 days old.
-    ['novosti/50', () => text('gpz-novosti.html')],
-    ['/1576', () => text('gpz-obavijest-1576.html')],
-    ['/1577', () => text('gpz-obavijest-1577.html')],
-    ['/1579', () => text('gpz-obavijest-1579.html')],
-  ], U3_FIXTURE_NOW),
   // The more-city modules (R3), each from the response saved on 1 Oct 2026 (test/fixtures/README-r3.md), read at R3_FIXTURE_NOW.
   'dhmz-radar': fixtureContext([['kompozit-stat.png', () => bytes('radar/kompozit-20261001T020410Z.png'), { 'last-modified': R3_RADAR_LAST_MODIFIED }]], R3_FIXTURE_NOW),
   'dhmz-bio': fixtureContext([['bio_novo.xml', () => text('bio_novo.xml')]], R3_FIXTURE_NOW),

@@ -59,6 +59,8 @@ export interface LayerContext extends ExperienceActions {
   /** When Karta draws the cycle paths: while a BAJS station is selected, or always (core/bike-lanes-store.ts). */
   bikeLanes?: BikeLanesStore;
   reducedMotion?: boolean;
+  /** No network (core/sw-client.ts, lane L10): a block that cannot reach its source says so in those words. */
+  offline?: boolean;
   /** R-L1: decided once at the entry and passed down, exactly like `reducedMotion`. */
   lightweight?: boolean;
   /** The page's settings Još lists under "Osobne postavke" (experience/directory.ts): the theme preference while the page

@@ -91,11 +91,13 @@ export function createThemeController(options: ThemeControllerOptions = {}): The
     const resolved = resolve();
     lastResolved = resolved;
     root.setAttribute('data-theme-resolved', resolved);
-    const meta = documentRef.querySelector('meta[name="theme-color"]');
-    if (meta) {
+    // Every theme-color meta: / carries one per colour scheme (light and dark media), and a theme the reader chose
+    // must win over the OS's, so both say the resolved canvas.
+    const metas = documentRef.querySelectorAll('meta[name="theme-color"]');
+    if (metas.length > 0) {
       let css = '';
       try { css = getComputedStyle(root).getPropertyValue('--color-canvas').trim(); } catch { css = ''; }
-      meta.setAttribute('content', css || THEME_COLOR_FALLBACK[resolved]);
+      for (const meta of metas) meta.setAttribute('content', css || THEME_COLOR_FALLBACK[resolved]);
     }
     const state: ThemeState = { preference, resolved };
     listeners.forEach((l) => l(state));

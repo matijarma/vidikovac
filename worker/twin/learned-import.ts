@@ -9,9 +9,10 @@
 import { createHash } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
 import { emptyAggregates, parseHistogram, type LearnedAggregates } from '../../shared/motion/learn';
+import { IMPORT_MAX_BYTES } from './learned-import-limit';
 
 export const IMPORT_FORMAT = 'kajima-twin-import/1';
-export const IMPORT_MAX_BYTES = 64 * 1024 * 1024;
+export { IMPORT_MAX_BYTES } from './learned-import-limit';
 const CHAIN_SEED = '0'.repeat(64);
 const TABLES = ['edge_time', 'stop_dwell', 'node_wait', 'forecast_daily'] as const;
 type TableName = (typeof TABLES)[number];

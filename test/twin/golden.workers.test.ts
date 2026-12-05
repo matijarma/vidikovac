@@ -8,21 +8,16 @@
 
 import { runInDurableObject } from 'cloudflare:test';
 import { afterEach, describe, expect, it } from 'vitest';
-import { gunzipSync } from 'node:zlib';
+import { zagrebDayHour } from '../../worker/metrics';
+import { hourKey } from '../../worker/twin/hour-counters';
 import type { TwinDO } from '../../worker/do/twin-do';
 import type { TransitHistoryStore } from '../../worker/twin/transit-history-store';
 import {
-  GOLDEN_FIXTURES, canonical, clearSeams, emptySinks, fixtureFrames, goldenTwin, installSeams, metricSums, pinSalts, replayTicks,
-  splitMetricSums, type DeliveryGolden, type GoldenFixture, type TwinGolden,
+  FIXTURE_FEED, GOLDEN_FIXTURES, canonical, clearSeams, emptySinks, fixtureFrames, goldenTwin, installSeams, loadGolden, metricSums, pinSalts, replayTicks,
+  splitMetricSums, type DeliveryGolden, type TwinGolden,
 } from './golden-harness';
 
-const FILES = import.meta.glob('../fixtures/golden/twin/*.json.gz', { query: '?base64', import: 'default', eager: true }) as Record<string, string>;
-
-function golden<T>(fixture: GoldenFixture, kind: 'twin' | 'deliveries'): T {
-  const entry = Object.entries(FILES).find(([path]) => path.endsWith(`/${fixture}.${kind}.json.gz`));
-  if (!entry) throw new Error(`no golden ${fixture}.${kind}`);
-  return JSON.parse(new TextDecoder().decode(gunzipSync(Buffer.from(entry[1], 'base64')))) as T;
-}
+const golden = loadGolden;
 
 describe('the twin after the storage rewrite matches its goldens', () => {
   afterEach(() => clearSeams());
@@ -33,7 +28,7 @@ describe('the twin after the storage rewrite matches its goldens', () => {
       const deliveryGolden = golden<DeliveryGolden>(fixture, 'deliveries');
       const frames = fixtureFrames(fixture);
       const sinks = emptySinks();
-      installSeams(frames, sinks);
+      installSeams(frames, sinks, FIXTURE_FEED[fixture]);
       const { stub } = await goldenTwin(sinks, (_instance, state) => pinSalts(state));
       const ticks = await replayTicks(stub, frames);
 
@@ -57,6 +52,17 @@ describe('the twin after the storage rewrite matches its goldens', () => {
       const goldenDigests = twinGolden.ticks.map((t) => t.digest);
       const firstDiff = digests.findIndex((d, i) => d !== goldenDigests[i]);
       expect(firstDiff, `first differing payload at tick ${firstDiff}`).toBe(-1);
+
+      // The counters left in one batch an hour, each row filed at the Zagreb hour it counted (L9's
+      // recordBatch), never at the hour it arrived; the last batch is the test's own flush.
+      expect(sinks.metricBatches).toEqual([]);
+      const hourOf = (atMs: number) => { const { day, hour } = zagrebDayHour(new Date(atMs)); return hourKey(day, hour); };
+      const batches = sinks.metricRows.map(({ atMs, rows }) => ({ atMs, hours: [...new Set(rows.map((r) => hourKey(r.day, r.hour)))] }));
+      const hourly = batches.slice(0, -1);
+      const span = { from: ticks[0].atMs, to: ticks[ticks.length - 1].atMs };
+      expect(hourly).toHaveLength(Math.floor(span.to / 3_600_000) - Math.floor(span.from / 3_600_000));
+      for (const { atMs, hours } of hourly) expect(hours).toEqual([hourOf(atMs - 3_600_000)]);
+      expect(batches.at(-1)!.hours).toEqual([hourOf(span.to)]);
 
       const { hindsight, events } = splitMetricSums(metricSums(sinks));
       expect(hindsight).toEqual(twinGolden.hindsight);

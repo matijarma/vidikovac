@@ -1,12 +1,13 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { gunzipSync } from 'node:zlib';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import Gtfs from 'gtfs-realtime-bindings';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
-import { assessJoins, gradeFrame, JOIN_EXIT, outcomeOf, run, sampleKeys } from '../../scripts/check-transit-joins.mjs';
+import { assessJoins, batchesInWindow, batchFrames, freshnessClock, gradeFrame, JOIN_EXIT, outcomeOf, run, sampleFrames } from '../../scripts/check-transit-joins.mjs';
+import { batchKey, encodeRecord } from '../../worker/twin/recording-format';
 
 const vehicle = (id: string, trip: string, route = '6', stamp = 1000) => ({ id, vehicle: { vehicle: { id }, trip: { tripId: trip, routeId: route }, timestamp: stamp, position: { longitude: 15.97, latitude: 45.81 } } });
 describe('transit release join gate', () => {
@@ -37,9 +38,14 @@ describe('transit release join gate', () => {
     expect(assessJoins([], 1000).pass).toBe(false);
     expect(assessJoins(Array.from({ length: 11 }, (_, i) => frame(1000 + i * 60, 3)), 1601).reasons).toContain('overall-join-below-98-percent');
   });
-  it('samples only valid recording keys within the window, once per minute', () => {
-    const key = (t: number) => `zet-rt/2026/11/27/000000-${t}.pb`;
-    expect(sampleKeys([{ key: key(600) }, { key: key(610) }, { key: key(670) }, { key: key(800) }, { key: '../../bad.pb' }], 600, 700).map(x => x.at)).toEqual([610, 670]);
+  it("reads only the twin's batches that overlap the window, and samples their frames once per minute", () => {
+    const at = Date.UTC(2026, 10, 27, 11, 0) / 1000;
+    const key = (t: number) => batchKey(t * 1000, 7);
+    const items = [key(at - 240), key(at - 120), key(at), key(at + 120), key(at + 3600), 'zet-rt/v2/2026/11/27/1100-7.json', 'zet-rt/2026/11/27/110000-1.pb']
+      .map(k => ({ key: k }));
+    expect(batchesInWindow(items, at - 60, at + 150).map(x => x.at)).toEqual([at - 120, at, at + 120]);
+    const frames = [610, 640, 655, 670, 800, 20].map(t => ({ at: t }));
+    expect(sampleFrames(frames, 600, 700).map(f => f.at)).toEqual([655, 670]);
   });
 });
 
@@ -95,6 +101,71 @@ describe('transit release join gate outcomes', () => {
     copyFileSync(resolve(import.meta.dirname, '../fixtures/zet-rt.pb'), join(frames, 'one.pb'));
     const one = await run(['--frames', frames, '--now', '2031-01-01T00:00:00.000Z', '--report', 'r.json'], { root: candidate({ builtAt: '2020-01-01T00:00:00.000Z' }) });
     expect(one).toMatchObject({ code: 3, report: { outcome: 'insufficient-evidence' } });
+  });
+
+  it("reads the new deployment's recordings: the twin's v2 batches in kajima-recordings, frames inside them", async () => {
+    quiet();
+    const raw = new Uint8Array(readFileSync(resolve(import.meta.dirname, '../fixtures/zet-rt.pb')));
+    const at = Number(Gtfs.transit_realtime.FeedMessage.decode(raw).header?.timestamp);
+    const receipt = (sequence: number) => ({ sourceObjectId: 'f'.repeat(64), sequence, attemptedAtMs: (at + 1) * 1000 });
+    const gz = gzipSync(Buffer.concat([
+      encodeRecord({ receipt: receipt(1), processing: null, legacyKey: null }, raw),
+      encodeRecord({ receipt: receipt(2), processing: null, legacyKey: null }, new Uint8Array(0)),  // a 304
+    ]));
+    expect(batchFrames(gz)).toHaveLength(1);
+    const key = batchKey((at - 30) * 1000, 1);
+    const calls: string[][] = [];
+    const cf = (args: string[]) => {
+      calls.push(args);
+      if (args[2] === 'list') return args[args.indexOf('--prefix') + 1] === key.slice(0, 21) ? [{ key, size: gz.length }] : [];
+      return gz;
+    };
+    const iso = new Date((at + 30) * 1000).toISOString();
+    const result = await run(['--now', iso, '--report', 'r.json'], { root: candidate({ builtAt: '2020-01-01T00:00:00.000Z' }), cf });
+    expect(result).toMatchObject({ code: 3, report: { outcome: 'insufficient-evidence', frames: 1, source: 'production-recordings' } });
+    expect(calls.every(c => c[c.indexOf('--bucket-name') + 1] === 'kajima-recordings')).toBe(true);
+    expect(calls.filter(c => c[2] === 'list').every(c => c[c.indexOf('--prefix') + 1].startsWith('zet-rt/v2/'))).toBe(true);
+    expect(calls.filter(c => c[2] === 'get').map(c => c[3])).toEqual([key]);
+    const broken = await run(['--now', iso, '--report', 'r.json'], { root: candidate({ builtAt: '2020-01-01T00:00:00.000Z' }), cf: (args: string[]) => (args[2] === 'list' ? cf(args) : gz.subarray(0, 20)) });
+    expect(broken).toMatchObject({ code: 4, report: { outcome: 'unavailable', reason: 'recording-size-mismatch' } });
+  });
+
+  it('judges freshness at the listing, against the last 2-minute batch boundary, not after the downloads', async () => {
+    quiet();
+    // The newest listable batch ends at the last boundary; one the twin is still flushing (within the grace) is not yet there.
+    expect(freshnessClock(1200)).toBe(1080);  // listed at a boundary: the batch ending there may not be written yet
+    expect(freshnessClock(1200 + 45)).toBe(1200);
+    expect(freshnessClock(1200 + 119)).toBe(1200);
+    const raw = new Uint8Array(readFileSync(resolve(import.meta.dirname, '../fixtures/zet-rt.pb')));
+    const at = Number(Gtfs.transit_realtime.FeedMessage.decode(raw).header?.timestamp);
+    const boundary = Math.floor(at / 120) * 120 + 120;  // the batch holding the frame ends here
+    const gz = gzipSync(Buffer.from(encodeRecord({ receipt: { sourceObjectId: 'f'.repeat(64), sequence: 1, attemptedAtMs: at * 1000 }, processing: null, legacyKey: null }, raw)));
+    const key = batchKey((boundary - 120) * 1000, 1);
+    let clock = boundary + 50;  // listed 50 s after the boundary
+    const cf = (args: string[]) => {
+      if (args[2] === 'list') return args[args.indexOf('--prefix') + 1] === key.slice(0, 21) ? [{ key, size: gz.length }] : [];
+      clock += 100;  // each download is slow
+      return gz;
+    };
+    type Report = { frames?: number; reasons?: string[] };
+    const result = await run(['--report', 'r.json'], { root: candidate({ builtAt: '2020-01-01T00:00:00.000Z' }), cf, clock: () => clock });
+    expect((result.report as Report).frames).toBe(1);
+    expect((result.report as Report).reasons).not.toContain('latest-frame-not-current');
+    expect(result.report).toMatchObject({ listedAt: new Date((boundary + 50) * 1000).toISOString(), checkedAt: new Date(boundary * 1000).toISOString() });
+    // A recorder that really lags: the newest frame is older than a batch behind the boundary.
+    clock = boundary + 50 + 240;
+    const stale = await run(['--report', 'r.json'], { root: candidate({ builtAt: '2020-01-01T00:00:00.000Z' }), cf, clock: () => clock });
+    expect((stale.report as Report).reasons).toContain('latest-frame-not-current');
+  });
+
+  it('never guesses an account: without CLOUDFLARE_ACCOUNT_ID the production read is unavailable', async () => {
+    quiet();
+    vi.stubEnv('CLOUDFLARE_ACCOUNT_ID', '');
+    try {
+      const result = await run([...now, '--report', 'r.json'], { root: candidate() });
+      expect(result).toMatchObject({ code: 4, report: { outcome: 'unavailable', reason: 'no-cloudflare-account' } });
+    } finally { vi.unstubAllEnvs(); }
+    expect(readFileSync(resolve(import.meta.dirname, '../../scripts/check-transit-joins.mjs'), 'utf8')).not.toMatch(/vidikovac-feed|8c662765/);
   });
 
   it('exits 1 only for the candidate itself, and 2 for a bad invocation', async () => {

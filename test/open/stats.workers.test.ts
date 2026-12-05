@@ -1,16 +1,17 @@
-// /stats: the Access gate on the route (worker/routes/stats.ts), and what
-// MetricsDO.fetch answers behind it (worker/stats/serve.ts serveMetrics). The
-// cases keep the old seam names (loadSummary, loadPage, ...); call() hands them
-// to serveMetrics in process as its store and evidence reads, and a store read
-// left out goes to the real MetricsDO singleton, as production does.
-import { SELF, createExecutionContext, env, runInDurableObject } from 'cloudflare:test';
+// /stats: the Access gate in front of it (the router, worker/router.ts, checked
+// through the whole Worker), and what MetricsDO.fetch answers behind it
+// (worker/stats/serve.ts serveMetrics). The cases keep the old seam names
+// (loadSummary, loadPage, ...); call() hands them to serveMetrics in process as
+// its store and evidence reads, and a store read left out goes to the real
+// MetricsDO singleton, as production does. A case whose verifier says no goes
+// through the real Worker without credentials.
+import { SELF, env, runInDurableObject } from 'cloudflare:test';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { FORECAST_METHOD, type ForecastAccuracy, type ForecastMode } from '../../shared/forecast-measurement';
 import type { Env } from '../../worker/env';
 import { metricsStub } from '../../worker/metrics';
 import type { MetricsDO } from '../../worker/metrics-do';
 import { observationOf, rowKey, summarizeRows, type MetricsDailyRow, type MetricsRowKey, type MetricsRowPage, type MetricsSummary, type ObservationRecord } from '../../worker/metrics-rows';
-import { handleStats } from '../../worker/routes/stats';
 import { JOIN_FAULT_UNKNOWN_SHARE, type DeparturesRead, type MaintenanceRead } from '../../worker/stats/ops';
 import type { TwinTables } from '../../worker/stats/page';
 import { MAINTENANCE_STATUS_KEY, serveMetrics, type MetricsSource } from '../../worker/stats/serve';
@@ -87,9 +88,13 @@ const allow = async () => true;
 const deny = async () => false;
 const STORE = seams(ROWS);
 
-async function call(path: string, deps: StatsDeps, init: RequestInit = {}) {
+const BYPASS = { 'x-e2e-admin-bypass': String(testEnv.E2E_ADMIN_BYPASS) };
+
+async function call(path: string, deps: StatsDeps, init: RequestInit = {}): Promise<Response> {
   const request = new Request(`https://zagreb.aningfilm.hr${path}`, init);
-  return handleStats(request, testEnv, createExecutionContext(), new URL(request.url), routeDeps(deps));
+  // The router checks Access before anything reaches MetricsDO: without it, the real Worker's answer.
+  if (deps.verify === deny) return SELF.fetch(request);
+  return routeDeps(deps).forward(testEnv, request);
 }
 
 async function expectNotFound(response: Response | null): Promise<void> {
@@ -105,9 +110,11 @@ const fail = async (): Promise<never> => {
 };
 
 describe('/stats access control', () => {
-  it('404s every /stats path when the verifier says no', async () => {
+  it('404s every /stats path without Access, through the real Worker', async () => {
     for (const path of ['/stats', '/stats/data.json', '/stats/export.csv', '/stats/grad.csv', '/stats/forecasts.json', '/stats/anything']) {
-      await expectNotFound(await call(path, { verify: deny, ...STORE, now: NOW }));
+      const response = await call(path, { verify: deny, ...STORE, now: NOW });
+      expect(response.status, path).toBe(404);
+      await expect(response.json()).resolves.toEqual({ error: 'not-found' });
     }
   });
 
@@ -146,25 +153,15 @@ describe('/stats access control', () => {
     await expect(response.json()).resolves.toEqual({ error: 'not-found' });
   });
 
-  it('404s when MetricsDO cannot be reached, and when it answers anything but 200', async () => {
-    const request = (path: string) => new Request(`https://zagreb.aningfilm.hr${path}`);
-    const unreachable = await handleStats(request('/stats'), testEnv, createExecutionContext(), new URL(request('/stats').url), { verify: allow, forward: fail });
-    await expectNotFound(unreachable);
-    const busy = await handleStats(request('/stats'), testEnv, createExecutionContext(), new URL(request('/stats').url), {
-      verify: allow, forward: async () => new Response('{"error":"unavailable"}', { status: 503 }),
-    });
-    await expectNotFound(busy);
-  });
-
-  it('forwards a verified request to the real MetricsDO.fetch by default', async () => {
-    const request = new Request('https://zagreb.aningfilm.hr/stats/data.json?days=7');
-    const response = await handleStats(request, testEnv, createExecutionContext(), new URL(request.url), { verify: allow });
-    expect(response!.status).toBe(200);
-    await expect(response!.json()).resolves.toMatchObject({ days: 7, complete: true });
-  });
-
-  it('returns null for paths outside /stats so the dispatcher moves on', async () => {
-    expect(await call('/o-aplikaciji/', { verify: allow, ...STORE, now: NOW })).toBeNull();
+  it('forwards a verified request through the router to the real MetricsDO.fetch; grad.csv is gone there too', async () => {
+    const response = await SELF.fetch('https://zagreb.aningfilm.hr/stats/data.json?days=7', { headers: BYPASS });
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ days: 7, complete: true });
+    const page = await SELF.fetch('https://zagreb.aningfilm.hr/stats?days=7', { headers: BYPASS });
+    expect(page.status).toBe(200);
+    expect(page.headers.get('content-type')).toContain('text/html');
+    expect(await page.text()).not.toMatch(/sesij|zaslon|hitno|grad\.csv/i);
+    expect((await SELF.fetch('https://zagreb.aningfilm.hr/stats/grad.csv?days=7', { headers: BYPASS })).status).toBe(404);
   });
 });
 

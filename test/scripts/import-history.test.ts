@@ -1,0 +1,37 @@
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { importDays, importHistory, MAX_DAYS } from '../../scripts/import-history.mjs';
+
+describe('scripts/import-history.mjs', () => {
+  it('expands a day or a range of at most ten days', () => {
+    expect(importDays({ day: '2026-12-13' })).toEqual(['2026-12-13']);
+    expect(importDays({ from: '2026-11-29', to: '2026-12-02' })).toEqual(['2026-11-29', '2026-11-30', '2026-12-01', '2026-12-02']);
+    expect(importDays({ from: '2026-12-04', to: '2026-12-13' })).toHaveLength(MAX_DAYS);
+    expect(() => importDays({ from: '2026-12-03', to: '2026-12-13' })).toThrow('at most 10 days');
+    expect(() => importDays({ from: '2026-12-13', to: '2026-12-12' })).toThrow('before');
+    expect(() => importDays({ day: '2026-12-13', from: '2026-12-12' })).toThrow('not both');
+    expect(() => importDays({ day: '13.12.2026' })).toThrow('YYYY-MM-DD');
+  });
+
+  it('posts each day with the Access headers, sends local files with --dir and stops at the first refusal', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'import-history-'));
+    writeFileSync(join(dir, '2026-12-01.jsonl.gz'), Buffer.from([0x1f, 0x8b, 1]));
+    const seen: { url: string; headers: Record<string, string>; bytes: number }[] = [];
+    const fetch = async (url: URL, init: { headers: Record<string, string>; body?: Uint8Array }) => {
+      seen.push({ url: String(url), headers: init.headers, bytes: init.body?.length ?? 0 });
+      return url.searchParams.get('day') === '2026-12-02'
+        ? new Response(JSON.stringify({ error: 'day not before the floor' }), { status: 409 })
+        : Response.json({ day: url.searchParams.get('day'), cells: 3, coverage: 2 });
+    };
+    const headers = { 'CF-Access-Client-Id': 'id', 'CF-Access-Client-Secret': 'secret' };
+    const results = await importHistory({ days: ['2026-12-01'], origin: 'https://example.test', dir, headers, fetch, log: () => {} });
+    expect(results).toEqual([{ day: '2026-12-01', status: 200, cells: 3, coverage: 2 }]);
+    expect(seen[0]).toEqual({ url: 'https://example.test/api/admin/history/import?day=2026-12-01',
+      headers: { ...headers, 'content-type': 'application/gzip' }, bytes: 3 });
+    const stopped = await importHistory({ days: ['2026-12-02', '2026-12-03'], origin: 'https://example.test', headers, fetch, log: () => {} });
+    expect(stopped).toEqual([{ day: '2026-12-02', status: 409, error: 'day not before the floor' }]);
+    expect(seen.at(-1)).toMatchObject({ bytes: 0, headers });
+  });
+});

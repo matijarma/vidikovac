@@ -1,3 +1,4 @@
+import { SITE } from '../../shared/site';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   UPSTREAM_TIMEOUT_MS,
@@ -27,8 +28,8 @@ describe('upstreamFetch', () => {
   it('identifies the project on every request', async () => {
     await upstreamFetch('https://example.test/a.json');
     const headers = new Headers(seen[0].init.headers);
-    expect(headers.get('user-agent')).toBe('Vidikovac/0.1 (zagreb.aningfilm.hr; kontakt@aningfilm.hr)');
-    expect(USER_AGENT).toBe('Vidikovac/0.1 (zagreb.aningfilm.hr; kontakt@aningfilm.hr)');
+    expect(headers.get('user-agent')).toBe(SITE.userAgent);
+    expect(USER_AGENT).toBe(SITE.userAgent);
   });
 
   it('keeps caller headers, method and body and adds a 6 s abort signal', async () => {

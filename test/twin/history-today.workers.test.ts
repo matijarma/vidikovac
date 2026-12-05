@@ -1,12 +1,14 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
-import { DAY_MS, HOUR_MS, historyCellKey } from '../../shared/motion/transit-history';
+import { DAY_MS, HOUR_MS } from '../../shared/motion/transit-history';
 import type { Env } from '../../worker/env';
 import { historyStub, type HistoryDO } from '../../worker/do/history-do';
 import { buildTransitToday, transitTodayCivilWindow } from '../../worker/stats/transit-today';
-import { historyScopeKey, type HistoryBatch } from '../../worker/twin/history-batch';
+import type { HistoryBatch } from '../../worker/twin/history-batch';
 import { readTransitToday } from '../../worker/twin/history-reader';
-import { HISTORY_TODAY_FLOOR_MONTH, HISTORY_TODAY_LIMITS, HISTORY_TODAY_SINCE_KEY, preserveFirstPrunedVisit } from '../../worker/twin/history-today';
+import { HISTORY_TODAY_FLOOR_MONTH, HISTORY_TODAY_LIMITS, HISTORY_TODAY_SINCE_KEY } from '../../worker/twin/history-today';
+import { HistoryStore } from '../../worker/twin/history-archive';
+import { delivery } from './history-delivery-fixture';
 import { crossingWait, expected, selection, stopDwell, visit } from './history-today-fixture';
 
 const ENV = env as unknown as Env;
@@ -65,41 +67,30 @@ describe('today history reader', () => {
   });
 
   it.each([
-    { name: 'busy platform', visits: 360, expected: 365, dwell: 168, crossings: 960, truncated: false, rowsRead: 1856 },
-    { name: 'overflow', visits: 802, expected: 802, dwell: 702, crossings: 2_002, truncated: true, rowsRead: 4305 },
-  ])('bounds real SQLite reads for $name', async (size) => {
+    { name: 'busy platform', visits: 360, expected: 365, dwell: 168, crossings: 960, truncated: false },
+    { name: 'overflow', visits: 802, expected: 802, dwell: 702, crossings: 2_002, truncated: true },
+  ])('bounds the rows read for $name: one row per visit slot, expectation hour and partition hour', async (size) => {
     const h = isolated();
-    await runInDurableObject(h, (_instance, ctx) => ctx.storage.transactionSync(() => {
-      const sql = ctx.storage.sql, key = historyScopeKey(selection);
-      const trip = JSON.stringify(visit(at, 'load'));
-      sql.exec("INSERT INTO history_coverage_hours VALUES ('',?,1,1,1,?)", fromMs, fromMs + DAY_MS + 1);
-      for (let i = 0; i < size.visits; i++)
-        sql.exec('INSERT INTO history_visits VALUES (?,NULL,?,?,?)', `v${i}`, key, fromMs + 120_000 * i % DAY_MS, trip);
-      for (let i = 0; i < size.expected; i++)
-        sql.exec("INSERT INTO history_expected VALUES (?,?,?,'{}')", `s${i}`, key, fromMs + 120_000 * i % DAY_MS);
-      const dwell = stopDwell(at, 10, 20);
-      const crossing = crossingWait(at, 'x', 'east', 5);
-      for (let i = 0; i < size.dwell; i++) {
-        const bucket = fromMs + (i % 24) * HOUR_MS, routeId = String(i % 23);
-        const row = { ...dwell, bucketStartMs: bucket, routeId, compatibilityKey: String(Math.floor(i / 552)) };
-        sql.exec('INSERT INTO history_cells VALUES (?,?,?,?,?,?,?,?,?,?)',
-          historyCellKey(row), bucket, '2026-11-28', row.kind, row.entityId, routeId, 0, 'tram', '', JSON.stringify(row));
-      }
-      for (let i = 0; i < size.crossings; i++) {
-        const bucket = fromMs + (i % 24) * HOUR_MS, entityId = `x-${Math.floor(i / 24) % 42}`;
-        const row = { ...crossing, bucketStartMs: bucket, entityId, approachId: i < 1_008 ? 'east' : 'west' };
-        sql.exec('INSERT INTO history_cells VALUES (?,?,?,?,?,?,?,?,?,?)',
-          historyCellKey(row), bucket, '2026-11-28', row.kind, entityId, row.routeId, 0, 'tram', '', JSON.stringify(row));
-      }
-      // Similar keys in the wrong scope or kind should never be read or parsed.
-      for (let i = 0; i < 5_000; i++) {
-        sql.exec("INSERT INTO history_cells VALUES (?,?,?,'other',?,?,0,'tram','','invalid')",
-          `ignored${i}`, at, '2026-11-28', selection.platformId, selection.routeId);
-        sql.exec("INSERT INTO history_visits VALUES (?,NULL,?,?,'invalid')", `ignored${i}`, historyScopeKey(other), at);
-      }
-    }));
+    const dwell = stopDwell(at, 10, 20), crossing = crossingWait(at, 'x', 'east', 5);
+    const d = delivery(1, fromMs, {
+      coverage: [{ fromMs, toMs: fromMs + 60_000, fresh: true, joined: true, sourceThroughMs: fromMs + DAY_MS + 1 }],
+      visits: [
+        ...Array.from({ length: size.visits }, (_, i) => visit(fromMs + (120_000 * i) % DAY_MS, `v${i}`)),
+        // The same platform on another route, and other kinds, are never read for this scope.
+        ...Array.from({ length: 500 }, (_, i) => visit(at + i * 1000, `other-${i}`, { routeId: other.routeId })),
+      ],
+      expected: Array.from({ length: size.expected }, (_, i) => ({ ...expected(fromMs + 120_000 * i % DAY_MS), key: `s${i}` })),
+      cells: [
+        ...Array.from({ length: size.dwell }, (_, i) => ({ ...dwell, bucketStartMs: fromMs + (i % 24) * HOUR_MS,
+          bucketEndMs: fromMs + (i % 24 + 1) * HOUR_MS, routeId: String(i % 23), compatibilityKey: String(Math.floor(i / 552)) })),
+        ...Array.from({ length: size.crossings }, (_, i) => ({ ...crossing, bucketStartMs: fromMs + (i % 24) * HOUR_MS,
+          bucketEndMs: fromMs + (i % 24 + 1) * HOUR_MS, entityId: `x-${Math.floor(i / 24) % 42}`, approachId: i < 1_008 ? 'east' : 'west' })),
+      ],
+    });
+    await h.deliver(d);
     const result = await h.today({ selection, fromMs, nowMs: fromMs + DAY_MS - 1 });
-    expect(result.rowsRead).toBeLessThanOrEqual(size.rowsRead);
+    // 96 visit slots, 24 expectation hours and 24 partition hours, plus the cursors' end-of-range reads.
+    expect(result.rowsRead).toBeLessThanOrEqual(96 + 24 + 24 + 3);
     expect(result.toMs).toBe(fromMs + DAY_MS - 1);
     expect(result.truncated).toBe(size.truncated);
     expect(result.passageBounds).toHaveLength(Math.min(size.visits, HISTORY_TODAY_LIMITS.visits));
@@ -134,17 +125,16 @@ describe('fleet first observation', () => {
     const december = historyStub(ENV, '2026-12'), january = historyStub(ENV, '2027-01');
     await january.ingest(batch('2027-01', { visits: [visit(Date.parse('2027-01-05T08:00:00Z'), 'january')] }));
     await december.ingest(batch('2026-12', { visits: [visit(first, 'december')] }));
+    // Visits are working data, pruned after three days; the first visit is kept in the month's state.
+    await december.tick(first + 10 * DAY_MS);
     await runInDurableObject(december, (_instance, ctx) => {
-      preserveFirstPrunedVisit(ctx.storage.sql, first + HOUR_MS);
-      ctx.storage.sql.exec('DELETE FROM history_visits');
+      expect(ctx.storage.sql.exec('SELECT slot15 FROM visits').toArray()).toEqual([]);
     });
+    expect(await december.todayFirstVisit()).toBe(first + 30_000);
     expect(await floor.todayObservedSince('2027-01')).toBe(first + 30_000);
-    await runInDurableObject(december, (_instance, ctx) => {
-      ctx.storage.sql.exec("DELETE FROM history_meta WHERE key='today:first-pruned-visit'");
-    });
     expect(await floor.todayObservedSince('2027-02')).toBe(first + 30_000);
-    await runInDurableObject(floor, async (_instance, ctx) => {
-      expect(await ctx.storage.get(HISTORY_TODAY_SINCE_KEY)).toBe(first + 30_000);
+    await runInDurableObject(floor, (_instance, ctx) => {
+      expect(new HistoryStore(ctx.storage).meta(HISTORY_TODAY_SINCE_KEY)).toBe(String(first + 30_000));
     });
   });
 });

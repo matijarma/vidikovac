@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 // The phone's renderers vet third-party text through the boundary, which refuses everything until the policy is installed: load it here as the page's chunks do.
+import type { ModuleId } from '../../worker/feed/schema';
 import '../../shared/kiosk/external-text';
 import { describe, expect, it, vi } from 'vitest';
 import type { ModuleSnapshot } from '../../worker/feed/schema';
@@ -84,7 +85,9 @@ describe('layer registry', () => {
     }
     // Kultura also lists the City's culture programme and the libraries' (U3, October 2026); Sada reads the five new modules.
     expect(LAYER_MODULES.kultura).toEqual(['dogadanja', 'kultura-zg', 'programi']);
-    expect(LAYER_MODULES['grad-sada']).toEqual(expect.arrayContaining(['kultura-zg', 'programi', 'dhmz-hourly', 'hak', 'prekidi']));
+    expect(LAYER_MODULES['grad-sada']).toEqual(expect.arrayContaining(['kultura-zg', 'programi', 'dhmz-hourly']));
+    expect(LAYER_MODULES['grad-sada']).not.toContain('hak' as ModuleId);
+    expect(LAYER_MODULES['grad-sada']).not.toContain('prekidi' as ModuleId);
     expect(LAYER_MODULES['uprava-i-pravo']).toEqual(['glasnik', 'dogadanja']);
     expect(LAYER_MODULES['u-pokretu']).toEqual(['zet-rt', 'prometnice', 'dogadanja']);
     expect(LAYER_MODULES['zrak-i-nebo']).toContain('dhmz-now');
@@ -595,7 +598,7 @@ describe('kultura with the City\'s programme and the libraries\'', () => {
     expect(text(egli)).toContain('Knjižnice grada Zagreba (neslužbeni prikaz)');
     expect(egli.querySelector('a[href="https://www.kgz.hr/hr/dogadjanja/x/74738"]')).not.toBeNull();
     // A selection of a module the page does not read opens nothing.
-    expect(renderLayer('kultura', ctx({ snapshots: both, view: { layer: 'kultura', selection: { kind: 'item', id: publicItemKey('hak', 'x'), module: 'hak' }, filters: {} } })).querySelector('[data-testid=event-detail]')).toBeNull();
+    expect(renderLayer('kultura', ctx({ snapshots: both, view: { layer: 'kultura', selection: { kind: 'item', id: publicItemKey('emsc', 'x'), module: 'emsc' }, filters: {} } })).querySelector('[data-testid=event-detail]')).toBeNull();
   });
 
   it('shows a libraries\' programme over several days (R3 D-J) as running, with the day it ends', () => {
