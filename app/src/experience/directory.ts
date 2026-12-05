@@ -24,7 +24,6 @@ import { createElementFromHTML, escapeAttribute, escapeHtml } from '../ui/dom/es
 import { iconMarkup, type IconName } from '../ui/icons';
 import { THEME_PREFERENCES, type ThemePreference } from '../ui/theme';
 import { LAYER_ICONS, MORE_LAYERS, type Surface } from './chrome';
-import { safetyState } from './safety-state';
 import { unusable } from './status';
 import { originSentence } from './session-origin';
 import { conditionText } from './text';
@@ -49,13 +48,6 @@ function weatherLine(i18n: I18n, ctx: LayerContext): string {
   if (!o || temp === null || unusable(observation)) return i18n.t('directory.noSummary');
   const condition = conditionText(dataText(o, 'weather'));
   return condition ? i18n.t('directory.weatherSummary', { temp: temp.toLocaleString(i18n.getLocale() === 'en' ? 'en-GB' : 'hr-HR'), condition }) : `${temp} °C`;
-}
-
-function safetyLine(i18n: I18n, ctx: LayerContext): string {
-  const state = safetyState(ctx.snapshots, ctx.now);
-  if (state.level === 'urgent') return i18n.t('directory.safetySummaryUrgent');
-  if (state.level === 'calm') return i18n.t('directory.safetySummaryCalm');
-  return i18n.t('directory.safetySummaryUnknown');
 }
 
 /**
@@ -83,7 +75,6 @@ const EVENTS_ROW = { layer: 'kultura', testid: 'dir-kultura' } as const;
 
 const LINES: Record<string, (i18n: I18n, ctx: LayerContext) => string> = {
   'zrak-i-nebo': weatherLine,
-  sigurnost: safetyLine,
   kultura: eventsLine,
   'uprava-i-pravo': civicLine,
 };

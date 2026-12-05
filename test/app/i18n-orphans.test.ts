@@ -38,9 +38,10 @@ const base = (key: string): string => key.replace(PLURAL, '');
 /**
  * Owner-approved copy no screen reads today. Orchestrator decision 42 (23 Sep 2026): a hygiene
  * pass never deletes owner copy; it stays byte-exact (test/app/i18n.test.ts "carries the approved
- * copy verbatim") until the owner retires it or a screen reads it again.
+ * copy verbatim") until the owner retires it or a screen reads it again. The owner retired the wall's
+ * invitation (kiosk.invitation) with the public screen on 5 December 2026, so the list is empty.
  */
-const OWNER_COPY: readonly string[] = ['kiosk.invitation'];
+const OWNER_COPY: readonly string[] = [];
 
 /** Keys a variable carries to i18n.t / tr / ct, with the code that reads them. */
 const READ_THROUGH: ReadonlyArray<{ keys: readonly string[]; file: string; code: readonly string[] }> = [
@@ -174,8 +175,9 @@ describe('i18n orphans: every catalogue leaf is read (WP5 A1)', () => {
     // kiosk.setup.previewCity (the empty-field preview now names the default place and its Kadar): 1,153 hr, 1,125 en.
     // A new leaf changes this number on purpose, with its reader.
     // The schema's crowded-tap chooser adds one heading in each language.
-    expect(leaves.length).toBe(1154);
-    expect(leafKeys(en).length).toBe(1126);
+    // The December 2026 rework (L3) deletes the wall, code entry, landing page and Sigurnost, and their words: 804 hr, 791 en.
+    expect(leaves.length).toBe(804);
+    expect(leafKeys(en).length).toBe(791);
     expect(leafKeys(hr.city).length).toBe(93);
   });
 });

@@ -29,8 +29,6 @@ import {
   type MapTheme,
   type StyleLayerLike,
 } from '../../app/src/map/basemap';
-import { overlayLayers, type ProzorOptions } from '../../app/src/map/overlays';
-import { KIOSK_SYMBOL_SCALE, LABEL_PADDING_TILE_PX } from '../../app/src/kiosk/mapview';
 import { deltaE, hexToLinear, linearToOklab } from './oklab';
 
 const ORIGIN = 'https://zagreb.example';
@@ -420,8 +418,6 @@ describe('the prozor basemap profile: the ground under the figure, readable from
       // Tile pixels at z14 (R-KP17): 360 is about 1.7 km between anchors on one street, 24 the collision padding measured on the wall's field.
       expect(street.layout!['symbol-spacing']).toBe(360);
       expect(street.layout!['text-padding']).toBe(PROZOR_LABEL_PADDING_PX);
-      // The kiosk keeps its own copy of the literal off this module's graph (mapview.ts labelPadding); the two never drift apart.
-      expect(PROZOR_LABEL_PADDING_PX).toBe(LABEL_PADDING_TILE_PX);
       // The kiosk's option set carries a wider padding for a field that shows more ground than the wall's (kiosk/mapview.ts labelPadding); the names' layer alone reads it, the spacing stays the ruling's.
       const wider = byId(basemapLayers(theme, { profile: 'prozor', labelPadding: 48 }), 'roads_labels_major');
       expect(wider.layout!['text-padding']).toBe(48);
@@ -446,18 +442,6 @@ describe('the prozor basemap profile: the ground under the figure, readable from
       expect(street.paint!['text-halo-color']).toBe(ground);
       // The Sava is the best orientation cue this city has: its labels keep the promoted sizes.
       expect(textSizeAt(byId(layers, 'water_label_lakes').layout!['text-size'], 14)).toBe(22);
-    }
-
-    // The overlays are drawn at the screen's own symbol scale with the kiosk's
-    // option set, and a route number on a plate is read across the same room
-    // as a street name.
-    const prozor: ProzorOptions = { networkKinds: ['tram'], stopRoutes: ['6'], stopLabelMinRank: 4, overlapZoom: 14.6, stopRadius: false, labelPadding: 24 };
-    for (const layer of overlayLayers(OVERLAY_LIGHT, { scale: KIOSK_SYMBOL_SCALE, prozor })) {
-      if (layer.type !== 'symbol' || layer.layout?.['text-size'] === undefined) continue;
-      for (const zoom of ZOOMS) {
-        if (layer.minzoom !== undefined && zoom < layer.minzoom) continue;
-        expect(textSizeAt(layer.layout['text-size'], zoom), `${layer.id} @ ${zoom}`).toBeGreaterThanOrEqual(PROZOR_TEXT_MIN_PX);
-      }
     }
   });
 });

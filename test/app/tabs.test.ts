@@ -8,7 +8,6 @@ import en from '../../app/src/i18n/en.json';
 import hr from '../../app/src/i18n/hr.json';
 import { createDefaultI18n } from '../../app/src/i18n/create-default-i18n';
 import { MORE_LAYERS, PHONE_TABS, statusLineMarkup, tabbarMarkup, type ShellState } from '../../app/src/experience/chrome';
-import { kioskStrings } from '../../app/src/common/strings';
 
 /** The destination word for u-pokretu (WP6's trust guard carries the same constant in the accept tier). */
 export const TRANSPORT_TAB_WORD = 'Karta';
@@ -29,7 +28,7 @@ describe('the map has one word: Karta', () => {
     expect(en.layers['u-pokretu']).toBe('Map');
     expect(hr.kiosk.sentence.kicker.promet).toBe('Promet');
   });
-  it('the phone tab and the wall pill read the same word; the desk header carries no link into Karta', () => {
+  it('the phone tab and the layer read the same word; the desk header carries no link into Karta', () => {
     const i18n = createDefaultI18n('hr');
     const tabs = document.createElement('div');
     tabs.innerHTML = tabbarMarkup(i18n, shell());
@@ -38,11 +37,10 @@ describe('the map has one word: Karta', () => {
     desk.innerHTML = statusLineMarkup(i18n, shell({ surface: 'desktop' }));
     expect(desk.querySelector('[data-testid=desk-karta], [data-key=karta]')).toBeNull();
     expect(desk.textContent).not.toContain(TRANSPORT_TAB_WORD);
-    expect(kioskStrings('hr').layers['u-pokretu']).toBe(TRANSPORT_TAB_WORD);
     expect(i18n.t('session.documentTitle', { app: i18n.t('common.appName'), layer: i18n.t('layers.u-pokretu') })).toBe(`Kaj ima? · ${TRANSPORT_TAB_WORD}`);
   });
   it('tabs are Sada and Karta, and Događanja leads Još', () => {
     expect(PHONE_TABS.map((t) => t.layer)).toEqual(['grad-sada', 'u-pokretu']);
-    expect(MORE_LAYERS).toEqual(['kultura', 'zrak-i-nebo', 'uprava-i-pravo', 'sigurnost']);
+    expect(MORE_LAYERS).toEqual(['kultura', 'zrak-i-nebo', 'uprava-i-pravo']);
   });
 });

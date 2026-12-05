@@ -22,14 +22,13 @@ export type Surface = 'phone' | 'desktop';
 export type PhoneTab = { kind: 'layer'; layer: LayerId };
 /** Sada · Karta, then Još [O-51]: Događanja is a Još row now, no longer a tab. */
 export const PHONE_TABS: readonly PhoneTab[] = [{ kind: 'layer', layer: 'grad-sada' }, { kind: 'layer', layer: 'u-pokretu' }];
-/** Još's destinations in the owner's order [O-60]: the week's agenda first, then Vrijeme, Grad and Sigurnost. */
-export const MORE_LAYERS: readonly LayerId[] = ['kultura', 'zrak-i-nebo', 'uprava-i-pravo', 'sigurnost'];
+/** Još's destinations in the owner's order [O-60]: the week's agenda first, then Vrijeme and Grad. */
+export const MORE_LAYERS: readonly LayerId[] = ['kultura', 'zrak-i-nebo', 'uprava-i-pravo'];
 
 export const LAYER_ICONS: Record<LayerId, IconName> = {
   'grad-sada': 'home',
   'u-pokretu': 'tram-front',
   'zrak-i-nebo': 'cloud-sun',
-  sigurnost: 'shield',
   'uprava-i-pravo': 'landmark',
   kultura: 'calendar-days',
 };
@@ -127,10 +126,9 @@ export function statusLineMarkup(i18n: I18n, s: ShellState): string {
   const wordmark = wordmarkMarkup(i18n, s.frozen ? { href: '/' } : { href: '#layer=grad-sada', layer: 'grad-sada' }) + devMarkSlot();
   const weather = weatherChipMarkup(i18n, s);
   const session = sessionMarkup(i18n, s);
-  const safety = safetyMarkup(i18n, s);
   const share = shareButtonMarkup(i18n, s);
-  if (s.surface === 'phone') return `${wordmark}${weather}${share}${session}${safety}`;
-  return `${wordmark}${weather}<div class="ki-status-space" data-key="space"></div>${share}${session}${moreButtonMarkup(i18n, s)}${safety}`;
+  if (s.surface === 'phone') return `${wordmark}${weather}${share}${session}`;
+  return `${wordmark}${weather}<div class="ki-status-space" data-key="space"></div>${share}${session}${moreButtonMarkup(i18n, s)}`;
 }
 
 /**
@@ -180,18 +178,9 @@ export function moreButtonMarkup(i18n: I18n, s: ShellState): string {
   return `<button type="button" class="ki-more" data-key="more" data-action="directory" data-testid="status-more" aria-expanded="${s.directory ? 'true' : 'false'}" aria-current="${current ? 'page' : 'false'}"${frozenAttrs(s)}>${iconMarkup('ellipsis')}<span>${escapeHtml(i18n.t('nav.more'))}</span></button>`;
 }
 
-/** One-tap safety, icon-only on both surfaces: the word lives in the aria-label and the title. Frozen keeps /hitno open. */
-export function safetyMarkup(i18n: I18n, s: ShellState): string {
-  const current = s.layer === 'sigurnost' && !s.directory;
-  return `<a class="ki-safety" data-key="safety" href="${s.frozen ? '/hitno' : '#layer=sigurnost'}"${s.frozen ? '' : ' data-action="nav"'} data-layer="sigurnost" data-testid="safety-shortcut" aria-label="${escapeAttribute(i18n.t('nav.safety'))}" title="${escapeAttribute(i18n.t('nav.safetyHint'))}" aria-current="${current ? 'page' : 'false'}">${iconMarkup('shield')}</a>`;
-}
-
 /** A phone tab; frozen it keeps its handler (navigate() declines) so its hash never replaces the fragment. */
 function layerTab(i18n: I18n, s: ShellState, layer: LayerId): string {
   const current = s.layer === layer && !s.directory;
-  if (s.frozen && layer === 'sigurnost') {
-    return `<li><a class="ki-tab" href="/hitno" data-layer="sigurnost">${iconMarkup(LAYER_ICONS[layer])}<span class="ki-nav-label">${escapeHtml(layerLabel(i18n, layer))}</span></a></li>`;
-  }
   return `<li><a class="ki-tab" href="#layer=${layer}" data-action="nav" data-layer="${layer}" aria-current="${current ? 'page' : 'false'}"${frozenAttrs(s)}>${iconMarkup(LAYER_ICONS[layer])}<span class="ki-nav-label">${escapeHtml(layerLabel(i18n, layer))}</span></a></li>`;
 }
 

@@ -41,7 +41,7 @@ describe('bootPage', () => {
   it('honours the stored locale and the stored theme preference', () => {
     localStorage.setItem(LOCALE_STORAGE_KEY, 'en');
     localStorage.setItem(THEME_STORAGE_KEY, 'light');
-    const { i18n, theme } = bootPage({ page: 'scan' });
+    const { i18n, theme } = bootPage({ page: 'static' });
     expect(i18n.getLocale()).toBe('en');
     expect(document.documentElement.lang).toBe('en');
     expect(theme.getPreference()).toBe('light');
@@ -49,24 +49,24 @@ describe('bootPage', () => {
   });
 
   it('translates every data-i18n node and mounts the icon sprite once', () => {
-    page('<h1 data-i18n="scan.title"></h1>');
-    bootPage({ page: 'scan' });
-    bootPage({ page: 'scan' });
-    expect(text(document.querySelector('h1'))).toBe('Otključaj pogled na Zagreb');
+    page('<h1 data-i18n="layers.zrak-i-nebo"></h1>');
+    bootPage({ page: 'static' });
+    bootPage({ page: 'static' });
+    expect(text(document.querySelector('h1'))).toBe('Vrijeme');
     expect(document.querySelectorAll('#vidikovac-icon-sprite')).toHaveLength(1);
     expect(document.querySelector('#icon-qr-code')).not.toBeNull();
   });
 
   it('fills the language slot, and the toggle switches, stores and re-translates', () => {
-    page('<span data-lang-toggle></span><h1 data-i18n="scan.title"></h1>');
+    page('<span data-lang-toggle></span><h1 data-i18n="layers.zrak-i-nebo"></h1>');
     const seen: string[] = [];
-    bootPage({ page: 'scan', onLocaleChange: (locale) => seen.push(locale) });
+    bootPage({ page: 'static', onLocaleChange: (locale) => seen.push(locale) });
     const toggle = document.querySelector<HTMLButtonElement>('[data-testid=lang-toggle]')!;
     expect(toggle.textContent).toBe('English');
     expect(toggle.getAttribute('lang')).toBe('en');
     toggle.click();
     expect(document.documentElement.lang).toBe('en');
-    expect(text(document.querySelector('h1'))).toBe(en.scan.title);
+    expect(text(document.querySelector('h1'))).toBe(en.layers['zrak-i-nebo']);
     expect(localStorage.getItem(LOCALE_STORAGE_KEY)).toBe('en');
     expect(seen).toEqual(['en']);
     expect(document.querySelectorAll('[data-testid=lang-toggle]')).toHaveLength(1);

@@ -5,12 +5,9 @@
 // unless its last label is a top-level domain; www, http and @ stay refused.
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { externalText, vetExternal, type ExternalTextKind } from '../../shared/kiosk/external-text';
 import { TOP_LEVEL_DOMAINS } from '../../shared/kiosk/tlds';
-import { kioskStrings } from '../../app/src/common/strings';
-import { mountPlaceField } from '../../app/src/kiosk/place-field';
-import { previewText } from '../../app/src/kiosk/start';
 import { screenStopGeoJson } from '../../app/src/map/external-features';
 import { pinFor } from '../fixtures/reviewed-feeds';
 
@@ -146,32 +143,9 @@ describe('"kod" before a house number is a place only in a hyphenated stop name'
 });
 
 describe('the review-d2 consequences are gone for "Muzej suv.umjetnosti"', () => {
-  const strings = kioskStrings('hr');
   const muzej = appStops.find(stop => stop.name === 'Muzej suv.umjetnosti')!;
 
-  it('finds and picks the stop on the start screen', async () => {
-    const host = document.createElement('div');
-    const pending: (() => void)[] = [];
-    const onChange = vi.fn();
-    const field = mountPlaceField(host, { strings, locale: 'hr', loadStops: async () => [muzej], loadStreets: async () => [],
-      isTram: () => true, onChange, setTimeout: fn => { pending.push(fn); return fn; }, clearTimeout: () => {} });
-    const input = host.querySelector('input')!;
-    input.value = 'Muzej suv';
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    await field.settle();
-    for (const fn of pending) fn();
-    const choices = host.querySelectorAll<HTMLElement>('[role=option]');
-    expect(choices).toHaveLength(1);
-    expect(host.textContent).not.toContain(strings.setup.noMatch);
-    choices[0]!.click();
-    expect(input.value).toBe('Muzej suv.umjetnosti');
-    expect(field.value()?.name).toBe('Muzej suv.umjetnosti');
-    field.destroy();
-  });
-
-  it('names the place in the setup line and on the map marker', () => {
-    expect(previewText(strings, 'hr', { kind: 'tram', name: muzej.name, lon: muzej.lon, lat: muzej.lat, stopId: muzej.id }, ''))
-      .toContain('Muzej suv.umjetnosti');
+  it('names the place on the map marker', () => {
     expect(screenStopGeoJson({ id: muzej.id, name: muzej.name, lon: muzej.lon, lat: muzej.lat } as Parameters<typeof screenStopGeoJson>[0])
       .features).toMatchObject([{ properties: { name: 'Muzej suv.umjetnosti' } }]);
   });

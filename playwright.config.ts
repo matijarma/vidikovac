@@ -55,12 +55,12 @@ export default defineConfig({
     {
       name: 'chromium',
       use: { ...devices['Desktop Chrome'] },
-      testIgnore: ['**/mobile.spec.ts', '**/a11y-session.spec.ts', 'e2e/accept/**'],
+      testIgnore: ['**/mobile.spec.ts', 'e2e/accept/**'],
     },
     {
       name: 'mobile',
       use: { ...devices['Pixel 7'] },
-      testMatch: ['**/mobile.spec.ts', '**/a11y-session.spec.ts', '**/schema.spec.ts'],
+      testMatch: ['**/mobile.spec.ts', '**/schema.spec.ts'],
       testIgnore: ['e2e/accept/**'],
     },
     {

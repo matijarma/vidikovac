@@ -130,7 +130,7 @@ describe('i18n-scan on app/src', () => {
     expect(scan.keys.has('kiosk.invite.qrLabel')).toBe(true);
     expect(scan.keys.has('shell.skip')).toBe(true);
     expect(scan.keys.has('arrivals.now')).toBe(true);
-    expect(scan.plurals.has('kiosk.lines.nearby')).toBe(true);
+    expect(scan.plurals.has('transport.platforms')).toBe(true);
     expect(scan.cityWords.has('noLocation')).toBe(true);
     expect(scan.keys.has('city.noLocation')).toBe(true);
     expect(scan.keys.has('none')).toBe(false);

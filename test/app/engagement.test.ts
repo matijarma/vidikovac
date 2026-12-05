@@ -22,7 +22,7 @@ import {
   type EngagementOptions,
   type VisibilityHistoryEntry,
 } from '../../app/src/engagement';
-import { engage, kioskSetupEngagement, loadEngagement, staticPageSurface } from '../../app/src/engagement-hooks';
+import { engage, loadEngagement, staticPageSurface } from '../../app/src/engagement-hooks';
 import { watchSessionEngagement, type EngagementSession } from '../../app/src/engagement-session';
 import { DEV_FLAG, DEV_STORAGE_KEY } from '../../app/src/core/dev-mode';
 
@@ -797,94 +797,14 @@ describe('/d/: an authenticated session only', () => {
   });
 });
 
-describe('/kiosk/: the setup wizard alone, and only once somebody uses it', () => {
-  it('a screen that boots into its wall never starts', async () => {
-    const h = harness();
-    const phase = kioskSetupEngagement((o) => h.start(o));
-    phase('invitation');
-    phase('paired');
-    phase('expired');
-    h.press();
-    await h.advance(60_000);
-    expect(h.calls).toEqual([]);
-  });
-
-  it('a wizard left on a screen with nobody in front of it asks for nothing', async () => {
-    const h = harness();
-    const phase = kioskSetupEngagement((o) => h.start(o));
-    phase('setup');
-    await h.advance(60 * 60_000);
-    expect(h.calls).toEqual([]);
-  });
-
-  it('begins at the first trusted activation in the wizard and counts it as engaged ten seconds later', async () => {
-    const h = harness();
-    const phase = kioskSetupEngagement((o) => h.start(o));
-    phase('setup');
-    h.press('pointerdown', false);
-    h.hide();
-    h.press();
-    h.show();
-    await h.advance(5_000);
-    expect(h.calls).toEqual([]);
-    h.press();
-    await h.flush();
-    expect(h.starts().map((c) => c.body)).toEqual([{ surface: 'kiosk-setup' }]);
-    await h.advance(ENGAGEMENT_VISIBLE_MS);
-    expect(h.events()).toEqual(['engaged']);
-  });
-
-  it('stops permanently when the screen starts running, even if setup returns later', async () => {
-    const h = harness();
-    const phase = kioskSetupEngagement((o) => h.start(o));
-    phase('setup');
-    h.press();
-    await h.advance(4_000);
-    phase('invitation');
-    h.press();
-    await h.advance(120_000);
-    expect(h.events()).toEqual([]);
-    phase('setup');
-    h.press();
-    await h.advance(60_000);
-    expect(h.starts()).toHaveLength(1);
-    expect(h.events()).toEqual([]);
-    expect(h.listeners()).toBe(0);
-  });
-
-  it('creates its collector with the activation gate, once', async () => {
-    const seen: EngagementOptions[] = [];
-    const h = harness();
-    const phase = kioskSetupEngagement((o) => { seen.push(o); return h.start(o); });
-    phase('setup');
-    phase('setup');
-    expect(seen).toEqual([{ surface: 'kiosk-setup', startOn: 'activation' }]);
-  });
-
-  it('a wizard that is left unused ends without a request and without listeners', async () => {
-    const h = harness();
-    const phase = kioskSetupEngagement((o) => h.start(o));
-    phase('setup');
-    phase('invitation');
-    h.press();
-    await h.advance(60_000);
-    expect(h.calls).toEqual([]);
-    expect(h.listeners()).toBe(0);
-  });
-});
-
 // The page entries run everything at import time behind their whole page graph; executing each one to see a single
-// call would test the graph, not the call. /d/ and /kiosk/ are executed in entries-dashboard and entries-kiosk.
+// call would test the graph, not the call. /d/ is executed in entries-dashboard.
 describe('the entries that carry the count', () => {
   const read = (path: string): string => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
   it.each([
-    ['landing.ts', "engage({ surface: 'landing' })"],
     ['static.ts', 'if (surface) engage({ surface })'],
     ['statistika.ts', "engage({ surface: 'statistika' })"],
     ['snimka.ts', "engage({ surface: 'snimka' })"],
-    ['scan.ts', "if (!dev) engage({ surface: 'code-entry' })"],
-    ['scan.ts', 'if (!codeOnItsWay) startCount()'],
-    ['scan.ts', "if ('error' in result) { activateDashboardGraph(document); startCount(); }"],
     ['prijava.ts', "engage({ surface: 'proposal' })"],
   ])('%s starts its surface once, at the entry', (file, call) => {
     const source = read(`app/src/entries/${file}`);
@@ -894,7 +814,7 @@ describe('the entries that carry the count', () => {
     for (const file of ['dev.ts', 'theme-init.ts']) expect(read(`app/src/entries/${file}`), file).not.toMatch(/engagement/i);
   });
   it('no entry imports the collector itself: it always arrives through the hooks, after the page', () => {
-    for (const file of ['landing.ts', 'static.ts', 'statistika.ts', 'snimka.ts', 'scan.ts', 'prijava.ts', 'dashboard.ts', 'kiosk.ts']) {
+    for (const file of ['static.ts', 'statistika.ts', 'snimka.ts', 'prijava.ts', 'dashboard.ts']) {
       const source = read(`app/src/entries/${file}`);
       expect(source, file).toMatch(/from '\.\.\/engagement-(?:hooks|session)'/);
       expect(source, file).not.toMatch(/from '\.\.\/engagement'/);

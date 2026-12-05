@@ -58,9 +58,6 @@ export const DYNAMIC_PREFIXES: readonly string[] = Object.freeze([
   'events.category.',
   'events.sources.',
   'freshness.',
-  'kiosk.events.',
-  'kiosk.header.themeWord.',
-  'landing.alt.',
   'layers.',
   'motion.compass.',
   'notify.',
@@ -68,8 +65,6 @@ export const DYNAMIC_PREFIXES: readonly string[] = Object.freeze([
   'panels.direction.',
   'panels.severity.',
   'presentation.',
-  'scan.errors.',
-  'scan.venue.',
   'timeband.',
   'weather.points.',
 ]);

@@ -83,8 +83,7 @@ const DEAD_KEYS = [
   // orphan test's READ_THROUGH list): the retired phone overview and its
   // panels, the old map chrome, the event list's unused labels, the city
   // words no screen says any more, the invitation's support line, the
-  // confirmed-time strip cell and the paired delays title. (kiosk.invitation,
-  // the owner's approved line, stays: orchestrator decision 42.)
+  // confirmed-time strip cell and the paired delays title.
   'common.print', 'shared.safetyOpen', 'attribution.source', 'shell.connecting', 'shell.footerNote', 'shell.sunset',
   'overview.allClear', 'safety.closuresUnknown',
   'events.thisWeek', 'events.later', 'events.fromDate', 'events.licence', 'events.when', 'events.selectHint',
@@ -115,17 +114,14 @@ describe('catalogs', () => {
   it('hr and en have identical key sets (plural forms compared on base names)', () => {
     expect([...new Set(leafKeys(hr).map(base))].sort()).toEqual([...new Set(leafKeys(en).map(base))].sort());
   });
-  it('is the one catalogue: the transport workspace, the kiosk and the shared sentences live here', () => {
+  it('is the one catalogue: the transport workspace and the sentence words live here', () => {
     expect(hr.transport.route).toBe('Linija');
     expect(en.transport.route).toBe('Route');
     expect(hr.city.back).toBe('Natrag na mjesta');
     expect(en.city.back).toBe('Back to places');
     expect(hr.transport.vehiclesNow_few).toBe('{count} vozila u pokretu');
-    expect(hr.kiosk.invite.lead).toBe('Skeniraj za 10 minuta grada.');
     expect(hr.kiosk.sentence.kicker.promet).toBe('Promet');
-    expect(hr.kiosk.lines.nearby_few).toBe('{count} vozila u blizini');
-    expect(hr.shared.closuresNone).toBe('Nema zatvorenih prometnica.');
-    expect(en.shared.closuresNone).toBe('No road closures.');
+    expect(hr.kiosk.sentence.vehicles_few).toBe('{count} vozila');
   });
   it('carries none of the keys the waves found dead', () => {
     for (const key of DEAD_KEYS) {
@@ -144,7 +140,6 @@ describe('catalogs', () => {
     expect('Vi možete nastaviti.').toMatch(formal);
   });
   it('carries the approved copy verbatim', () => {
-    expect(hr.kiosk.invitation).toBe('Skeniraj za 10 minuta grada. Manje ekrana, više Zagreba.');
     expect(hr.session.unlocked).toBe('Otključano · {label} · do {time}');
     // The end clears the content (WP4 step 11), so the minute's warning promises nothing about what stays.
     expect(hr.session.expiring60).toBe('Još minuta.');
@@ -153,12 +148,6 @@ describe('catalogs', () => {
     expect(hr.session.expired).toBe('Deset minuta je prošlo. Zaslon u blizini otključava novih 10 minuta.');
     expect(hr.session.expiredHint).toBe('Sigurnost ostaje otvorena na /hitno.');
     expect(hr.session.expiredCta).toBe('Skeniraj za novih 10 minuta');
-    // The landing describes that same end: the content clears and the closing card stays (D3 read-through).
-    expect(hr.landing.story.leaveBody).toBe('Deset minuta poslije sadržaj nestaje s telefona. Ostaju samo gumb za novo skeniranje i Sigurnost na /hitno. Ništa te ne zove natrag.');
-    expect(en.landing.story.leaveBody).toBe('Ten minutes later, the content clears from your phone. What remains is a button to scan again and Safety at /hitno. Nothing calls you back.');
-    expect(hr.landing.alt.frozen).toBe('Istekla sesija: na telefonu više nema sadržaja, samo gumb za novo skeniranje i Sigurnost.');
-    expect(en.landing.alt.frozen).toBe('An expired session: no content is left on the phone, only a button to scan again and Safety.');
-    expect(hr.scan.errors['same-network']).toBe('Ovaj kod trenutačno nije moguće iskoristiti s ove veze. Skeniraj ponovno.');
   });
 });
 
@@ -174,9 +163,9 @@ describe('createDefaultI18n', () => {
   });
   it('uses Croatian plural categories', () => {
     const i18n = createDefaultI18n('hr');
-    expect(i18n.t('common.minutes', { count: 1 })).toBe('1 minuta');
-    expect(i18n.t('common.minutes', { count: 3 })).toBe('3 minute');
-    expect(i18n.t('common.minutes', { count: 10 })).toBe('10 minuta');
+    expect(i18n.t('time.minutesAgo', { count: 1 })).toBe('prije 1 minutu');
+    expect(i18n.t('time.minutesAgo', { count: 3 })).toBe('prije 3 minute');
+    expect(i18n.t('time.minutesAgo', { count: 10 })).toBe('prije 10 minuta');
   });
   it('resolveInitialLocale prefers a stored choice, then the browser list, then undefined', () => {
     expect(resolveInitialLocale('en', ['hr'])).toBe('en');
@@ -187,7 +176,7 @@ describe('createDefaultI18n', () => {
 
 describe('createLanguageToggle', () => {
   it('shows the other language, switches, stores under vidikovac-locale and translates the page', () => {
-    document.body.innerHTML = '<h1 data-i18n="scan.title"></h1>';
+    document.body.innerHTML = '<h1 data-i18n="layers.zrak-i-nebo"></h1>';
     const i18n = createDefaultI18n('hr');
     const stored: Record<string, string> = {};
     const seen: string[] = [];
@@ -199,7 +188,7 @@ describe('createLanguageToggle', () => {
     expect(btn.textContent).toBe('Hrvatski');
     expect(stored[LOCALE_STORAGE_KEY]).toBe('en');
     expect(document.documentElement.lang).toBe('en');
-    expect(document.querySelector('h1')?.textContent).toBe(en.scan.title);
+    expect(document.querySelector('h1')?.textContent).toBe(en.layers['zrak-i-nebo']);
     expect(seen).toEqual(['en']);
   });
 });

@@ -3,13 +3,12 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { Page } from '@playwright/test';
 import { FIXTURE_FEED_DIR, FIXTURE_LASTRUN_DIR, departuresBoard, gtfsSeconds, lastRunSnapshot, serviceDays } from '../../e2e/departures-fixture';
-import { FIXTURE_PHARMACY_ADDRESSES, FIXTURE_STOP, installKioskFeedFixture } from '../../e2e/experience-fixtures';
+import { FIXTURE_STOP, installKioskFeedFixture } from '../../e2e/experience-fixtures';
 import { CITY_VENUE } from '../../e2e/city-fixtures';
 import { SCENES, SCENE_IDS } from '../../e2e/scenes';
 import { scheduleInstant } from '../../worker/city/schedules';
 import { emptyCity } from '../../shared/city/types';
 import { selectNearby } from '../../app/src/city/nearby';
-import { groupDepartures } from '../../app/src/common/timeline';
 import { loadLastRun } from '../../app/src/core/lastrun';
 import { createDefaultI18n } from '../../app/src/i18n/create-default-i18n';
 import { vehicleFixes } from '../../app/src/motion/fixes';
@@ -121,9 +120,8 @@ describe('departures fixture realism', () => {
     expect(departures.length).toBeGreaterThanOrEqual(1);
     expect(departures.length).toBeLessThanOrEqual(3);
     expect(new Set(departures.map((r) => `${r.arrival!.routeId}/${r.title}/${r.atMs}`)).size).toBe(departures.length);
-    const wallRows = groupDepartures(rows);
-    expect(wallRows.find((r) => r.kind === 'departures')?.cells).toEqual(departures);
-    for (const kind of scene.expect.requiredKinds) expect(wallRows.some((r) => r.kind === kind), kind).toBe(true);
+    // A scene's 'departures' is its run of departure rows (checked above); every other kind is a row of its own.
+    for (const kind of scene.expect.requiredKinds) expect(kind === 'departures' || rows.some((r) => r.kind === kind), kind).toBe(true);
     for (const kind of scene.expect.noPastKinds) expect(rows.filter((r) => r.kind === kind).every((r) => r.atMs! >= now), kind).toBe(true);
     expect(rows.filter((r) => r.kind === 'solar').length).toBeGreaterThanOrEqual(scene.expect.solarMin);
     // The peak fixture still offers the sunset; only the measured fitter may prefer higher-value city rows.
@@ -148,9 +146,8 @@ describe('departures fixture realism', () => {
           atMs: scheduleInstant('2026-09-21', gtfsSeconds(tables['106_1'].routes[routeId]['2026-09-21'])),
         })).sort((a, b) => a.atMs - b.atMs),
       );
-      const pharmacy = rows.find((r) => r.kind === 'pharmacy');
-      expect(pharmacy).toMatchObject({ title: '24/7', always: true, live: false });
-      expect(FIXTURE_PHARMACY_ADDRESSES).toContain(pharmacy?.sub);
+      // The duty pharmacy row went with the hand-copied list (rework December 2026).
+      expect(rows.some((r) => r.kind === 'pharmacy')).toBe(false);
     }
   });
 
