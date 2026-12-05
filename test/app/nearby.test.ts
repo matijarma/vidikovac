@@ -231,30 +231,29 @@ describe('eight scenes on fake clocks', () => {
     expect(rows.filter((r) => r.kind === 'first')).toEqual([]); // before 22:00
   });
 
-  it('lastTrams2240: the last trams, the first tram of tomorrow from 22:00, and the pharmacy takes the uvijek row', () => {
+  it('lastTrams2240: the last trams, the first tram of tomorrow from 22:00, and the uvijek row', () => {
     const now = at('2026-09-22T20:40:00Z'); // Tue 22:40
     const rows = scene(now);
-    expect(kinds(rows)).toEqual(['departure', 'departure', 'departure', 'last', 'first', 'solar', 'opening', 'opening', 'event', 'closure', 'closure', 'pharmacy']);
+    expect(kinds(rows)).toEqual(['departure', 'departure', 'departure', 'last', 'first', 'solar', 'opening', 'opening', 'event', 'closure', 'closure', 'always']);
     const first = one(rows, 'first');
     expect(first).toMatchObject({ id: 'first:2026-09-23', title: 'Prvi tramvaj', atMs: at('2026-09-23T02:13:00Z') });
     expect(first.sub.startsWith('12 04:13 · 17 04:24 · 1 04:33')).toBe(true);
     expect(first.services!.some((s) => s.routeId === '31' || s.routeId === '34')).toBe(false); // night lines are not the morning's first tram
-    expect(one(rows, 'pharmacy')).toMatchObject({ id: 'always:pharmacy', title: '24/7', sub: 'Trg bana J. Jelačića 3', always: true, atMs: null });
   });
 
   it('afterLast0045: the last-trams row has gone with the last tram, night trams leave by the timetable, the first tram waits', () => {
     const now = at('2026-09-22T22:45:00Z'); // Wed 00:45
     const rows = scene(now, { boards: [board(at('2026-09-22T22:45:00Z'), [['31', 20], ['34', 38]])], fixes: [] });
-    expect(kinds(rows)).toEqual(['departure', 'departure', 'first', 'solar', 'opening', 'opening', 'event', 'closure', 'closure', 'pharmacy']);
+    expect(kinds(rows)).toEqual(['departure', 'departure', 'first', 'solar', 'opening', 'opening', 'event', 'closure', 'closure', 'always']);
     expect(rows.slice(0, 2).map((r) => [r.title, r.live])).toEqual([['Savski most', false], ['Dubec', false]]);
     expect(one(rows, 'first')).toMatchObject({ id: 'first:2026-09-23', atMs: at('2026-09-23T02:13:00Z') }); // the same row it was before midnight
     expect(one(rows, 'solar').id).toBe('solar:sunrise:2026-09-23');
   });
 
-  it('night0430: the next line to start remains beside sunrise, the morning’s openings and the pharmacy', () => {
+  it('night0430: the next line to start remains beside sunrise, the morning’s openings and the uvijek row', () => {
     const now = at('2026-09-23T02:30:00Z'); // Wed 04:30
     const rows = scene(now, { boards: [board(now, [['1', 3], ['31', 15], ['11', 21], ['6', 27]])], fixes: [] });
-    expect(kinds(rows)).toEqual(['departure', 'departure', 'departure', 'first', 'solar', 'opening', 'opening', 'event', 'closure', 'closure', 'pharmacy']);
+    expect(kinds(rows)).toEqual(['departure', 'departure', 'departure', 'first', 'solar', 'opening', 'opening', 'event', 'closure', 'closure', 'always']);
     expect(one(rows, 'first').services![0]).toMatchObject({ routeId: '1', atMs: at('2026-09-23T02:33:00Z') });
     expect(rows.slice(0, 3).map((r) => r.title)).toEqual(['Zapadni kolodvor', 'Savski most', 'Dubec']);
     expect(rows.filter((r) => r.kind === 'opening').map((r) => zagrebTime(r.atMs))).toEqual(['08:00', '11:00']);
@@ -897,12 +896,10 @@ describe('the uvijek row', () => {
     expect(selectNearby(input(now, { city: noHeritage })).at(-1)!.id).toBe('always:story:721503305');
     expect(selectNearby(input(now, { city: emptyCity() })).some((r) => r.always)).toBe(false);
   });
-  it('is the 24/7 pharmacy from 22:00 to 06:00, the one nearest the place', () => {
+  it('is the story or the heritage row at night too: no duty pharmacy row (rework December 2026)', () => {
     const at0300 = selectNearby(input(at('2026-09-23T01:00:00Z')));
-    expect(at0300.at(-1)).toMatchObject({ kind: 'pharmacy', title: '24/7', sub: 'Trg bana J. Jelačića 3', map: { geometry: { type: 'Point' } } });
-    const far: ScreenPlace = { kind: 'tram', name: 'Dubrava', lon: 16.056, lat: 45.8235, stopId: '999_1' };
-    expect(selectNearby(input(at('2026-09-23T01:00:00Z'), { place: far })).at(-1)).toMatchObject({ sub: 'Grižanska 4' });
-    expect(selectNearby(input(at('2026-09-23T04:00:00Z'))).at(-1)!.kind).toBe('always'); // 06:00
+    expect(at0300.at(-1)!.kind).toBe('always');
+    expect(at0300.some((r) => r.id === 'always:pharmacy')).toBe(false);
   });
   it('finds the square’s story through its abbreviated name, never a random street of the settlement', () => {
     expect(placeStory(PLACE, CITY)?.id).toBe('721503305');
@@ -1596,11 +1593,10 @@ describe('the open rows (R0): one useful and one leisure place open now, by the 
     });
     expect(rows[1]).toMatchObject({ source: 'osm-hours', sub: 'kafić', detail: { kind: 'open', openKind: 'kafic' } });
   });
-  it('the shop and the bar at 20:30; beside the night pharmacy row only the leisure place; a bar until 02:00 by its band; none at 03:00', () => {
+  it('the shop and the bar at 20:30; at 22:30 only the leisure place; a bar until 02:00 by its band; none at 03:00', () => {
     expect(open(at('2026-09-22T18:30:00Z')).map((r) => r.id)).toEqual(['opennow:n1', 'opennow:n5']);
-    // 22:30: the useful list skips pharmacies beside the duty pharmacy row, and the shop has closed.
+    // 22:30: the shop and the pharmacies have closed.
     const late = selectNearby(input(at('2026-09-22T20:30:00Z'), { openPlaces: places }));
-    expect(late.some((r) => r.kind === 'pharmacy')).toBe(true);
     expect(late.filter((r) => r.kind === 'open').map((r) => r.id)).toEqual(['opennow:n5']);
     // 01:30: a bar closing at 04:00 is listed, "do 04:00".
     const night = at('2026-09-22T23:30:00Z');

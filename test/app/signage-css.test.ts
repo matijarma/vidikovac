@@ -176,11 +176,11 @@ describe('the skeleton shimmers only where motion reports a fact', () => {
 });
 
 describe('every page that shows a badge loads the sheet', () => {
-  it.each(['dashboard.ts', 'kiosk.ts', 'scan.ts', 'landing.ts'])('%s imports it statically', (name) => {
+  it.each(['dashboard.ts'])('%s imports it statically', (name) => {
     expect(entry(name)).toContain("import '../ui/signage.css';");
   });
   it('loads it directly after base.css, so the retargeted badge rules win at equal specificity', () => {
-    for (const name of ['dashboard.ts', 'kiosk.ts', 'scan.ts']) {
+    for (const name of ['dashboard.ts']) {
       expect(entry(name), name).toContain("import '../ui/base.css';\nimport '../ui/signage.css';");
     }
   });

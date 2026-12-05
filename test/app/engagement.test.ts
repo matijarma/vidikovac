@@ -701,17 +701,13 @@ describe('exclusions: nothing is asked at all', () => {
 });
 
 // The page entries run everything at import time behind their whole page graph; executing each one to see a single
-// call would test the graph, not the call. /d/ and /kiosk/ are executed in entries-dashboard and entries-kiosk.
+// call would test the graph, not the call. /d/ is executed in entries-dashboard.
 describe('the entries that carry the count', () => {
   const read = (path: string): string => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
   it.each([
-    ['landing.ts', "engage({ surface: 'landing' })"],
     ['static.ts', 'if (surface) engage({ surface })'],
     ['statistika.ts', "engage({ surface: 'statistika' })"],
     ['snimka.ts', "engage({ surface: 'snimka' })"],
-    ['scan.ts', "if (!dev) engage({ surface: 'code-entry' })"],
-    ['scan.ts', 'if (!codeOnItsWay) startCount()'],
-    ['scan.ts', "if ('error' in result) { activateDashboardGraph(document); startCount(); }"],
     ['prijava.ts', "engage({ surface: 'proposal' })"],
   ])('%s starts its surface once, at the entry', (file, call) => {
     const source = read(`app/src/entries/${file}`);
@@ -721,12 +717,12 @@ describe('the entries that carry the count', () => {
     for (const file of ['dev.ts', 'theme-init.ts']) expect(read(`app/src/entries/${file}`), file).not.toMatch(/engagement/i);
   });
   it('no entry imports the collector itself: it always arrives through the hooks, after the page', () => {
-    for (const file of ['landing.ts', 'static.ts', 'statistika.ts', 'snimka.ts', 'scan.ts', 'prijava.ts', 'dashboard.ts', 'kiosk.ts']) {
+    for (const file of ['static.ts', 'statistika.ts', 'snimka.ts', 'prijava.ts', 'dashboard.ts']) {
       const source = read(`app/src/entries/${file}`);
-      expect(source, file).toMatch(/from '\.\.\/engagement-(?:hooks|session)'/);
+      expect(source, file).toMatch(/from '\.\.\/engagement-hooks'/);
       expect(source, file).not.toMatch(/from '\.\.\/engagement'/);
     }
-    for (const file of ['engagement-hooks.ts', 'engagement-session.ts']) {
+    for (const file of ['engagement-hooks.ts']) {
       expect(read(`app/src/${file}`), file).not.toMatch(/^import (?!type )[^;]*from '\.\/engagement';/m);
     }
   });

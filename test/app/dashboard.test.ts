@@ -317,14 +317,14 @@ describe('shell and navigation', () => {
     expect(root.querySelector('.ki-tabs [data-layer=u-pokretu]')?.getAttribute('aria-current')).toBe('page');
     expect(root.querySelector('.ki-tabs [data-layer=grad-sada]')?.getAttribute('aria-current')).toBe('false');
   });
-  it('Još opens the labelled directory: Spremljeno, then the week’s agenda with its count line, Vrijeme, Grad and Sigurnost, then the settings; it names the open domain on its tab', async () => {
+  it('Još opens the labelled directory: Spremljeno, then the week’s agenda with its count line, Vrijeme and Grad, then the settings; it names the open domain on its tab', async () => {
     const { root } = mount();
     await flush();
     click(root, '[data-testid=tab-more]');
     await flush();
     expect(root.querySelector('#layer-directory')).not.toBeNull();
     expect(text(root.querySelector('#layer-directory'))).not.toContain('Ostale domene');
-    expect([...root.querySelectorAll('.dir-item[data-layer]')].map((a) => a.getAttribute('data-layer'))).toEqual(['kultura', 'zrak-i-nebo', 'uprava-i-pravo', 'sigurnost']);
+    expect([...root.querySelectorAll('.dir-item[data-layer]')].map((a) => a.getAttribute('data-layer'))).toEqual(['kultura', 'zrak-i-nebo', 'uprava-i-pravo']);
     expect([...root.querySelectorAll('#layer-directory h3')].map((h) => text(h))).toEqual(['Spremljeno', 'Odredišta', 'Osobne postavke']);
     expect(text(root.querySelector('[data-testid=saved-section] .city-meta'))).toBe('Spremi liniju, stajalište ili mjesto na karti. Ovdje ih možeš ponovno otvoriti na ovom uređaju.');
     // The fixture's two dated events fall inside the page's seven-day window; nothing is running.
@@ -339,8 +339,8 @@ describe('shell and navigation', () => {
     expect(text(root.querySelector('[data-testid=tab-more]'))).toBe('Vrijeme');
     expect(root.querySelector('[data-testid=tab-more]')?.getAttribute('aria-current')).toBe('page');
   });
-  // Rework 2026-12: the session row, the countdown switch and the /hitno link went with the session. Sigurnost is
-  // still a domain row until its own lane removes the layer.
+  // Rework 2026-12: the session row, the countdown switch and the /hitno link went with the session, and the
+  // Sigurnost row with its layer (L3).
   it('Još lists no session row and no countdown row on either surface, and links /o-aplikaciji/ first and never /hitno', async () => {
     for (const wide of [false, true]) {
       const { root, handle } = mount({ wide });
@@ -350,7 +350,7 @@ describe('shell and navigation', () => {
       expect(root.querySelector('[data-testid=dir-session]')).toBeNull();
       expect(root.querySelector('[data-testid=dir-countdown]')).toBeNull();
       expect(settingsKeys(root)).toEqual(['language', 'notify', 'bike-lanes', 'refresh']);
-      expect(root.querySelector('[data-testid=dir-sigurnost]')).not.toBeNull();
+      expect(root.querySelector('[data-testid=dir-sigurnost]')).toBeNull();
       expect([...root.querySelectorAll('.dir-pages a')].map((a) => a.getAttribute('href'))).toEqual(['/o-aplikaciji/', '/izvori/', '/privatnost/', '/pristupacnost/']);
       expect(root.querySelector('a[href="/hitno"]')).toBeNull();
       handle.destroy();
@@ -368,11 +368,11 @@ describe('shell and navigation', () => {
   });
   it('remembers the last layer for the next visit in the tab and ignores an invalid stored value (R-60)', () => {
     const first = mount();
-    openViaMore(first.root, 'sigurnost');
-    expect(sessionStorage.getItem(LAYER_STORAGE_KEY)).toBe('sigurnost');
+    openViaMore(first.root, 'uprava-i-pravo');
+    expect(sessionStorage.getItem(LAYER_STORAGE_KEY)).toBe('uprava-i-pravo');
     first.handle.destroy();
     const second = mount();
-    expect(second.root.querySelector('#layer-sigurnost')).not.toBeNull();
+    expect(second.root.querySelector('#layer-uprava-i-pravo')).not.toBeNull();
     second.handle.destroy();
     sessionStorage.setItem(LAYER_STORAGE_KEY, 'not-a-real-layer');
     expect(mount().root.querySelector('#layer-grad-sada')).not.toBeNull();
@@ -673,11 +673,11 @@ describe('the full map view (transport)', () => {
     const { handle, fetchData } = mount();
     await flush();
     fetchData.mockClear();
-    handle.restore('#layer=sigurnost&q=private-text');
+    handle.restore('#layer=uprava-i-pravo&q=private-text');
     await flush();
-    // Sigurnost reads HAK's road states and the planned cuts too (R0).
-    expect(fetchData.mock.calls.map((call) => call[0]).sort()).toEqual(['ckan-geo', 'dhmz-cap', 'dhmz-now', 'emsc', 'hak', 'prekidi', 'prometnice']);
-    expect(handle.activeLayer()).toBe('sigurnost');
+    // Grad reads the gazette and the merged events, and the header's weather chip DHMZ's observation.
+    expect(fetchData.mock.calls.map((call) => call[0]).sort()).toEqual(['dhmz-now', 'dogadanja', 'glasnik']);
+    expect(handle.activeLayer()).toBe('uprava-i-pravo');
     handle.destroy();
   });
   it('records the input modality so a pointer tap paints no heading ring while keyboard focus keeps it', () => {
@@ -1255,7 +1255,7 @@ describe('the desktop directory (D10)', () => {
     expect(more.getAttribute('aria-current')).toBe('page');
     expect(root.querySelector('#layer-directory')).not.toBeNull();
     await flush();
-    expect([...root.querySelectorAll('.dir-item[data-layer]')].map((a) => a.getAttribute('data-layer'))).toEqual(['kultura', 'zrak-i-nebo', 'uprava-i-pravo', 'sigurnost']);
+    expect([...root.querySelectorAll('.dir-item[data-layer]')].map((a) => a.getAttribute('data-layer'))).toEqual(['kultura', 'zrak-i-nebo', 'uprava-i-pravo']);
     expect(root.querySelector('[data-testid=saved-section]')).not.toBeNull();
     expect(root.querySelector('.ki-domains')).toBeNull();
     // Three dated starts this week (today's evening one included) and one exhibition running: the page's own count line.

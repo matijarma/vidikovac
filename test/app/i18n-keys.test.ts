@@ -105,8 +105,8 @@ function missingIn(sources: Record<string, string>): string[] {
 describe('the missing-key check', () => {
   it('names the two keys that reached the page raw before WP0', () => {
     expect(missingIn({
-      'app/src/dashboard.ts': "i18n.t('kiosk.qrLabel', { code }); i18n.t('kiosk.invite.qrLabel', { code });",
-      'app/src/layers/grad-teaser.ts': "i18n.t('kiosk.teaserPublished', { time }); i18n.t('kiosk.story.published', { time });",
+      'app/src/dashboard.ts': "i18n.t('kiosk.qrLabel', { code }); i18n.t('arrivals.now');",
+      'app/src/layers/grad-teaser.ts': "i18n.t('kiosk.teaserPublished', { time }); i18n.t('kiosk.say.today');",
     })).toEqual([
       'en: kiosk.qrLabel (app/src/dashboard.ts:1)',
       'en: kiosk.teaserPublished (app/src/layers/grad-teaser.ts:1)',
@@ -118,7 +118,7 @@ describe('the missing-key check', () => {
   it('accepts a plural base only with every form of the locale', () => {
     expect(missingIn({
       'app/src/a.ts': "i18n.t('time.minutesAgo', { count }); i18n.t('time.noSuchCount', { count });",
-      'app/src/common/strings.ts': "forms('lines', 'nearby'); forms('lines', 'noSuchBase');",
+      'app/src/common/strings.ts': "forms('sentence', 'vehicles'); forms('lines', 'noSuchBase');",
     })).toEqual([
       'en: kiosk.lines.noSuchBase_one, kiosk.lines.noSuchBase_other (app/src/common/strings.ts:1)',
       'en: time.noSuchCount (app/src/a.ts:1)',
@@ -131,7 +131,7 @@ describe('the missing-key check', () => {
     expect(missingIn({
       'app/src/a.ts': [
         "i18n.t('time.minutesAgo', { count: Math.floor(s / 60) });",
-        "i18n.t(live ? 'landing.live.warnings' : 'landing.live.warningsStale', { count });",
+        "i18n.t(live ? 'events.count' : 'events.ongoingCount', { count });",
         "i18n.t('time.minutesAgo');",
         "i18n.t('time.hoursAgo', { hours });",
         'const html = `<span data-i18n="time.minutesAgo"></span>`;',

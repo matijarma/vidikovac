@@ -26,7 +26,7 @@
 .ki-head {
   grid-area: status;
   position: sticky; inset-block-start: 0; z-index: var(--z-sticky);
-  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: 'wordmark weather pwa'; align-items: center; column-gap: var(--sp-1);
+  display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; grid-template-areas: 'wordmark dev weather pwa'; align-items: center; column-gap: var(--sp-1);
   min-block-size: var(--ki-top);
   padding-block-start: env(safe-area-inset-top, 0px);
   padding-inline: max(var(--sp-3), env(safe-area-inset-left, 0px)) max(var(--sp-2), env(safe-area-inset-right, 0px));
@@ -124,7 +124,7 @@ html:has(.ki) { scroll-padding-block: calc(3.25rem + env(safe-area-inset-top, 0p
 @media (min-width: 60rem) {
   .ki { --ki-top: 3.5rem; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto 1fr; grid-template-areas: 'status' 'banners' 'main'; }
   html:has(.ki) { scroll-padding-block: 3.5rem 0; }
-  .ki-head { grid-template-columns: auto auto minmax(0, 1fr) auto auto; grid-template-areas: 'wordmark weather space pwa more'; column-gap: var(--sp-3); padding-inline: var(--sp-6); }
+  .ki-head { grid-template-columns: auto auto auto minmax(0, 1fr) auto auto; grid-template-areas: 'wordmark dev weather space pwa more'; column-gap: var(--sp-3); padding-inline: var(--sp-6); }
   .ki-wordmark-text { font-size: var(--type-title); }
   /* The desk's two extra areas; the shared keys keep the placement above. */
   .ki-head > [data-key='space'] { grid-area: space; }

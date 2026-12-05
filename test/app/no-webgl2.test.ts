@@ -9,7 +9,6 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { ModuleId } from '../../worker/feed/schema';
-import type { SessionClient, SessionSnapshot } from '../../app/src/session';
 import { createDefaultI18n } from '../../app/src/i18n/create-default-i18n';
 import { mountDashboard } from '../../app/src/dashboard';
 import { createCityMap, type CityMapOptions } from '../../app/src/map/city-map';
@@ -17,7 +16,7 @@ import { loadSadaFeed } from '../../app/src/city/feed';
 import { decodeNetwork } from '../../shared/motion/network';
 import { stubLocalStorage, stubSessionStorage } from './helpers';
 import { fakeCityStore } from '../city/fake-store';
-import { experienceSnapshots, FIXTURE_STOP, wallDepartures } from '../../e2e/experience-fixtures';
+import { experienceSnapshots, wallDepartures } from '../../e2e/experience-fixtures';
 import { FIXTURE_NOW } from '../feed/fixture-contexts';
 
 stubSessionStorage();
@@ -77,26 +76,6 @@ describe('a map without WebGL2 (MapLibre v6)', () => {
   });
 });
 
-function fixtureSession() {
-  let snapshot: SessionSnapshot = { phase: 'connecting', role: null, expiresAt: null, dataToken: null, participants: 0, secondsLeft: 0 };
-  const joined: ((s: SessionSnapshot) => void)[] = [];
-  const off = () => () => {};
-  const client = {
-    connect: vi.fn(), snapshot: () => snapshot, serverNow: () => NOW, secondsLeft: () => 600,
-    onJoined: (l: (s: SessionSnapshot) => void) => { joined.push(l); return () => {}; },
-    onExpiring: off, onExpired: off, onView: off, onPresentation: off, onPresentationResult: off, onCodes: off, onCount: off, onError: off, onClose: off,
-    present: vi.fn(), refreshPresentation: vi.fn(), sendView: vi.fn(), share: vi.fn(), event: vi.fn(), close: vi.fn(),
-  } as unknown as SessionClient;
-  const join = (): void => {
-    snapshot = {
-      phase: 'live', role: 'scanner', expiresAt: NOW + 600_000, dataToken: 'dt', participants: 1, secondsLeft: 600,
-      screen: { kind: 'temporary', expiresAt: NOW + 86_400_000, stop: FIXTURE_STOP } as SessionSnapshot['screen'],
-    };
-    joined.forEach((l) => l(snapshot));
-  };
-  return { client, join };
-}
-
 describe('the phone without WebGL2, e2e/experience.spec.ts "without WebGL" in one page', () => {
   it('Sada with its band, then Karta: the page renders without a throw, the title follows, and Enter on a stop from the search opens it', async () => {
     const snapshots = await experienceSnapshots();
@@ -105,7 +84,6 @@ describe('the phone without WebGL2, e2e/experience.spec.ts "without WebGL" in on
     window.addEventListener('error', onError);
     const root = document.createElement('div');
     document.body.replaceChildren(root);
-    const session = fixtureSession();
     const boards = new Map<string, ReturnType<typeof wallDepartures>>();
     const made: string[] = [];
     const handle = mountDashboard(root, {
@@ -115,14 +93,13 @@ describe('the phone without WebGL2, e2e/experience.spec.ts "without WebGL" in on
         ensure: vi.fn((operator: string, ids: readonly string[]) => { for (const id of ids) boards.set(id, wallDepartures(NOW, id, operator as 'zet')); }),
         destroy: vi.fn(),
       }) as never,
-      i18n: createDefaultI18n('hr'), session: session.client, now: () => NOW,
+      i18n: createDefaultI18n('hr'), now: () => NOW,
       fetchData: (async (module: ModuleId) => snapshots[module]) as never,
       mapFactory: ((options: CityMapOptions) => { made.push(options.container.dataset.testid ?? ''); return createCityMap(options, { now: () => NOW, loadMaplibre: async () => entry }); }) as never,
       lightweight: false, loadNetwork: async () => NET, matchMedia: () => ({ matches: false }),
       setInterval: () => ({}), clearInterval: () => {},
     } as never);
     try {
-      session.join();
       await settle();
       // Sada drew its band, and the band's map has booted (half built before the fix).
       expect(made).toContain('sada-map-canvas');

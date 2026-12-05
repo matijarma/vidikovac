@@ -1,11 +1,9 @@
-// The 17 gradske četvrti as the screen's settings panel offers them (beside
-// "Cijeli grad", which is worker/city/areas.ts's CITY_AREA and no četvrt):
-// the slug the Worker accepts (`areaSlugOf`), the written name, and the
-// district's seat address with its coordinates. The seats come from the
-// City's Gradske četvrti dataset (data.zagreb.hr, Otvorena dozvola), the
-// same rows the open ckan-geo feed serves as `cetvrt:<n>` points; they are
-// used only to rank stops "nearest the district seat" in the panel's stop
-// search, never shown as a location of the screen itself.
+// The 17 gradske četvrti (beside "Cijeli grad", which is worker/city/areas.ts's
+// CITY_AREA and no četvrt): the slug the Worker accepts (`areaSlugOf`), the
+// written name, and the district's seat address with its coordinates. The
+// seats come from the City's Gradske četvrti dataset (data.zagreb.hr,
+// Otvorena dozvola), the same rows the open ckan-geo feed serves as
+// `cetvrt:<n>` points.
 export interface District {
   slug: string;
   name: string;
@@ -31,16 +29,3 @@ export const DISTRICTS: readonly District[] = Object.freeze([
   { slug: 'sesvete', name: 'Sesvete', seat: { lon: 16.14106, lat: 45.87669, address: 'Trg Dragutina Domjanića 4' } },
   { slug: 'brezovica', name: 'Brezovica', seat: { lon: 15.88554, lat: 45.68994, address: 'Brezovička cesta 100' } },
 ]);
-
-export const DEFAULT_DISTRICT_SLUG = 'donji-grad';
-
-export function districtBySlug(slug: string | null | undefined): District | null {
-  return DISTRICTS.find((district) => district.slug === slug) ?? null;
-}
-
-/** A district's written name for the header; the slug itself when unknown
- *  (a venue screen provisioned with an area the table does not list). */
-export function districtLabel(slug: string | null | undefined): string {
-  if (!slug) return '';
-  return districtBySlug(slug)?.name ?? slug;
-}

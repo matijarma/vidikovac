@@ -3,7 +3,7 @@
 // wall fixture of 28 September 2026, 07:45 Zagreb (test/fixtures/wall/2026-09-28-0745/), read with the
 // calls of the strike seed (review.local/strike/scratch/replay-nearby.ts): selectNearby, then
 // sentenceFacts, at 05:47:00Z, with the twin's judgement (sources.zet.service) injected into the teaser.
-// The rows never change; the header and the map note do, and never with a cause.
+// The rows never change; the header does, and never with a cause. (The wall's map note left with the wall.)
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -11,13 +11,10 @@ import '../../shared/kiosk/external-text';
 import { selectNearby, type NearbyRow } from '../../app/src/city/nearby';
 import { sentenceFacts, type CitySentenceFact } from '../../app/src/city/sentence';
 import { createDefaultI18n } from '../../app/src/i18n/create-default-i18n';
-import { mountInvitation, wallMapNote } from '../../app/src/kiosk/invitation';
 import { byModule } from '../../app/src/common/local';
-import { feedStateOf, vehiclePoints } from '../../app/src/kiosk/mapview';
-import { kioskStrings } from '../../app/src/common/strings';
+import { vehiclePoints } from '../../app/src/layers/u-pokretu';
 import type { ScreenStop } from '../../app/src/core/contracts';
 import { canonicalPlaces } from '../../shared/city/events';
-import { DEFAULT_FRAME_STOPS } from '../../shared/city/frame';
 import { placeFromStop } from '../../shared/city/place';
 import type { ZetService } from '../../shared/city/service-wire';
 import { emptyCity, type CityState, type DepartureBoard, type Place } from '../../shared/city/types';
@@ -26,7 +23,6 @@ import type { ModuleSnapshot } from '../../worker/feed/schema';
 const ROOT = join(import.meta.dirname, '../fixtures/wall/2026-09-28-0745');
 const read = <T>(file: string): T => JSON.parse(readFileSync(join(ROOT, file), 'utf8')) as T;
 const hr = createDefaultI18n('hr');
-const strings = kioskStrings('hr');
 const NOW = Date.parse('2026-09-28T05:47:00Z');
 const stops = read<ScreenStop[]>('stops.json');
 const city = { ...emptyCity(), places: canonicalPlaces(read<Place[]>('places.json')) } as CityState;
@@ -49,7 +45,7 @@ function judgement(over: Partial<ZetService>): ZetService {
 /** The wall at 05:47:00Z: the seed's selectNearby, then the header's facts from the very same rows. */
 function wall(modules: ModuleSnapshot[]): { rows: NearbyRow[]; facts: CitySentenceFact[]; outage: boolean; snapshots: ReturnType<typeof byModule> } {
   const snapshots = byModule(modules);
-  const outage = feedStateOf(snapshots['zet-rt']) === 'down';
+  const outage = snapshots['zet-rt']?.status === 'down';
   const rows = selectNearby({ place, radiusM: 2200, now: NOW, boards, fixes: outage ? [] : vehiclePoints(snapshots['zet-rt'], NOW),
     snapshots, city, lastRun: null, locale: 'hr', i18n: hr, stops });
   const facts = sentenceFacts({ place, radiusM: 2200, rows, snapshots, city, now: NOW, outage, locale: 'hr', i18n: hr }) as CitySentenceFact[];
@@ -61,14 +57,13 @@ const timetableFacts = (facts: readonly CitySentenceFact[]) => facts.filter((fac
 describe('the strike Monday wall at Jelačić, 05:47:00Z', () => {
   const asRecorded = wall(recorded);
 
-  it('as recorded (no judgement on the wire): today\'s facts, timetable departures included, and no map note', () => {
+  it('as recorded (no judgement on the wire): today\'s facts, timetable departures included', () => {
     expect(departures(asRecorded.rows).length).toBeGreaterThanOrEqual(2);
     expect(timetableFacts(asRecorded.facts).length).toBeGreaterThan(0);
     expect(asRecorded.facts.some((fact) => fact.id === 'service:zet')).toBe(false);
-    expect(wallMapNote({ zet: asRecorded.snapshots['zet-rt'], now: NOW, outage: asRecorded.outage, strings, i18n: hr })).toBeNull();
   });
 
-  it('silent: no timetable promise at all, the deviation said once with its numbers, and the silent note on the map', () => {
+  it('silent: no timetable promise at all, the deviation said once with its numbers', () => {
     const silent = wall(withService(judgement({ routes: { '6': [0, 9], '11': [0, 8], '12': [0, 8], '14': [0, 7], '17': [0, 6] } })));
     // The rows never change: the same departures, still grey clocks.
     expect(silent.rows.map((row) => row.id)).toEqual(asRecorded.rows.map((row) => row.id));
@@ -79,21 +74,6 @@ describe('the strike Monday wall at Jelačić, 05:47:00Z', () => {
     expect(silent.facts[0]!.id).toBe('service:zet');
     expect(service[0]).toMatchObject({ kind: 'promet', factKey: 'service:zet', wording: 'service' });
     expect(silent.facts.map((fact) => fact.text).join(' ')).not.toMatch(/štrajk|strike/iu);
-
-    const note = wallMapNote({ zet: silent.snapshots['zet-rt'], now: NOW, outage: silent.outage, strings, i18n: hr });
-    expect(note).toBe('ZET: u pokretu 2 vozila, po voznom redu oko 460. Polasci su iz voznog reda, bez potvrde vozila.');
-    const host = document.createElement('div');
-    document.body.appendChild(host);
-    const invitation = mountInvitation(host, { strings, i18n: hr, locale: 'hr', lightweight: false, reducedMotion: true });
-    const mapNote = () => host.querySelector<HTMLElement>('[data-testid=map-note]')!;
-    const model = { items: silent.rows, radiusM: 2200, frame: DEFAULT_FRAME_STOPS, modules: withService(judgement({})), stop: null, now: NOW, composition: 'wide' as const, reveal: null, next: [], radar: null };
-    invitation.update({ ...model, note });
-    expect(mapNote().hidden).toBe(false);
-    expect(mapNote().textContent).toBe(note);
-    invitation.update({ ...model, note: null });
-    expect(mapNote().hidden).toBe(true);
-    invitation.destroy();
-    host.remove();
   });
 
   it('silent with no vehicle at all: the no-vehicle form', () => {
@@ -102,7 +82,7 @@ describe('the strike Monday wall at Jelačić, 05:47:00Z', () => {
       .toEqual(['ZET: nijedno vozilo u pokretu, po voznom redu oko 460.']);
   });
 
-  it('reduced: timetable facts only for the line the twin still sees running, and no map note', () => {
+  it('reduced: timetable facts only for the line the twin still sees running', () => {
     const lead = departures(asRecorded.rows)[0]!.arrival!.routeId;
     const others = [...new Set(departures(asRecorded.rows).map((row) => row.arrival!.routeId))].filter((route) => route !== lead);
     expect(others.length).toBeGreaterThan(0);
@@ -114,6 +94,5 @@ describe('the strike Monday wall at Jelačić, 05:47:00Z', () => {
     for (const fact of said) expect(fact.factKey, fact.text).toMatch(new RegExp(`^departure:${lead}:`));
     expect(reduced.facts.filter((fact) => fact.id === 'service:zet').map((fact) => fact.text))
       .toEqual(['ZET: u pokretu 190 vozila, po voznom redu oko 460.']);
-    expect(wallMapNote({ zet: reduced.snapshots['zet-rt'], now: NOW, outage: reduced.outage, strings, i18n: hr })).toBeNull();
   });
 });
