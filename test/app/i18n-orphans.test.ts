@@ -178,8 +178,10 @@ describe('i18n orphans: every catalogue leaf is read (WP5 A1)', () => {
     // The December 2026 rework (L3, after L2): the wall, code entry, landing page, sessions, the presentation and
     // Sigurnost go with their words: 608 hr, 596 en.
     // rework L8 -5 kiosk.nearby.cut.*, the cut row's words, with the outage relays: 603 hr, 591 en.
-    expect(leaves.length).toBe(603);
-    expect(leafKeys(en).length).toBe(591);
+    // The installable app (L10) +4 pwa.offline, offlineSince, update (the status line's marks, experience/chrome.ts
+    // pwaMarkup) and arrivals.offline (the departures offline, city/next-departures.ts): 607 hr, 595 en.
+    expect(leaves.length).toBe(607);
+    expect(leafKeys(en).length).toBe(595);
     expect(leafKeys(hr.city).length).toBe(93);
   });
 });

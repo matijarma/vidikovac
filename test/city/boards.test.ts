@@ -309,3 +309,15 @@ describe('createBoardCache', () => {
   });
 
 });
+
+describe('the service worker\'s cached copy (lane L10)', () => {
+  it('reads a board the worker served from its cache as stale, never as live', async () => {
+    const answer = new Response(JSON.stringify(board('1')), { headers: { 'content-type': 'application/json', 'x-kajima-stale': '1' } });
+    const cache = createBoardCache({ fetchImpl: (async () => answer) as unknown as typeof fetch, now: () => NOW });
+    const settled = new Promise<void>((resolve) => cache.ensure('zet', ['1'], resolve));
+    await settled;
+    expect(cache.get('zet', '1')?.status).toBe('stale');
+    expect(cache.get('zet', '1')?.departures).toHaveLength(1);
+    cache.destroy();
+  });
+});

@@ -11,7 +11,7 @@ export const ICON_NAMES = [
   'ellipsis', 'external-link', 'eye', 'eye-off', 'file-text', 'filter', 'footprints', 'gauge', 'hard-hat', 'home', 'info',
   'landmark', 'languages', 'list', 'map', 'map-pin', 'moon', 'newspaper', 'pause', 'phone', 'pill', 'play',
   'printer', 'qr-code', 'radio', 'refresh-cw', 'route', 'search', 'share-2', 'shield', 'siren', 'star', 'sun', 'sun-moon', 'sunrise',
-  'sunset', 'thermometer', 'ticket', 'sliders-horizontal', 'train-front', 'tram-front', 'trash-2', 'triangle-alert', 'users', 'wind', 'x', 'zap',
+  'sunset', 'thermometer', 'ticket', 'sliders-horizontal', 'train-front', 'tram-front', 'trash-2', 'triangle-alert', 'users', 'wifi-off', 'wind', 'x', 'zap',
 ] as const;
 export type IconName = (typeof ICON_NAMES)[number];
 
@@ -89,6 +89,7 @@ const SYMBOLS: Record<IconName, string> = {
   'trash-2': '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/>',
   'triangle-alert': '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
   users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+  'wifi-off': '<path d="M12 20h.01"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/><path d="M5 12.859a10 10 0 0 1 5.17-2.69"/><path d="M19 12.859a10 10 0 0 0-2.007-1.523"/><path d="M2 8.82a15 15 0 0 1 4.177-2.643"/><path d="M22 8.82a15 15 0 0 0-11.288-3.764"/><path d="m2 2 20 20"/>',
   wind: '<path d="M17.7 7.7a2.5 2.5 0 1 1 1.8 4.3H2"/><path d="M9.6 4.6A2 2 0 1 1 11 8H2"/><path d="M12.6 19.4A2 2 0 1 0 14 16H2"/>',
   x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
   zap: '<path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/>',

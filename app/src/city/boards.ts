@@ -11,6 +11,7 @@
 // `ensure` -- the cache has no gate of its own.
 
 import type { DepartureBoard } from '../../../shared/city/types';
+import { STALE_HEADER } from '../sw/routes';
 
 export type BoardOperator = DepartureBoard['operator'];
 
@@ -105,7 +106,8 @@ export function createBoardCache(options: BoardCacheOptions = {}): BoardCache {
         if (!response.ok) throw new Error('schedule-down');
         const body: unknown = await response.json();
         if (!isBoard(body)) throw new Error('schedule-malformed');
-        return body;
+        // The service worker's cached copy (sw/sw.ts): the last board heard, marked stale, never a live one.
+        return response.headers?.get(STALE_HEADER) === '1' && body.status === 'live' ? { ...body, status: 'stale' as const } : body;
       })
       // Every failure -- refused, unreachable, timed out, not a board -- is
       // the same answer to a reader: this platform is down.

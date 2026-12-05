@@ -105,6 +105,13 @@ describe('departuresBlock', () => {
       expect(text(over.row)).toBe('Nema najavljenih polazaka.');
     });
 
+    it('offline, a board that failed says why: no network, departures when it returns (lane L10)', () => {
+      const down = empty(departuresBlock(ctx({ offline: true, boards: boards([board('106_1', 'down', []), board('106_2', 'down', [])]) }), place(STOP)));
+      expect(text(down.row)).toBe('Bez veze s mrežom: polasci će se pokazati kad se veza vrati.');
+      const catalogue = empty(departuresBlock(ctx({ offline: true, stops: undefined, stopsDown: true, boards: boards([]) }), place(null, { kind: 'city' })));
+      expect(text(catalogue.row)).toBe('Bez veze s mrežom: polasci će se pokazati kad se veza vrati.');
+    });
+
     it('waits for the catalogue with a placeholder, and boards nothing when no platform is within reach', () => {
       const waiting = empty(departuresBlock(ctx({ stops: undefined, boards: boards([]) }), place(null, { kind: 'city' })));
       expect(waiting.list.getAttribute('aria-busy')).toBe('true');
