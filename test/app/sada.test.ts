@@ -94,15 +94,14 @@ describe('Sada answers before it explains', () => {
     }
   });
 
-  it('credits the static data it shows after the module rows: the timetable, BAJS, the on-duty pharmacies and the two registers', () => {
+  it('credits the static data it shows after the module rows: the timetable, BAJS and the two registers', () => {
     const block = renderGradSada(ctx()).querySelector('details.provenance')!;
     const keys = [...block.querySelectorAll('li')].map((li) => li.getAttribute('data-key'));
     const modules = Object.keys(SNAPSHOTS);
     // The feed modules first, in the order they are held; the credits after them, in SADA_CREDITS' order.
     expect(keys).toEqual([...modules, ...SADA_CREDITS.map((c) => c.key)]);
-    expect(SADA_CREDITS.map((c) => c.key)).toEqual(['zet-gtfs', 'bajs', 'dezurne-ljekarne', 'streets', 'heritage']);
+    expect(SADA_CREDITS.map((c) => c.key)).toEqual(['zet-gtfs', 'bajs', 'streets', 'heritage']);
     const credit = (key: string): Element => block.querySelector(`li[data-key=${key}]`)!;
-    expect(text(credit('dezurne-ljekarne'))).toContain('neslužbeni prikaz');
     expect(text(credit('bajs'))).toContain('Licenca: CC0-1.0');
     const link = credit('zet-gtfs').querySelector<HTMLAnchorElement>('a.source-link')!;
     expect(link.getAttribute('href')).toBe('https://www.zet.hr/odredbe/datoteke-u-gtfs-formatu/669');

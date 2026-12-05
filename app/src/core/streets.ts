@@ -1,10 +1,25 @@
-// The offline street index behind the public screen's place field
-// ("Adresa ili stajalište", kiosk/place-field.ts): decoded from
-// app/public/data/streets-geo.json on the field's first use. The wall's
-// setup alone reads it, so it is a module of its own rather than a part of
-// core/screens.ts, which the phone's lightweight graph carries
-// (test/app/budget.test.ts).
-import type { StreetGeo } from '../kiosk/places';
+// The offline street index (app/public/data/streets-geo.json, scripts/streets-geo.mjs), decoded
+// on first use. scripts/crossings-core.ts reads it; no page of the app loads it today.
+
+/** One street of the offline index (OpenStreetMap via Protomaps zagreb-v1, ODbL). */
+export interface StreetGeo {
+  /** The register's UL_JID when exactly one register row matches. */
+  id?: string;
+  name: string;
+  settlementId?: string;
+  /** The settlement's name, to tell apart streets of the same name. */
+  settlement?: string;
+  /** A point on the street, the one nearest its length-weighted centre. */
+  lon: number;
+  lat: number;
+  /** West, south, east, north, rounded outward to 1e-4 of a degree. */
+  bbox: [number, number, number, number];
+  lengthM: number;
+  /** Ids of the stops within 60 m of the line, one platform per name, ordered along it. */
+  stops: string[];
+  /** Simplified centreline (its longest continuous run), only for streets longer than 700 m. */
+  line?: [number, number][];
+}
 
 /**
  * The wire of app/public/data/streets-geo.json (scripts/streets-geo.mjs STREET_KEYS):

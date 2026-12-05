@@ -21,22 +21,15 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 /** The promise, in bytes on the wire (200 kB, decimal, as the proposal writes it). */
 const BUDGET_BYTES = 200_000;
-/** Reveal-pass decision 10, after one measured touch split: kiosk 201260 bytes, comparable map 603030 bytes. */
-const KIOSK_BUDGET_BYTES = 210_000;
-const KIOSK_MAP_BUDGET_BYTES = 620_000;
 /** Decision 16 after the measured sheet split: 603102 comparable bytes, 601643 immediate map-open bytes. */
 const PHONE_MAP_BUDGET_BYTES = 620_000;
 const GZIP_LEVEL = 6;
 
-/** The two screens a lightweight device loads: the public screen and the phone. */
-/** The app at / (rework 2026-12: what /d/ was; the landing it replaced is gone) and the wall until lane L3 removes it. */
-const ENTRIES = ['kiosk/index.html', 'index.html'] as const;
+/** The one screen a lightweight device loads: the app at / (rework 2026-12: what /d/ was; the wall and the landing are gone). */
+const ENTRIES = ['index.html'] as const;
 const LIGHTWEIGHT_ENTRIES = ENTRIES;
 /** Optional map runtime still counted in the full-map budget after the lightweight split. */
 const MAP_RUNTIME_ENTRIES = ['src/motion/integrator.ts', '../shared/motion/network.ts'] as const;
-/** Keep the newly deferred, formerly static touch code in comparable map accounting. Its pre-existing dynamic
- * phone-row graph was never in that metric; report the broader touch-open graph separately below. */
-const TOUCH_RUNTIME_ENTRY = 'src/kiosk/touch-content.ts';
 /** Decision 16: deferred session-sheet bytes remain in the comparable phone map-open budget. */
 const SESSION_RUNTIME_ENTRY = 'src/experience/session-sheet.ts';
 /** The optional engagement collector: app/src/engagement-hooks.ts loads it after the page, so no screen's initial load
@@ -141,9 +134,9 @@ function print(entry: string, rows: Measured[], total: number, budget: number): 
   console.log(`[budget] /${entry.replace('index.html', '')} lightweight graph\n${lines.join('\n')}\n  ${total.toString().padStart(7)} gz  total (budget ${budget})`);
 }
 
-describe('lightweight transfer: 200 kB, kiosk 210 kB under reveal-pass decision 10', () => {
+describe('lightweight transfer: 200 kB', () => {
   it('keeps presented-view code out of the initial screen graphs, and the app calls no sentence, teaser or code route', () => {
-    for (const module of ['src/kiosk/paired.ts', 'src/kiosk/touch-content.ts', ...MAP_RUNTIME_ENTRIES]) {
+    for (const module of MAP_RUNTIME_ENTRIES) {
       expect(manifest[module]?.isDynamicEntry, module).toBe(true);
       for (const entry of LIGHTWEIGHT_ENTRIES) expect(staticGraph(entry), entry).not.toContain(module);
     }
@@ -169,7 +162,7 @@ describe('lightweight transfer: 200 kB, kiosk 210 kB under reveal-pass decision 
   });
   it('loads the optional engagement collector after the page, never on a screen\u2019s initial load, and keeps it small', () => {
     expect(manifest[ENGAGEMENT_COLLECTOR]?.isDynamicEntry).toBe(true);
-    for (const entry of [...LIGHTWEIGHT_ENTRIES, 'snimka/index.html', 'statistika/index.html', 'prijava/index.html', 's/index.html']) {
+    for (const entry of [...LIGHTWEIGHT_ENTRIES, 'snimka/index.html', 'statistika/index.html', 'prijava/index.html']) {
       expect(staticGraph(entry), entry).not.toContain(ENGAGEMENT_COLLECTOR);
     }
     for (const entry of LIGHTWEIGHT_ENTRIES) {
@@ -185,7 +178,7 @@ describe('lightweight transfer: 200 kB, kiosk 210 kB under reveal-pass decision 
     expect(staticGraph('index.html', true).filter((key) => /src\/(?:session|engagement-session|rotation|code)\.ts$|src\/ui\/qr\.ts$/.test(key))).toEqual([]);
   });
   for (const entry of LIGHTWEIGHT_ENTRIES) {
-    const budget = entry === 'kiosk/index.html' ? KIOSK_BUDGET_BYTES : BUDGET_BYTES;
+    const budget = BUDGET_BYTES;
     it(`/${entry.replace('index.html', '')} transfers under ${budget} bytes gzipped`, () => {
       expect(existsSync(join(outDir, entry)), `${entry} must be built`).toBe(true);
       const { rows, total } = breakdown(entry);
@@ -202,10 +195,13 @@ describe('lightweight transfer: 200 kB, kiosk 210 kB under reveal-pass decision 
       // <link> for every static CSS and a modulepreload for every static
       // chunk, so the wire graph is what the HTML says it is.
       const html = readFileSync(join(outDir, entry), 'utf8');
+      // A stylesheet the page's own static graph carries (signage.css, which a lazy chunk may share since the wall's
+      // and the landing's entries went, rework 2026-12) is the page's, not the forbidden chunk's.
+      const ownCss = new Set(graph.flatMap((key) => manifest[key]?.css ?? []));
       for (const forbidden of FORBIDDEN_CHUNKS) {
         const file = manifest[forbidden]?.file;
         if (file) expect(html, `${entry} links ${file}`).not.toContain(file);
-        for (const css of manifest[forbidden]?.css ?? []) expect(html, `${entry} links ${css}`).not.toContain(css);
+        for (const css of manifest[forbidden]?.css ?? []) if (!ownCss.has(css)) expect(html, `${entry} links ${css}`).not.toContain(css);
       }
       expect(html).not.toContain(NETWORK_ARTEFACT);
       expect(html).not.toContain(SCHEMA_ARTEFACT);
@@ -238,11 +234,10 @@ describe('lightweight transfer: 200 kB, kiosk 210 kB under reveal-pass decision 
 
 describe('full map JavaScript budget, including the separate MapLibre v6 worker', () => {
   for (const entry of ENTRIES) {
-    const budget = entry === 'kiosk/index.html' ? KIOSK_MAP_BUDGET_BYTES : PHONE_MAP_BUDGET_BYTES;
+    const budget = PHONE_MAP_BUDGET_BYTES;
     it(`/${entry.replace('index.html', '')} stays under ${budget / 1000} kB compressed when the map opens`, () => {
       const keys = new Set([...staticGraph(entry), ...staticGraph('src/map/maplibre-entry.ts'),
-        ...MAP_RUNTIME_ENTRIES.flatMap((module) => staticGraph(module)),
-        ...(entry === 'kiosk/index.html' ? staticGraph(TOUCH_RUNTIME_ENTRY) : [])]);
+        ...MAP_RUNTIME_ENTRIES.flatMap((module) => staticGraph(module))]);
       const files = new Set([...keys].map((key) => manifest[key]!.file).filter((file) => /\.m?js$/.test(file)));
       // Vite emits ?worker&url as an asset, not as a manifest import.
       // Omitting this file would undercount the real initial map payload.
@@ -256,11 +251,6 @@ describe('full map JavaScript budget, including the separate MapLibre v6 worker'
         const extended = new Set([...files, ...staticGraph(entry, true).map((key) => manifest[key]!.file)]);
         const extendedTotal = [...extended].filter((file) => /\.m?js$/.test(file)).reduce((sum, file) => sum + measure(file).gzip, 0);
         console.log(`[budget] / extended graph with every optional dynamic load (diagnostic): ${extendedTotal} gzip bytes`);
-      }
-      if (entry === 'kiosk/index.html') {
-        const extended = new Set([...files, ...staticGraph(TOUCH_RUNTIME_ENTRY, true).map((key) => manifest[key]!.file)]);
-        const extendedTotal = [...extended].filter((file) => /\.m?js$/.test(file)).reduce((sum, file) => sum + measure(file).gzip, 0);
-        console.log(`[budget] /kiosk/ extended touch-open graph (includes pre-existing optional dynamic loads, diagnostic): ${extendedTotal} gzip bytes`);
       }
       expect(total, 'page, map library, shared chunks, newly deferred static code and worker together').toBeLessThan(budget);
     });

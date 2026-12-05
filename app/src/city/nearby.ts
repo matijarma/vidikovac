@@ -18,7 +18,7 @@
 //     tomorrow's openings from the catalogue's hours when the evening empties, and
 //     the City's exhibitions by their venue's hours (at most two openings);
 //   - last, one timeless row: the place's naming story or a protected building
-//     nearby, alternating every 20 minutes, and the 24/7 pharmacy at night.
+//     nearby, alternating every 20 minutes.
 // The facts-breadth rows (docs/history/upgrade-2026-10-plan/U3.md S2, S3) join the timed
 // rows: the next two HŽ trains from a station inside the circle (timetable only,
 // never live; before the departures when the response policy asks), the nearest
@@ -55,7 +55,7 @@ import { firstDepartureOn, gtfsMinutes, lastDeparture, lastDepartureOn, nightSer
 import { ZET_ROUTES } from '../data/routes';
 import { zagrebDayKey, zagrebHour, zagrebTime } from '../format';
 import type { I18n } from '../i18n/i18n';
-import { closuresByDistance, nearestHourlySteps, PHARMACY_POINTS, pharmaciesByDistance, radarNow } from '../common/local';
+import { closuresByDistance, nearestHourlySteps, radarNow } from '../common/local';
 import { sortRouteIds } from '../common/stops';
 import { kioskStrings } from '../common/strings';
 import type { MapHighlight } from '../map/city-map';
@@ -247,8 +247,7 @@ const MORNING_FROM_MIN = 3 * 60;
 const MORNING_UNTIL_MIN = 12 * 60;
 export const LAST_DEPARTURES_AHEAD_MS = 4 * 3_600_000;
 export const FIRST_TRAM_FROM_HOUR = 22;
-/** The pharmacy takes the timeless row from 22:00 to 06:00. */
-export const NIGHT_FROM_HOUR = 22;
+/** Night ends at 06:00: first trams and tomorrow's openings read it. */
 export const NIGHT_UNTIL_HOUR = 6;
 /** Tomorrow's openings join the list from 20:00 (and until 06:00), once no event is left tonight. */
 export const OPENINGS_FROM_HOUR = 20;
@@ -321,7 +320,7 @@ export function selectNearby(input: NearbyInput): NearbyRow[] {
   const rail = input.railInList === false ? [] : railRows(input);
   const breadth = [...rainRows(input), ...cutRows(input), ...roadRows(input)];
   const timeless = timelessRows(input);
-  const open = openRows(input, timeless);
+  const open = openRows(input);
   // The response policy may put the trains before the trams (U3.md §0.1); by default they are timed rows like the rest.
   // ZET's notice sits directly after the departures (U1), so no promotion moves it.
   const railFirst = input.policy?.railFirst === true;
@@ -1371,11 +1370,11 @@ function roadRows(input: NearbyInput): NearbyRow[] {
 /**
  * The places open now inside the circle (OpenStreetMap hours), at most two: by the Zagreb hour's band (OPEN_BANDS),
  * one of a useful kind and one of a leisure kind, in each list the first kind present, its nearest place (ties by
- * id), standing at its closing time ("do 22:00"). Beside the night pharmacy row the useful list skips pharmacies
- * (the duty pharmacy row names one); the last band runs to 02:00, so a bar open until 04:00 is a fact until 02:00.
+ * id), standing at its closing time ("do 22:00"). The last band runs to 02:00, so a bar open until 04:00 is a fact
+ * until 02:00.
  * Never the same place twice.
  */
-function openRows(input: NearbyInput, timeless: readonly NearbyRow[]): NearbyRow[] {
+function openRows(input: NearbyInput): NearbyRow[] {
   const places = input.openPlaces ?? [];
   if (places.length === 0) return [];
   const hour = zagrebHour(input.now) ?? 12;
@@ -1383,8 +1382,7 @@ function openRows(input: NearbyInput, timeless: readonly NearbyRow[]): NearbyRow
   if (!band) return [];
   const { now, place, radiusM } = input;
   const words = kioskStrings(input.i18n.getLocale()).nearby.openKind;
-  const nightPharmacy = timeless.some((row) => row.kind === 'pharmacy');
-  const useful = nightPharmacy ? band.useful.filter((kind) => kind !== 'ljekarna') : band.useful;
+  const useful = band.useful;
   const out: NearbyRow[] = [];
   const taken = new Set<string>();
   for (const kinds of [useful, band.leisure]) {
@@ -1436,33 +1434,12 @@ function nearestItems(items: readonly FeedItem[], place: ScreenPlace, radiusM: n
 // --- (h) the timeless row ---------------------------------------------------------
 
 function timelessRows(input: NearbyInput): NearbyRow[] {
-  const hour = zagrebHour(input.now) ?? 12;
-  if (hour >= NIGHT_FROM_HOUR || hour < NIGHT_UNTIL_HOUR) {
-    const row = pharmacyRow(input);
-    return vetted(input, [['address', row.sub]]) ? [row] : [];
-  }
   const story = storyRow(input);
   const heritage = heritageRow(input);
   // Alternate on the clock's 20-minute boundaries; either one stands in when the other has nothing to say.
   const turn = Math.floor(input.now / ALWAYS_ALTERNATE_MS) % 2;
   const row = turn === 0 ? story ?? heritage : heritage ?? story;
   return row ? [row] : [];
-}
-
-function pharmacyRow(input: NearbyInput): NearbyRow {
-  const pharmacy = pharmaciesByDistance(stopLike(input.place))[0]!;
-  const point = PHARMACY_POINTS[pharmacy.label];
-  return {
-    id: 'always:pharmacy',
-    kind: 'pharmacy',
-    atMs: null,
-    always: true,
-    title: '24/7',
-    sub: pharmacy.label,
-    live: false,
-    source: 'ljekarne',
-    ...(point ? { map: { id: 'pharmacy', geometry: { type: 'Point' as const, coordinates: [point.lon, point.lat] as [number, number] } } } : {}),
-  };
 }
 
 function storyRow(input: NearbyInput): NearbyRow | null {

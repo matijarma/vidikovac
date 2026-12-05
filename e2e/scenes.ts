@@ -91,7 +91,7 @@ export const SCENES: Readonly<Record<SceneId, Scene>> = Object.freeze({
   /** Quiet hour: dark palette, the first tram, the pharmacy on duty; sunrise at 06:42 is the next solar event, 2 h 12 min away
    *  with three departures due (the 04:38 tram the third). Before R1 the sunrise's row went to the third departure at
    *  1920 x 1080 (decision 67, solarMax 0); the line holds the three in one row, so the sunrise may keep its row. */
-  night0430: scene('night0430', Date.UTC(2026, 8, 22, 2, 30), '2026-09-22 04:30', 'dark', { requiredKinds: ['departures', 'first', 'pharmacy'], noPastKinds: ['event'], solarMin: 0, solarMax: 1, departuresMin: 3 }),
+  night0430: scene('night0430', Date.UTC(2026, 8, 22, 2, 30), '2026-09-22 04:30', 'dark', { requiredKinds: ['departures', 'first'], noPastKinds: ['event'], solarMin: 0, solarMax: 1, departuresMin: 3 }),
   /** Morning peak: at least one tracked countdown (the departures fixture joins two vehicles by trip id). */
   morning0745: scene('morning0745', Date.UTC(2026, 8, 22, 5, 45), '2026-09-22 07:45', 'light', { liveMin: 1 }),
   /** Midday. */

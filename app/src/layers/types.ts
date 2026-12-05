@@ -39,16 +39,15 @@ export interface LayerContext extends ExperienceActions {
   /**
    * The page's one schematic (T9, motion/schematic-host.ts), owned by the
    * page and reused across renders exactly like `maps`, so a poll never
-   * throws away the motion model's fix history. Absent in unit tests and on
-   * the kiosk's essentials view; the U pokretu layer then renders no
-   * schematic panel.
+   * throws away the motion model's fix history. Absent in unit tests; the
+   * U pokretu layer then renders no schematic panel.
    */
   schematic?: SchematicHost;
   /**
    * The page's full-map view mode (T10): a CSS state on the dashboard, never
    * the Fullscreen API, so the shell stays above the map by construction. `full` is the current state; the layer renders one button
-   * labelled for the state `toggle()` leads to. Absent on the kiosk and in
-   * unit contexts, and the layer then renders no button.
+   * labelled for the state `toggle()` leads to. Absent in unit contexts, and
+   * the layer then renders no button.
    */
   mapView?: { readonly full: boolean; toggle(): void };
   /** The device's live transit renderer preference. Absent on the lightweight path. */
@@ -62,10 +61,8 @@ export interface LayerContext extends ExperienceActions {
   reducedMotion?: boolean;
   /** R-L1: decided once at the entry and passed down, exactly like `reducedMotion`. */
   lightweight?: boolean;
-  /** Kiosk layout: bigger type, no action buttons (no touch). */
-  kiosk?: boolean;
   /** The page's settings Još lists under "Osobne postavke" (experience/directory.ts): the theme preference while the page
-   *  has a theme controller, and whether refreshing is paused. Absent on the kiosk. */
+   *  has a theme controller, and whether refreshing is paused. */
   settings?: { theme: ThemePreference | null; paused: boolean };
 }
 

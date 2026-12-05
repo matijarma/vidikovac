@@ -113,14 +113,13 @@ export function attributionFoot(i18n: I18n, snapshot: ModuleSnapshot | undefined
  */
 /**
  * What Sada always draws beside the feed modules, and its credits: the timetable behind the departures and the first and
- * last runs, the bike stations, the on-duty pharmacy of the sentence and the footer, the street register and the heritage
+ * last runs, the bike stations, the street register and the heritage
  * register behind the "uvijek" row. Names, licences and addresses are those of worker/city/sources.ts (a test holds them
- * equal); the pharmacy list is hand-kept from the City's page (docs/izvori.md "Statički skupovi").
+ * equal).
  */
 export const SADA_CREDITS: readonly ProvenanceCredit[] = [
   { key: 'zet-gtfs', text: 'Izvor: ZET GTFS, vozni red (polasci, prvi i zadnji polazak)', licence: 'Otvorena dozvola (OD)', url: 'https://www.zet.hr/odredbe/datoteke-u-gtfs-formatu/669' },
   { key: 'bajs', text: 'Izvor: BAJS Zagreb / nextbike (bicikli i mjesta za povrat)', licence: 'CC0-1.0', url: 'https://bajs.zagreb.hr' },
-  { key: 'dezurne-ljekarne', text: 'Izvor: Grad Zagreb, dežurne ljekarne; neslužbeni prikaz', licence: 'Licenca nije navedena', url: 'https://www.zagreb.hr/dezurne-ljekarne/497' },
   { key: 'streets', text: 'Izvor: Grad Zagreb, Registar naziva ulica', licence: 'Otvorena dozvola (OD)', url: 'https://data.zagreb.hr/dataset/registar-naziva-ulica-adresna-prostorna-jedinica-za-podrucje-grada-zagreba' },
   { key: 'heritage', text: 'Izvor: Ministarstvo kulture i medija, kulturna dobra', licence: 'Otvorena dozvola (OD); geometrija: Geoportal kulturnih dobara, informativni prikaz', url: 'https://data.gov.hr/ckan/dataset/kulturna-dobra' },
 ];

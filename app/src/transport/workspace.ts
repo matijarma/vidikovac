@@ -23,7 +23,7 @@
 // On the phone the workspace is a stage: the map fills it and the sheet
 // floats over its lower part at one of three detents (transport/sheet.ts).
 // The desk and the landscape phone show the sheet as a column with no
-// detents; the kiosk contract (data-kiosk) keeps an open, still sheet.
+// detents.
 //
 // A tapped stop first says what comes next. Those times are estimates, not
 // promises: a trip a tracked vehicle carries is timed from the schedule plus
@@ -75,8 +75,6 @@ import {
 /** Separate slots let the page sweep the old renderer and release its resources after a swap. */
 export const MAP_SLOT_ID = 'u-pokretu-map';
 export const SCHEMA_MAP_SLOT_ID = 'u-pokretu-schema';
-/** Symbol size on a public screen read from across a room. */
-export const KIOSK_SYMBOL_SCALE = 1.35;
 /** "U blizini" rows the Karta sheet shows under the place, as many as Sada's phone list. */
 export const KARTA_NEARBY_ROWS = 8;
 /** The programme a place's detail lists: its week. */
@@ -132,7 +130,6 @@ export function workspaceFor(ctx: LayerContext, deps: WorkspaceDeps = {}): Trans
 }
 
 let uid = 0;
-const ALL_MODES: readonly number[] = [ROUTE_TYPE_TRAM, ROUTE_TYPE_BUS];
 
 /** How the sheet sits: detents over the map on the portrait phone, a full-height column beside it otherwise. */
 type StageMode = 'phone' | 'landscape' | 'desk';
@@ -249,7 +246,6 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
     </div>`;
   const q = <T extends Element>(selector: string): T => element.querySelector<T>(selector)!;
   const stage = q<HTMLElement>('.transport-body');
-  const toolbar = q<HTMLElement>('.transport-toolbar');
   const searchInput = q<HTMLInputElement>(`#${ids.search}`);
   const searchLabel = q<HTMLElement>('[data-ref=search-label]');
   const searchHint = q<HTMLElement>('[data-ref=search-hint]');
@@ -274,10 +270,6 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
   let activeOption: string | null = null;
   let selection: MapSelection | null = null;
   let following: string | null = null;
-  // Every mode is drawn at once on every personal surface [O-50]; only the
-  // kiosk board keeps trams first (R-P1), which the first render settles.
-  const modes = new Set<number>(ALL_MODES);
-  let modesSettled = false;
   const folds = new Set<Fold>();
   let camera: MapCamera | null = null;
   let mapMode: MapMode = 'map';
@@ -453,9 +445,8 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
     handle?.setOutline?.(selected?.polygons?{id:selected.id,polygons:selected.polygons}:null);
   }
   /** Karta draws the City's cycle paths ("Biciklističke staze") as the map's dashed bike-coloured lines
-   *  (map/city-layers.ts city-path-lines) on the phone and the desk; the public screen keeps its own contract (the
-   *  wall's map never drew them), and the lightweight path has no map. */
-  const drawsCityPaths = (): boolean => !kiosk() && !ctx().lightweight;
+   *  (map/city-layers.ts city-path-lines) on the phone and the desk; the lightweight path has no map. */
+  const drawsCityPaths = (): boolean => !ctx().lightweight;
   /** The paths show while a BAJS station is selected; the "always" setting in Još (core/bike-lanes-store.ts) keeps them on. */
   function showsCityPaths(): boolean {
     if (ctx().bikeLanes?.snapshot() === 'always') return true;
@@ -501,17 +492,13 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
     if (!input) throw new Error('transport workspace: render() first');
     return input.ctx;
   }
-  const kiosk = (): boolean => ctx().kiosk === true;
   /** The state the detail's line-focus switch shows, or null where there is no
    *  device store to write a change to and the switch is not offered at all
    *  (the lightweight path, a unit context) -- the map-mode button's own rule.
    *  The map still focuses there; only the control is withheld. */
   const lineFocusRow = (): boolean | null => (ctx().lineFocus ? lineFocus : null);
-  /** null, every mode, on every personal surface: the map then also draws vehicles of a type nobody knows. The
-   *  schema has trams alone, and the kiosk board keeps trams first (R-P1). */
-  const modesArg = (): ReadonlySet<number> | null => (
-    kiosk() ? new Set(modes) : mapMode === 'schema' ? new Set([ROUTE_TYPE_TRAM]) : null
-  );
+  /** null, every mode [O-50]: the map then also draws vehicles of a type nobody knows. The schema has trams alone. */
+  const modesArg = (): ReadonlySet<number> | null => (mapMode === 'schema' ? new Set([ROUTE_TYPE_TRAM]) : null);
   const delays = (): Map<string, number> => plausibleDelays(routeDelayMap(ctx().snapshots['zet-rt']));
 
   /** Every vehicle the model has placed, or, before that and without a map, the reports listed by route alone.
@@ -620,7 +607,7 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
 
   // --- The stage: detents on the portrait phone, a column elsewhere -----------------
   function stageMode(): StageMode {
-    if (ctx().lightweight || kiosk() || deskMedia?.matches) return 'desk';
+    if (ctx().lightweight || deskMedia?.matches) return 'desk';
     if (landscapeMedia?.matches) return 'landscape';
     return 'phone';
   }
@@ -749,11 +736,8 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
   function renderChrome(): void {
     const c = ctx();
     const i18n = c.i18n;
-    const k = kiosk();
     const schema = mapMode === 'schema';
-    element.dataset.kiosk = k ? 'true' : 'false';
     element.dataset.mapMode = mapMode;
-    toolbar.hidden = k;
     // One name for the one field, and the same words as its placeholder: it finds places, streets, lines and stops.
     // Written only when the words change: a poll's render used to set every one of these again, and a text node set
     // to its own value is still a node replaced (round 3 observation, 30 Sep).
@@ -764,21 +748,19 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
     clearButton.hidden = query === '';
     // The map/schema switch [O-72]: one small control that names where it goes ("Shema" on the map, "Karta" on the
     // schema), its accessible name the longer form of the same words. Offered only where the device store can keep
-    // the answer and there is a map to switch: not on a public screen, not on the lightweight path.
-    mapModeButton.hidden = k || c.lightweight === true || !c.mapMode || !c.maps;
+    // the answer and there is a map to switch: not on the lightweight path.
+    mapModeButton.hidden = c.lightweight === true || !c.mapMode || !c.maps;
     mapModeButton.dataset.mode = mapMode;
     const modeHtml = `${iconMarkup(schema ? 'map' : 'route')}<span>${esc(i18n.t(schema ? 'sada.viewMap' : 'sada.viewSchema'))}</span>`;
     if (modeHtml !== lastModeHtml) { lastModeHtml = modeHtml; mapModeButton.innerHTML = modeHtml; }
     mapModeButton.setAttribute('aria-label', tr(i18n, schema ? 'mapModeMap' : 'mapModeSchema'));
     sheetEl.setAttribute('aria-label', tr(i18n, 'sheetLabel'));
-    sheetToggle.hidden = k;
     renderSheetToggle();
     if (!sheet) element.dataset.sheet = mode === 'landscape' ? 'half' : 'open';
-    // A public display prints no caveat (companion brief §12 "Never"). On the
-    // phone the schema owns this note beside its canvas; the sheet keeps its
-    // copy only for geography or a failed renderer, where that note is absent.
-    setText(note, k ? '' : i18n.t('motion.note'));
-    note.hidden = k || (schema && status !== 'unavailable');
+    // On the phone the schema owns this note beside its canvas; the sheet keeps
+    // its copy only for geography or a failed renderer, where that note is absent.
+    setText(note, i18n.t('motion.note'));
+    note.hidden = schema && status !== 'unavailable';
   }
   /** The map/schema button's last markup, so a render that changes nothing leaves its icon alone. */
   let lastModeHtml = '';
@@ -814,7 +796,7 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
     // A person's choice settles its whole detail in (the reconciler's own mark, ui/dom/reconcile.ts data-changed,
     // on the blocks the swap put at the top), where a poll's swap settles only the words that changed. In place and
     // at once -- a document view transition here would defer the swap past the focus that follows it (desk F7).
-    if (choice && !kiosk()) for (const block of content.children) block.setAttribute('data-changed', '');
+    if (choice) for (const block of content.children) block.setAttribute('data-changed', '');
     body.scrollTop = scroll;
     if (focusId) document.getElementById(focusId)?.focus({ preventScroll: true });
     else if (heldHeading?.isConnected && document.activeElement !== heldHeading) {
@@ -936,7 +918,6 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
   function detailMarkup(sel: MapSelection, vehicles: readonly VehicleInfo[]): [string, string, ExternalTextKind] | null {
     const c = ctx();
     const i18n = c.i18n;
-    const k = kiosk();
     switch (sel.kind) {
       case 'place': {
         // A breadth mark's row (F5): its detail as the page drew it with the list; gone with the row, the selection ends.
@@ -957,7 +938,7 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
         const route = routeEntry(sel.id);
         const onRoute = vehiclesOnRoute(vehicles, sel.id);
         const directions = new Map(onRoute.map((v): [string, string] => [v.id, vehicleDirection(i18n, net, v)]));
-        const html = routeDetailMarkup(i18n, { route, vehicles: onRoute, directions, delay: delays().get(sel.id), stops: net ? routeStopSequence(net, sel.id) : [], hasNetwork: net !== null, kiosk: k, stopsOpen: folds.has('stops'), lineFocus: lineFocusRow(), saved: c.saved?.has('route', route.id) ?? false });
+        const html = routeDetailMarkup(i18n, { route, vehicles: onRoute, directions, delay: delays().get(sel.id), stops: net ? routeStopSequence(net, sel.id) : [], hasNetwork: net !== null, stopsOpen: folds.has('stops'), lineFocus: lineFocusRow(), saved: c.saved?.has('route', route.id) ?? false });
         return [html, route.long ? `${route.short} · ${route.long}` : tr(i18n, 'routeTitle', { short: route.short }), 'name'];
       }
       case 'stop': {
@@ -990,7 +971,7 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
           const words = depotVia(i18n, net, r, group.ids, vehicles);
           if (words) via.set(r.tripId, words);
         }
-        const html = stopDetailMarkup(i18n, { stop: group, routes: group.routes.map(routeEntry), counts: countByRoute(vehicles), delays: delays(), kiosk: k, saved: c.saved?.has('stop', group.id) ?? false, arrivals: next.rows, via, timetable, arrivalsStatus: next.status, cancelledRoutes: next.cancelledRoutes, now: c.now, serviceNote, positionsUnavailable: positionsUnavailable(c.snapshots['zet-rt'], c.now) });
+        const html = stopDetailMarkup(i18n, { stop: group, routes: group.routes.map(routeEntry), counts: countByRoute(vehicles), delays: delays(), saved: c.saved?.has('stop', group.id) ?? false, arrivals: next.rows, via, timetable, arrivalsStatus: next.status, cancelledRoutes: next.cancelledRoutes, now: c.now, serviceNote, positionsUnavailable: positionsUnavailable(c.snapshots['zet-rt'], c.now) });
         return [html, `${tr(i18n, 'stop')} ${group.name}`, 'name'];
       }
       case 'vehicle': {
@@ -1006,7 +987,6 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
           ahead: vehicleAhead(i18n, net, v),
           delay: v.depot ? v.delaySeconds : v.routeId === undefined ? undefined : delays().get(v.routeId),
           following: following === v.id,
-          kiosk: k,
           lineFocus: lineFocusRow(),
         });
         return [html, `${vehicleTitle(i18n, v)} · ${direction}`, 'title'];
@@ -1014,7 +994,7 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
       case 'closure': {
         const item = closureItems(c.snapshots.prometnice).find((x) => x.id === sel.id);
         if (!item) return null;
-        return [closureDetailMarkup(i18n, item, k, c.now), item.title, 'name'];
+        return [closureDetailMarkup(i18n, item, c.now), item.title, 'name'];
       }
     }
   }
@@ -1085,7 +1065,7 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
         handle?.fit?.('selection');
         break;
       case 'toggle-map-mode':
-        if (!kiosk() && !ctx().lightweight) ctx().mapMode?.set(mapMode === 'schema' ? 'map' : 'schema');
+        if (!ctx().lightweight) ctx().mapMode?.set(mapMode === 'schema' ? 'map' : 'schema');
         break;
       case 'toggle-line-focus': {
         // The store, where there is one, brings the change back through the
@@ -1175,7 +1155,7 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
   });
 
   // --- The map slot -----------------------------------------------------------------
-  /** Asks the page's slots for the one map, moves its container in and binds the handle they hand back (a new one after a kiosk's destroy()). */
+  /** Asks the page's slots for the one map, moves its container in and binds the handle they hand back (a new one after a slot's destroy()). */
   function syncMap(c: LayerContext, points: MapPoint[], lines: MapLine[]): void {
     const renderer = c.lightweight ? 'map' : c.mapMode?.snapshot() ?? 'map';
     const slotId = renderer === 'schema' ? SCHEMA_MAP_SLOT_ID : MAP_SLOT_ID;
@@ -1214,14 +1194,13 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
         follow: following,
         modes: modesArg(),
         closures: renderer === 'map',
-        interactive: !kiosk(),
-        // The public screen keeps its own contract: the whole network, always.
-        lineFocus: kiosk() ? undefined : lineFocus,
-        symbolScale: kiosk() ? KIOSK_SYMBOL_SCALE : 1,
-        presentationProfile: kiosk() ? 'public-display' : mode === 'desk' ? 'desktop' : 'handheld',
+        interactive: true,
+        lineFocus,
+        symbolScale: 1,
+        presentationProfile: mode === 'desk' ? 'desktop' : 'handheld',
         hitTolerancePx: mode === 'desk' ? 8 : 22,
-        // The compact credit on the phone stage, where the sheet leaves the map little room; the full line on the desk and the kiosk.
-        attributionCompact: !kiosk(),
+        // The compact credit on the map, where the sheet leaves it little room.
+        attributionCompact: true,
         fitPadding: fitPadding(),
         center: renderer === 'map' ? camera?.center : undefined,
         zoom: renderer === 'map' ? camera?.zoom : undefined,
@@ -1276,7 +1255,7 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
       status = 'unavailable';
     }
     renderStatus();
-    handle?.setPresentationProfile?.(kiosk()?'public-display':mode==='desk'?'desktop':'handheld');
+    handle?.setPresentationProfile?.(mode==='desk'?'desktop':'handheld');
   }
 
   function render(next: WorkspaceInput): void {
@@ -1296,10 +1275,6 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
     }
     if(c.city&&!streetRequested&&!c.lightweight){streetRequested=true;c.ensureCity?.(['streets','settlements']);}
     askCity();
-    if (!modesSettled) {
-      modesSettled = true;
-      if (kiosk()) modes.delete(ROUTE_TYPE_BUS);
-    }
     syncStage();
     if(restoreSearchSheet){restoreSearchSheet=false;sheet?.set('open',{animate:false});ensureCatalogue();}
     // The device's own switch, changed here or anywhere else on the page.

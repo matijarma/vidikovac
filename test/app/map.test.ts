@@ -1,8 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { districtBySlug } from '../../app/src/common/districts';
-import { CITY_WINDOW, CITY_WINDOW_PADDING_PX, cityWindowView, DISTRICT_SPAN_M, FIELD_MAX_ZOOM, FIELD_MIN_ZOOM, FIELD_SPAN_M, fieldView, fieldZoom, HANDHELD_SPAN_M, KIOSK_EMPHASIS, MARK_ZOOM_MARGIN, metresPerPixel, outlineView, PAIRED_ZOOM, pairedView, WALL_FIT_MIN_ZOOM } from '../../app/src/kiosk/mapview';
-import { EARTH_CIRCUMFERENCE_M } from '../../app/src/map/scale';
+import { EARTH_CIRCUMFERENCE_M, metresPerPixel } from '../../app/src/map/scale';
 import { BIKE_COUNT_PX, BIKE_DISC_RADIUS_PX, BIKE_FAR_RADIUS_PX, cityLayers } from '../../app/src/map/city-layers';
 import * as basemap from '../../app/src/map/basemap';
 import {
@@ -20,11 +18,8 @@ import { createMapSlots } from '../../app/src/map/map-slots';
 import * as overlays from '../../app/src/map/overlays';
 import * as nameCensus from '../../app/src/map/name-census';
 import * as mapPointer from '../../app/src/map/map-pointer';
-import { TEASER_BOX_HALF_M } from '../../worker/feed/modules/zet-rt';
 // WP2 step 4: the frame's camera (map/frame.ts) and the wall's framing rule (kiosk/mapview.ts).
-import { framedPlace, frameRadiusOf } from '../../app/src/kiosk/mapview';
-import { FIELD_DESIGN_HEIGHT, FIELD_DESIGN_WIDTH } from '../../app/src/kiosk/layout';
-import { boundsView, FIT_MIN_ZOOM, FRAME_MAX_ZOOM, FRAME_MIN_ZOOM, FRAME_PADDING_PX, frameBounds, frameRadiusFor, frameView, idsInFrame, inFrame } from '../../app/src/map/frame';
+import { FIT_MIN_ZOOM, FRAME_MAX_ZOOM, frameBounds, frameRadiusFor, frameView, idsInFrame, inFrame } from '../../app/src/map/frame';
 import { distanceM } from '../../shared/city/geo';
 
 describe('open raster basemap', () => {
@@ -526,137 +521,6 @@ describe('the city places’ marks', () => {
 
 describe('the field camera and the paired camera', () => {
   const STOP = { id: '106_1', name: 'Trg bana J. Jelačića', lon: 15.97726, lat: 45.81286, routes: ['6'], district: 'donji-grad' };
-  const LAT = 45.815;
-
-  it('derives the zoom from the width: 1500 m across the map panel, 1400 m across a handheld band, clamped to what the archive carries', () => {
-    // The four design widths (kiosk/layout.ts FIELD_DESIGN_WIDTH) at Zagreb's latitude.
-    expect(fieldZoom(555, LAT, FIELD_SPAN_M)).toBeCloseTo(14.30, 2);
-    expect(fieldZoom(367, LAT, FIELD_SPAN_M)).toBeCloseTo(13.70, 2);
-    expect(fieldZoom(360, LAT, FIELD_SPAN_M)).toBeCloseTo(13.68, 2);
-    expect(fieldZoom(358, LAT, HANDHELD_SPAN_M)).toBeCloseTo(13.77, 2);
-    // The inverse of metresPerPixel: at the derived zoom the span fills the width exactly.
-    expect(metresPerPixel(fieldZoom(555, LAT, FIELD_SPAN_M), LAT) * 555).toBeCloseTo(FIELD_SPAN_M, 6);
-    expect(FIELD_SPAN_M).toBe(1500);
-    expect(HANDHELD_SPAN_M).toBe(1400);
-    // The clamp: a tiny box never leaves the archive's readable floor, a huge one never overzooms past its ceiling; no width yet is the floor, never NaN.
-    expect(fieldZoom(100, LAT, FIELD_SPAN_M)).toBe(FIELD_MIN_ZOOM);
-    expect(fieldZoom(6000, LAT, FIELD_SPAN_M)).toBe(FIELD_MAX_ZOOM);
-    expect(fieldZoom(0, LAT, FIELD_SPAN_M)).toBe(FIELD_MIN_ZOOM);
-    expect([FIELD_MIN_ZOOM, FIELD_MAX_ZOOM]).toEqual([12.7, 15.5]);
-  });
-
-  it('the field view frames the stop at the default Kadar with the kiosk emphasis and the outline, and no selection, no follow, no padding; a phone’s band keeps its derived zoom', () => {
-    const view = fieldView({ stop: STOP, district: null, widthPx: 1400, heightPx: 888, spanM: FIELD_SPAN_M });
-    expect(view).toEqual({ ...frameView(STOP, 950, 1400, 888), emphasis: KIOSK_EMPHASIS, outline: true });
-    expect(fieldView({ stop: STOP, district: null, widthPx: 356, heightPx: 420, spanM: HANDHELD_SPAN_M, handheld: true })).toEqual({ zoom: fieldZoom(356, STOP.lat, HANDHELD_SPAN_M), emphasis: KIOSK_EMPHASIS, outline: true, center: [STOP.lon, STOP.lat] });
-    expect(KIOSK_EMPHASIS).toEqual(['event', 'quake', 'assembly', 'pharmacy']);
-  });
-
-  it('frames a chosen place on a wall: Kadar 4\u2019s 950 m on the field\u2019s shorter side unless a measured radius is handed in; a phone\u2019s band keeps its glance', () => {
-    const view = fieldView({ stop: STOP, placeSet: true, district: null, widthPx: 1400, heightPx: 888, spanM: FIELD_SPAN_M });
-    expect(view).toEqual({ ...frameView(STOP, 950, 1400, 888), emphasis: KIOSK_EMPHASIS, outline: true });
-    expect(view.center).toEqual([STOP.lon, STOP.lat]);
-    // The measured radius wins over the Kadar's fallback, and the Kadar picks the fallback.
-    const wall = { stop: STOP, placeSet: true, district: null, widthPx: 1250, heightPx: 870, spanM: FIELD_SPAN_M };
-    expect(fieldView({ ...wall, radiusM: 1300 }).zoom).toBe(frameView(STOP, 1300, 1250, 870).zoom);
-    expect(fieldView({ ...wall, frame: 6 }).zoom).toBeCloseTo(14.13, 2);
-    expect(fieldView({ ...wall, frame: 2 }).zoom).toBeCloseTo(15.07, 2);
-    // A phone's band keeps its glance at the stop: the handheld span across its width.
-    expect(fieldView({ ...wall, widthPx: 356, heightPx: 420, spanM: HANDHELD_SPAN_M, handheld: true })).toEqual({ zoom: fieldZoom(356, STOP.lat, HANDHELD_SPAN_M), emphasis: KIOSK_EMPHASIS, outline: true, center: [STOP.lon, STOP.lat] });
-  });
-
-  it('frames the chosen place itself and the read-path default place alike, and keeps the whole-city window for Kadar “city” and the quarter for a quarter screen', () => {
-    const place = { lon: 15.9951, lat: 45.8147 };
-    // An address place: the frame is centred on it, not on the stop the list reads.
-    expect(fieldView({ stop: STOP, place, placeSet: true, district: null, widthPx: 1250, heightPx: 870, spanM: FIELD_SPAN_M }).center).toEqual([place.lon, place.lat]);
-    // placeSet false (an empty field reads back as Trg): since 5 Oct 2026 the map frames it at its Kadar too (owner: on
-    // such a wall Kadar never moved the map). Kadar "city" is the whole-city window; a configured quarter keeps its seat.
-    const fallback = fieldView({ stop: STOP, place: STOP, placeSet: false, district: null, widthPx: 1250, heightPx: 870, spanM: FIELD_SPAN_M });
-    expect(fallback).toEqual({ ...frameView(STOP, 950, 1250, 870), emphasis: KIOSK_EMPHASIS, outline: true });
-    const city = fieldView({ stop: STOP, place: STOP, placeSet: false, frame: 'city', district: null, widthPx: 1250, heightPx: 870, spanM: FIELD_SPAN_M });
-    expect(city).toEqual({ ...cityWindowView(1250, 870), emphasis: KIOSK_EMPHASIS, outline: true });
-    expect(fieldView({ stop: STOP, place, placeSet: true, frame: 'city', district: null, widthPx: 1250, heightPx: 870, spanM: FIELD_SPAN_M })).toEqual({ ...cityWindowView(1250, 870), emphasis: KIOSK_EMPHASIS, outline: true });
-    const seat = districtBySlug('maksimir')!.seat;
-    expect(fieldView({ stop: STOP, placeSet: false, district: 'maksimir', widthPx: 1250, heightPx: 870, spanM: FIELD_SPAN_M }).center).toEqual([seat.lon, seat.lat]);
-    // Framed is the Kadar, never placeSet: anything with a point frames unless the Kadar is the city.
-    expect(framedPlace({ stop: STOP, place: STOP, placeSet: false })).toBe(STOP);
-    expect(framedPlace({ stop: STOP })).toBe(STOP);
-    expect(framedPlace({ stop: STOP, placeSet: true })).toBe(STOP);
-    expect(framedPlace({ stop: STOP, place, placeSet: true })).toBe(place);
-    expect(framedPlace({ stop: null, placeSet: true })).toBeNull();
-    expect(framedPlace({ stop: STOP, frame: 'city' })).toBeNull();
-    expect(framedPlace({ stop: STOP, placeSet: false, district: 'maksimir' })).toBeNull();
-    expect(framedPlace({ stop: STOP, placeSet: true, district: 'maksimir' })).toBe(STOP);
-    expect([frameRadiusOf({}), frameRadiusOf({ frame: 2 }), frameRadiusOf({ frame: 'city' }), frameRadiusOf({ frame: 6, radiusM: 1234 })]).toEqual([950, 650, 950, 1234]);
-  });
-
-  // The screen a person sets up with one button has no stop and no district:
-  // it opens on the whole city (CITY_WINDOW, Crnomerec to Maksimir, the Sava
-  // to Mirogoj), fitted to whatever box the composition gives it.
-  it('frames the whole city when neither a stop nor a district is configured: the window fitted whole with 24 px of clearance, the tighter axis governing, the marks drawn at the fit', () => {
-    expect(CITY_WINDOW).toEqual({ west: 15.925, south: 45.775, east: 16.035, north: 45.838 });
-    // The marks' own floor is map/overlays.ts's PILL_ZOOM (and STOP_ZOOM) plus a fifth.
-    expect(FIELD_MIN_ZOOM).toBe(overlays.PILL_ZOOM + 0.2);
-    expect(FIELD_MIN_ZOOM).toBe(12.7);
-    expect(MARK_ZOOM_MARGIN).toBe(0.2);
-    // Lane p-map (owner, 24 Sep): the window is fitted whole in every field the kiosk lays out that the
-    // map's own floor allows, a 1280 x 800 browser window's 669 x 405 included; below FIELD_MIN_ZOOM the
-    // plates and the rings draw from the fit (prozorOptions markZoom), and WALL_FIT_MIN_ZOOM, the map's
-    // own MAP_MIN_ZOOM, is the last floor.
-    expect(WALL_FIT_MIN_ZOOM).toBe(10);
-    expect(WALL_FIT_MIN_ZOOM).toBe(basemap.MAP_MIN_ZOOM);
-    const mid = (45.775 + 45.838) / 2;
-    for (const [w, h] of [[1300, 880], [1170, 803], [880, 620], [1032, 900], [669, 405], [358, 420]] as const) {
-      const { zoom } = cityWindowView(w, h);
-      const ppm = 1 / metresPerPixel(zoom, mid);
-      expect(zoom, `${w}x${h}`).toBeLessThan(FIELD_MIN_ZOOM);
-      expect(zoom, `${w}x${h}`).toBeGreaterThanOrEqual(WALL_FIT_MIN_ZOOM);
-      expect(((45.838 - 45.775) / 360) * EARTH_CIRCUMFERENCE_M * ppm, `${w}x${h} tall`).toBeLessThanOrEqual(h - 48 + 0.5);
-      expect(((16.035 - 15.925) / 360) * EARTH_CIRCUMFERENCE_M * Math.cos((mid * Math.PI) / 180) * ppm, `${w}x${h} wide`).toBeLessThanOrEqual(w - 48 + 0.5);
-    }
-    // A field too small even for that (the compact wall's 669 x 167 at 1280 x 800 needs z9.85) sits on the
-    // last floor, the window's 6.3 km of its 7.0 km in the box less its clearance, all of it inside the box.
-    expect(cityWindowView(669, 167).zoom).toBe(WALL_FIT_MIN_ZOOM);
-    expect(((45.838 - 45.775) / 360) * EARTH_CIRCUMFERENCE_M / metresPerPixel(WALL_FIT_MIN_ZOOM, mid)).toBeLessThan(167);
-    expect(cityWindowView(0, 0).zoom).toBe(WALL_FIT_MIN_ZOOM); // a box not yet laid out is the floor, never NaN
-    expect(cityWindowView(1300, 880).center).toEqual([(15.925 + 16.035) / 2, (45.775 + 45.838) / 2]);
-    // A field with room for the window takes the tighter of the two axes: 2600 x 1760 could
-    // carry the window's width at z13.99 and only its height at z13.70.
-    const big = cityWindowView(2600, 1760);
-    expect(big.zoom).toBeCloseTo(13.70, 2);
-    const ppm = 1 / metresPerPixel(big.zoom, mid);
-    expect(((45.838 - 45.775) / 360) * EARTH_CIRCUMFERENCE_M * ppm).toBeCloseTo(1760 - 48, 0);
-    expect(((16.035 - 15.925) / 360) * EARTH_CIRCUMFERENCE_M * Math.cos((mid * Math.PI) / 180) * ppm).toBeLessThan(2600 - 48);
-    // The same window is what the field view hands back for a screen with neither.
-    const none = fieldView({ stop: null, district: null, widthPx: 1300, heightPx: 880, spanM: FIELD_SPAN_M });
-    expect(none).toEqual({ ...cityWindowView(1300, 880), emphasis: KIOSK_EMPHASIS, outline: true });
-  });
-
-  it('fits a configured district\u2019s own rings through the window\u2019s arithmetic: its middle, the tighter axis, the same clearance', () => {
-    // A box a shade over a kilometre each way, in a field with room for it.
-    const ring: [number, number][] = [[15.96, 45.8], [15.98, 45.8], [15.98, 45.81], [15.96, 45.81], [15.96, 45.8]];
-    const fit = outlineView({ id: 'x', polygons: [[ring]] }, 1300, 880);
-    expect(fit.center).toEqual([15.97, 45.805]);
-    const ppm = 1 / metresPerPixel(fit.zoom, 45.805);
-    const acrossPx = ((15.98 - 15.96) / 360) * EARTH_CIRCUMFERENCE_M * Math.cos((45.805 * Math.PI) / 180) * ppm;
-    const upPx = ((45.81 - 45.8) / 360) * EARTH_CIRCUMFERENCE_M * ppm;
-    // The tighter axis touches the clearance, the looser one has room to spare.
-    expect(Math.max(acrossPx / (1300 - 2 * CITY_WINDOW_PADDING_PX), upPx / (880 - 2 * CITY_WINDOW_PADDING_PX))).toBeCloseTo(1, 6);
-    expect(CITY_WINDOW_PADDING_PX).toBe(24);
-    // Never past the overzoom ceiling: a pinhead of a quarter does not take the camera to z19.
-    expect(outlineView({ id: 'x', polygons: [[[[15.97, 45.8], [15.9701, 45.8], [15.9701, 45.8001], [15.97, 45.8], [15.97, 45.8]]]] }, 1300, 880).zoom).toBe(FIELD_MAX_ZOOM);
-  });
-
-  it('frames a configured district on its seat until its outline lands, and a configured stop keeps its own centred camera', () => {
-    const kvart = fieldView({ stop: null, district: 'maksimir', widthPx: 1300, heightPx: 880, spanM: FIELD_SPAN_M });
-    const seat = districtBySlug('maksimir')!.seat;
-    expect(kvart.center).toEqual([seat.lon, seat.lat]);
-    expect(kvart.zoom).toBeCloseTo(fieldZoom(1300, seat.lat, DISTRICT_SPAN_M), 6);
-    // An area that is not one of the seventeen gradske cetvrti ('zagreb' is the whole city) is the window.
-    expect(fieldView({ stop: null, district: 'zagreb', widthPx: 1300, heightPx: 880, spanM: FIELD_SPAN_M }).center).toEqual(cityWindowView(1300, 880).center);
-    // A stop outranks both.
-    expect(fieldView({ stop: STOP, district: 'maksimir', widthPx: 1300, heightPx: 880, spanM: FIELD_SPAN_M }).center).toEqual([STOP.lon, STOP.lat]);
-  });
 
   // Decision 58 (24 Sep): a placed wall presents the ground within R of its
   // place, and nothing outside it is drawn as a stop, a disc or a name.
@@ -679,29 +543,19 @@ describe('the field camera and the paired camera', () => {
     expect(wide[2]).toBeCloseTo(14.13, 2);
     // The owner's ladder at Trg, 0.7 / 1.0 / 1.3 km: Kadar 6 frames where the old Kadar 4's 1.3 km fallback did.
     expect(frameView(STOP, 1300, 1250, 870).zoom).toBeCloseTo(14.07, 2);
-    // The design boxes: the compact wall frames a little wider, the totem is taller than it is wide.
-    const at = (c: 'wide' | 'compact' | 'portrait', r: number) => frameView(STOP, r, FIELD_DESIGN_WIDTH[c], FIELD_DESIGN_HEIGHT[c]).zoom;
-    expect([at('wide', 650), at('wide', 950), at('wide', 1250)]).toEqual(wide);
-    expect(at('compact', 650)).toBeCloseTo(14.53, 2);
-    expect(at('compact', 950)).toBeCloseTo(13.98, 2);
-    expect(at('compact', 1250)).toBeCloseTo(13.58, 2);
     // A frame wider than the compact box can hold is clamped to the floor.
     expect(frameView(STOP, 2700, 794, 610).zoom).toBe(12.7);
-    expect(at('portrait', 650)).toBeCloseTo(15.24, 2);
-    expect(at('portrait', 950)).toBeCloseTo(14.69, 2);
-    expect(at('portrait', 1250)).toBeCloseTo(14.29, 2);
     // The centre is the place itself; a box not yet laid out is the floor, never NaN; defaults are the kiosk's field limits.
     expect(frameView(STOP, 2000, 1250, 870).center).toEqual([STOP.lon, STOP.lat]);
     expect(frameView(STOP, 2000, 0, 0).zoom).toBe(12.7);
-    expect([FRAME_PADDING_PX, FRAME_MIN_ZOOM, FRAME_MAX_ZOOM]).toEqual([CITY_WINDOW_PADDING_PX, FIELD_MIN_ZOOM, FIELD_MAX_ZOOM]);
-    expect(frameView(STOP, 100, 1250, 870).zoom).toBe(FIELD_MAX_ZOOM);
+    expect(frameView(STOP, 100, 1250, 870).zoom).toBe(FRAME_MAX_ZOOM);
     // At the derived zoom the square's 2R fills the shorter side less the clearance, and fits the longer one.
     const ppm = 1 / metresPerPixel(wide[1]!, STOP.lat);
     expect(1900 * ppm).toBeCloseTo(870 - 2 * 24, 0);
     expect(1900 * ppm).toBeLessThan(1250 - 2 * 24);
   });
 
-  it('frameBounds lays out 2R of ground across and up at the place\u2019s latitude, and boundsView is the window\u2019s own fit', () => {
+  it('frameBounds lays out 2R of ground across and up at the place\u2019s latitude', () => {
     const box = frameBounds(STOP, 2000);
     expect(distanceM({ lon: box.west, lat: STOP.lat }, { lon: box.east, lat: STOP.lat })).toBeCloseTo(4000, -1);
     expect(Math.abs(distanceM({ lon: box.west, lat: STOP.lat }, { lon: box.east, lat: STOP.lat }) - 4000)).toBeLessThan(12);
@@ -710,27 +564,6 @@ describe('the field camera and the paired camera', () => {
     const across = (EARTH_CIRCUMFERENCE_M * Math.cos((STOP.lat * Math.PI) / 180) * (box.east - box.west)) / 360;
     expect(Math.abs(across - 4000)).toBeLessThan(1);
     expect(Math.abs((EARTH_CIRCUMFERENCE_M * (box.north - box.south)) / 360 - 4000)).toBeLessThan(1);
-    expect(boundsView(CITY_WINDOW, 1300, 880, CITY_WINDOW_PADDING_PX, WALL_FIT_MIN_ZOOM, FIELD_MAX_ZOOM)).toEqual(cityWindowView(1300, 880));
-  });
-
-  it('the worker\u2019s teaser box reaches past the field by one stop spacing (TEASER_BOX_HALF_M >= FIELD_SPAN_M / 2 + 400, D2): a vehicle has given the motion model one fix of its own before it enters the picture', () => {
-    expect(TEASER_BOX_HALF_M).toBeGreaterThanOrEqual(FIELD_SPAN_M / 2 + 400);
-  });
-
-  it('the paired view keeps the Promet contract: street zoom, the stop selected, a relayed route followed, a relayed stop selected', () => {
-    expect(PAIRED_ZOOM).toBe(15);
-    const plain = pairedView({ stop: STOP, selection: null });
-    expect(plain).toEqual({ zoom: PAIRED_ZOOM, emphasis: KIOSK_EMPHASIS, outline: true, center: [STOP.lon, STOP.lat], selectedStop: STOP.id });
-    const route = pairedView({ stop: STOP, selection: { kind: 'route', id: '6' } });
-    expect(route).toMatchObject({ selectedRoute: '6' });
-    expect(route.follow).toBeUndefined();
-    expect(route.selectedStop).toBeUndefined();
-    expect(route.center).toBeUndefined(); // The renderer fits the public route.
-    const other = pairedView({ stop: STOP, selection: { kind: 'stop', id: '200_1' } });
-    expect(other.selectedStop).toBe('200_1');
-    expect(other.follow).toBeUndefined();
-    expect(other.selectedRoute).toBeUndefined();
-    expect(pairedView({ stop: null, selection: null }).center).toBeUndefined();
   });
 });
 import '../../shared/kiosk/external-text';
