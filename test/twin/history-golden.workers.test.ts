@@ -6,11 +6,13 @@ import { runGoldenScenario } from './history-golden-scenario';
 import { goldenDeliveries, goldenJson } from './history-golden-fixtures';
 // The capture entry runs the same scenario against the pre-rewrite tree; importing its type keeps it typechecked.
 import type { GoldenHistoryDO } from './history-golden-entry';
+import type sealedDayEntry from './history-sealed-day-entry';
 import today from '../fixtures/golden/history/today.json';
 import exports from '../fixtures/golden/history/exports.json';
 
 const ENV = env as unknown as Env;
 export type { GoldenHistoryDO };
+export type SealedDayEntry = typeof sealedDayEntry;
 
 // The goldens were captured from the pre-rewrite month archive (test/fixtures/golden/history/, see
 // scripts/golden-history.mjs). The rewritten storage must answer every read with the same values and

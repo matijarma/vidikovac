@@ -1,0 +1,14 @@
+[
+ { "match": ["2026-12-03", "only-old", "cell", "[\"passenger-wait\",\"9\",0,\"245_1\",1796266800000]"],
+   "reason": "Link rule. Stop 245_1, line 9, 04:00: the expectation's stub and departure visits arrived before it at the start of the replay, so the old archive linked the first stored one; the rewrite links the latest." },
+ { "match": ["2026-12-03", "only-new", "cell", "[\"passenger-wait\",\"9\",0,\"245_1\",1796266800000]"],
+   "reason": "The same wait cell as the rewrite computes it." },
+ { "match": ["2026-12-03", "only-old", "expected", "1a43b7b36d04a92d0343c5e1fb14984274393ea89c905e057cc3b87c3aa07988"],
+   "reason": "The expectation of that wait, linked to the first stored visit by the old archive." },
+ { "match": ["2026-12-03", "only-new", "expected", "1a43b7b36d04a92d0343c5e1fb14984274393ea89c905e057cc3b87c3aa07988"],
+   "reason": "The same expectation linked to its latest visit." },
+ { "match": ["all", "[\"passenger-wait\",\"245_1\",null,\"9\",0,\"tram\",\"terminal-departure\"]"],
+   "reason": "The report row of that wait, band all." },
+ { "match": ["night", "[\"passenger-wait\",\"245_1\",null,\"9\",0,\"tram\",\"terminal-departure\"]"],
+   "reason": "The report row of that wait, band night." }
+]
