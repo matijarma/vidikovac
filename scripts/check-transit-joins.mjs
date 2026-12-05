@@ -28,13 +28,26 @@ import { readFile, readdir, mkdir, writeFile } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
+import { gunzipSync } from 'node:zlib';
 import { build } from 'esbuild';
 import Gtfs from 'gtfs-realtime-bindings';
 import { extractEntry, parseCsv, readZipEntries } from './gtfs-routes.mjs';
 
 const ROOT = resolve(import.meta.dirname, '..');
-const BUCKET = 'vidikovac-feed';
-const KEY = /^zet-rt\/\d{4}\/\d{2}\/\d{2}\/\d{6}-(\d+)\.pb$/;
+// The twin's recordings (wrangler.jsonc RECORDINGS): 2-minute batches `zet-rt/v2/YYYY/MM/DD/HHMM-<firstSeq>.kjr.gz`
+// (UTC of the first record; worker/twin/recording-format.ts), read on the account CLOUDFLARE_ACCOUNT_ID names.
+const BUCKET = 'kajima-recordings';
+const BATCH = /^zet-rt\/v2\/(\d{4})\/(\d{2})\/(\d{2})\/(\d{2})(\d{2})-\d+\.kjr\.gz$/;
+const BATCH_SECONDS = 120;
+/** How long after a boundary the twin may still be writing the batch that ended there. */
+const FLUSH_GRACE_SECONDS = 30;
+
+/** The clock the newest frame's age is measured against, for recordings listed at `listedAtSec`: the end of the
+ *  newest batch that can already be in R2 (the last 2-minute boundary at least FLUSH_GRACE before the listing).
+ *  Neither the open batch nor the time spent downloading counts as recorder lag. */
+export function freshnessClock(listedAtSec) {
+  return Math.floor((listedAtSec - FLUSH_GRACE_SECONDS) / BATCH_SECONDS) * BATCH_SECONDS;
+}
 export const JOIN_GATE = { overall: 0.98, route: 0.95, routeObservations: 30, frames: 10, spanSeconds: 600, observations: 100, latestAgeSeconds: 120,
   sourceUnscheduledMax: 0.05, deployedMargin: 0.005 };
 export const JOIN_EXIT = { pass: 0, 'join-regression': 1, 'candidate-inconsistent': 1, usage: 2, 'insufficient-evidence': 3, unavailable: 4 };
@@ -152,21 +165,51 @@ export function assessJoins(frames, nowSec) {
   return { ...report, outcome: outcomeOf(report) };
 }
 
-export function sampleKeys(items, since, until) {
-  const minutes = new Map();
+/** The batches whose two minutes overlap [since, until] (seconds), by key; anything else under the prefix is ignored. */
+export function batchesInWindow(items, since, until) {
+  const out = [];
   for (const item of items) {
-    const match = KEY.exec(item.key ?? '');
-    if (!match) continue;
-    const at = Number(match[1]);
-    if (at < since || at > until) continue;
-    const minute = Math.floor(at / 60), old = minutes.get(minute);
-    if (!old || at > old.at) minutes.set(minute, { ...item, at });
+    const m = BATCH.exec(item.key ?? '');
+    if (!m) continue;
+    const at = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]) / 1000;
+    if (at + BATCH_SECONDS <= since || at > until) continue;
+    out.push({ ...item, at });
+  }
+  return out.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+}
+
+/** The raw frames of one gzip batch (records [u32 jsonLen][JSON][u32 rawLen][raw], big-endian; a 304 has no raw). */
+export function batchFrames(gz) {
+  const bytes = gunzipSync(gz), view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), frames = [];
+  let at = 0;
+  while (at < bytes.byteLength) {
+    if (at + 4 > bytes.byteLength) throw new Error('truncated record');
+    const jsonLength = view.getUint32(at);
+    at += 4 + jsonLength;
+    if (at + 4 > bytes.byteLength) throw new Error('truncated record');
+    const rawLength = view.getUint32(at);
+    if (at + 4 + rawLength > bytes.byteLength) throw new Error('truncated record');
+    if (rawLength > 0) frames.push(bytes.subarray(at + 4, at + 4 + rawLength));
+    at += 4 + rawLength;
+  }
+  return frames;
+}
+
+/** One frame per minute (its latest) within [since, until], by the frame's own header time. */
+export function sampleFrames(frames, since, until) {
+  const minutes = new Map();
+  for (const frame of frames) {
+    if (!Number.isFinite(frame.at) || frame.at < since || frame.at > until) continue;
+    const minute = Math.floor(frame.at / 60), old = minutes.get(minute);
+    if (!old || frame.at > old.at) minutes.set(minute, frame);
   }
   return [...minutes.values()].sort((a, b) => a.at - b.at);
 }
 
+/** The production adapter: `cf` on the account the runner configured, never a guessed one. */
 function cf(args, binary = false) {
-  const p = spawnSync('cf', args, { cwd: ROOT, env: { ...process.env, CLOUDFLARE_ACCOUNT_ID: process.env.CLOUDFLARE_ACCOUNT_ID ?? '8c662765d8a5778fee4feb508fc6832c', CF_QUIET: '1', NO_COLOR: '1' }, timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
+  if (!/^[a-f0-9]{32}$/.test(process.env.CLOUDFLARE_ACCOUNT_ID ?? '')) throw new GateError('unavailable', 'no-cloudflare-account');
+  const p = spawnSync('cf', args, { cwd: ROOT, env: { ...process.env, CF_QUIET: '1', NO_COLOR: '1' }, timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
   if (p.error || p.status !== 0) throw new GateError('unavailable', `cloudflare-read-failed:${args.slice(0, 3).join('-')}`);
   try { return binary ? p.stdout : JSON.parse(p.stdout.toString('utf8')); }
   catch { throw new GateError('unavailable', `cloudflare-read-unparsable:${args.slice(0, 3).join('-')}`); }
@@ -233,8 +276,8 @@ function graded(read, index, inDepot, grading = {}) {
 }
 
 export async function main(argv = process.argv.slice(2), deps = {}) {
-  const root = deps.root ?? ROOT, cfRead = deps.cf ?? cf;
-  const options = { frames: null, report: '.cache/transit-join-report.json', now: new Date().toISOString(), source: null };
+  const root = deps.root ?? ROOT, cfRead = deps.cf ?? cf, clock = deps.clock ?? (() => Date.now() / 1000);
+  const options = { frames: null, report: '.cache/transit-join-report.json', now: new Date(clock() * 1000).toISOString(), source: null };
   for (let i = 0; i < argv.length; i += 2) {
     const key = { '--frames': 'frames', '--report': 'report', '--now': 'now', '--source': 'source' }[argv[i]];
     if (!key || !argv[i + 1]) throw new GateError('usage', 'usage: check-transit-joins.mjs [--source <the candidate\'s source zip>] [--frames <private directory>] [--report <file>] [--now <ISO instant>]');
@@ -248,6 +291,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
   const grading = { source, deployed: deployedRelease?.index.tripsById ?? null };
   const since = Math.max(nowSec - 3600, Math.floor(Date.parse(release.builtAt) / 1000));
   const frames = [];
+  let listedAtSec = null;
   if (options.frames) {
     const dir = resolve(options.frames);
     let files;
@@ -262,11 +306,11 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     }
   } else {
     const items = [];
-    const days = new Set([since, nowSec].map(t => new Date(t * 1000).toISOString().slice(0, 10).replaceAll('-', '/')));
-    for (const day of days) {
-      const prefix = `zet-rt/${day}/`;
-      const clock = new Date(since * 1000).toISOString().slice(11, 19).replaceAll(':', '');
-      let after = day === new Date(since * 1000).toISOString().slice(0, 10).replaceAll('-', '/') ? prefix + clock : prefix;
+    const from = since - BATCH_SECONDS;  // the batch that holds `since` started up to two minutes before it
+    const ymd = (t) => new Date(t * 1000).toISOString().slice(0, 10).replaceAll('-', '/');
+    for (const day of new Set([ymd(from), ymd(nowSec)])) {
+      const prefix = `zet-rt/v2/${day}/`;
+      let after = day === ymd(from) ? prefix + new Date(from * 1000).toISOString().slice(11, 16).replace(':', '') : prefix;
       for (let page = 0; page < 12; page++) {
         const list = cfRead(['r2', 'objects', 'list', '--bucket-name', BUCKET, '--prefix', prefix, '--start-after', after, '--per-page', '1000']);
         if (!Array.isArray(list)) throw new GateError('unavailable', 'invalid-recording-list');
@@ -278,24 +322,32 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
         if (page === 11) throw new GateError('unavailable', 'recording-list-page-limit');
       }
     }
-    for (const item of sampleKeys(items, since, nowSec)) {
+    listedAtSec = argv.includes('--now') ? nowSec : Math.floor(clock());
+    const decoded = [];
+    for (const item of batchesInWindow(items, since, nowSec)) {
       const started = Date.now();
       const body = cfRead(['r2', 'objects', 'get', item.key, '--bucket-name', BUCKET], true);
       if (body.length !== item.size) throw new GateError('unavailable', 'recording-size-mismatch');
-      let feed;
-      try { feed = Gtfs.transit_realtime.FeedMessage.decode(body); }
+      let raws;
+      try { raws = batchFrames(body); }
       catch { throw new GateError('unavailable', `recording-unreadable:${item.key}`); }
-      if (Number(feed.header?.timestamp) !== item.at) throw new GateError('unavailable', 'recording-header-mismatch');
-      frames.push(graded(() => feed, index, inDepot, grading));
-      // Leave room for the recorder-preservation job and other account API reads.
+      for (const raw of raws) {
+        let feed;
+        try { feed = Gtfs.transit_realtime.FeedMessage.decode(raw); }
+        catch { throw new GateError('unavailable', `recording-unreadable:${item.key}`); }
+        decoded.push({ at: Number(feed.header?.timestamp), feed });
+      }
+      // Leave room for other account API reads.
       if (!deps.cf) await new Promise(done => setTimeout(done, Math.max(0, 1200 - (Date.now() - started))));
     }
+    for (const { feed } of sampleFrames(decoded, since, nowSec)) frames.push(graded(() => feed, index, inDepot, grading));
   }
-  const checkedAtSec = argv.includes('--now') ? nowSec : Math.floor(Date.now() / 1000);
+  // Recordings from R2: freshness at the listing, against the batch boundary; recorded frames: at the given clock.
+  const checkedAtSec = listedAtSec !== null ? freshnessClock(listedAtSec) : argv.includes('--now') ? nowSec : Math.floor(clock());
   const assessed = assessJoins(frames, checkedAtSec);
   const report = { ...assessed, ...(assessed.deployed ? { deployed: { releaseId: deployedRelease.releaseId, ...assessed.deployed } } : {}),
     sourceArchive: source ? release.sourceZipSha256 : null, releaseId: release.releaseId, feedVersion: release.feedVersion,
-    checkedAt: new Date(checkedAtSec * 1000).toISOString(), source: options.frames ? 'private-recordings' : 'production-recordings' };
+    checkedAt: new Date(checkedAtSec * 1000).toISOString(), ...(listedAtSec !== null ? { listedAt: new Date(listedAtSec * 1000).toISOString() } : {}), source: options.frames ? 'private-recordings' : 'production-recordings' };
   const file = resolve(root, options.report);
   await mkdir(dirname(file), { recursive: true }); await writeFile(file, JSON.stringify(report, null, 2) + '\n');
   console.log(JSON.stringify(report));
