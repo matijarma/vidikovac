@@ -2,12 +2,18 @@
 // real local Worker: real tokens from /api/engagement/start, real events into
 // MetricsDO, and the stored counters read back from the operator export.
 //
+// The contract since the December 2026 rework (worker/routes/engagement.ts):
+// one `public` cohort; the app at / counts as `dashboard` with no credential at
+// all; `about` is /o-aplikaciji/; the retired surfaces (landing, code-entry,
+// kiosk-setup) are refused with 400; tokens are signed under ENGAGEMENT_SECRET.
+//
 // Playwright's Chromium reports navigator.webdriver, which the collector treats
 // as automation and never counts. The "ordinary browser" contexts below hide
 // that one flag, and present the Desktop Chrome or Pixel user agent (a headless
 // user agent is automation to the Worker too); the last exclusion case keeps
 // the flag to prove the default stays uncounted. Each counting case waits out
 // the real ten-second minimum.
+import { createHmac } from 'node:crypto';
 import { devices, expect, test, type APIRequestContext, type Browser, type BrowserContext, type Page, type Response } from '@playwright/test';
 import {
   ENGAGEMENT_EVENT_PATH,
@@ -16,7 +22,7 @@ import {
   ENGAGEMENT_VISIBLE_MS,
   type EngagementStartResponse,
 } from '../shared/engagement';
-import { APP_URL, adminBypassToken, localContext, provisionKiosk, readDataToken, readPairing, unlockOnPhone } from './helpers';
+import { APP_URL, adminBypassToken, devVar, localContext } from './helpers';
 
 type Device = 'Desktop Chrome' | 'Pixel 7';
 
@@ -73,6 +79,30 @@ const delta = (before: Map<string, number>, after: Map<string, number>, key: str
 /** The claims of a token, read the way the Worker signed them (base64url JSON before the dot). */
 function claims(token: string): Record<string, unknown> {
   return JSON.parse(Buffer.from(token.split('.')[0]!, 'base64url').toString('utf8')) as Record<string, unknown>;
+}
+
+/** Whether `secret` signed the token: HMAC-SHA256 under the key derived from it for the domain 'engagement-v1'
+ *  (worker/engagement.ts signEngagementToken and ENGAGEMENT_SIGNING_DOMAIN). */
+function signedWith(token: string, secret: string): boolean {
+  const [payload, mac] = token.split('.');
+  const key = createHmac('sha256', secret).update('engagement-v1').digest();
+  return createHmac('sha256', key).update(payload!).digest('base64url') === mac;
+}
+
+/** The local Worker's ENGAGEMENT_SECRET (.dev.vars); undefined against a hosted target, whose secret stays there. */
+function engagementSecret(): string | undefined {
+  const secret = devVar('ENGAGEMENT_SECRET');
+  if (!process.env.E2E_APP_URL) expect(secret, 'ENGAGEMENT_SECRET (env or .dev.vars, from .dev.vars.example)').toBeTruthy();
+  return process.env.E2E_APP_URL ? undefined : secret;
+}
+
+/** POST /api/engagement/start from the page, as the collector sends it; the status and the body, if any. */
+function askStart(page: Page, body: unknown, headers: Record<string, string> = {}): Promise<{ status: number; json: unknown }> {
+  return page.evaluate(async ({ path, body, headers }) => {
+    const res = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+    const text = await res.text();
+    return { status: res.status, json: text ? JSON.parse(text) as unknown : null };
+  }, { path: ENGAGEMENT_START_PATH, body, headers });
 }
 
 test.describe('anonymous page engagement against the local Worker', () => {
@@ -144,15 +174,17 @@ test.describe('anonymous page engagement against the local Worker', () => {
     }
   });
 
-  test('zero-JavaScript pages, an embedded copy, DEV, Do Not Track, GPC and an automated browser ask for nothing', async ({ browser }) => {
+  test('a zero-JavaScript page, an embedded copy, DEV, Do Not Track, GPC and an automated browser ask for nothing', async ({ browser }) => {
+    test.setTimeout(240_000); // eight documents, the /dev/ grid with two frames of the app among them
     const cases: { name: string; path: string; context: () => Promise<BrowserContext>; zeroJs?: boolean }[] = [
-      { name: '/hitno', path: '/hitno', context: () => ordinary(browser), zeroJs: true },
       { name: '/open/', path: '/open/', context: () => ordinary(browser), zeroJs: true },
       { name: 'the embedded statistics', path: '/statistika/?ugradeno=1', context: () => ordinary(browser) },
-      { name: 'DEV', path: '/privatnost/?DEV', context: () => ordinary(browser) },
-      { name: 'Do Not Track', path: '/privatnost/', context: () => ordinary(browser, 'Desktop Chrome', () => { Object.defineProperty(Navigator.prototype, 'doNotTrack', { configurable: true, get: () => '1' }); }) },
+      { name: 'DEV on the app', path: '/?DEV', context: () => ordinary(browser, 'Pixel 7') },
+      { name: 'DEV on a page', path: '/privatnost/?DEV', context: () => ordinary(browser) },
+      { name: 'the /dev/ grid and its two frames of /?DEV', path: '/dev/', context: () => ordinary(browser) },
+      { name: 'Do Not Track', path: '/', context: () => ordinary(browser, 'Desktop Chrome', () => { Object.defineProperty(Navigator.prototype, 'doNotTrack', { configurable: true, get: () => '1' }); }) },
       { name: 'Global Privacy Control', path: '/privatnost/', context: () => ordinary(browser, 'Desktop Chrome', () => { Object.defineProperty(Navigator.prototype, 'globalPrivacyControl', { configurable: true, get: () => true }); }) },
-      { name: 'an automated browser (Playwright as it is)', path: '/privatnost/', context: () => browserContext(browser, 'Desktop Chrome') },
+      { name: 'an automated browser (Playwright as it is)', path: '/', context: () => browserContext(browser, 'Desktop Chrome') },
     ];
     for (const c of cases) {
       const context = await c.context();
@@ -161,10 +193,9 @@ test.describe('anonymous page engagement against the local Worker', () => {
         const seen = watch(page);
         await page.goto(c.path);
         if (c.zeroJs) expect(await page.locator('script').count(), c.name).toBe(0);
-        // A real click (a trusted activation) on the heading, never on a link.
-        const heading = page.locator('h1').first();
-        if (await heading.isVisible()) await heading.click({ position: { x: 1, y: 1 } });
-        else await page.mouse.click(1, 1);
+        // A trusted activation that moves nothing: a key press (keydown is one of the collector's activation events),
+        // so no click lands on a link, a map or a visually hidden heading.
+        await page.keyboard.press('Shift');
         await page.waitForTimeout(2_500);
         expect(seen, c.name).toEqual([]);
       } finally {
@@ -173,75 +204,79 @@ test.describe('anonymous page engagement against the local Worker', () => {
     }
   });
 
-  test('the kiosk wizard counts only once somebody uses it', async ({ browser, request }) => {
+  test('the app at /: one dashboard token under the public cohort with no credential, and the visit counts once', async ({ browser, request }) => {
     const before = await counts(request);
-    const context = await ordinary(browser);
+    const secret = engagementSecret();
+    const context = await ordinary(browser, 'Pixel 7');
     try {
       const page = await context.newPage();
-      await page.setViewportSize({ width: 1366, height: 768 });
       const seen = watch(page);
-      await page.goto('/kiosk/');
-      await expect(page.getByTestId('kiosk-setup')).toBeVisible();
-      // A wizard on a screen nobody touches is not a visitor.
-      await page.waitForTimeout(3_000);
-      expect(seen).toEqual([]);
-      // The optional collector retries transient failures while the kiosk's
-      // cold preview is loading; judge the successful token and stored count.
-      const started = page.waitForResponse(r => isStart(r) && r.status() === 200, { timeout: 60_000 });
-      const engaged = page.waitForResponse(isEvent('engaged'), { timeout: 60_000 });
-      await page.getByTestId('setup-preview').click();
+      const started = page.waitForResponse(isStart, { timeout: 60_000 });
+      await page.goto('/');
       const start = await started;
       expect(start.status()).toBe(200);
-      expect(start.request().postDataJSON()).toEqual({ surface: 'kiosk-setup' });
-      expect((await engaged).status()).toBe(204);
+      expect(start.request().postDataJSON()).toEqual({ surface: 'dashboard' });
+      // No code, no session, no data token: nothing rides along but the surface.
+      expect((await start.request().allHeaders()).authorization).toBeUndefined();
+      const answer = (await start.json()) as EngagementStartResponse;
+      expect(claims(answer.token)).toMatchObject({ surface: 'dashboard', cohort: 'public' });
+      expect(Object.keys(claims(answer.token)).sort()).toEqual(['cohort', 'expiresAt', 'issuedAt', 'nonce', 'notBefore', 'surface']);
+      if (secret) {
+        expect(signedWith(answer.token, secret), 'the token is signed under ENGAGEMENT_SECRET').toBe(true);
+        expect(signedWith(answer.token, `${secret}-other`)).toBe(false);
+      }
+      const visible = await page.waitForResponse(isEvent('visible'), { timeout: 30_000 });
+      expect(visible.status()).toBe(204);
+      expect((await visible.request().allHeaders()).authorization).toBeUndefined();
+
+      // Moving between Sada, Karta and Još only changes the fragment: the same document, the same visit.
+      for (const hash of ['#layer=u-pokretu', '#layer=kultura', '#layer=grad-sada']) {
+        await page.evaluate((h) => { location.hash = h; }, hash);
+        await page.waitForTimeout(700);
+      }
+      // The same milestone again is answered alike and never counted twice.
+      const replay = await page.evaluate(async ({ path, token }) => {
+        const res = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token, milestone: 'visible' }) });
+        return res.status;
+      }, { path: ENGAGEMENT_EVENT_PATH, token: answer.token });
+      expect(replay).toBe(204);
+      expect(seen.filter((s) => s.path === ENGAGEMENT_START_PATH).map((s) => [s.body.surface, new URL(s.page).pathname])).toEqual([['dashboard', '/']]);
+
       const after = await counts(request);
-      expect(delta(before, after, 'page_visible|kiosk-setup|public')).toBe(1);
-      expect(delta(before, after, 'page_engaged|kiosk-setup|public')).toBe(1);
+      expect(delta(before, after, 'page_visible|dashboard|public')).toBe(1);
+      // Every counter that moved is the public cohort's: the session cohorts left with the screens.
+      const moved = [...after.keys()].filter((key) => delta(before, after, key) !== 0);
+      expect(moved.filter((key) => !key.endsWith('|public'))).toEqual([]);
     } finally {
       await context.close();
     }
   });
 
-  test('a live session counts under its own cohort with its data token, the running screen never, the code hop not at all', async ({ browser, request }) => {
-    const before = await counts(request);
-    const kioskContext = await ordinary(browser);
-    const phoneContext = await ordinary(browser, 'Pixel 7');
+  test('about counts under public; landing, code-entry, kiosk-setup and a cohort in the body are refused with 400', async ({ browser }) => {
+    const secret = engagementSecret();
+    const context = await ordinary(browser);
     try {
-      const { kioskUrl } = await provisionKiosk(request, APP_URL);
-      const kiosk = await kioskContext.newPage();
-      await kiosk.setViewportSize({ width: 1920, height: 1080 });
-      const kioskSeen = watch(kiosk);
-      // The collector's own chunk (not the small hooks module every page carries).
-      const collectorLoads: string[] = [];
-      kiosk.on('request', (r) => { const path = new URL(r.url()).pathname; if (/\/assets\/engagement-(?!hooks)/.test(path)) collectorLoads.push(path); });
-      await kiosk.goto(kioskUrl);
-      const { scanUrl } = await readPairing(kiosk, APP_URL);
-      const phone = await phoneContext.newPage();
-      const phoneSeen = watch(phone);
-      const started = phone.waitForResponse(isStart, { timeout: 60_000 });
-      await unlockOnPhone(phone, scanUrl, '10 minuta');
-      const start = await started;
-      expect(start.status()).toBe(200);
-      expect(start.request().postDataJSON()).toEqual({ surface: 'dashboard' });
-      const dataToken = await readDataToken(phone);
-      expect(dataToken).toBeTruthy();
-      expect((await start.request().allHeaders()).authorization).toBe(`Bearer ${dataToken}`);
-      const answer = (await start.json()) as EngagementStartResponse;
-      // The token names the cohort only: no room, no screen, no data token.
-      expect(claims(answer.token)).toMatchObject({ surface: 'dashboard', cohort: 'session-venue' });
-      expect(JSON.stringify(claims(answer.token))).not.toContain(dataToken!);
-      const visible = await phone.waitForResponse(isEvent('visible'), { timeout: 30_000 });
-      expect(visible.status()).toBe(204);
-      expect((await visible.request().allHeaders()).authorization).toBeUndefined();
-      const after = await counts(request);
-      expect(delta(before, after, 'page_visible|dashboard|session-venue')).toBe(1);
-      // The code page handed over to /d/ without a collector of its own; the running screen asked for nothing.
-      expect(phoneSeen.filter((s) => s.path === ENGAGEMENT_START_PATH).map((s) => [s.body.surface, new URL(s.page).pathname])).toEqual([['dashboard', '/d/']]);
-      expect(kioskSeen).toEqual([]);
-      expect(collectorLoads, 'a running screen never even loads the collector').toEqual([]);
+      const page = await context.newPage();
+      // A page in DEV runs no collector of its own, so the requests below are the only engagement traffic of this
+      // document; they carry no ?DEV themselves, and the Worker judges each as it would any page's.
+      await page.goto('/privatnost/?DEV');
+      for (const surface of ['landing', 'code-entry', 'kiosk-setup']) {
+        expect(await askStart(page, { surface }), surface).toEqual({ status: 400, json: { error: 'bad-request' } });
+      }
+      expect(await askStart(page, { surface: 'dashboard', cohort: 'session-venue' }), 'a cohort named by the page').toEqual({ status: 400, json: { error: 'bad-request' } });
+
+      const about = await askStart(page, { surface: 'about' });
+      expect(about.status).toBe(200);
+      const aboutToken = (about.json as EngagementStartResponse).token;
+      expect(claims(aboutToken)).toMatchObject({ surface: 'about', cohort: 'public' });
+      if (secret) expect(signedWith(aboutToken, secret)).toBe(true);
+
+      // A bearer from an old tab changes nothing: the Worker reads no credential, and the cohort stays public.
+      const bearer = await askStart(page, { surface: 'dashboard' }, { authorization: 'Bearer old-session-data-token' });
+      expect(bearer.status).toBe(200);
+      expect(claims((bearer.json as EngagementStartResponse).token)).toMatchObject({ surface: 'dashboard', cohort: 'public' });
     } finally {
-      await phoneContext.close();
-      await kioskContext.close();
+      await context.close();
     }
   });
 });

@@ -32,8 +32,8 @@ describe('weatherStatus', () => {
     const warm = observation({ temp: 21.4, weather: 'vedro' });
     expect(weatherStatus(hr, { 'dhmz-now': warm }, NOW)).toMatchObject({ temp: '21,4 °C', tempShort: '21 °C' });
     // Just under zero the whole degree is 0, never "-0" (seen in the header chip on a 5 Dec 2026 evening at -0,4 °C).
-    expect(weatherStatus(hr, { 'dhmz-now': observation({ temp: -0.4, weather: 'oblačno' }) }, NOW).tempShort).toBe('0 °C');
-    expect(weatherStatus(hr, { 'dhmz-now': observation({ temp: -0.6, weather: 'oblačno' }) }, NOW).tempShort).toBe('−1 °C');
+    expect(weatherStatus(hr, { 'dhmz-now': observation({ temp: -0.4, weather: 'oblačno' }) }, NOW)?.tempShort).toBe('0 °C');
+    expect(weatherStatus(hr, { 'dhmz-now': observation({ temp: -0.6, weather: 'oblačno' }) }, NOW)?.tempShort).toBe('−1 °C');
     expect(weatherStatus(en, { 'dhmz-now': warm }, NOW)).toMatchObject({ temp: '21.4 °C', aria: 'vedro, 21.4 °C, sunset 19:16' });
   });
   it('marks a stale copy and says since when, in the same word the status badge uses', () => {

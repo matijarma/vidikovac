@@ -475,9 +475,9 @@ describe('the token: per document, replaced only while nothing was sent on it', 
     expect(handle.status()).toBe('stopped');
   });
 
-  it('a dashboard token is never replaced (the session bounds it)', async () => {
+  it('a dashboard token is never replaced', async () => {
     const h = harness({ start: numberedStarts() });
-    const handle = h.start({ surface: 'dashboard', bearer: 'dt' });
+    const handle = h.start({ surface: 'dashboard' });
     await h.advance(1_000);
     h.hide();
     await h.advance(ENGAGEMENT_TOKEN_TTL_MS);
@@ -760,7 +760,7 @@ describe('engage: the collector loads after the page', () => {
   it('remembers a pause from before the module arrived', async () => {
     const h = harness();
     const module = deferred();
-    const handle = engage({ surface: 'dashboard', bearer: 'dt' }, () => module.promise);
+    const handle = engage({ surface: 'dashboard' }, () => module.promise);
     handle.setActive(false);
     module.resolve({ startEngagement: (o) => h.start(o) });
     await h.advance(60_000);

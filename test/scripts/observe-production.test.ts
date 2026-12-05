@@ -25,7 +25,6 @@ import type { WallRow, WallSample } from '../../e2e/wall';
 import type { PageInventory, RawInventory } from '../../e2e/inventory';
 import type { ExpiryReading } from '../../e2e/inventory';
 import type { CalmMotionReading } from '../../e2e/wall';
-import type { ScanOk } from '../../worker/protocol';
 import { skippedTextCensus } from '../../app/src/city/nearby';
 import { REVEAL_GAP_BEATS } from '../../shared/kiosk/takt';
 import {
@@ -994,8 +993,16 @@ function observe(argv: string[], options: FakeOptions = {}) {
 const files = (dir: string): string[] => readdirSync(dir).flatMap((f) => (statSync(join(dir, f)).isDirectory() ? files(join(dir, f)).map((g) => `${f}/${g}`) : [f]));
 const read = (dir: string, f: string): string => readFileSync(join(dir, f), 'utf8');
 
+/** The retired POST /api/scan success body (worker/protocol.ts ScanOk until the December 2026 rework deleted sessions),
+ *  kept here as the fixture shape the observer still parses. */
+interface ScanOk {
+  roomId: string; ticket: string; beaconType: 'kiosk' | 'phone'; venueType: string | null; area: string | null;
+  expiresAt: number; participants: number; screenLabel: string | null;
+  screen?: { kind: 'temporary' | 'venue'; expiresAt: number | null; stop: null; dev?: boolean };
+}
+
 describe('R4 DEV expiry', () => {
-  // worker/protocol.ts ScanOk; worker/do/beacon-do.ts grant returns screenMetadata() here.
+  // The retired ScanOk; worker/do/beacon-do.ts (deleted) returned screenMetadata() here.
   const scan = (dev?: true): ScanOk => ({
     roomId: 'fixture-room-private', ticket: 'fixture-ticket-private', beaconType: 'kiosk', venueType: 'ostalo',
     area: 'zagreb', expiresAt: T0 + SESSION_LENGTH_MS, participants: 1, screenLabel: 'Fixture',
