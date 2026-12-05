@@ -8,10 +8,6 @@ Find your tram. Discover an exhibition. Check what is happening around you. Then
 
 [Try the prototype](https://zagreb.aningfilm.hr) · [Run locally](#run-locally) · [Under the hood](#under-the-hood) · [Project proposal](docs/prijava/prijedlog-projekta.md)
 
-![The public city screen at Trg bana J. Jelačića: the place and one written sentence in the header, a map framed around the place with every tram and bike station, the Nearby list (U blizini) with the next departure, tonight's last trams and tomorrow's first tram, the scanning card and the safety footer.](docs/readme/wall-en-light-1280.webp)
-
-*Actual application, English interface, September 23, 2026. Source data is real; pairing credentials are masked. This is an example capture, not current information.*
-
 ## A reason to look up
 
 City information should help people inhabit their city, not keep them inside an app.
@@ -165,7 +161,7 @@ npm run check:artefacts        # Fails when ZET's feed is newer than the committ
 
 Keep the network, trip index, schematic and expectation on the same GTFS feed version; tests guard compatibility, and `npm run check:artefacts` names the difference (`--offline` skips its one HEAD request to ZET). City catalogue generation reuses cached downloads; `npm run build:city -- --fresh` fetches them again. The ordinary application build does not refresh upstream datasets.
 
-Manual dwell settings live in [`stop-dwell-overrides.json`](app/public/data/stop-dwell-overrides.json), read directly by the engine without a data-generation step. See [verification and maintenance notes](docs/kaj-verification.md) for their format and network exceptions.
+Manual dwell settings live in [`stop-dwell-overrides.json`](app/public/data/stop-dwell-overrides.json), read directly by the engine without a data-generation step. See [verification and maintenance notes](docs/history/kaj-verification.md) for their format and network exceptions.
 
 </details>
 
@@ -193,9 +189,9 @@ npm run frames:sample -- <recordings>/2026/09/21 --from 151500 --to 154459 --out
 E2E_KIOSK_URL=<screen setup URL> npm run observe:production -- --minutes 10
 ```
 
-Run build and browser work sequentially: browser tests manage local servers sharing the built app. Coverage includes single-use codes, presentation acknowledgement and takeover, expiry that clears the session, source recovery and lightweight mode. See the [verification record](docs/kaj-verification.md).
+Run build and browser work sequentially: browser tests manage local servers sharing the built app. Coverage includes single-use codes, presentation acknowledgement and takeover, expiry that clears the session, source recovery and lightweight mode. See the [verification record](docs/history/kaj-verification.md).
 
-The acceptance tier, the tram-path grader (`replay:grade`, exit code 1 while a row misses its target) and the frame sampler (`frames:sample`, never into `recordings/`; `--readme-only <fixture-dir>` regenerates only the fixture's README) are described with their thresholds and measured values in [docs/kaj-verification.md](docs/kaj-verification.md), section "Prihvaćanje, companion 2026-09". The production observer only reads: it needs an existing screen's setup URL in the environment and never creates a screen, presents or opens settings. Since October 2026 its `departures` row expects the fitted count of departures (three, or two beside a first, last or notice row) and it has one more row, `silent-departures`, which stays at zero while the twin reports the fleet silent. `replay-twin.mjs` and `thin-spot.mjs` are described with their thresholds and measured values in the section "Prihvaćanje, nadogradnja 2026-10" of the same document.
+The acceptance tier, the tram-path grader (`replay:grade`, exit code 1 while a row misses its target) and the frame sampler (`frames:sample`, never into `recordings/`; `--readme-only <fixture-dir>` regenerates only the fixture's README) are described with their thresholds and measured values in [docs/history/kaj-verification.md](docs/history/kaj-verification.md), section "Prihvaćanje, companion 2026-09". The production observer only reads: it needs an existing screen's setup URL in the environment and never creates a screen, presents or opens settings. Since October 2026 its `departures` row expects the fitted count of departures (three, or two beside a first, last or notice row) and it has one more row, `silent-departures`, which stays at zero while the twin reports the fleet silent. `replay-twin.mjs` and `thin-spot.mjs` are described with their thresholds and measured values in the section "Prihvaćanje, nadogradnja 2026-10" of the same document.
 
 Deployment uses **`git push` to `main` → Cloudflare Workers Builds**, not `wrangler deploy`. A production `SESSION_SECRET` is required. Unset `APP_ENV` means production; `E2E_ADMIN_BYPASS` works only with `APP_ENV=test`. The retired `NETWORK_CHECK` cannot enable test mode. Operator routes `/api/admin/*` and `/stats` (the raw counters and the tram model's live tables) require Cloudflare Access; unauthorised requests receive 404. The public report `/statistika/` needs no access. Workers.dev and preview URLs are disabled.
 
@@ -215,19 +211,20 @@ The broader proposal would reuse screens venues already own, bring local publish
 - [Rework, December 2026](docs/rework-2026-12.md): after the City declined the application on 4 December 2026, the app becomes a free, open web app run personally on Cloudflare's free plan, without public screens or sessions; its [execution plan](docs/rework-2026-12-plan/README.md) is in progress.
 - [Statistics recovery](docs/statistics-recovery-2026-11.md): the implementation waves, measurement contracts and qualification gates; [recovery operations](docs/recovery-operations.md): private state snapshots and isolated restore verification.
 - [Transit episodes](docs/transit-episodes.md): bounded passage evidence, independent history, planner candidates and integration requirements.
-- [P4 integration](docs/x4-integration.md): production observation wiring, validation and release boundaries.
-- [W3 integration](docs/w3-integration.md): profile-3 recovery, epoch isolation, retention and snapshot capacity, and coordinator handoff.
+- [P4 integration](docs/history/x4-integration.md): production observation wiring, validation and release boundaries.
+- [W3 integration](docs/history/w3-integration.md): profile-3 recovery, epoch isolation, retention and snapshot capacity, and coordinator handoff.
 - [Public transit statistics API](docs/statistika-v2-api.md): catalogue, historical filters, evidence limits and the legacy API.
-- [Architecture](docs/arhitektura.md), [public screens](docs/kiosk.md), and [sources and licences](docs/izvori.md): technical and operational detail.
-- [Companion brief](docs/companion-2026-09-22.md): the research, interviews and plan of the September 22 round.
-- [Upgrade brief, October 2026](docs/upgrade-2026-10.md): the round that added an expectation of the city, the operator's own voice and more local facts.
-- [Reveal brief, October 2026](docs/reveal-2026-10.md): the round that brings the city to the screen: one departures line, a reveal scheduler on the wall's beat, and more local facts.
-- [Snimka brief, October 2026](docs/snimka-2026-10.md): the public replay of the ZET strike of 28 to 30 September 2026 at `/snimka/`, built from the recordings with the product's own engine.
-- [When the city stops matching the model](docs/unexpected-city-2026-09-27.md): development note of 27 September on the layer the architecture lacks: an expectation of the city, a measure of surprise, and a voice that changes when sources are healthy but the world is not.
+- [Architecture](docs/arhitektura.md) and [sources and licences](docs/izvori.md): technical and operational detail.
+- [Public screen setup record](docs/history/kiosk.md): how the September prototype was set up and verified.
+- [Companion brief](docs/history/companion-2026-09-22.md): the research, interviews and plan of the September 22 round.
+- [Upgrade brief, October 2026](docs/history/upgrade-2026-10.md): the round that added an expectation of the city, the operator's own voice and more local facts.
+- [Reveal brief, October 2026](docs/history/reveal-2026-10.md): the round that added one departures line, a reveal scheduler on the wall's beat, and more local facts.
+- [Snimka brief, October 2026](docs/history/snimka-2026-10.md): the public replay of the ZET strike of 28 to 30 September 2026 at `/snimka/`, built from the recordings with the product's own engine.
+- [When the city stops matching the model](docs/history/unexpected-city-2026-09-27.md): development note of 27 September on the layer the architecture lacks: an expectation of the city, a measure of surprise, and a voice that changes when sources are healthy but the world is not.
 - [Development history](docs/history/README.md): executed plans and dated implementation records, from the [city-data upgrade](docs/history/upgrade-city-2026-09-18.md) and the [readable-city refinement](docs/history/readable-city-2026-09-20.md) to the execution files of the companion and October rounds.
 - [Submitted proposal](docs/prijava/prijedlog-projekta.md): the public-service vision and funded deliverables. It is a submission record, not a current UI specification; its hosted page, [/prijava/](https://zagreb.aningfilm.hr/prijava/), can show dated [development notes since submission](docs/prijava/razvojne-biljeske.md) as an optional layer.
 
-Several supporting documents are in Croatian. Dated implementation records describe their own revisions. The [September 17 redesign](docs/history/redesign-2026-09-17.md) establishes the replacement of the historical [previous design system](newdesignsystem.md); earlier material under `docs/superpowers/` is history, not current visual guidance.
+Several supporting documents are in Croatian. Dated implementation records describe their own revisions. The [September 17 redesign](docs/history/redesign-2026-09-17.md) establishes the replacement of the historical [previous design system](newdesignsystem.md). The [earliest plans and specification](docs/history/superpowers/) are also in the history archive.
 
 ## Licence and authorship
 

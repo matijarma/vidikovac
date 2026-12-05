@@ -1,6 +1,6 @@
 # The reveal pass (October 2026): execution files
 
-These files are the execution plan referenced by `docs/reveal-2026-10.md` §4 (the packages) and §5 (lanes, seams, rules, the execution package). The brief is the master; each file here is one package with its own agent brief, and the pass runs as three deploys in sequence: DR1 (R0 and R1 in parallel from the base, one integration, one gate, one push), DR2 (R2 alone from DR1's commit), DR3 (R3 and R4 in parallel from DR2's commit).
+These files are the execution plan referenced by [the reveal brief](../reveal-2026-10.md) §4 (the packages) and §5 (lanes, seams, rules, the execution package). The brief is the master; each file here is one package with its own agent brief, and the pass runs as three deploys in sequence: DR1 (R0 and R1 in parallel from the base, one integration, one gate, one push), DR2 (R2 alone from DR1's commit), DR3 (R3 and R4 in parallel from DR2's commit).
 
 | File | Package | Brief | Deploy | Model |
 |---|---|---|---|---|
