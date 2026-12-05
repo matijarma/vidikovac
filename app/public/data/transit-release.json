@@ -1,7 +1,7 @@
 {
  "schema": 1,
  "builderVersion": 2,
- "releaseId": "000398-42e4f883e197290b",
+ "releaseId": "000398-641206be24f23aaa",
  "feedVersion": "000398",
  "sourceZipSha256": "04f86825d5056f003afc61a0849c8b7cea51de7b6c964e8f185958c4012851ee",
  "builtAt": "2026-11-26T11:01:12.000Z",
@@ -18,9 +18,9 @@
   "observationTimetableSha256": "7f7940edf7a1c00b20e90ab662333d44ae8ef0b903b49d6011fdbe4af7b0eb66"
  },
  "departures": {
-  "from": "2026-11-27",
-  "through": "2026-12-11",
-  "validUntil": "2026-12-12T04:19:50.000Z"
+  "from": "2026-12-04",
+  "through": "2026-12-18",
+  "validUntil": "2026-12-19T04:19:50.000Z"
  },
  "zet": {
   "id": "zet-schedule",
@@ -30,170 +30,170 @@
   "kind": "schedules",
   "status": "live",
   "count": 3803,
-  "fetchedAt": "2026-11-28T12:21:15.113Z",
+  "fetchedAt": "2026-12-05T06:15:52.038Z",
   "chunks": [
    {
-    "hash": "d8a97bde262e512232beaa0a5233ac8caca129e82041bb9c4d69000f402a0fa1",
+    "hash": "11e0423739f548cc24a7c6b4e68591aa44174cf851e0219aceecce66f1708f33",
     "bytes": 1439930,
     "part": "00"
    },
    {
-    "hash": "5896a10f9aa746a6ba81daeb03904827932b7bce7b469b39395dab9d18d11ae9",
+    "hash": "c81a7bd99cb3fd41d1b8d34423313396a4010350f1990804524fffb318321eb2",
     "bytes": 1638855,
     "part": "01"
    },
    {
-    "hash": "89ef4ca738b485faa585f3b48dda96b7ffcbc86514217d8cf9e5fb4a511d104f",
+    "hash": "43c622f18527f89412868ba6a5aced8263ba2f58708055898138883ad795d0b7",
     "bytes": 1953807,
     "part": "02"
    },
    {
-    "hash": "f4e2bd93e50eb169709564866c8927fa9afdd31acb19dad24dcc972220ec1b1f",
+    "hash": "9e4c4ee26bb8d6acbb64cec848605585f7c19dfb93ba8f6b8bbde09f1cf48486",
     "bytes": 2142959,
     "part": "03"
    },
    {
-    "hash": "2ed6790574d0587e058847774749b031c7fb1ef8d4b482961991c9a1b00ebfee",
+    "hash": "cc2eb7ff4bc4de3869481ca2ec6be06f6f42df4e02890f152ea982f4a613a962",
     "bytes": 1917382,
     "part": "04"
    },
    {
-    "hash": "3cf7359b19b8f0f33d82678a7a573f0e4106aaac0a3fe1cd9023e4ad4d896ee5",
+    "hash": "54d6e6b7e2c6f7797c8200736bc89f8f49343de143b8eb67aff5fa4f7874641c",
     "bytes": 2402427,
     "part": "05"
    },
    {
-    "hash": "47dda26cd8019eb4c9e78ee8c885e3d226157c12011fc9b0f23ab6110a69d894",
+    "hash": "2333acd9d8ec27e0f5afd61a7031b4ac51d5c16c56fe1105b861631e136cb5b9",
     "bytes": 2647944,
     "part": "06"
    },
    {
-    "hash": "fb4b7c26d3f630876d13885b463b2cad31dd3aa2b347b9b62c61ede67a5adcfc",
+    "hash": "de27b0510d53342bc1d2e0927f510dc5ff8e7ccf95c079ce28be618ed48b8b96",
     "bytes": 2605281,
     "part": "07"
    },
    {
-    "hash": "890563fca1a41b1a9f1326e07d8594ce0d3223254fc80edce5f466c5e21cc3c5",
+    "hash": "220792de318ae4531a74e891d09f0ac4ce129c6e57fd7afec12dbcbc0c45cfde",
     "bytes": 2598513,
     "part": "08"
    },
    {
-    "hash": "0837019fd4088305eeaffdfb1f485206f15b9bef43932879f6aa8df487ee574a",
+    "hash": "2a3a447b9a30b3a246d10d5e652444ed174bf2e0b30489c10b07afb1ad1849b4",
     "bytes": 2175586,
     "part": "09"
    },
    {
-    "hash": "138a5348b1c60cdcca7da24f767bce39f536a6aca8bd6043d2ed82a11cb2ef24",
+    "hash": "b21eb44893903a467f9173e491f84b1c2383fd58bfa8be210f283b607120cf8f",
     "bytes": 2359569,
     "part": "10"
    },
    {
-    "hash": "3da979051cd2c0cf54a9dabe5a90654a6583da099e0d0c735d9fa2d382e3a159",
+    "hash": "dd4f120a8b59fd36487ba3119f9b486ac3810772cb385c4746244127ccbfe3b7",
     "bytes": 1862591,
     "part": "11"
    },
    {
-    "hash": "3572c1aae7876a511b112c9430923c09ed9184ec101bc081a87f0253dbf281eb",
+    "hash": "8c483dd68ddc89f55d04f9bad941dfea50648dc53a86aa5ec39271f20f659c97",
     "bytes": 1618328,
     "part": "12"
    },
    {
-    "hash": "ef53a5c88affb798ee20addddf8672e41ff1316076a57a922cb90b6819590b2c",
+    "hash": "4624e23d2ba7585557e03c29c537f760d78e10b276576bea3e568fc1ffd4385e",
     "bytes": 1652658,
     "part": "13"
    },
    {
-    "hash": "11c1b165b3ad49ebb64350678fe15ea041c06c41c1ead7113ce0e33bc0eaf2ec",
+    "hash": "97b0a87fd50a1dc6a9f2d262ac56350be91213d07d8ebebff2295c53f51ddb1f",
     "bytes": 1362047,
     "part": "14"
    },
    {
-    "hash": "17aeb6593de98d071b12cedec77cb996c7dee1aed4216ae1c166a31b22aa89b2",
+    "hash": "c3dd8dba8e253a9af4d0b5a27ca539cbabc63f8fc4604e218a71dae28f10e692",
     "bytes": 1088906,
     "part": "15"
    },
    {
-    "hash": "48464c75245773d6b70cbf3185de2d64e0349c570c0637d3bef838e3e9a39291",
+    "hash": "363269dbb3de439bbed498e021ba3fb4828c80bece698018d91b1c24be7f48c2",
     "bytes": 952360,
     "part": "16"
    },
    {
-    "hash": "20e48ed8323624b96b2846d1bd664e8b7128a80c512ba1ef14b9e648311623a8",
+    "hash": "35b943260a0a095ddbfd48844f31bce49afe1ad556399424025dd512425f1096",
     "bytes": 867927,
     "part": "17"
    },
    {
-    "hash": "c8bf758750575b44b4025f6d4ef009298cab7cb1440f07623127c756c582ced9",
+    "hash": "135f2f1882594c63d9517184d69a8dda0f34c7db0d473669c99b0c35e088dff3",
     "bytes": 596716,
     "part": "18"
    },
    {
-    "hash": "a7a129eb384d41c7f6b0e318eae61e148a12462031cc1988cfec867b7dea6169",
+    "hash": "9d14da2f80d903aa258ca1cbc9b94add89c8b5ff9ca5e65b738f5343d08b4b70",
     "bytes": 465528,
     "part": "19"
    },
    {
-    "hash": "6e5af3c7f9684e184343575bd76616804bc14819b88506f9cfe0199af09fe973",
+    "hash": "64582d45aef052204c932f597d95bfec0860fd369db19563a9cdcae49775208f",
     "bytes": 307549,
     "part": "20"
    },
    {
-    "hash": "0b162de5de97778a2a433c87a867c2b5502e2e78112445c011c6423b7fa8ca53",
+    "hash": "a3eea2b4f58d477cd609c03f6f6d6a6fa749e72076e92fa783aa1968e9ac76f0",
     "bytes": 174482,
     "part": "21"
    },
    {
-    "hash": "6c5b352504c5a47a624e51b97ef519968ed22f6c25a1ad697ca027657b8cab2d",
+    "hash": "b2ba09f8daebe231f4a457c49eba6197eaa6ef2705d9f0aca5f5e1247037feab",
     "bytes": 265962,
     "part": "22"
    },
    {
-    "hash": "7663972b0e740d5c9cab686003f792ac218b59814da5ccf4028de83174e55868",
+    "hash": "15fe3dc3466af57d8ec5b101551de0dc92fab3a440f7a1b80b77497c516a7b78",
     "bytes": 302326,
     "part": "23"
    },
    {
-    "hash": "364edbdafde875c9c201ca2ab6e2c0cf6370b2f5669b417c0ad20dccb0c0221e",
+    "hash": "1d21e65cc670e835b4b97ba4867f5cd69f7ca21c91dd572d5fdcba3aaf756d14",
     "bytes": 526329,
     "part": "24"
    },
    {
-    "hash": "e249d131cd4c4d85dd64975701379cc800679d0e41d479b6d657f976ce33a66b",
+    "hash": "f5457725c08ec777769ef238624d2ad6b0739f173180bf95b27c586990fe167e",
     "bytes": 428805,
     "part": "25"
    },
    {
-    "hash": "3a91669fba14c9384449c4ab1aa936beabbc09f971ae2faa01a154b0b9548ef5",
+    "hash": "4af097b6a41df64ced9954726af87d25f15509a4227293e3255cb7ea7923a347",
     "bytes": 565396,
     "part": "26"
    },
    {
-    "hash": "9dd3cf9914484c68b3cb281dba3b5595ac60c17bd20d888d373c4e7c433d4b58",
+    "hash": "640a8c50a8ad868ab08366c0247cd14ed405aac552e74e12d4e83028c161a22e",
     "bytes": 774259,
     "part": "27"
    },
    {
-    "hash": "cc5be05bcbec5f7112ffd41a6393da984c0b2a676e06d571d5f2930dec61dcee",
+    "hash": "536aad56fffdfeda40b95f7651fd0dca1a6be9de560c404672d25a0611dcdf43",
     "bytes": 913473,
     "part": "28"
    },
    {
-    "hash": "95938a0665b0e8185d553427144df0786c453ff7ecca148b53a9c19b79c006fd",
+    "hash": "c04c1ab420b2a5559be3947b4ec2a47f938f841fc0684319ee4488d9838a97a7",
     "bytes": 948361,
     "part": "29"
    },
    {
-    "hash": "6ec42a067142fb23185541621c1aab9a6a996a1d78f4d399a4882e81799d7254",
+    "hash": "6081cd2259ec2b3b5ef3286f3e0d986e129d60f0effb3c7fa57cea49c73b72b0",
     "bytes": 1160856,
     "part": "30"
    },
    {
-    "hash": "491bd3b050e35f6ea1a1c492249ddb1e2a34436a41ba66309f14640a975ade1b",
+    "hash": "b68c520060dcfa23b540c7501b71b5f14ba2ad0adc73582eadfe9e0e737fe1e2",
     "bytes": 1405941,
     "part": "31"
    },
    {
-    "hash": "96466998c099f53e4d4363229ae56d36d3eda75f3d88129e5a838141ac12a9aa",
+    "hash": "cd6ffdbb7f4d1e93d2cbc672db0a2d7de664496b765498a7c7b0b6ff8f926870",
     "bytes": 332
    }
   ],
