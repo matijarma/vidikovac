@@ -9,10 +9,10 @@ import { escapeHtml as e } from '../ui/dom/escape';
 import { mountField } from './field';
 import type { Composition } from './layout';
 import { codeBlockMarkup, hintMarkup } from './markup';
-import { fill, type KioskStrings } from './strings';
+import { fill, type KioskStrings } from '../common/strings';
 import { serviceNumbers, serviceStateOf } from '../../../shared/city/service-state';
 import { serviceVars } from '../city/sentence';
-import { mountTimeline, type TimelineView } from './timeline';
+import { mountTimeline, type TimelineView } from '../common/timeline';
 import type { TaktReveal } from '../../../shared/kiosk/takt';
 import { MAP_MIN_HEIGHT_PX } from '../map/frame';
 
@@ -78,7 +78,7 @@ export interface InvitationModel {
   reveal: TaktReveal | null; next: readonly NearbyRow[];
   /** One synchronous beat decision using the current fit; not retained for later layout refits. */
   selectReveal?: TimelineView['selectReveal'];
-  /** R3: DHMZ's radar crop around Zagreb in the map's lower left (kiosk/local.ts radarNow, radarInsetShown); null without a fresh radar item or under lagano. */
+  /** R3: DHMZ's radar crop around Zagreb in the map's lower left (common/local.ts radarNow, radarInsetShown); null without a fresh radar item or under lagano. */
   radar: { src: string; shown: boolean } | null;
 }
 export interface InvitationHandle {

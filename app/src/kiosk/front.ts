@@ -1,6 +1,6 @@
 // The panels of the paired compositions (kiosk/paired.ts: the paired Sada's
 // main column and the compact rails' one summary). The invitation's front is
-// the "U blizini" list (kiosk/timeline.ts), not these. Each panel is a list a
+// the "U blizini" list (common/timeline.ts), not these. Each panel is a list a
 // person in front of the screen can use, with its credit and never a fetch,
 // update or observation time (companion brief §12). Pure: readers in, HTML
 // strings out; kiosk/paired.ts mounts the panels and its row fitter hides the
@@ -23,26 +23,26 @@ import type { I18n } from '../i18n/i18n';
 import { dataNumber, dataText } from '../panels/panel';
 import { routeEnds } from '../transport/catalogue';
 import { escapeAttribute, escapeHtml } from '../ui/dom/escape';
-import { clock, dayKey, dayMonth, fmtDistance, fmtNumber, sameZagrebDay, weekdayDayMonth, zagrebDayAfter } from './format';
+import { clock, dayKey, dayMonth, fmtDistance, fmtNumber, sameZagrebDay, weekdayDayMonth, zagrebDayAfter } from '../common/format';
 import {
   byModule, cleanCondition, closuresByDistance, isLive, linesAtStop, NEARBY_CLOSURE_M, nearbyVehicleCount, nextSession,
   routeDelays, sourceState, worksInKvart, type LinesBoard, type SourceState,
-} from './local';
+} from '../common/local';
 import { delayWord } from '../layers/shared';
-import { arrivalsEmptyText, type BoardSubject } from './arrivals';
-import { GAZETTE_CONTENTS_TITLE, rankedExceptions, zetNotices } from './exceptions';
-import { kBadge } from './markup';
-import { fill, plural, type KioskStrings } from './strings';
-import { districtLabel } from './districts';
+import { arrivalsEmptyText, type BoardSubject } from '../common/arrivals';
+import { GAZETTE_CONTENTS_TITLE, rankedExceptions, zetNotices } from '../common/exceptions';
+import { kBadge } from '../ui/badge';
+import { fill, plural, type KioskStrings } from '../common/strings';
+import { districtLabel } from '../common/districts';
 import type { Composition } from './layout';
 import type { ActiveVenue } from '../../../shared/city/events';
 import { venueOutsideZagreb, cultureEvents as clientCultureEvents, upcomingEvents, ongoingEvents } from '../layers/kultura';
 import { uniqueByTitleStart } from '../city/curated';
 import { weatherMarkup } from './markup';
-import { weatherNow } from './local';
+import { weatherNow } from '../common/local';
 import { weatherIcon } from '../experience/weather-icon';
 import { iconMarkup } from '../ui/icons';
-import { externalHtml, optionalExternal } from './external';
+import { externalHtml, optionalExternal } from '../common/external';
 import type { ExternalTextKind } from '../../../shared/kiosk/external-text';
 import { vetExternal } from '../../../shared/kiosk/external-text-boundary';
 
@@ -352,7 +352,7 @@ function linesRows(input: FrontInput, board: LinesBoard): FrontRow[] {
   });
 }
 
-/** The card's own reading of the city's exceptions (kiosk/exceptions.ts holds
+/** The card's own reading of the city's exceptions (common/exceptions.ts holds
  *  the filter and the order the header's line reads too): as many rows as the
  *  box was given, and how many were left over for the meta to count. A screen
  *  set to a stop reads its own lines first -- the count of the rest stays the

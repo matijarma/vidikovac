@@ -16,7 +16,7 @@
 import { DEFAULT_PLACE_STOP_ID, derivePlace, type ScreenPlace } from '../../../shared/city/place';
 import type { ScreenStop } from '../core/contracts';
 import type { SavedStore } from '../core/saved-store';
-import { rankStops, routeType, stopById } from '../kiosk/stops';
+import { rankStops, routeType, stopById } from '../common/stops';
 import { defaultLocation, type LocationContext } from './location';
 
 export { BUS_NEAR_M, TRAM_NEAR_M } from '../../../shared/city/place';

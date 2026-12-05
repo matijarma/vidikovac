@@ -21,7 +21,7 @@ import { haversineKm } from './geo';
  * One bike-share or parking station (plan T3.2). `free`/`capacity` are the
  * source's own counts, never derived: `null` is "the source has no figure
  * for this station right now", which honest-data keeps distinct from zero
- * free spots. `district` is the same slug `worker/pairing/areas.ts`
+ * free spots. `district` is the same slug `worker/city/areas.ts`
  * defines, present once the worker module can resolve it geometrically.
  */
 export interface MobilityStation {

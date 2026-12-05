@@ -57,7 +57,7 @@ const SETTLE_MS = 30_000;
 const VEHICLES_MS = 10_000;
 /** The proxy page settles on a shorter leash: it is an artefact, never a verdict. */
 const PROXY_SETTLE_MS = 15_000;
-/** How long a touched stop's board may say it is loading: its rows are Sada's own row, whose module loads on the first touch (kiosk/timeline.ts loadStopBoardRows; lane-w-WP2T's handoff: "allow the spec's 5 s"). */
+/** How long a touched stop's board may say it is loading: its rows are Sada's own row, whose module loads on the first touch (common/timeline.ts loadStopBoardRows; lane-w-WP2T's handoff: "allow the spec's 5 s"). */
 const TOUCH_ROWS_MS = 5_000;
 
 const softly = expect.configure({ soft: true });

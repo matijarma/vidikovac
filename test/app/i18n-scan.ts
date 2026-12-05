@@ -10,8 +10,8 @@
 //   - a literal first argument of any `.t(…)` call (`i18n.t('k')`, `ctx.i18n.t('k')`);
 //   - a local wrapper such as `const t = (key) => escapeHtml(i18n.t(\`presentation.${key}\`))`
 //     (app/src/experience/presentation.ts; the prefix is read from the wrapper) or the
-//     pass-through `const t = (key) => i18n.t(key)` of app/src/kiosk/strings.ts;
-//   - app/src/kiosk/strings.ts `group('name', ['a', …])` (kiosk.name.a), `forms('name', 'base')`
+//     pass-through `const t = (key) => i18n.t(key)` of app/src/common/strings.ts;
+//   - app/src/common/strings.ts `group('name', ['a', …])` (kiosk.name.a), `forms('name', 'base')`
 //     (a plural base) and `record([...], (k) => \`prefix${k}\`)`;
 //   - `tr(i18n, 'k')` (transport.k), `trPlural(i18n, 'base', n)` (a plural base under
 //     transport.) and `ct(i18n, 'k')` (city.k: app/src/city/strings.ts is the thin adapter over
@@ -78,7 +78,7 @@ export const DYNAMIC_PREFIXES: readonly string[] = Object.freeze([
 export const MIN_I18N_KEYS = 500;
 
 /** Files whose group()/forms()/record() helpers build kiosk keys. */
-const STRINGS_FILES = new Set(['app/src/kiosk/strings.ts']);
+const STRINGS_FILES = new Set(['app/src/common/strings.ts']);
 /** Helper definitions whose inner `.t(…)` is their implementation, not a reference. */
 const STRINGS_HELPERS = new Set(['group', 'forms', 'record']);
 /** app/src/transport/strings.ts implements tr()/trPlural() over `.t(\`transport.${key}\`)`. */

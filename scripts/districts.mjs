@@ -50,7 +50,7 @@ export const TOLERANCE_STEP_M = 5;
 const USER_AGENT = 'Vidikovac/0.1 (zagreb.aningfilm.hr; kontakt@aningfilm.hr)';
 const DOWNLOAD_TIMEOUT_MS = 30_000;
 
-// The 17 gradske četvrti exactly as worker/pairing/areas.ts's AREAS lists
+// The 17 gradske četvrti exactly as worker/city/areas.ts's AREAS lists
 // them (slug, name, order) -- duplicated here by design: a .mjs build script
 // does not import a .ts module, so this is the one other literal copy the
 // brief allows, and test/feed/districts.test.ts asserts the generated

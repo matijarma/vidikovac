@@ -2,7 +2,7 @@
  * The values of the wall's rows and their static order (docs/reveal-2026-10.md §5.2(a), seam (a)).
  *
  * A row becomes a candidate (`TaktCandidate`); its value is `BASE_VALUE[kind] × imminence × freshness`. The wall's
- * fitter (app/src/kiosk/timeline.ts) keeps the reserved rows, then the most valuable, and drops the least valuable
+ * fitter (app/src/common/timeline.ts) keeps the reserved rows, then the most valuable, and drops the least valuable
  * first. R2 extends this file with the beat scheduler (`takt()`, seam (b)) below this code, without changing it.
  * Pure: the file never reads the clock or the DOM.
  */

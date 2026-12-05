@@ -77,7 +77,7 @@ import { escapeAttribute as a, escapeHtml as e } from '../ui/dom/escape';
 import { morph, reconcile } from '../ui/dom/reconcile';
 import { kindOfRoute } from './exceptions';
 import { clock, dayKey, dayMonth } from './format';
-import { kBadge } from './markup';
+import { kBadge } from '../ui/badge';
 import type { ExternalTextKind } from '../../../shared/kiosk/external-text';
 import { vetExternal } from '../../../shared/kiosk/external-text-boundary';
 import { optionalExternal } from './external';

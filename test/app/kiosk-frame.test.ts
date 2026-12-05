@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import type { ModuleId, ModuleSnapshot } from '../../worker/feed/schema';
 import { frameStrip, PHARMACY_HOURS, stripMarkup } from '../../app/src/kiosk/frame';
 import { createDefaultI18n } from '../../app/src/i18n/create-default-i18n';
-import { kioskStrings } from '../../app/src/kiosk/strings';
+import { kioskStrings } from '../../app/src/common/strings';
 
 const NOW = Date.parse('2026-09-11T12:32:00Z'); // 14:32 in Zagreb, well before sunset
 const STOP = { id: '106_1', name: 'Trg bana J. Jelačića', lon: 15.97726, lat: 45.81286, routes: ['6'] };

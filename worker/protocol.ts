@@ -4,9 +4,14 @@
 import type { Frame } from '../shared/city/frame';
 import type { ScreenPlace, ScreenPlaceInput } from '../shared/city/place';
 import type { PresentationCommand, PresentationResult, PresentationState, ScreenPresentation } from './presentation';
+import type { LayerId } from '../shared/layers';
+import type { ScreenStop } from '../shared/stop-ref';
 
 export type { Frame, FrameStops } from '../shared/city/frame';
 export type { ScreenPlace, ScreenPlaceInput } from '../shared/city/place';
+export { LAYERS, type LayerId } from '../shared/layers';
+export { EXPORT_KINDS, SERVER_EVENTS, TWIN_TICK_DIMS, type ExportKind, type ServerEvent, type TwinTickDim } from '../shared/metric-events';
+export type { ScreenStop } from '../shared/stop-ref';
 
 /** Crockford base32: 0-9 and A-Z without I, L, O, U. 32 symbols, `byte % 32` is unbiased. */
 export const CODE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
@@ -25,16 +30,6 @@ export const BEACON_ID_LENGTH = 8;
 export type BeaconKind = 'kiosk' | 'phone';
 export type VenueType = 'kafic' | 'knjiznica' | 'cetvrt' | 'udruga' | 'zet' | 'ostalo';
 export type Role = 'kiosk' | 'scanner' | 'phone';
-
-export interface ScreenStop {
-  id: string;
-  name: string;
-  lon: number;
-  lat: number;
-  routes: string[];
-  /** One of the 17 gradske četvrti from the stop's coordinates; absent when the stop lies outside every polygon. */
-  district?: string;
-}
 
 export interface ScreenMetadata {
   kind: 'temporary' | 'venue';
@@ -232,30 +227,9 @@ export const CLOSE_REPLACED = 4004;
  */
 export const BEACON_AUTH = 'HMAC-SHA256(utf8(secret), utf8(nonce)) as unpadded base64url';
 
-export type LayerId =
-  | 'grad-sada'
-  | 'u-pokretu'
-  | 'zrak-i-nebo'
-  | 'sigurnost'
-  | 'uprava-i-pravo'
-  | 'kultura';
-
-export const LAYERS: readonly LayerId[] = [
-  'grad-sada',
-  'u-pokretu',
-  'zrak-i-nebo',
-  'sigurnost',
-  'uprava-i-pravo',
-  'kultura',
-];
-
 /** Client-side counter events; anything else is dropped by the room. */
 export const CLIENT_EVENTS = ['panel_open', 'export'] as const;
 export type ClientEvent = (typeof CLIENT_EVENTS)[number];
-
-/** The dim of an 'export' event; shared by the room's allowlist and the app's export actions. */
-export const EXPORT_KINDS = ['copy', 'share', 'ics', 'geojson', 'print'] as const;
-export type ExportKind = (typeof EXPORT_KINDS)[number];
 
 /**
  * Croatian sentences for every ScanError, the single source for the Worker's
@@ -273,73 +247,6 @@ export const SCAN_MESSAGES_HR: Record<ScanError, string> = {
   'rate-limited': 'Previše pokušaja s ove mreže. Pričekaj minutu.',
   revoked: 'Ovaj je zaslon isključen.',
 };
-
-/** Server-truth counter events written by the Worker and the DOs. */
-export const SERVER_EVENTS = [
-  'session_start',
-  'session_end',
-  'scan_fail',
-  'kiosk_online',
-  'source_fetch',
-  'hitno_view',
-  'over_cap',
-  'evaluation',
-  // R-TE3: the twin's tick outcome (dim1 ok|unchanged|error|stale_index|regressed|future, dim2 cold|warm)
-  // and its hindsight error histogram (dim1 horizon 10s|30s|60s, dim2 bucket
-  // lt25|lt50|lt100|lt200|ge200 metres); percentiles on /stats derive from the buckets.
-  // dim1 also carries `overrides_unreadable`, written once per attempt to load
-  // the owner's stop-dwell-overrides.json when it would not parse (I3): not an
-  // outcome of the tick but a fault of the same object, and every hand-written
-  // dwell default is out of the planner for as long as it counts.
-  'twin_tick',
-  'twin_measurement',
-  // Actual acquisition attempts and independent model-processing outcomes.
-  'twin_acquisition',
-  'twin_processing',
-  'twin_hindsight',
-  // Round F: the same graded fixes by sign (dim1 horizon, dim2
-  // ahead_ge50|within50|behind_ge50): the plan ahead of the tram is the
-  // failure the round forbids, so its share is the number /stats leads with.
-  'twin_hindsight_sign',
-  // E3: what the ordering register did this tick (dim1
-  // established|dropped|hold|push|concession|swap, dim2 the kind). Every one
-  // is an EVENT of the tick, because this table sums over the hour: the
-  // standing count of relations is a gauge and stays off the wire. A
-  // concession and a swap are the only two ways a standing order may
-  // reverse, which is what makes an overtake countable at all.
-  'twin_order',
-  // F11: what the planner had to intervene about this tick (dim1
-  // floor|junction_wait|stand_fix|eta_bound_skipped, dim2 the kind). `floor`
-  // is an anchor inside the GPS scatter behind the plan already published,
-  // `junction_wait` a wait booked at a crossing trams actually stop at,
-  // `stand_fix` a tram kept at its platform that the old rule would have
-  // driven off, `eta_bound_skipped` a TripUpdate's "you have departed" the
-  // planner refused to believe about the very next stop.
-  'twin_plan',
-  // R-TE18: the hourly HEAD of ZET's static GTFS against the artefacts' build
-  // time (dim1 current|newer|unknown|error); "newer" is the call to rebuild.
-  'static_watch',
-  // The optional page-engagement collector (shared/engagement.ts ENGAGEMENT_EVENTS;
-  // dim1 the surface, dim2 the cohort public|session-venue|session-evaluation).
-  // Written ONLY by MetricsDO.recordEngagement, once per signed one-document
-  // token, in the token's opening Zagreb hour; recordMany drops them. Server
-  // events, never CLIENT_EVENTS: a room socket cannot write them. Outside the
-  // City's set (worker/stats/export.ts CITY_EXCLUDED_EVENTS) and publicCells.
-  'page_visible',
-  'page_engaged',
-] as const;
-export type ServerEvent = (typeof SERVER_EVENTS)[number];
-
-/** Every dim1 the twin writes under `twin_tick`: the outcomes of a tick
- *  (worker/do/twin-do.ts TickOutcome, which is this list less
- *  `overrides_unreadable`) plus `overrides_unreadable`, which is not an
- *  outcome of a tick but a fault of the same object -- the owner's
- *  stop-dwell-overrides.json would not parse, so every hand-written dwell
- *  default is out of the planner (I3). `regressed` (a header older than the
- *  last) and `future` (a header more than 30 s ahead of the clock) were
- *  appended in October 2026: frames the twin does not take as new. */
-export const TWIN_TICK_DIMS = ['ok', 'unchanged', 'error', 'stale_index', 'overrides_unreadable', 'regressed', 'future', 'deferred'] as const;
-export type TwinTickDim = (typeof TWIN_TICK_DIMS)[number];
 
 // ---- Data token (stateless, verified by the Worker) -------------------------
 

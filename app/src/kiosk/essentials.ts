@@ -10,12 +10,12 @@ import { fillAttribution } from '../attribution';
 import type { ScreenStop } from '../core/contracts';
 import type { I18n } from '../i18n/i18n';
 import { dataNumber, dataText } from '../panels/panel';
-import { fmtTemp } from './format';
-import { activeWarnings, cleanCondition, closuresNear, isLive, byModule, linesNearby, nearestPharmacy } from './local';
-import { fill, type KioskStrings } from './strings';
+import { fmtTemp } from '../common/format';
+import { activeWarnings, cleanCondition, closuresNear, isLive, byModule, linesNearby, nearestPharmacy } from '../common/local';
+import { fill, type KioskStrings } from '../common/strings';
 import type { ExternalTextKind } from '../../../shared/kiosk/external-text';
 import { vetExternal } from '../../../shared/kiosk/external-text-boundary';
-import { externalHtml, optionalExternal } from './external';
+import { externalHtml, optionalExternal } from '../common/external';
 import { escapeHtml } from '../ui/dom/escape';
 
 /** Never more than this many routes on the board: the wall-of-text bug of

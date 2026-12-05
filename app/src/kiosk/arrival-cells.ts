@@ -9,12 +9,12 @@
 // then opens the same stop on their phone must not be told it differently.
 import type { ArrivalRow } from '../../../shared/city/arrivals';
 import { escapeAttribute, escapeHtml } from '../ui/dom/escape';
-import { vettedArrival, type StopArrivals } from './arrivals';
-import { kindOfRoute } from './exceptions';
-import { clock } from './format';
+import { vettedArrival, type StopArrivals } from '../common/arrivals';
+import { kindOfRoute } from '../common/exceptions';
+import { clock } from '../common/format';
 import type { FrontRow } from './front';
-import { kBadge } from './markup';
-import { fill, type KioskStrings } from './strings';
+import { kBadge } from '../ui/badge';
+import { fill, type KioskStrings } from '../common/strings';
 
 /**
  * A row's time, with the word that says what it is worth -- in BOTH branches,
@@ -52,7 +52,7 @@ function badgeLabel(routeId: string, routeName: string, s: KioskStrings): string
  *  The kind word is the small `.k-eta-kind` under the time ("uživo" or
  *  "vozni red", etaMarkup above); an earlier full second line of words under
  *  every untracked row doubled the height of a card read from four metres
- *  away. The "U blizini" timeline (kiosk/timeline.ts) carries no kind word:
+ *  away. The "U blizini" timeline (common/timeline.ts) carries no kind word:
  *  there colour and form alone say it (companion brief §12). */
 export function arrivalCells(row: ArrivalRow, s: KioskStrings): { main: string; aside: string } {
   if (!vettedArrival(row)) return { main: '', aside: '' };

@@ -11,7 +11,7 @@
 // that holds the number.
 import type { ScreenStop } from '../../../worker/protocol';
 import type { PlaceAnchor, ScreenPlace, ScreenPlaceInput } from '../../../shared/city/place';
-import { CITY_CENTRE, fold, isTramStop, stopDistanceM, type RankedStop } from './stops';
+import { CITY_CENTRE, fold, isTramStop, stopDistanceM, type RankedStop } from '../common/stops';
 
 /** One street of the offline index (OpenStreetMap via Protomaps zagreb-v1, ODbL). */
 export interface StreetGeo {

@@ -9,7 +9,7 @@ import { SCENES, SCENE_IDS } from '../../e2e/scenes';
 import { scheduleInstant } from '../../worker/city/schedules';
 import { emptyCity } from '../../shared/city/types';
 import { selectNearby } from '../../app/src/city/nearby';
-import { groupDepartures } from '../../app/src/kiosk/timeline';
+import { groupDepartures } from '../../app/src/common/timeline';
 import { loadLastRun } from '../../app/src/core/lastrun';
 import { createDefaultI18n } from '../../app/src/i18n/create-default-i18n';
 import { vehicleFixes } from '../../app/src/motion/fixes';

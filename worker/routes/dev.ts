@@ -27,16 +27,15 @@
 import { DEFAULT_FRAME } from '../../shared/city/frame';
 import { beaconStub } from '../do/beacon-do';
 import type { Env } from '../env';
-import { json } from '../http';
+import { isSameOrigin, json } from '../http';
 import type { RouteHandler } from '../index';
 import { logError } from '../log';
 import { openRateLimited } from '../open/http';
 import { zagrebDay } from '../open/time';
-import { areaName, CITY_AREA } from '../pairing/areas';
+import { areaName, CITY_AREA } from '../city/areas';
 import { crockford, hexEncode, hmacSha256, requireSecret } from '../pairing/tokens';
 import { isTestEnvironment } from '../config';
 import type { CreateBeaconResponse } from '../protocol';
-import { isSameOrigin } from './pairing';
 import { defaultLabel, networkPrincipal, TEMPORARY_SCREEN_MS } from './screens';
 import { allowSameOriginFrame } from './statistika';
 

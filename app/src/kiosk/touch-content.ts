@@ -4,11 +4,11 @@ import type { ArrivalRow, ArrivalsStatus } from '../../../shared/city/arrivals';
 import { vetExternal } from '../../../shared/kiosk/external-text-boundary';
 import type { I18n } from '../i18n/i18n';
 import { escapeAttribute as a, escapeHtml as e } from '../ui/dom/escape';
-import { vettedArrival } from './arrivals';
-import { kindOfRoute } from './exceptions';
-import { clock } from './format';
-import type { OnDutyPharmacy } from './pharmacies';
-import { dayLabel, isTimeless, rowTextKinds, timeLabel, vettedTimelineRow, type TimelineRow } from './timeline';
+import { vettedArrival } from '../common/arrivals';
+import { kindOfRoute } from '../common/exceptions';
+import { clock } from '../common/format';
+import type { OnDutyPharmacy } from '../common/pharmacies';
+import { dayLabel, isTimeless, rowTextKinds, timeLabel, vettedTimelineRow, type TimelineRow } from '../common/timeline';
 
 /** A stop's board leads with Sada's three departures, never more [O-27]. */
 export const STOP_BOARD_ROWS = 3;

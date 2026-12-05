@@ -60,7 +60,7 @@ describe('i18n-scan on fixture sources', () => {
     expect(timeband.unresolved).toEqual([]);
   });
 
-  it('reads the kiosk group(), forms() and record() lists in app/src/kiosk/strings.ts only', () => {
+  it('reads the kiosk group(), forms() and record() lists in app/src/common/strings.ts only', () => {
     const source = [
       'const t = (key: string): string => i18n.t(key);',
       'const group = (name, keys) => Object.fromEntries(keys.map((key) => [key, t(`kiosk.${name}.${key}`)]));',
@@ -69,7 +69,7 @@ describe('i18n-scan on fixture sources', () => {
       "const s = { a: group('setup', ['title', 'create']), b: forms('lines', 'nearby'), c: t('common.appName'),",
       "  d: record(['now', 'live'] as const, (key) => `arrivals.${key}`), e: record(THEMES, (p) => `kiosk.header.themeWord.${p}`) };",
     ].join('\n');
-    const scan = scanOf(source, 'app/src/kiosk/strings.ts');
+    const scan = scanOf(source, 'app/src/common/strings.ts');
     expect(keys(scan)).toEqual(['arrivals.live', 'arrivals.now', 'common.appName', 'kiosk.setup.create', 'kiosk.setup.title']);
     expect([...scan.plurals.keys()]).toEqual(['kiosk.lines.nearby']);
     expect([...scan.dynamic.keys()]).toEqual(['kiosk.header.themeWord.']);
@@ -105,7 +105,7 @@ describe('i18n-scan on fixture sources', () => {
   it('decides what counts as referenced', () => {
     const scan = emptyScan();
     scanI18nSource('app/src/a.ts', "i18n.t('a.b'); i18n.t('c.count', { count }); i18n.t(`notify.${k}`);", scan);
-    scanI18nSource('app/src/kiosk/strings.ts', "const forms = (name, base) => ({}); forms('lines', 'nearby');", scan);
+    scanI18nSource('app/src/common/strings.ts', "const forms = (name, base) => ({}); forms('lines', 'nearby');", scan);
     expect(['a.b', 'kiosk.lines.nearby_few', 'c.count_other', 'notify.kiosk'].every((k) => isReferenced(scan, k))).toBe(true);
     expect(['a.c', 'kiosk.lines.nearby', 'weather.points.x'].some((k) => isReferenced(scan, k))).toBe(false);
     expect(keyCount(scan)).toBe(3);

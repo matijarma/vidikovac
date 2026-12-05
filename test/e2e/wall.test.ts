@@ -27,7 +27,7 @@ import { scheduleInstant } from '../../worker/city/schedules';
 import { arrivalsAt, type LiveVehicleRef } from '../../shared/city/arrivals';
 import { lastDeparture, loadLastRun } from '../../app/src/core/lastrun';
 import { isDaylight, sunTimes } from '../../app/src/ui/solar';
-import { ENTER_CLEAR_MS, IMMINENT_ROW_MIN } from '../../app/src/kiosk/timeline';
+import { ENTER_CLEAR_MS, IMMINENT_ROW_MIN } from '../../app/src/common/timeline';
 import { ROW_MIN_PX } from '../../app/src/city/nearby';
 import { FIXTURE_NOW } from '../feed/fixture-contexts';
 // Feed 000395's trip index, the one the departures fixture reads (e2e/departures-fixture.ts says why).

@@ -26,7 +26,7 @@ import { iconMarkup, type IconName } from '../ui/icons';
 import { sunTimes } from '../ui/solar';
 import type { LayerContext } from './types';
 import { conditionsMarkup } from '../city/conditions';
-import { bioForecastToday, forecastDayWord, radarNow, waveDays } from '../kiosk/local';
+import { bioForecastToday, forecastDayWord, radarNow, waveDays } from '../common/local';
 
 const QUAKE_RADIUS_KM = 150;
 const QUAKE_WINDOW_MS = 7 * 86_400_000;
@@ -42,7 +42,7 @@ type WeatherModule = 'dhmz-now' | 'dhmz-forecast' | 'dhmz-cap' | 'emsc' | 'dhmz-
 const HOURLY_STEPS = 12;
 /** A step's chance of rain is printed from this percentage, and its cell is tinted. */
 const HOURLY_RAIN_FROM = 30;
-/** dhmz-hourly's own wet rule (worker/feed/modules/dhmz-hourly.ts WET_MM, WET_PROBABILITY; kiosk/local.ts isWetStep). */
+/** dhmz-hourly's own wet rule (worker/feed/modules/dhmz-hourly.ts WET_MM, WET_PROBABILITY; common/local.ts isWetStep). */
 const HOURLY_WET_MM = 0.2;
 const HOURLY_WET_PROBABILITY = 60;
 
@@ -361,7 +361,7 @@ function quakesSection(i18n: I18n, ctx: LayerContext): string {
 
 /**
  * DHMZ's radar crop around Zagreb (/api/radar/zagreb.png, about 120 km across, the wall's inset), with the credit and
- * the image's time under it, while a fresh radar item stands (kiosk/local.ts radarNow); absent without one. The rain
+ * the image's time under it, while a fresh radar item stands (common/local.ts radarNow); absent without one. The rain
  * line is said only when the worker found rain near the city: the module never says "no rain".
  */
 function radarSection(i18n: I18n, ctx: LayerContext): string {

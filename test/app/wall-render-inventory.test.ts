@@ -16,6 +16,9 @@ const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const FILES = [
   'app/src/kiosk.ts',
   ...readdirSync(resolve(ROOT, 'app/src/kiosk')).filter(f => f.endsWith('.ts')).map(f => `app/src/kiosk/${f}`),
+  // The wall's helpers the phone shares (moved out of kiosk/ in the December 2026 rework) and its line badge.
+  ...readdirSync(resolve(ROOT, 'app/src/common')).filter(f => f.endsWith('.ts')).map(f => `app/src/common/${f}`),
+  'app/src/ui/badge.ts',
   'app/src/city/markup.ts', 'app/src/map/city-map.ts', 'app/src/map/external-labels.ts', 'app/src/map/external-features.ts',
   'app/src/map/overlays.ts', 'app/src/map/city-layers.ts',
   // The phone's departures block, its Sada title and the stop sheet (WP4): the same row rule as the wall's rows.
@@ -34,11 +37,11 @@ function owner(node: ts.Node): ts.FunctionDeclaration | null {
 const EXTERNAL_FIELD = /\b(?:item|row|act|p|s|strip|weather|observed|panel|stop|named|w|q|d|x\.item)\.(?:title|name|sub|summary|headsign|longName|condition|station|description|address|hours|value|detail|attribution|settlement)\b/;
 const INDIRECT_GUARDS: Record<string, string> = {
   'app/src/kiosk/arrival-cells.ts#arrivalCells': 'if (!vettedArrival(row)) return',
-  'app/src/kiosk/timeline.ts#rowMarkup': 'if (!vettedTimelineRow(row)) return',
+  'app/src/common/timeline.ts#rowMarkup': 'if (!vettedTimelineRow(row)) return',
   // R1: a cell of the departures line is its departure row, under the same row check.
-  'app/src/kiosk/timeline.ts#departureCellMarkup': 'if (!vettedTimelineRow(row)) return',
+  'app/src/common/timeline.ts#departureCellMarkup': 'if (!vettedTimelineRow(row)) return',
   // The rail line: the rail row's station and its trains' destinations, under the same row check (which reads each train).
-  'app/src/kiosk/timeline.ts#railLineMarkup': 'if (!vettedTimelineRow(row)) return',
+  'app/src/common/timeline.ts#railLineMarkup': 'if (!vettedTimelineRow(row)) return',
   'app/src/transport/view.ts#departureRow': 'if (!vettedArrival(row)) return',
 };
 // This renderer is used by phone discovery only. The wall calls placeDetail
@@ -305,7 +308,7 @@ describe('every wall text render boundary', () => {
     const controller = readFileSync(resolve(ROOT, 'app/src/kiosk.ts'), 'utf8');
     expect(controller).toMatch(/function sentenceOverflows[\s\S]*?typedSentenceFact[\s\S]*?\.ok\) return true/);
     expect(controller).toMatch(/function paintSentence[\s\S]*?typedSentenceFact[\s\S]*?\.ok\) currentSentence = null/);
-    const timeline = readFileSync(resolve(ROOT, 'app/src/kiosk/timeline.ts'), 'utf8');
+    const timeline = readFileSync(resolve(ROOT, 'app/src/common/timeline.ts'), 'utf8');
     expect(timeline).toContain('rows = rows.filter(vettedTimelineRow)');
     expect(timeline).toContain('if (!vettedTimelineRow(row)) return');
     const map = readFileSync(resolve(ROOT, 'app/src/map/city-map.ts'), 'utf8');

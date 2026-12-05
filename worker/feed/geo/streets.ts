@@ -10,7 +10,7 @@
 // one that stands in two places far apart, and one that stands only outside the settlement the
 // source names have no point: a cut is never put on a guessed street.
 import points from '../../data/street-points.json' with { type: 'json' };
-import { areaName, type AreaSlug } from '../../pairing/areas';
+import { areaName, type AreaSlug } from '../../city/areas';
 import { distanceM } from '../../../shared/city/geo';
 import { containsStems, stemWords } from '../../../shared/city/stems';
 import { districtOf } from './districts';

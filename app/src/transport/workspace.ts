@@ -55,7 +55,7 @@ import { emptyCity, type CityPath, type DepartureBoard } from '../../../shared/c
 import { locatedEvents, type ActivityWindow } from '../../../shared/city/events';
 import { DEFAULT_FRAME_STOPS, frameLinesOf, frameRadiusM, frameStopsFrom, type FrameStop } from '../../../shared/city/frame';
 import { matchStreet } from '../../../shared/city/geo';
-import { routeType } from '../kiosk/stops';
+import { routeType } from '../common/stops';
 import { FIT_MIN_ZOOM, FRAME_MIN_ZOOM, FRAME_PADDING_PX, frameView, markZoomFor } from '../map/frame';
 import { reconcile } from '../ui/dom/reconcile';
 import { REFIT_SETTLE_MS } from '../ui/canvas';
@@ -93,7 +93,7 @@ export function coveredFrame(place: { lon: number; lat: number }, radiusM: numbe
   const fitted = frameView(place, radiusM, widthPx - covered, heightPx, FRAME_PADDING_PX, minZoom);
   return { center: [place.lon + (covered / 2) * (360 / (512 * 2 ** fitted.zoom)), place.lat], zoom: fitted.zoom };
 }
-/** A tram line is route type 0 (kiosk/stops.ts routeType), the frame's measure (shared/city/frame.ts). */
+/** A tram line is route type 0 (common/stops.ts routeType), the frame's measure (shared/city/frame.ts). */
 const isTram = (routeId: string): boolean => routeType(routeId) === ROUTE_TYPE_TRAM;
 
 export interface WorkspaceInput {

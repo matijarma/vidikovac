@@ -1,5 +1,5 @@
 // The 17 gradske četvrti as the screen's settings panel offers them (beside
-// "Cijeli grad", which is worker/pairing/areas.ts's CITY_AREA and no četvrt):
+// "Cijeli grad", which is worker/city/areas.ts's CITY_AREA and no četvrt):
 // the slug the Worker accepts (`areaSlugOf`), the written name, and the
 // district's seat address with its coordinates. The seats come from the
 // City's Gradske četvrti dataset (data.zagreb.hr, Otvorena dozvola), the

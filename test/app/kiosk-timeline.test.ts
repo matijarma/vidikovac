@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// The wall's "U blizini" list (app/src/kiosk/timeline.ts): the §15.6 probe
+// The wall's "U blizini" list (app/src/common/timeline.ts): the §15.6 probe
 // markup, the time words (blue countdown, grey clock, "uvijek", "do …",
 // "sutra"), calm motion (a row keeps its node, an idle update writes nothing,
 // a new row enters at the bottom and settles, a departed one leaves at the
@@ -27,7 +27,7 @@ import {
   COUNTDOWN_HORIZON_MIN, ENTER_CLEAR_MS, EVENT_TITLE_MAX_LINES, GROW_FROM_PX, IMMINENT_ROW_MIN, NOTICE_TITLE_MAX_LINES, SUB_MAX_LINES, TITLE_MAX_LINES, dayLabel, dropCandidate, fitRows, mountTimeline, onLaterDay, rowsMarkup,
   timeLabel, typeScale, type TimelineHandle, type TimelineMeasure, type TimelineRow,
   FIT_RESTORE_HOLD_MS, byValue, departuresLineMarkup, groupDepartures, groupRail, isDeparturesLine, taktCandidates, type DeparturesLine, type WallRow,
-} from '../../app/src/kiosk/timeline';
+} from '../../app/src/common/timeline';
 
 // kiosk.nearby.* is WP1-D's key group (WP1-A adds it too); until it lands the
 // test carries the same words, and once it is in the catalogue the catalogue's words win.

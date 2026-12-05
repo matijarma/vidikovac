@@ -111,7 +111,7 @@ export const FIT_RESERVED_KINDS: readonly string[] = ['first', 'last', 'notice']
 /**
  * Beside a reserved row the fit keeps fewer than DEPARTURES_FIT_RESERVED only where the list is full: the painted rows
  * leave less than DEPARTURE_ROW_MIN_PX of its box, and every row beside the departures is one the fit keeps before a
- * second departure (app/src/kiosk/timeline.ts dropCandidate): a reserved kind, a closure, the one timeless row.
+ * second departure (app/src/common/timeline.ts dropCandidate): a reserved kind, a closure, the one timeless row.
  * Measured on the integrated tree (lastTrams2240 at 22:49 Zagreb, 1920×1080, a 459 px list): the 22:50 tram
  * "1 Zapadni kolodvor" takes two title lines (109 px) beside the last and first trams and the pharmacy (89 px each)
  * and the Gundulićeva closure (64 px), 439 px, and a second departure needs 64; September's "two at night" was measured
@@ -124,7 +124,7 @@ export const DEPARTURE_ROW_MIN_PX = 64;
 /**
  * The train row the response policy puts before the departures (U2.md §0.1 railPolicy, silent and reduced: one row of
  * up to three trains since 1 Oct, `data-kind="rail"` above the first departure row). They fill the departures' place: the fit keeps them before
- * a second or third departure (app/src/kiosk/timeline.ts breadthRow, dropCandidate), so like a reserved row each lowers
+ * a second or third departure (app/src/common/timeline.ts breadthRow, dropCandidate), so like a reserved row each lowers
  * the floor, by one, never under DEPARTURES_MIN, and a full list may hold them beside its departures.
  */
 export const FIT_RAIL_FIRST_KIND = 'rail';

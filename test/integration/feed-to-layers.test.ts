@@ -22,8 +22,8 @@ import { routeDelays } from '../../app/src/layers/u-pokretu';
 import { loadSadaFeed } from '../../app/src/city/feed';
 import type { DepartureBoard } from '../../shared/city/types';
 import type { LayerContext } from '../../app/src/layers/types';
-import { safetyStrip } from '../../app/src/kiosk/local';
-import { kioskStrings } from '../../app/src/kiosk/strings';
+import { safetyStrip } from '../../app/src/common/local';
+import { kioskStrings } from '../../app/src/common/strings';
 
 const NOW = FIXTURE_NOW.getTime();
 const i18n = createDefaultI18n('hr');

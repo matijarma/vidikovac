@@ -27,7 +27,7 @@ import { delayTone, type DelayTone } from '../experience/delay';
 import { zagrebDateTime, zagrebDayKey, zagrebTime } from '../format';
 import { dayLabel } from '../experience/text';
 import type { I18n } from '../i18n/i18n';
-import { vettedArrival } from '../kiosk/arrivals';
+import { vettedArrival } from '../common/arrivals';
 import { delayWord } from '../layers/shared';
 import { vehicleKind, type MapStatus, type VehicleInfo } from '../map/city-map';
 import { dataText } from '../panels/panel';
@@ -58,7 +58,7 @@ export type Fold = 'routes' | 'closures' | 'stops';
 export type BadgeSize = 's' | 'm' | 'l';
 
 /** The number on the front of the vehicle, in its mode's colour and shape: the shared badge component (blocks.ts lineBadge, signage.css .line). */
-/** The line badge: the number is GTFS text, vetted as a headsign is (kiosk/arrivals.ts vettedArrival); one that fails draws an empty plate. */
+/** The line badge: the number is GTFS text, vetted as a headsign is (common/arrivals.ts vettedArrival); one that fails draws an empty plate. */
 export function badge(short: string, type: number, size: BadgeSize = 'm'): string {
   return lineBadge(vetExternal('headsign', short, 'row') ?? '', vehicleKind(type), size);
 }
@@ -469,7 +469,7 @@ export function arrivalTime(i18n: I18n, row: ArrivalRow, frozenAt: number | unde
  * vehicle carries the trip right now; it reads "false" once the view is frozen,
  * like the time's own marker. `kindOf` gives the badge its mode's shape. The
  * line and the headsign are ZET's text: a row that fails the row-surface check
- * (kiosk/arrivals.ts vettedArrival) is not drawn at all.
+ * (common/arrivals.ts vettedArrival) is not drawn at all.
  */
 export function departureRow(i18n: I18n, row: ArrivalRow, kindOf: (routeId: string) => 'tram' | 'bus' | 'other', frozenAt?: number, kind: 'departure' | 'timetable' = 'departure', now?: number, via?: string, link?: string): string {
   if (!vettedArrival(row)) return '';

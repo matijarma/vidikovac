@@ -15,7 +15,7 @@ import {
   type PlaceSuggestion,
   type StreetGeo,
 } from '../../app/src/kiosk/places';
-import { CITY_CENTRE, fold, isTramStop, routeType, stopById } from '../../app/src/kiosk/stops';
+import { CITY_CENTRE, fold, isTramStop, routeType, stopById } from '../../app/src/common/stops';
 import { TRAM_NEAR_M, derivePlace } from '../../shared/city/place';
 import { distanceM } from '../../shared/city/geo';
 import type { ScreenStop } from '../../worker/protocol';

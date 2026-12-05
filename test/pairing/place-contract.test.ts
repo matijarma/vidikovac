@@ -19,7 +19,7 @@ import {
 } from '../../worker/protocol';
 import { enrichPlace, isTramRoute, parseFrame, parsePlaceInput, resolvePlace, type EnrichedPlace } from '../../worker/pairing/place';
 import { anchorOf, placeInputOf, suggestPlaces, type PlaceSuggestion, type StreetGeo } from '../../app/src/kiosk/places';
-import type { RankedStop } from '../../app/src/kiosk/stops';
+import type { RankedStop } from '../../app/src/common/stops';
 
 const TRG: ScreenPlace = { kind: 'tram', name: 'Trg bana J. Jelačića', lon: 15.97726, lat: 45.81286, stopId: '106_1' };
 

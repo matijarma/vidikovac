@@ -17,8 +17,8 @@ import { vetExternal } from '../../../shared/kiosk/external-text-boundary';
 import type { PublicSelection } from '../../../worker/public-selection';
 import { selectionHref } from '../experience/blocks';
 import type { LayerContext } from '../layers/types';
-import { platformIds, vettedArrival } from '../kiosk/arrivals';
-import { kindOfRoute } from '../kiosk/exceptions';
+import { platformIds, vettedArrival } from '../common/arrivals';
+import { kindOfRoute } from '../common/exceptions';
 import { departureRow } from '../transport/view';
 import { escapeHtml as e, escapeAttribute as a } from '../ui/dom/escape';
 import { iconMarkup } from '../ui/icons';
@@ -111,7 +111,7 @@ export function departuresBlock(ctx: LayerContext, place: PlaceContext, opts: De
     const answer = arrivalsAt(held, liveFixes(ctx.snapshots['zet-rt'], ctx.now), ctx.now, {
       stopIds: ids, rows: opts.rows ?? DEPARTURE_ROWS, cancelled: cancelledTrips(ctx.snapshots['zet-rt']),
     });
-    // Every row's line and headsign are ZET's text (kiosk/arrivals.ts vettedArrival): a row that fails the check is
+    // Every row's line and headsign are ZET's text (common/arrivals.ts vettedArrival): a row that fails the check is
     // left out; until the policy is in hand the rows hold their place rather than say the timetable is missing.
     const rows = answer.rows.filter(vettedArrival);
     if (rows.length) {

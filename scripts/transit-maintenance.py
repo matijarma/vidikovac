@@ -199,7 +199,7 @@ REHEARSAL_KEYS = {'schema', 'app', 'origin', 'sourceUrl', 'buildCheck', 'r2Get',
 REHEARSAL_FAULTS = ('crash-before-push', 'crash-after-push')
 LOCAL_HTTP = re.compile(r'^http://(127\.0\.0\.1|localhost|\[::1\]):[0-9]{2,5}$')
 LOCAL_HTTP_URL = re.compile(r'^http://(127\.0\.0\.1|localhost|\[::1\]):[0-9]{2,5}/[A-Za-z0-9._~/%-]*$')
-REHEARSAL_ACCESS_KEY = 'E2E_ADMIN_BYPASS'  # worker/pairing/access.ts: honoured only under APP_ENV=test
+REHEARSAL_ACCESS_KEY = 'E2E_ADMIN_BYPASS'  # worker/access.ts: honoured only under APP_ENV=test
 REHEARSAL_ACCESS_HEADER = 'x-e2e-admin-bypass'
 
 

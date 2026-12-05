@@ -14,7 +14,7 @@ const css = ['tokens.css', 'kiosk.css', 'kiosk-city.css']
 test.beforeAll(async () => {
   const output = await build({
     stdin: { loader: 'ts', resolveDir: process.cwd(), contents: `
-      import { mountTimeline, groupDepartures, taktCandidates } from './app/src/kiosk/timeline';
+      import { mountTimeline, groupDepartures, taktCandidates } from './app/src/common/timeline';
       import { takt, EMPTY_HISTORY, recordTaktShown } from './shared/kiosk/takt';
       import { createDefaultI18n } from './app/src/i18n/create-default-i18n';
       import { WALL_SAMPLE_IN_PAGE, WALL_SAMPLE_SPEC, departureFailures,

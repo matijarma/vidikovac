@@ -1,7 +1,7 @@
 import type { RouteHandler } from '../index';
-import { json } from '../http';
+import { isSameOrigin, json, readCappedBody } from '../http';
 import { indexStub } from '../do/index-do';
-import { accessPrincipal } from '../pairing/access';
+import { accessPrincipal } from '../access';
 import { isTestEnvironment } from '../config';
 import type { Env } from '../env';
 import { clientIp } from '../http';
@@ -10,11 +10,10 @@ import { hexEncode, hmacSha256, requireSecret } from '../pairing/tokens';
 import { provisionScreen } from '../pairing/provision';
 import { parseFrame, parsePlaceInput, resolvePlace } from '../pairing/place';
 import { screenStop } from '../pairing/stops';
-import { areaName, CITY_AREA } from '../pairing/areas';
+import { areaName, CITY_AREA } from '../city/areas';
 import { districtOf } from '../feed/geo/districts';
 import { DEFAULT_FRAME } from '../../shared/city/frame';
 import { areaSlugOf } from './admin';
-import { isSameOrigin, readCappedBody } from './pairing';
 import { logError } from '../log';
 
 export const TEMPORARY_SCREEN_MS = 24 * 60 * 60_000;

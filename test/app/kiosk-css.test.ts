@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { pairedShell } from '../../app/src/kiosk/paired';
-import { kioskStrings } from '../../app/src/kiosk/strings';
+import { kioskStrings } from '../../app/src/common/strings';
 
 // The old suite pinned the rejected composition, including row hiding.
 // Keep structural invariants here; rendered geometry and useful content are
@@ -11,7 +11,7 @@ const css = read('app/src/ui/kiosk.css').replace(/\/\*[\s\S]*?\*\//g, '');
 const cityCss = read('app/src/ui/kiosk-city.css').replace(/\/\*[\s\S]*?\*\//g, '');
 const tokens = read('app/src/ui/tokens.css');
 const invitation = read('app/src/kiosk/invitation.ts');
-const timeline = read('app/src/kiosk/timeline.ts');
+const timeline = read('app/src/common/timeline.ts');
 const ruleIn = (sheet: string, selector: string) => {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return new RegExp(`(?:^|\\n)${escaped}\\s*\\{([^}]+)}`).exec(sheet)?.[1] ?? '';
@@ -62,7 +62,7 @@ describe('public-screen design invariants', () => {
     for (const dead of ['k-local', 'k-local-facts', 'k-neighborhood', 'k-context-stack', 'k-column', 'k-bottom', 'k-provision', 'k-front'])
       for (const sheet of [css, cityCss]) expect(sheet, dead).not.toMatch(new RegExp(`\\.${dead}(?![\\w-])`));
   });
-  // "U blizini" (kiosk/timeline.ts): whole rows and whole words. A row is at
+  // "U blizini" (common/timeline.ts): whole rows and whole words. A row is at
   // least the row budget tall and grows with its words; timeline.ts fits the
   // rows to the box by measuring, so nothing is hidden, clipped or ellipsised.
   // The read tier for title and time, the walk-up tier for the rest, in every
@@ -248,7 +248,7 @@ describe('public-screen design invariants', () => {
   // No wall text is cut: a public screen shows a whole name, a whole line or a whole sentence. A line
   // that does not fit wraps (the header and the strip grow; a card or a row takes the height its words
   // need), and where a box is fixed the fitters let go of whole things instead: whole rows
-  // (kiosk/paired.ts fitRows, kiosk/timeline.ts), whole sentences of a source's paragraph, whole
+  // (kiosk/paired.ts fitRows, common/timeline.ts), whole sentences of a source's paragraph, whole
   // Osnovno cards (kiosk/essentials.ts fitEssentials). The one text kept to one line by design, the
   // header sentence, is measured by its twin before it is chosen (text-overflow: clip, never reached).
   // The pin covers every stylesheet the wall loads: the kiosk entry's own (static and lazy) and every
@@ -301,7 +301,7 @@ describe('public-screen design invariants', () => {
     // Each exception is still what it claims to be: the operator field ellipsises only in its listbox rows, and the phone's tiles stay the phone's.
     expect(rule('.k-suggest')).toContain('grid-auto-rows: var(--k-suggest-row)');
     for (const source of ['app/src/kiosk.ts', 'app/src/kiosk/paired.ts', 'app/src/kiosk/front.ts', 'app/src/kiosk/invitation.ts',
-      'app/src/kiosk/timeline.ts', 'app/src/kiosk/markup.ts', 'app/src/kiosk/frame.ts', 'app/src/kiosk/essentials.ts', 'app/src/city/markup.ts']) {
+      'app/src/common/timeline.ts', 'app/src/kiosk/markup.ts', 'app/src/kiosk/frame.ts', 'app/src/kiosk/essentials.ts', 'app/src/city/markup.ts']) {
       expect(read(source), source).not.toMatch(/class="[^"]*\btl(?:-[\w-]+)?\b/);
     }
     // The strip's trail and pharmacy wrap in every composition, and the strip grows with them.

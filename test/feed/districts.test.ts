@@ -9,8 +9,8 @@ import {
   pointInRing,
   type Ring,
 } from '../../worker/feed/geo/districts';
-import { AREAS } from '../../worker/pairing/areas';
-import { DISTRICTS } from '../../app/src/kiosk/districts';
+import { AREAS } from '../../worker/city/areas';
+import { DISTRICTS } from '../../app/src/common/districts';
 import { KOMUNALNE_URL, fetchKomunalne } from '../../worker/feed/modules/dogadanja/komunalne';
 import { parsePrometnice } from '../../worker/feed/modules/prometnice';
 
@@ -65,7 +65,7 @@ describe('the generated district table', () => {
 });
 
 describe('districtOf', () => {
-  it('resolves every district seat (app/src/kiosk/districts.ts) back to its own slug', () => {
+  it('resolves every district seat (app/src/common/districts.ts) back to its own slug', () => {
     for (const district of DISTRICTS) {
       expect(districtOf(district.seat.lon, district.seat.lat), district.slug).toBe(district.slug);
     }

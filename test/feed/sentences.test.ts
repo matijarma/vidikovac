@@ -11,8 +11,9 @@ import { BRIEF_MODEL_AKT } from '../../worker/feed/brief';
 import { handleKiosk } from '../../worker/routes/kiosk';
 
 // The unit guard probe stops before body parsing. The workers project exercises
-// the real same-origin/body helpers, whose module imports Durable Objects.
-vi.mock('../../worker/routes/pairing', () => ({
+// the real same-origin/body helpers (worker/http.ts).
+vi.mock('../../worker/http', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../worker/http')>()),
   isSameOrigin: () => true,
   readCappedBody: () => { throw new Error('missing limiter must stop before body parsing'); },
 }));

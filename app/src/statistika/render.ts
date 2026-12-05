@@ -3,7 +3,7 @@
 // (data-st="..."); the prose around the slots is in the HTML, so the page
 // explains itself before and without the numbers.
 import { FOLDED_KEY, type PeopleEvent, type PublicStats, type Share, type UsageScope } from '../../../shared/statistika';
-import { DISTRICTS } from '../kiosk/districts';
+import { DISTRICTS } from '../common/districts';
 import { escapeHtml } from '../ui/dom/escape';
 import { bars, card, columns, empty, hideTip, meter, showTip, stacks, tableDetails, type BarItem } from './charts';
 import { FORMS, clock, count, dayLong, dayShort, hourLabel, num, pct, plural, seconds } from './format';

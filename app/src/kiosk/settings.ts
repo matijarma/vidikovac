@@ -30,11 +30,11 @@ import { vetExternal } from '../../../shared/kiosk/external-text-boundary';
 import { iconMarkup, type IconName } from '../ui/icons';
 import type { ThemePreference } from '../ui/theme';
 import { DOUBLE_TAP_MS, DOUBLE_TAP_SLOP_PX, LONG_PRESS_BEAT_MS, LONG_PRESS_MS } from './constants';
-import { clock, sameZagrebDay, weekdayDayMonth } from './format';
+import { clock, sameZagrebDay, weekdayDayMonth } from '../common/format';
 import { FIELD_SPAN_M, HANDHELD_SPAN_M } from './mapview';
 import { placeInputOf } from './places';
 import { nextInCycle, RHYTHMS, WALL_VIEWS, type Rhythm, type WallView } from './prefs';
-import { fill, type KioskStrings } from './strings';
+import { fill, type KioskStrings } from '../common/strings';
 
 /** Untouched for this long, the panel closes itself and the screen returns to the invitation. */
 export const SETTINGS_IDLE_MS = 90_000;

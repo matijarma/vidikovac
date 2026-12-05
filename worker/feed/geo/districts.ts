@@ -17,7 +17,7 @@
 // lagano there is no map, and nothing fetches it. Both outputs come from the
 // same simplified geometry in one run, so they cannot drift apart.
 import table from '../../data/gradske-cetvrti.json' with { type: 'json' };
-import type { AreaSlug } from '../../pairing/areas';
+import type { AreaSlug } from '../../city/areas';
 import type { Geo } from '../schema';
 
 export type Ring = [number, number][]; // closed, [lon, lat]

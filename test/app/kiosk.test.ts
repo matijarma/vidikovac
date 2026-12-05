@@ -26,7 +26,7 @@ import { decodeNetwork, type Network } from '../../shared/motion/network';
 import type { SentenceRequest, WrittenSentence } from '../../shared/kiosk/sentence';
 import { nearbyHead } from '../../app/src/city/nearby';
 import { resetServiceStateMemory } from '../../shared/city/service-state';
-import { routeType } from '../../app/src/kiosk/stops';
+import { routeType } from '../../app/src/common/stops';
 import * as pairedRenderer from '../../app/src/kiosk/paired';
 import { frameView } from '../../app/src/map/frame';
 import { POLL_FALLBACK_MS } from '../../app/src/motion/loop';
@@ -916,7 +916,7 @@ describe('start: one field, one line, Pokreni', () => {
 // of the place, the line under the field and what Pokreni posts.
 describe('start: the field turns what is typed into the screen’s place', () => {
   type StartModule = typeof import('../../app/src/kiosk/start');
-  type KioskStrings = import('../../app/src/kiosk/strings').KioskStrings;
+  type KioskStrings = import('../../app/src/common/strings').KioskStrings;
   /** Typing rests this long before the rows are worked out (place-field.ts PLACE_DEBOUNCE_MS). */
   const PAUSE_MS = 120;
   type Suggestion = import('../../app/src/kiosk/places').PlaceSuggestion;
@@ -942,7 +942,7 @@ describe('start: the field turns what is typed into the screen’s place', () =>
       // The real kiosk entry installs the canonical boundary before mounting
       // start/settings. resetModules above deliberately removed that bootstrap.
       await import('../../shared/kiosk/external-text');
-      const [start, field, strings, stops] = await Promise.all([import('../../app/src/kiosk/start'), import('../../app/src/kiosk/place-field'), import('../../app/src/kiosk/strings'), import('../../app/src/kiosk/stops')]);
+      const [start, field, strings, stops] = await Promise.all([import('../../app/src/kiosk/start'), import('../../app/src/kiosk/place-field'), import('../../app/src/common/strings'), import('../../app/src/common/stops')]);
       expect(field.PLACE_DEBOUNCE_MS).toBe(PAUSE_MS);
       return { mountStart: start.mountStart, strings: strings.kioskStrings('hr'), isTram: (routeId) => stops.routeType(routeId) === 0 };
     } finally { vi.doUnmock(PLACES_MODULE); }
@@ -3620,7 +3620,7 @@ describe('the wall carries no disclaimer, caveat or fetch time', () => {
 describe('the radar inset', () => {
   it('R3 review: handhelds never fetch a radar image, and destroyed insets stop handling errors and updates', async () => {
     const { mountInvitation } = await import('../../app/src/kiosk/invitation');
-    const { kioskStrings } = await import('../../app/src/kiosk/strings');
+    const { kioskStrings } = await import('../../app/src/common/strings');
     const host = document.createElement('div');
     document.body.appendChild(host);
     const invitation = mountInvitation(host, { strings: kioskStrings('hr'), i18n: createDefaultI18n('hr'), locale: 'hr', lightweight: false, reducedMotion: true });
@@ -3694,7 +3694,7 @@ describe('the radar inset', () => {
 
   it('mounts one hidden figure, shows it with its credit, and does not reassign an unchanged src', async () => {
     const { mountInvitation } = await import('../../app/src/kiosk/invitation');
-    const { kioskStrings } = await import('../../app/src/kiosk/strings');
+    const { kioskStrings } = await import('../../app/src/common/strings');
     const { DEFAULT_FRAME_STOPS } = await import('../../shared/city/frame');
     const host = document.createElement('div');
     document.body.appendChild(host);

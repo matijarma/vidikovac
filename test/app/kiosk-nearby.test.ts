@@ -39,7 +39,7 @@ import { zagrebDayKey, zagrebHour, zagrebTime } from '../../app/src/format';
 import { createDefaultI18n } from '../../app/src/i18n/create-default-i18n';
 import { sunTimes } from '../../app/src/ui/solar';
 import { nearbyRowMarkup } from '../../app/src/city/nearby-markup';
-import { onLaterDay, rowMarkup, timeLabel } from '../../app/src/kiosk/timeline';
+import { onLaterDay, rowMarkup, timeLabel } from '../../app/src/common/timeline';
 import { ZET_RSS_NOVOSTI_URL, ZET_RSS_PROMET_URL, fetchZetRss } from '../../worker/feed/modules/dogadanja/zet-rss';
 import { DISCL } from '../../e2e/inventory';
 import { NOVOSTI_NOTICE, noticeDayOver, noticeLines, zetNoticeLink } from '../../shared/city/notices';
@@ -983,7 +983,7 @@ describe('shorter complete labels (titleShort, subShort)', () => {
 
   // Review W (P2): the words before a colon or a dash are not a name the source gave the event
   // ("Javno predavanje: Povijest Zagreba" is not "Javno predavanje"). A short title comes only from
-  // the source's own words; without one the wall wraps the whole title (app/src/kiosk/timeline.ts).
+  // the source's own words; without one the wall wraps the whole title (app/src/common/timeline.ts).
   it('never makes a short title by cutting the source title at its punctuation', () => {
     for (const title of ['Večer u Kvaterniku: razgovor o gradu i kulturnoj baštini', 'Javno predavanje: Povijest Zagreba',
       'S druge strane zrcala – psihoanaliza i film', 'Noć kazališta (program za djecu)', '„Kiša: pjesme“ – koncert u dvorištu',

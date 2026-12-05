@@ -4,12 +4,11 @@
 // reaches it, and it accepts nothing but a snapshot receipt.
 import type { Env } from '../env';
 import { twinStub, type LearningBaselineOutcome } from '../do/twin-do';
-import { json } from '../http';
+import { json, readCappedBody } from '../http';
 import { RECOVERY_UUID } from '../recovery/access';
 import { maintenanceReadiness } from '../recovery/readiness';
 import { parseSnapshotReceipt, record } from '../recovery/receipt';
 import { FIRST_LEARNING_PROFILE } from '../recovery/store';
-import { readCappedBody } from './pairing';
 
 export const BASELINE_PATH = '/api/admin/transit/baseline';
 const BODY_MAX = 1024;

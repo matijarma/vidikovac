@@ -1,12 +1,11 @@
 // Called only after the /api/admin Cloudflare Access JWT gate. No public
 // route serves the private R2 snapshot bodies or accepts SQL/object names.
 import type { Env } from '../env';
-import { json } from '../http';
+import { json, readCappedBody } from '../http';
 import { RECOVERY_UUID, ROOT_HASH, recoveryName, recoveryNamespace, sourceId, type RecoveryKind } from '../recovery/access';
 import { SNAPSHOT_PROFILE_VERSION, isSnapshotProfileVersion } from '../recovery/store';
 import { parseSnapshotReceipt, type SnapshotReceipt } from '../recovery/receipt';
 import { maintenanceReadiness } from '../recovery/readiness';
-import { readCappedBody } from './pairing';
 
 const PREFIX = '/api/admin/recovery/snapshots';
 const BODY_MAX = 512;

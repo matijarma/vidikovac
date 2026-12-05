@@ -1,7 +1,7 @@
 // "U blizini" on the phone (companion WP4 step 3, §11, probes §15.6): the
 // wall's own list, drawn in the phone's feed. The rows are WP1's selection
 // (city/nearby.ts selectNearby) and every row is the wall's markup
-// (kiosk/timeline.ts rowMarkup: li.nearby-row[data-id][data-kind]
+// (common/timeline.ts rowMarkup: li.nearby-row[data-id][data-kind]
 // [data-when|data-always][data-live][data-source] with .nearby-when,
 // .nearby-title and .nearby-sub), so one probe reads both surfaces. What the
 // phone adds is a hand to hold it with: a row whose subject has a page (an
@@ -18,7 +18,7 @@ import type { LayerId } from '../../../worker/protocol';
 import type { PublicSelection } from '../core/contracts';
 import { selectionHref } from '../experience/blocks';
 import type { I18n } from '../i18n/i18n';
-import { dayLabel, fitRows, isTimeless, rowMarkup, rowTextKinds, timeLabel, vettedTimelineRow } from '../kiosk/timeline';
+import { dayLabel, fitRows, isTimeless, rowMarkup, rowTextKinds, timeLabel, vettedTimelineRow } from '../common/timeline';
 import { escapeAttribute as a, escapeHtml as e } from '../ui/dom/escape';
 import { nearbyHead, nearbyPill, selectNearby, type NearbyInput, type NearbyRow } from './nearby';
 import { sentenceFacts, templateSentences, type SentenceFact, type WrittenSentence } from './sentence';
@@ -108,13 +108,13 @@ export function nearbyRowDetail(i18n: I18n, row: NearbyRow, now: number): string
     + '</article>';
 }
 
-/** The text kind a row's title was vetted under (kiosk/timeline.ts rowTextKinds), for a surface that prints it again. */
+/** The text kind a row's title was vetted under (common/timeline.ts rowTextKinds), for a surface that prints it again. */
 export function nearbyTitleKind(row: NearbyRow): ExternalTextKind {
   return rowTextKinds(row).title;
 }
 
 /** The rows the list shows: selectNearby's order, at most `cap`, the reserved rows kept and then the most valuable
- *  (kiosk/timeline.ts fitRows, the value order), a row whose text fails the check left out whole. */
+ *  (common/timeline.ts fitRows, the value order), a row whose text fails the check left out whole. */
 export function nearbyShownRows(rows: readonly NearbyRow[], cap: number, now?: number): NearbyRow[] {
   return fitRows(rows.filter(vettedTimelineRow), cap, now);
 }

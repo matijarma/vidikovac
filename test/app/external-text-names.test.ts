@@ -8,7 +8,7 @@ import { join, resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { externalText, vetExternal, type ExternalTextKind } from '../../shared/kiosk/external-text';
 import { TOP_LEVEL_DOMAINS } from '../../shared/kiosk/tlds';
-import { kioskStrings } from '../../app/src/kiosk/strings';
+import { kioskStrings } from '../../app/src/common/strings';
 import { mountPlaceField } from '../../app/src/kiosk/place-field';
 import { previewText } from '../../app/src/kiosk/start';
 import { screenStopGeoJson } from '../../app/src/map/external-features';

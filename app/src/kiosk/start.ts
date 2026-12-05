@@ -15,11 +15,11 @@ import { DEFAULT_PLACE_NAME, PLACE_ADDRESS_MAX, PLACE_NAME_MAX, type ScreenPlace
 import { loadStops as loadStopsImpl, ScreenError, type CreateScreenInput } from '../core/screens';
 import { escapeHtml } from '../ui/dom/escape';
 import { vetExternal } from '../../../shared/kiosk/external-text-boundary';
-import { mmss } from './format';
+import { mmss } from '../common/format';
 import { mountPlaceField } from './place-field';
 import { placeInputOf, type StreetGeo } from './places';
-import { routeType } from './stops';
-import { fill, plural, type KioskStrings } from './strings';
+import { routeType } from '../common/stops';
+import { fill, plural, type KioskStrings } from '../common/strings';
 
 /** What Pokreni posts: `{}` for an empty field, `{ place, frame }` for a picked place. */
 export type StartScreenInput = CreateScreenInput & { place?: ScreenPlaceInput; frame?: Frame };

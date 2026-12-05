@@ -39,13 +39,12 @@ import {
   verifyEngagementToken,
 } from '../engagement';
 import type { Env } from '../env';
-import { clientIp, json } from '../http';
+import { clientIp, json, readCappedBody } from '../http';
 import { logError } from '../log';
 import { metricsStub } from '../metrics';
 import type { EngagementWriteResult } from '../metrics-do';
-import { verifyAccess } from '../pairing/access';
+import { verifyAccess } from '../access';
 import { verifyDataToken } from '../pairing/tokens';
-import { readCappedBody } from './pairing';
 
 /** Test seams only; the dispatcher calls the handler with four arguments. */
 export interface EngagementDeps {
