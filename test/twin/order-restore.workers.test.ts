@@ -3,10 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../../worker/env';
 import { TwinDO, twinStub } from '../../worker/do/twin-do';
 import { metricsStub, zagrebDayHour } from '../../worker/metrics';
-import { setTwinIndexSourceForTest, setTwinNetworkSourceForTest, setTwinUpstreamForTest, type TwinUpstream } from '../../worker/twin/seams';
+import { readCheckpoint, writeCheckpoint } from '../../worker/twin/checkpoint';
+import { deserializeState, serializeState } from '../../worker/twin/persist';
+import { setTwinIndexSourceForTest, setTwinNetworkSourceForTest, setTwinRecordingBucketForTest, setTwinUpstreamForTest, type TwinUpstream } from '../../worker/twin/seams';
 import type { OrderState } from '../../shared/motion/track';
 import { corridorIndex } from './engine-fixture';
 import { frame, type FrameVehicle } from './frames';
+import { emptySinks, fakeBucket } from './golden-harness';
 import { corridorSpec, lonLatOf, syntheticNetwork } from '../motion/synthetic-network';
 
 const testEnv = env as unknown as Env;
@@ -18,9 +21,9 @@ const testEnv = env as unknown as Env;
 // all on the wire (the follower simply stops being `behind` anyone) and the
 // two trams would have to earn the relation again from two fresh fixes, which
 // is exactly the flapping the register replaced. These two go through the
-// real alarm path (`alarm()` -> `tick()` -> `restore()`), not through
-// `deserializeState` alone, because the register is restored in one place and
-// re-enforced in another.
+// real alarm path (`alarm()` -> `tick()` -> `restore()`) off the R2
+// checkpoint, not through `deserializeState` alone, because the register is
+// restored in one place and re-enforced in another.
 const NET = syntheticNetwork(corridorSpec());
 const INDEX = corridorIndex(NET, [
   { tripId: 't1a', pathId: '1_0' },
@@ -49,7 +52,7 @@ const FRAMES = [
 
 /** The three frames, then 304s: after the eviction ZET says "nothing new",
  *  so the restored tick has no fresh fix for either tram and every relation
- *  it acts on can only have come off the state row. */
+ *  it acts on can only have come off the checkpoint. */
 function upstreamThen304(): TwinUpstream {
   let i = 0;
   return async () => {
@@ -69,29 +72,37 @@ async function pinClock(stub: DurableObjectStub<TwinDO>, ms: number): Promise<vo
 const behindOf = (payload: { items: { id: string; data?: Record<string, unknown> }[] }, id: string): unknown =>
   payload.items.find((item) => item.id === `vehicle:${id}`)?.data?.behind;
 
-/** The register as the newest state row carries it: what an eviction would
- *  hand the next life of the object. */
+/** The register as a checkpoint of the object's memory carries it, written
+ *  now: what an eviction would hand the next life of the object. Read from
+ *  the stored JSON, not through deserializeState, so it is what was written. */
 const storedOrder = (stub: DurableObjectStub<TwinDO>) =>
-  runInDurableObject(stub, (_i: TwinDO, state) => {
-    const row = state.storage.sql.exec<{ body: string }>('SELECT body FROM state ORDER BY tick_at DESC LIMIT 1').one();
-    const parsed = JSON.parse(row.body) as { tracks: Record<string, { order: OrderState }> };
+  runInDurableObject(stub, async (instance: TwinDO) => {
+    await instance.checkpointNow();
+    const saved = await readCheckpoint(testEnv, instance.now());
+    if (!saved?.state) throw new Error('test: the checkpoint holds no fleet');
+    const parsed = JSON.parse(saved.state) as { tracks: Record<string, { order: OrderState }> };
     return Object.fromEntries(Object.entries(parsed.tracks).map(([id, track]) => [id, track.order]));
   });
 
-/** Rewrites the newest state row the way a life before F10 left it: the
+/** Rewrites the checkpointed fleet the way a life before F10 left it: the
  *  pairwise law's `behind` array and its per-partner contradiction counts,
- *  where the register wants a single leader. */
-const seedPreF10Row = (stub: DurableObjectStub<TwinDO>) =>
-  runInDurableObject(stub, (_i: TwinDO, state) => {
-    const row = state.storage.sql.exec<{ tick_at: number; body: string }>('SELECT tick_at, body FROM state ORDER BY tick_at DESC LIMIT 1').one();
-    const body = JSON.parse(row.body) as { tracks: Record<string, { order: unknown }> };
-    body.tracks.a.order = { behind: [], contradictions: {} };
-    body.tracks.b.order = { behind: ['a'], contradictions: { a: 2 } };
-    state.storage.sql.exec('UPDATE state SET body = ? WHERE tick_at = ?', JSON.stringify(body), row.tick_at);
+ *  where the register wants a single leader. The rest of the checkpoint is
+ *  the object's own. */
+const seedPreF10Checkpoint = (stub: DurableObjectStub<TwinDO>) =>
+  runInDurableObject(stub, async (instance: TwinDO) => {
+    await instance.checkpointNow();
+    const saved = await readCheckpoint(testEnv, instance.now());
+    if (!saved?.state) throw new Error('test: the checkpoint holds no fleet');
+    const fleet = deserializeState(saved.state);
+    fleet.tracks.a.order = { behind: [], contradictions: {} } as unknown as OrderState;
+    fleet.tracks.b.order = { behind: ['a'], contradictions: { a: 2 } } as unknown as OrderState;
+    await writeCheckpoint(testEnv, { ...saved, state: serializeState(fleet) });
   });
 
-/** twin_order rows for today, by the register's own event vocabulary. */
-async function orderCounts(): Promise<Record<string, number>> {
+/** twin_order rows for today, by the register's own event vocabulary, once
+ *  the twin has sent what it counted in memory (the hour's batch, now). */
+async function orderCounts(stub: DurableObjectStub<TwinDO>): Promise<Record<string, number>> {
+  await runInDurableObject(stub, (instance: TwinDO) => instance.flushForTest());
   const rows = (await metricsStub(testEnv).query(zagrebDayHour(new Date()).day)).filter((r) => r.event === 'twin_order');
   const counts: Record<string, number> = {};
   for (const row of rows) counts[row.dim1] = (counts[row.dim1] ?? 0) + row.count;
@@ -99,6 +110,7 @@ async function orderCounts(): Promise<Record<string, number>> {
 }
 
 beforeEach(() => {
+  setTwinRecordingBucketForTest(fakeBucket(emptySinks()));
   setTwinIndexSourceForTest(async () => INDEX);
   setTwinNetworkSourceForTest(async () => NET);
   setTwinUpstreamForTest(upstreamThen304());
@@ -108,6 +120,7 @@ afterEach(() => {
   setTwinUpstreamForTest(null);
   setTwinIndexSourceForTest(null);
   setTwinNetworkSourceForTest(null);
+  setTwinRecordingBucketForTest(null);
 });
 
 /** The three live frames, leaving the register written and the plans held. */
@@ -121,7 +134,7 @@ async function driveUntilEstablished(stub: DurableObjectStub<TwinDO>): Promise<v
 }
 
 describe('TwinDO keeps the ordering register across an eviction', () => {
-  it('restores the relation from the state row and still enforces it on a tick with no fresh fix', async () => {
+  it('restores the relation from the checkpoint and still enforces it on a tick with no fresh fix', async () => {
     const stub = freshTwin();
     await driveUntilEstablished(stub);
     // Established from fixes, and on the wire: the client draws 'b' behind 'a',
@@ -129,44 +142,46 @@ describe('TwinDO keeps the ordering register across an eviction', () => {
     const live = await stub.publish();
     expect(behindOf(live, 'b')).toBe('a');
     expect(behindOf(live, 'a')).toBeUndefined();
+    // Counted and sent before the checkpoint, so the next life's counts are its own.
+    const before = await orderCounts(stub);
     const written = await storedOrder(stub);
     expect(written.b).toMatchObject({ leader: 'a', contradictions: 0 });
     expect(written.b.since).toBeGreaterThan(0);
-    const before = await orderCounts();
 
-    // The eviction: memory gone, storage kept, the alarm still armed. The
-    // next alarm is the object's first act in its new life, and ZET answers
-    // it with a 304 -- so nothing the register does now comes from a fix.
+    // The eviction: memory gone, SQLite and the checkpoint kept, the alarm
+    // still armed. The next alarm is the object's first act in its new life,
+    // and ZET answers it with a 304 -- so nothing the register does now
+    // comes from a fix.
     await runInDurableObject(stub, (instance: TwinDO) => instance.forgetForTest());
     await pinClock(stub, (T0 + 30) * 1000 + 2_000);
     expect(await runDurableObjectAlarm(stub)).toBe(true);
 
     const report = await runInDurableObject(stub, (instance: TwinDO) => instance.lastReportForTest());
     expect(report).toMatchObject({ outcome: 'unchanged', cold: true, newFixes: 0, vehicles: 2 });
-    // (a) the relation came off the row, (b) it is still on the wire.
+    // (a) the relation came off the checkpoint, (b) it is still on the wire.
     expect(report?.order?.relations).toBe(1);
     expect((await storedOrder(stub)).b).toMatchObject({ leader: 'a' });
     expect(behindOf(await stub.publish(), 'b')).toBe('a');
     // (c) and it did something: the restored tick re-plans both trams from
     // scratch before it enforces, so the follower's rebuilt plan is clamped
-    // behind its leader again and the tick's twin_order batch says so.
-    const after = await orderCounts();
+    // behind its leader again and the tick's twin_order counts say so.
+    const after = await orderCounts(stub);
     expect(after.hold ?? 0).toBeGreaterThan(before.hold ?? 0);
     expect(Object.keys(after).every((dim1) => ['established', 'dropped', 'hold', 'push', 'concession', 'swap'].includes(dim1))).toBe(true);
   });
 
-  it('starts the register clean on a row written before F10, without throwing the row away', async () => {
+  it('starts the register clean on a checkpoint written before F10, without throwing the fleet away', async () => {
     const stub = freshTwin();
     await driveUntilEstablished(stub);
-    await seedPreF10Row(stub);
+    await seedPreF10Checkpoint(stub);
 
     await runInDurableObject(stub, (instance: TwinDO) => instance.forgetForTest());
     await pinClock(stub, (T0 + 30) * 1000 + 2_000);
     expect(await runDurableObjectAlarm(stub)).toBe(true);
 
-    // The row is read, not discarded -- both trams are still followed -- and
-    // the pairwise law's shape is gone: no leader anywhere, nothing on the
-    // wire, and the pair back at one witness, one short of the two the
+    // The fleet is read, not discarded -- both trams are still followed --
+    // and the pairwise law's shape is gone: no leader anywhere, nothing on
+    // the wire, and the pair back at one witness, one short of the two the
     // register asks for before it writes a relation at all.
     const report = await runInDurableObject(stub, (instance: TwinDO) => instance.lastReportForTest());
     expect(report).toMatchObject({ outcome: 'unchanged', cold: true, vehicles: 2 });

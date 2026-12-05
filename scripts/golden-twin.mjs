@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Captures the twin's golden outputs: replays the frame fixtures
-// test/fixtures/frames/2026-09-21-1715-1744 and 2026-09-28-0530-0630-peak
+// Captures the twin's golden outputs: replays the frame fixtures of
+// GOLDEN_FIXTURES in test/twin/golden-harness.ts (2026-09-21-1715-1744,
+// 2026-09-28-0530-0630-peak and 2026-12-03-0640-0704-all)
 // through a real TwinDO in workerd on a fake clock
 // (test/twin/golden-capture.workers.test.ts over test/twin/golden-harness.ts)
 // and writes, per fixture, into test/fixtures/golden/twin/:

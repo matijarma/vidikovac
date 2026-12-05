@@ -2,19 +2,28 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Env } from '../../worker/env';
 import { TwinDO, twinStub } from '../../worker/do/twin-do';
-import { setTwinIndexSourceForTest, setTwinNetworkSourceForTest, setTwinOverridesSourceForTest, setTwinUpstreamForTest } from '../../worker/twin/seams';
+import {
+  setTwinIndexSourceForTest, setTwinNetworkSourceForTest, setTwinOverridesSourceForTest, setTwinRecordingBucketForTest, setTwinUpstreamForTest,
+} from '../../worker/twin/seams';
+import { readCheckpoint, writeCheckpoint } from '../../worker/twin/checkpoint';
+import { deserializeState, serializeState } from '../../worker/twin/persist';
+import { loadLearnedPartitions, touchedPartitions, writePartitions } from '../../worker/twin/learned-store';
 import { parseDwellOverrides } from '../../shared/motion/dwell';
-import { fetchDwellOverrides } from '../../worker/twin/index-load';
+import { emptyAggregates, emptyHistogram } from '../../shared/motion/learn';
+import { nodeKey } from '../../shared/motion/junction';
+import { fetchDwellOverrides } from '../../worker/twin/assets';
 import { corridorIndex } from './engine-fixture';
 import { frame, type FrameVehicle } from './frames';
+import { emptySinks, fakeBucket } from './golden-harness';
 import { corridorSpec, lonLatOf, syntheticNetwork } from '../motion/synthetic-network';
 
 const testEnv = env as unknown as Env;
 
 // F11: two new things the twin must remember across an eviction -- the
-// rolling window of measured dwells (`stop_dwell_recent`) and the junction
-// cells (`node_wait`) -- and one it must throw away, because a rebuilt rail
-// graph renumbers the nodes exactly as it renumbers the edges.
+// rolling window of measured dwells (in the checkpointed state) and the
+// junction cells (the `node` partitions of the learned table) -- and one it
+// must throw away, because a rebuilt rail graph renumbers the nodes exactly
+// as it renumbers the edges.
 const NET = syntheticNetwork(corridorSpec());
 const OTHER_GRAPH = { ...NET, graphHash: 'ffffffffffffffff' };
 const INDEX = corridorIndex(NET, [{ tripId: 't1a', pathId: '1_0' }]);
@@ -27,25 +36,46 @@ function tram(x: number, at: number): FrameVehicle {
   return { vehicleId: 'v1', tripId: 't1a', routeId: '1', lon, lat, at };
 }
 
-/** Rows in the two F11 tables. */
-const f11Rows = (stub: DurableObjectStub<TwinDO>) =>
-  runInDurableObject(stub, (_i: TwinDO, state) => ({
-    nodes: state.storage.sql.exec<{ c: number }>('SELECT count(*) AS c FROM node_wait').one().c,
-    recent: state.storage.sql.exec<{ c: number }>('SELECT count(*) AS c FROM stop_dwell_recent').one().c,
-  }));
+/** An eviction: the checkpoint the alarm writes every 2 minutes, then memory gone (SQLite and R2 kept). */
+const evict = (stub: DurableObjectStub<TwinDO>) =>
+  runInDurableObject(stub, async (instance: TwinDO) => {
+    await instance.checkpointNow();
+    instance.forgetForTest();
+  });
 
-/** The tables as a flush would have left them: a junction cell with four
- *  waits in ten passes, and six dwell samples inside the window. */
+/** What the twin keeps of the two F11 tables: junction cells in the `node`
+ *  partitions, and dwell samples in the checkpointed state's window. */
+const f11Stored = (stub: DurableObjectStub<TwinDO>) =>
+  runInDurableObject(stub, async (instance: TwinDO, state) => {
+    const saved = await readCheckpoint(testEnv, instance.now());
+    const window = saved?.state ? deserializeState(saved.state).dwellRecent : {};
+    return {
+      nodes: Object.keys(loadLearnedPartitions(state.storage.sql).nodes).length,
+      recent: Object.values(window).reduce((n, samples) => n + samples.length, 0),
+    };
+  });
+
+/** The storage as a flush and a checkpoint would have left it: a junction
+ *  cell with four waits in ten passes, and six dwell samples inside the window. */
 const seedF11 = (stub: DurableObjectStub<TwinDO>, nowSec: number) =>
-  runInDurableObject(stub, (_i: TwinDO, state) => {
-    const hist = new Array<number>(32).fill(0);
+  runInDurableObject(stub, async (instance: TwinDO, state) => {
+    const junction = emptyAggregates();
+    const hist = emptyHistogram();
     hist[20] = 4;
-    state.storage.sql.exec('INSERT OR REPLACE INTO node_wait (node, band, daytype, hist, n, passes) VALUES (?, ?, ?, ?, ?, ?)', 1, 3, 0, JSON.stringify(hist), 4, 10);
-    for (let i = 0; i < 6; i++) {
-      state.storage.sql.exec('INSERT OR REPLACE INTO stop_dwell_recent (stop, at, seconds) VALUES (?, ?, ?)', 'T600', nowSec - 60 * (i + 1), 18 + i);
-    }
+    junction.nodes[nodeKey(1, 3, 0)] = hist;
+    junction.nodePasses[nodeKey(1, 3, 0)] = 10;
+    writePartitions(state.storage, junction, touchedPartitions(junction));
+
+    await instance.checkpointNow();
+    const saved = await readCheckpoint(testEnv, instance.now());
+    if (!saved?.state) throw new Error('test: the checkpoint holds no fleet');
+    const fleet = deserializeState(saved.state);
+    const samples: [number, number][] = [];
+    for (let i = 0; i < 6; i++) samples.push([nowSec - 60 * (i + 1), 18 + i]);
     // A sample far outside the 90 minute window: it must not come back.
-    state.storage.sql.exec('INSERT OR REPLACE INTO stop_dwell_recent (stop, at, seconds) VALUES (?, ?, ?)', 'T600', nowSec - 40_000, 300);
+    samples.push([nowSec - 40_000, 300]);
+    fleet.dwellRecent = { ...fleet.dwellRecent, T600: samples.sort((a, b) => a[0] - b[0]) };
+    await writeCheckpoint(testEnv, { ...saved, state: serializeState(fleet) });
   });
 
 afterEach(() => {
@@ -53,6 +83,7 @@ afterEach(() => {
   setTwinIndexSourceForTest(null);
   setTwinNetworkSourceForTest(null);
   setTwinOverridesSourceForTest(null);
+  setTwinRecordingBucketForTest(null);
 });
 
 describe('TwinDO keeps the F11 tables across an eviction', () => {
@@ -60,6 +91,7 @@ describe('TwinDO keeps the F11 tables across an eviction', () => {
 
   beforeEach(() => {
     network = NET;
+    setTwinRecordingBucketForTest(fakeBucket(emptySinks()));
     setTwinIndexSourceForTest(async () => INDEX);
     setTwinNetworkSourceForTest(async () => network);
     setTwinOverridesSourceForTest(async () => ({ overrides: parseDwellOverrides([{ stop: 'T600', defaultSec: 45, reason: 'test: an owner number' }]), error: null }));
@@ -76,10 +108,10 @@ describe('TwinDO keeps the F11 tables across an eviction', () => {
     await stub.publish();
     const nowSec = await runInDurableObject(stub, (instance: TwinDO) => Math.floor(instance.now() / 1000));
     await seedF11(stub, nowSec);
-    expect(await f11Rows(stub)).toEqual({ nodes: 1, recent: 7 });
+    expect(await f11Stored(stub)).toEqual({ nodes: 1, recent: 7 });
 
-    // An eviction: memory gone, storage kept. Both tables come back, and the
-    // sample outside the window does not.
+    // An eviction: memory gone, SQLite and the checkpoint kept. Both come
+    // back, and the sample outside the window does not.
     await runInDurableObject(stub, (instance: TwinDO) => instance.forgetForTest());
     await stub.publish();
     const recent = await runInDurableObject(stub, (instance: TwinDO) => instance.dwellRecentForTest());
@@ -92,10 +124,11 @@ describe('TwinDO keeps the F11 tables across an eviction', () => {
     // A rebuilt rail graph renumbers the nodes as it renumbers the edges, so
     // a wait learned for "node 1" is about a different crossing: it goes.
     network = OTHER_GRAPH;
-    await runInDurableObject(stub, (instance: TwinDO) => instance.forgetForTest());
+    await evict(stub);
     await stub.publish();
-    expect((await f11Rows(stub)).nodes).toBe(0);
-    expect((await f11Rows(stub)).recent).toBeGreaterThan(0); // keyed by stop id: no rebuild renumbers those
+    expect((await f11Stored(stub)).nodes).toBe(0);
+    // Keyed by stop id: no rebuild renumbers those, so the window comes back whole.
+    expect(await runInDurableObject(stub, (instance: TwinDO) => instance.dwellRecentForTest()['T600'] ?? [])).toHaveLength(6);
     expect(await runInDurableObject(stub, (instance: TwinDO) => instance.junctionCellsForTest())).toEqual({ nodes: 0, passes: 0 });
   });
 

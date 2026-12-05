@@ -8,187 +8,183 @@ import {
   RESUME_GAP_MS,
   type CrossingTraversalLookup,
   type EpisodeCheckpoint,
-  type EpisodeReport,
   type FinalEpisode,
 } from '../../shared/motion/episodes';
-import {
-  emptyEpisodeLearning,
-  episodeLearningKeys,
-  learnEpisode,
-  trimEpisodeLearning,
-  type EpisodeLearning,
-  type EpisodeLearningEpoch,
-  type PlannerCell,
-} from '../../shared/motion/episode-learning';
-import { zagrebBands } from '../../shared/motion/bands';
+import type { EpisodeLearningEpoch } from '../../shared/motion/episode-learning';
 import { DAY_MS, HOUR_MS, durationCell, type HistoryVersions } from '../../shared/motion/transit-history';
 import type { TransitReportQuery } from '../../shared/statistika-v2';
-import { ensureTransitSchema } from './transit-schema';
-import { HistoryOutbox } from './history-outbox';
-import { HISTORY_BACKLOG_BATCHES, historyMonth, type HistoryBatch, type HistoryCoverage } from './history-batch';
+import { historyMonth, type HistoryCoverage } from './history-batch';
+import { HISTORY_UNACKED_CAP, HISTORY_UNACKED_MAX_BYTES, type HistoryDelivery, type HistoryDeliveryAck } from './history-delivery';
+import { DeliveryWindow, deliverySource, deliveryWindowOf } from './delivery';
 import type { ExpectedBoardingOccurrence } from '../../shared/motion/arrival-opportunities';
+
+export { transitStreamKey } from './transit-frames';
+export type { TransitFrame } from './transit-frames';
+import { transitStreamKey, type TransitFrame } from './transit-frames';
+
+// The twin's side of /statistika (rework L5): episode extraction cursors per
+// vehicle stream, the current 15-minute delivery window and the deliveries
+// waiting for the history object's acknowledgement, all in memory and in the
+// twin's 2-minute checkpoint (worker/twin/checkpoint.ts). The extraction
+// itself (shared/motion/episodes.ts) is unchanged, and so is every decision
+// around it: each stream's cursor is read and written as the JSON row it was,
+// a frame that throws leaves its stream's cursor as it found it, censoring
+// visits the due cursors in the order the row index did, and what a tick
+// produces joins the delivery of the window its clock falls in.
 
 interface StoredCheckpoint {
   checkpoint: EpisodeCheckpoint;
   throughOrdinal: number;
 }
-export { transitStreamKey } from './transit-frames';
-export type { TransitFrame } from './transit-frames';
-import { transitStreamKey, type TransitFrame } from './transit-frames';
+
 export interface TransitStoreOptions extends HistoryVersions {
   learningEpoch: EpisodeLearningEpoch | null;
 }
-/** Twin owns only private extraction cursors, a bounded outbox and planner
- * cells. Measurement transactions NEVER include delivery state writes. */
+
+/** The processing identity: the root salt keys continuity (stream aliases,
+ *  expected occurrences) for good; the deployment salt names a deployment's
+ *  streams and is the deliveries' source. */
+export interface ObservationSalts {
+  rootSalt: string;
+  salt: string;
+}
+
+/** One stream's cursor row: the stored JSON, the columns the index read, and its rowid order. */
+interface CursorRow {
+  body: string;
+  cursor: number;
+  nextDue: number;
+  rank: number;
+}
+
+export interface ObservationSnapshot {
+  options: TransitStoreOptions;
+  salts: ObservationSalts;
+  cursors: [stream: string, row: CursorRow][];
+  aliases: [rootKey: string, stream: string][];
+  lastReceipt: number | null;
+  persistedThroughMs: number;
+  counters: Record<string, number>;
+  prunedDay: number | null;
+  expected: { releaseId: string | null; throughMs: number } | null;
+  window: ReturnType<DeliveryWindow['toJSON']> | null;
+  unacked: HistoryDelivery[];
+  /** When each waiting delivery's window was closed (absent in older checkpoints). */
+  unackedClosedAt?: number[];
+  retryAtMs: number;
+  failures: number;
+}
+
+/** worker/twin/checkpoint.ts CHECKPOINT_MAX_AGE_MS: a checkpoint older than this is never resumed from. */
+const RESTORE_HORIZON_MS = 15 * 60_000;
+
+/** The expected-boarding backfill waits while this many 15-minute windows
+ *  wait for the history object. A healthy history object leaves one window
+ *  waiting at most, for the minute until the next checkpoint; a second one
+ *  means it has not answered for a quarter of an hour. */
+export const BACKFILL_PAUSE_WINDOWS = 2;
+
+/** A delivery's size as it rides in the checkpoint. */
+function deliveryBytes(delivery: HistoryDelivery): number {
+  return JSON.stringify(delivery).length;
+}
+
+export function randomSalt(): string {
+  return Array.from(randomBytes(32), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 export class TransitHistoryStore {
-  readonly outbox: HistoryOutbox;
   readonly salt: string;
   readonly rootSalt: string;
-  constructor(
-    private readonly storage: DurableObjectStorage,
-    private readonly options: TransitStoreOptions,
-    deploymentId?: string,
-  ) {
+  private options: TransitStoreOptions;
+  private cursors = new Map<string, CursorRow>();
+  private nextRank = 1;
+  private aliases = new Map<string, string>();
+  private receipt: number | null = null;
+  private persistedThrough = 0;
+  private readonly counters: Record<string, number> = {};
+  private prunedDay: number | null = null;
+  private expected: { releaseId: string | null; throughMs: number } | null = null;
+  private window: DeliveryWindow | null = null;
+  private unacked: HistoryDelivery[] = [];
+  private closedAt: number[] = [];
+  /** JSON bytes of each waiting delivery, beside `unacked`. */
+  private bytes: number[] = [];
+  /** Deliveries closed at or before this instant are in a written checkpoint. */
+  private checkpointedAtMs = Number.NEGATIVE_INFINITY;
+  /** Production holds a closed window back until a checkpoint holds it closed
+   *  (TwinDO sets this): otherwise a restore from the checkpoint before could
+   *  re-open the window and later re-send a smaller copy under the same
+   *  (source, sequence), which the history object rightly refuses. */
+  holdUntilCheckpointed = false;
+  private retryAtMs = 0;
+  private sendFailures = 0;
+  private inFlight: Promise<void> | null = null;
+  /** Called with the month of every delivery dropped past the cap. */
+  onDropped: ((month: string) => void) | null = null;
+  /** Called with the month of every delivery the history object refused for good. */
+  onRefused: ((month: string) => void) | null = null;
+
+  constructor(options: TransitStoreOptions, salts: ObservationSalts) {
     this.options = { ...options, releaseId: options.releaseId ?? null };
-    ensureTransitSchema(storage.sql);
-    this.outbox = new HistoryOutbox(storage.sql);
-    const randomSalt = () => Array.from(randomBytes(32), (b) => b.toString(16).padStart(2, '0')).join('');
-    this.rootSalt = this.meta('processing-root-salt') ?? randomSalt();
-    this.setMeta('processing-root-salt', this.rootSalt);
-    const rotate = deploymentId !== undefined && this.meta('processing-deployment') !== deploymentId;
-    this.salt = rotate ? randomSalt() : (this.meta('processing-salt') ?? randomSalt());
-    if (deploymentId !== undefined) this.setMeta('processing-deployment', deploymentId);
-    this.setMeta('processing-salt', this.salt);
-    const identity = JSON.stringify(this.options),
-      previous = this.meta('configuration');
-    if (previous !== null && previous !== identity)
-      throw new Error('transit history: explicit epoch transition required');
-    if (previous === null) this.setMeta('configuration', identity);
+    this.rootSalt = salts.rootSalt;
+    this.salt = salts.salt;
   }
-  /** Move the private cursor to the current deployment pseudonym atomically;
-   * no report is replayed and no raw vehicle identifier is stored. */
+
+  get configuration(): TransitStoreOptions {
+    return this.options;
+  }
+
+  /** The deliveries' source (worker/twin/delivery.ts): the root salt's, stable across deployments. */
+  get deliverySource(): string {
+    return deliverySource(this.rootSalt);
+  }
+
+  /** Move the private cursor to the current deployment pseudonym; no report
+   *  is replayed and no raw vehicle identifier is stored. */
   streamKey(vehicleId: string): string {
-    const alias = 'cursoralias:' + transitStreamKey(vehicleId, this.rootSalt),
+    const alias = transitStreamKey(vehicleId, this.rootSalt),
       desired = transitStreamKey(vehicleId, this.salt);
-    this.storage.transactionSync(() => {
-      const prior = this.meta(alias);
-      if (prior && prior !== desired)
-        this.storage.sql.exec('UPDATE transit_episode_checkpoint SET stream=? WHERE stream=?', desired, prior);
-      if (prior !== desired) this.setMeta(alias, desired);
-    });
+    const prior = this.aliases.get(alias);
+    if (prior && prior !== desired) {
+      const row = this.cursors.get(prior);
+      if (row) {
+        if (this.cursors.has(desired)) throw new Error('transit history: stream alias collision');
+        this.cursors.delete(prior);
+        this.cursors.set(desired, row);
+      }
+    }
+    if (prior !== desired) this.aliases.set(alias, desired);
     return desired;
   }
-  private meta(key: string): string | null {
-    return (
-      this.storage.sql
-        .exec<{ value: string }>('SELECT value FROM transit_observation_meta WHERE key=?', key)
-        .toArray()[0]?.value ?? null
-    );
-  }
-  private setMeta(key: string, value: string) {
-    this.storage.sql.exec(
-      'INSERT INTO transit_observation_meta VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
-      key,
-      value,
-    );
-  }
-  private assertConfiguration() {
-    if (this.meta('configuration') !== JSON.stringify(this.options))
-      throw new Error('transit history: stale configuration');
-  }
+
   lastReceipt(): number | null {
-    const at = Number(this.meta('last-receipt') ?? 0);
-    return at > 0 ? at : null;
+    return this.receipt;
   }
+
   failures(): number {
-    return Number(this.meta('measurement-failures') ?? 0);
+    return this.counters['measurement-failures'] ?? 0;
   }
-  private canTeach(): boolean {
-    const epoch = this.options.learningEpoch;
-    if (!epoch) return false;
-    const row = this.storage.sql
-      .exec<{ value: string }>("SELECT value FROM meta WHERE key='learning:baseline:v1'")
-      .toArray()[0];
-    const baseline = row ? (JSON.parse(row.value) as { epoch?: number; activatedAt?: number }) : null;
-    return (
-      baseline?.epoch === epoch.baselineEpoch &&
-      typeof baseline.activatedAt === 'number' &&
-      epoch.activatedAtMs >= baseline.activatedAt &&
-      epoch.catalogueVersion === this.options.catalogueVersion
-    );
+
+  persistedThroughMs(): number {
+    return this.persistedThrough;
   }
-  transitionEpoch(options: TransitStoreOptions): TransitHistoryStore {
-    options = { ...options, releaseId: options.releaseId ?? null };
-    this.storage.transactionSync(() => {
-      this.assertConfiguration();
-      if (JSON.stringify(options) === JSON.stringify(this.options)) return;
-      const finals: FinalEpisode[] = [];
-      for (const row of this.storage.sql.exec<{ stream: string; body: string }>(
-        'SELECT stream,body FROM transit_episode_checkpoint',
-      )) {
-        const saved = JSON.parse(row.body) as StoredCheckpoint,
-          step = closeEpisodeCheckpoint(saved.checkpoint, row.stream);
-        finals.push(...step.finalized);
-        saved.checkpoint = { ...step.checkpoint, previous: null, pending: [], passedAlongM: -1 };
-        this.write(row.stream, saved);
-      }
-      this.enqueue(finals, [], []);
-      if (options.learningVersion !== this.options.learningVersion)
-        this.storage.sql.exec('DELETE FROM transit_episode_learning');
-      this.setMeta('configuration', JSON.stringify(options));
-    });
-    return new TransitHistoryStore(this.storage, options);
+
+  counter(key: string): number {
+    return this.counters[key] ?? 0;
   }
-  readCheckpoint(stream: string): StoredCheckpoint {
-    const row = this.storage.sql
-      .exec<{ body: string }>('SELECT body FROM transit_episode_checkpoint WHERE stream=?', stream)
-      .toArray()[0];
-    return row
-      ? (JSON.parse(row.body) as StoredCheckpoint)
-      : { checkpoint: emptyEpisodeCheckpoint(), throughOrdinal: 0 };
+
+  private count(key: string, n = 1): void {
+    this.counters[key] = (this.counters[key] ?? 0) + n;
   }
-  /** Lazy SQL-backed LRU: bounded to 128 cells, no cold-start full scan. */
-  readLearning(): EpisodeLearning | null {
-    if (!this.options.learningEpoch || !this.canTeach()) return null;
-    const state = emptyEpisodeLearning(this.options.learningEpoch),
-      cache = new Map<string, PlannerCell>();
-    state.loadCell = (key) => {
-      if (!this.canTeach()) {
-        cache.clear();
-        return undefined;
-      }
-      const cached = cache.get(key);
-      if (cached) {
-        cache.delete(key);
-        cache.set(key, cached);
-        return cached;
-      }
-      const row = this.storage.sql
-        .exec<{ body: string }>('SELECT body FROM transit_episode_learning WHERE cell=?', key)
-        .toArray()[0];
-      if (!row) return undefined;
-      const cell = JSON.parse(row.body) as PlannerCell;
-      cache.set(key, cell);
-      if (cache.size > 128) cache.delete(cache.keys().next().value!);
-      return cell;
-    };
-    state.recentCells = (prefix, nowMs) => {
-      const dimensions = JSON.parse(prefix) as unknown[],
-        out: PlannerCell[] = [];
-      // At most the current/previous two hour bands and day types. Each
-      // lookup is a primary-key seek, not a scan of the planner archive.
-      for (const offset of [0, 1, 2]) {
-        const bands = zagrebBands((nowMs - offset * HOUR_MS) / 1000);
-        const cell = state.loadCell!(JSON.stringify([...dimensions, bands.hourBand, bands.dayType]));
-        if (cell && cell.latestAtMs > nowMs - 90 * 60_000) out.push(cell);
-      }
-      return out;
-    };
-    // Cache invalidation after each committed frame is explicit and cheap.
-    Object.defineProperty(state, 'invalidate', { value: () => cache.clear() });
-    return state;
+
+  private read(stream: string): StoredCheckpoint {
+    const row = this.cursors.get(stream);
+    return row ? (JSON.parse(row.body) as StoredCheckpoint) : { checkpoint: emptyEpisodeCheckpoint(), throughOrdinal: 0 };
   }
-  private write(stream: string, saved: StoredCheckpoint) {
+
+  /** The row as the table stored it; throws, as the row write did, past 128,000 bytes. */
+  private rowOf(stream: string, saved: StoredCheckpoint): CursorRow {
     const body = JSON.stringify(saved);
     if (new TextEncoder().encode(body).length > 128_000) throw new Error('transit history: checkpoint too large');
     const cp = saved.checkpoint;
@@ -196,204 +192,336 @@ export class TransitHistoryStore {
       cp.pending.length && cp.previous
         ? cp.previous.receivedAtMs + (cp.suspended ? RESUME_GAP_MS : SOURCE_GAP_MS) + 1
         : Number.MAX_SAFE_INTEGER;
-    this.storage.sql.exec(
-      'INSERT INTO transit_episode_checkpoint VALUES (?,?,?,?) ON CONFLICT(stream) DO UPDATE SET cursor=excluded.cursor,next_due=excluded.next_due,body=excluded.body',
-      stream,
-      cp.cursorMs,
-      due,
-      body,
-    );
+    return { body, cursor: cp.cursorMs, nextDue: due, rank: this.cursors.get(stream)?.rank ?? this.nextRank++ };
   }
-  private enqueue(finals: FinalEpisode[], coverage: HistoryCoverage[], expected: ExpectedBoardingOccurrence[]) {
-    const groups = new Map<string, Omit<HistoryBatch, 'sequence'>>();
-    const group = (at: number) => {
-      const month = historyMonth(at);
-      let batch = groups.get(month);
-      if (!batch) {
-        batch = { version: 1, source: this.salt, month, cells: [], visits: [], coverage: [], expected: [] };
-        groups.set(month, batch);
-      }
-      return batch;
-    };
-    const flush = (batch: Omit<HistoryBatch, 'sequence'>) => {
-      if (JSON.stringify(batch).length > 120_000) {
-        this.outbox.enqueue(batch);
-        groups.delete(batch.month);
-      }
+
+  private write(stream: string, saved: StoredCheckpoint): void {
+    this.cursors.set(stream, this.rowOf(stream, saved));
+  }
+
+  /** Closes every open visit for a release or catalogue change and adopts the new options. */
+  transitionEpoch(options: TransitStoreOptions, nowMs: number): void {
+    options = { ...options, releaseId: options.releaseId ?? null };
+    if (JSON.stringify(options) === JSON.stringify(this.options)) return;
+    this.beginTick(nowMs);
+    const finals: FinalEpisode[] = [];
+    for (const [stream] of [...this.cursors.entries()].sort(([, a], [, b]) => a.rank - b.rank)) {
+      const saved = this.read(stream),
+        step = closeEpisodeCheckpoint(saved.checkpoint, stream);
+      finals.push(...step.finalized);
+      saved.checkpoint = { ...step.checkpoint, previous: null, pending: [], passedAlongM: -1 };
+      this.write(stream, saved);
+    }
+    this.enqueue(finals, [], []);
+    this.options = options;
+  }
+
+  /** Adds a tick's items to the open window. Never throws: an item that
+   *  cannot merge (cells the history object would refuse to pool) is dropped
+   *  and counted, and the tick's other items stay. */
+  private enqueue(finals: FinalEpisode[], coverage: HistoryCoverage[], expected: ExpectedBoardingOccurrence[]): void {
+    const window = this.window;
+    if (!window) return;
+    const add = (work: () => void) => {
+      try { work(); } catch { this.count('dropped-items'); }
     };
     for (const final of finals) {
       const cell = durationCell(final.episode, this.options, final.classification);
       if (!cell) {
-        this.outbox.count('dropped-episodes');
+        this.count('dropped-episodes');
         continue;
       }
-      const batch = group(cell.bucketStartMs);
-      batch.cells.push(cell);
-      if (final.episode.kind === 'stop')
-        batch.visits.push({ ...final.episode, ...(final.expectedKey ? { expectedKey: final.expectedKey } : {}) });
-      flush(batch);
+      add(() => {
+        const part = window.part(historyMonth(cell.bucketStartMs));
+        part.addCell(cell);
+        if (final.episode.kind === 'stop')
+          part.addVisit({ ...final.episode, ...(final.expectedKey ? { expectedKey: final.expectedKey } : {}) });
+      });
     }
-    for (const slice of coverage) {
-      const batch = group(slice.fromMs);
-      batch.coverage.push(slice);
-      flush(batch);
-    }
-    for (const occurrence of expected) {
-      const batch = group(occurrence.originalScheduledMs);
-      batch.expected.push(occurrence);
-      flush(batch);
-    }
-    for (const batch of groups.values()) this.outbox.enqueue(batch);
+    for (const slice of coverage) add(() => window.part(historyMonth(slice.fromMs)).addCoverage(slice));
+    for (const occurrence of expected) add(() => window.part(historyMonth(occurrence.originalScheduledMs)).addExpected(occurrence));
   }
+
   expectedThrough(): number | null {
-    const text = this.meta('expected-checkpoint');
-    if (!text) return null;
-    const checkpoint = JSON.parse(text) as { releaseId: string | null; throughMs: number };
-    return checkpoint.releaseId === this.options.releaseId ? checkpoint.throughMs : null;
+    return this.expected && this.expected.releaseId === (this.options.releaseId ?? null) ? this.expected.throughMs : null;
   }
+
+  /** Whether the expected-boarding backfill waits: no window is open, or the
+   *  history object has let a backlog build. Expectations are generated up to
+   *  two hours ahead and their cursor moves on at once, so every one generated
+   *  into a backlog is one more that has to survive it. */
+  expectationsPaused(): boolean {
+    if (!this.window || this.unacked.length >= HISTORY_UNACKED_CAP) return true;
+    return new Set(this.unacked.map((d) => d.sequence)).size >= BACKFILL_PAUSE_WINDOWS;
+  }
+
+  /** The JSON bytes of the deliveries waiting for an acknowledgement. */
+  unackedBytes(): number {
+    return this.bytes.reduce((sum, n) => sum + n, 0);
+  }
+
   /** Backfill is restartable, and never competes with live evidence for the
-   * last half of the outbox. Advance only after every expected item is queued. */
+   *  history object's queue: refused while a backlog waits for acknowledgement. */
   commitExpectedWindow(expected: readonly ExpectedBoardingOccurrence[], throughMs: number): boolean {
-    const batches: Omit<HistoryBatch, 'sequence'>[] = [];
-    let current: Omit<HistoryBatch, 'sequence'> | null = null, size = 0;
     for (const occurrence of expected) {
-      const month = historyMonth(occurrence.originalScheduledMs);
-      const bytes = new TextEncoder().encode(JSON.stringify(occurrence)).length;
-      if (bytes > 100_000) throw new Error('history: expected occurrence too large');
-      if (!current || current.month !== month || size + bytes > 120_000) {
-        current = { version: 1, source: this.salt, month, cells: [], visits: [], coverage: [], expected: [] };
-        batches.push(current); size = 1024;
-      }
-      current.expected.push(occurrence); size += bytes + 1;
+      if (new TextEncoder().encode(JSON.stringify(occurrence)).length > 100_000) throw new Error('history: expected occurrence too large');
     }
-    return this.storage.transactionSync(() => {
-      this.assertConfiguration();
-      if (this.outbox.pendingBatches() + batches.length > HISTORY_BACKLOG_BATCHES / 2) return false;
-      for (const batch of batches) {
-        if (!this.outbox.enqueue(batch)) throw new Error('history: expected batch not queued');
-      }
-      this.setMeta('expected-checkpoint', JSON.stringify({ releaseId: this.options.releaseId ?? null, throughMs }));
-      return true;
-    });
+    if (this.expectationsPaused()) return false;
+    this.enqueue([], [], [...expected]);
+    this.expected = { releaseId: this.options.releaseId ?? null, throughMs };
+    return true;
   }
+
+  /** Opens the window of `nowMs`; a window a later tick reaches is closed into deliveries. */
+  beginTick(nowMs: number): void {
+    const index = deliveryWindowOf(nowMs);
+    if (this.window && this.window.index >= index) return;
+    const closing = this.window;
+    this.window = new DeliveryWindow(index);
+    if (closing && !closing.isEmpty()) {
+      for (const delivery of closing.deliveries(this.deliverySource)) {
+        this.unacked.push(delivery);
+        this.closedAt.push(nowMs);
+        this.bytes.push(deliveryBytes(delivery));
+      }
+      this.dropPastCap();
+    }
+  }
+
+  /** Past HISTORY_UNACKED_CAP deliveries or HISTORY_UNACKED_MAX_BYTES of them,
+   *  the oldest goes (the newest always stays), and is counted. Its cells,
+   *  visits and coverage are lost to the history object; its expected
+   *  boardings are not, because their cursor has moved on and nothing would
+   *  generate them again: they ride on in the open window. That window was
+   *  opened just now and is empty, and the drops go oldest first, so the
+   *  last body of a key wins, as everywhere else. */
+  private dropPastCap(): void {
+    while (this.unacked.length > 1 && (this.unacked.length > HISTORY_UNACKED_CAP || this.unackedBytes() > HISTORY_UNACKED_MAX_BYTES)) {
+      const dropped = this.removeHead();
+      this.count('history-dropped-deliveries');
+      this.onDropped?.(dropped.month);
+      if (!this.window) continue;
+      for (const occurrence of dropped.expected) {
+        try {
+          this.window.part(historyMonth(occurrence.originalScheduledMs)).addExpected(occurrence);
+        } catch {
+          this.count('dropped-items');
+        }
+      }
+    }
+  }
+
+  private removeHead(): HistoryDelivery {
+    const head = this.unacked.shift()!;
+    this.closedAt.shift();
+    this.bytes.shift();
+    return head;
+  }
+
   consumeFrame(
     frames: readonly TransitFrame[],
     lookup: CrossingTraversalLookup,
     nowMs: number,
-    commitState?: () => void,
-    committedLearning?: (learning: EpisodeLearning) => void,
     coverage: HistoryCoverage[] = [],
     expected: ExpectedBoardingOccurrence[] = [],
   ): { episodes: number; acceptedReports: number } {
-    commitState?.();
     if (!Number.isSafeInteger(nowMs) || nowMs <= 0 || frames.reduce((n, f) => n + f.reports.length, 0) > 10_000)
       throw new TypeError('transit history: invalid batch');
+    this.beginTick(nowMs);
     let episodes = 0,
       acceptedReports = 0;
-    this.storage.transactionSync(() => {
-      this.assertConfiguration();
-      const finals: FinalEpisode[] = [];
-      let failed = false;
-      const teach = this.canTeach();
-      const consume = (final: FinalEpisode) => {
-        finals.push(final);
-        episodes++;
-        if (teach && final.classification !== 'terminal-layover') {
-          const state = emptyEpisodeLearning(this.options.learningEpoch!),
-            keys = episodeLearningKeys(final.episode);
-          for (const key of keys) {
-            const row = this.storage.sql
-              .exec<{ body: string }>('SELECT body FROM transit_episode_learning WHERE cell=?', key)
-              .toArray()[0];
-            if (row) state.cells[key] = JSON.parse(row.body) as PlannerCell;
-          }
-          learnEpisode(state, final.episode);
-          trimEpisodeLearning(state, nowMs);
-          for (const key of keys) if (state.cells[key])
-            this.storage.sql.exec(
-              'INSERT INTO transit_episode_learning VALUES (?,?) ON CONFLICT(cell) DO UPDATE SET body=excluded.body',
-              key,
-              JSON.stringify(state.cells[key]),
-            );
+    const finals: FinalEpisode[] = [];
+    let failed = false;
+    // One transaction, as the SQLite store had: a throw past the frame loop leaves every cursor as it was.
+    const cursorsBefore = new Map(this.cursors);
+    const rankBefore = this.nextRank;
+    const consume = (final: FinalEpisode) => {
+      finals.push(final);
+      episodes++;
+    };
+    for (const frame of frames) {
+      try {
+        if (!/^[a-f0-9]{64}$/.test(frame.streamKey)) throw new TypeError('transit history: invalid stream');
+        const saved = this.read(frame.streamKey),
+          completed: FinalEpisode[] = [];
+        let accepted = 0;
+        for (const report of [...frame.reports].sort((a, b) => a.sourceAtMs - b.sourceAtMs)) {
+          if (report.receivedAtMs > nowMs) throw new TypeError('transit history: future receipt');
+          // Old sources cannot resurrect a cursor deleted after inactivity.
+          if (report.sourceAtMs < nowMs - 180_000) continue;
+          const step = extractEpisodeStep(saved.checkpoint, report, lookup, frame.streamKey);
+          saved.checkpoint = step.checkpoint;
+          completed.push(...step.finalized);
+          if (step.accepted) accepted++;
         }
-      };
-      for (const frame of frames) {
-        try {
-          const result = this.storage.transactionSync(() => {
-            if (!/^[a-f0-9]{64}$/.test(frame.streamKey)) throw new TypeError('transit history: invalid stream');
-            const saved = this.readCheckpoint(frame.streamKey),
-              completed: FinalEpisode[] = [];
-            let accepted = 0;
-            for (const report of [...frame.reports].sort((a, b) => a.sourceAtMs - b.sourceAtMs)) {
-              if (report.receivedAtMs > nowMs) throw new TypeError('transit history: future receipt');
-              // Old sources cannot resurrect a cursor deleted after inactivity.
-              if (report.sourceAtMs < nowMs - 180_000) continue;
-              const step = extractEpisodeStep(saved.checkpoint, report, lookup, frame.streamKey);
-              saved.checkpoint = step.checkpoint;
-              completed.push(...step.finalized);
-              if (step.accepted) accepted++;
-            }
-            this.write(frame.streamKey, saved);
-            return { completed, accepted };
-          });
-          acceptedReports += result.accepted;
-          for (const final of result.completed) consume(final);
-        } catch {
-          failed = true;
-          this.outbox.count('measurement-failures');
-        }
+        // Built before it replaces anything, so a refused row leaves the old one.
+        const row = this.rowOf(frame.streamKey, saved);
+        this.cursors.set(frame.streamKey, row);
+        acceptedReports += accepted;
+        for (const final of completed) consume(final);
+      } catch {
+        failed = true;
+        this.count('measurement-failures');
       }
-      for (const row of this.storage.sql
-        .exec<{
-          stream: string;
-          body: string;
-        }>('SELECT stream,body FROM transit_episode_checkpoint WHERE next_due<=?', nowMs)
-        .toArray()) {
-        const saved = JSON.parse(row.body) as StoredCheckpoint,
-          step = censorEpisodeCheckpoint(saved.checkpoint, nowMs, row.stream);
+    }
+    try {
+      const due = [...this.cursors.entries()].filter(([, row]) => row.nextDue <= nowMs)
+        .sort(([, a], [, b]) => a.nextDue - b.nextDue || a.rank - b.rank);
+      for (const [stream] of due) {
+        const saved = this.read(stream),
+          step = censorEpisodeCheckpoint(saved.checkpoint, nowMs, stream);
         saved.checkpoint = step.checkpoint;
-        this.write(row.stream, saved);
+        this.write(stream, saved);
         for (const final of step.finalized) consume(final);
       }
-      if (failed) coverage = coverage.map((c) => ({ ...c, joined: false }));
-      this.enqueue(finals, coverage, expected);
-      this.setMeta('last-receipt', String(nowMs));
-      const through = Math.max(0, ...coverage.filter((c) => c.fresh && c.joined).map((c) => c.sourceThroughMs ?? 0));
-      if (through)
-        this.setMeta('persistedThroughMs', String(Math.max(Number(this.meta('persistedThroughMs') ?? 0), through)));
-    });
-    if (committedLearning && this.options.learningEpoch)
-      committedLearning(emptyEpisodeLearning(this.options.learningEpoch));
+    } catch (error) {
+      this.cursors = cursorsBefore;
+      this.nextRank = rankBefore;
+      throw error;
+    }
+    if (failed) coverage = coverage.map((c) => ({ ...c, joined: false }));
+    this.enqueue(finals, coverage, expected);
+    this.receipt = nowMs;
+    const through = Math.max(0, ...coverage.filter((c) => c.fresh && c.joined).map((c) => c.sourceThroughMs ?? 0));
+    if (through) this.persistedThrough = Math.max(this.persistedThrough, through);
     return { episodes, acceptedReports };
   }
-  prune(nowMs: number) {
+
+  prune(nowMs: number): void {
     const day = Math.floor(nowMs / DAY_MS);
-    if (Number(this.meta('pruned-day') ?? -1) === day) return;
-    this.storage.transactionSync(() => {
-      this.storage.sql.exec('DELETE FROM transit_episode_checkpoint WHERE cursor<?', nowMs - DAY_MS);
-      this.storage.sql.exec(
-        "DELETE FROM transit_observation_meta WHERE key GLOB 'cursoralias:*' AND value NOT IN (SELECT stream FROM transit_episode_checkpoint)",
-      );
-      for (const row of this.storage.sql.exec<{ cell: string; body: string }>(
-        'SELECT cell,body FROM transit_episode_learning',
-      )) {
-        if (!this.options.learningEpoch) break;
-        const state = emptyEpisodeLearning(this.options.learningEpoch);
-        state.cells[row.cell] = JSON.parse(row.body) as PlannerCell;
-        trimEpisodeLearning(state, nowMs);
-        if (!state.cells[row.cell])
-          this.storage.sql.exec('DELETE FROM transit_episode_learning WHERE cell=?', row.cell);
-        else
-          this.storage.sql.exec(
-            'UPDATE transit_episode_learning SET body=? WHERE cell=?',
-            JSON.stringify(state.cells[row.cell]),
-            row.cell,
-          );
+    if (this.prunedDay === day) return;
+    for (const [stream, row] of [...this.cursors]) if (row.cursor < nowMs - DAY_MS) this.cursors.delete(stream);
+    const live = new Set(this.cursors.keys());
+    for (const [alias, stream] of [...this.aliases]) if (!live.has(stream)) this.aliases.delete(alias);
+    this.prunedDay = day;
+  }
+
+  /** Deliveries closed but not yet acknowledged, oldest first. */
+  pendingDeliveries(): readonly HistoryDelivery[] {
+    return this.unacked;
+  }
+
+  /** A checkpoint holding everything up to `atMs` was written: what closed by then may be sent. */
+  markCheckpointed(atMs: number): void {
+    this.checkpointedAtMs = Math.max(this.checkpointedAtMs, atMs);
+  }
+
+  /** May the oldest waiting delivery go: held only until a checkpoint holds
+   *  its window closed, or until no checkpoint old enough to re-open it could
+   *  still be restored (worker/twin/checkpoint.ts, 15 minutes). */
+  private sendable(nowMs: number): boolean {
+    if (!this.holdUntilCheckpointed || this.unacked.length === 0) return this.unacked.length > 0;
+    const closed = this.closedAt[0] ?? Number.NEGATIVE_INFINITY;
+    return closed <= this.checkpointedAtMs || nowMs - closed > RESTORE_HORIZON_MS;
+  }
+
+  /** Sends the waiting deliveries in order, one call at a time; never throws.
+   *  An acknowledgement (accepted or duplicate) removes the delivery, and so
+   *  does a definitive refusal (`{accepted: false, duplicate: false}`: the
+   *  history object found it malformed or for another month, and would refuse
+   *  it again), which is counted. Only a failed call, or an answer that is
+   *  neither, stops the round and backs off: those are retried. */
+  sendPending(deliver: (delivery: HistoryDelivery) => Promise<HistoryDeliveryAck>, nowMs: number): Promise<void> {
+    if (this.inFlight) return this.inFlight;
+    if (!this.sendable(nowMs) || this.retryAtMs > nowMs) return Promise.resolve();
+    this.inFlight = (async () => {
+      while (this.sendable(nowMs)) {
+        const delivery = this.unacked[0];
+        try {
+          const ack = await deliver(delivery);
+          const acknowledged = !!ack && typeof ack === 'object' && (ack.accepted === true || ack.duplicate === true);
+          const refused = !!ack && typeof ack === 'object' && ack.accepted === false && ack.duplicate === false;
+          if (!acknowledged && !refused) throw new Error('history: delivery not acknowledged');
+          if (refused) {
+            this.count('history-refused-deliveries');
+            this.onRefused?.(delivery.month);
+          }
+          if (this.unacked[0] === delivery) this.removeHead();
+          this.sendFailures = 0;
+        } catch {
+          this.sendFailures++;
+          this.retryAtMs = nowMs + Math.min(300_000, 1000 * 2 ** Math.min(this.sendFailures, 9));
+          this.count('history-delivery-failures');
+          return;
+        }
       }
-      this.setMeta('pruned-day', String(day));
+    })().finally(() => {
+      this.inFlight = null;
     });
+    return this.inFlight;
+  }
+
+  toJSON(): ObservationSnapshot {
+    return {
+      options: this.options,
+      salts: { rootSalt: this.rootSalt, salt: this.salt },
+      cursors: [...this.cursors.entries()],
+      aliases: [...this.aliases.entries()],
+      lastReceipt: this.receipt,
+      persistedThroughMs: this.persistedThrough,
+      counters: { ...this.counters },
+      prunedDay: this.prunedDay,
+      expected: this.expected,
+      window: this.window ? this.window.toJSON() : null,
+      unacked: this.unacked,
+      unackedClosedAt: this.closedAt,
+      retryAtMs: this.retryAtMs,
+      failures: this.sendFailures,
+    };
+  }
+
+  /** A store resumed from a checkpoint; the salt is the caller's (a new deployment rotates it). */
+  static fromJSON(saved: ObservationSnapshot, salts: ObservationSalts): TransitHistoryStore {
+    const store = new TransitHistoryStore(saved.options, salts);
+    for (const [stream, row] of saved.cursors) {
+      store.cursors.set(stream, { ...row });
+      store.nextRank = Math.max(store.nextRank, row.rank + 1);
+    }
+    for (const [alias, stream] of saved.aliases) store.aliases.set(alias, stream);
+    store.receipt = saved.lastReceipt;
+    store.persistedThrough = saved.persistedThroughMs;
+    Object.assign(store.counters, saved.counters);
+    store.prunedDay = saved.prunedDay;
+    store.expected = saved.expected;
+    store.window = saved.window ? DeliveryWindow.fromJSON(saved.window) : null;
+    store.unacked = saved.unacked ?? [];
+    store.closedAt = saved.unackedClosedAt ?? store.unacked.map(() => 0);
+    store.bytes = store.unacked.map(deliveryBytes);
+    // Everything a checkpoint brought back was in that checkpoint.
+    store.checkpointedAtMs = Math.max(Number.NEGATIVE_INFINITY, ...store.closedAt);
+    store.retryAtMs = saved.retryAtMs ?? 0;
+    store.sendFailures = saved.failures ?? 0;
+    return store;
+  }
+
+  /** What a checkpoint too old to resume from still owes the history object:
+   *  the deliveries it had closed, and the window it had open, which closed
+   *  long since. Its stream cursors, aliases and expected-boarding cursor
+   *  describe a fleet that has gone, so the store that adopts this snapshot
+   *  starts them afresh, and the minutes it did not watch have no coverage. */
+  static closedOnly(saved: ObservationSnapshot): ObservationSnapshot {
+    const open = saved.window ? DeliveryWindow.fromJSON(saved.window).deliveries(deliverySource(saved.salts.rootSalt)) : [];
+    const unacked = [...(saved.unacked ?? []), ...open];
+    const closedAt = [...(saved.unackedClosedAt ?? (saved.unacked ?? []).map(() => 0)), ...open.map(() => saved.lastReceipt ?? 0)];
+    return {
+      options: saved.options,
+      salts: saved.salts,
+      cursors: [],
+      aliases: [],
+      lastReceipt: null,
+      persistedThroughMs: saved.persistedThroughMs,
+      counters: {},
+      prunedDay: null,
+      expected: null,
+      window: null,
+      unacked,
+      unackedClosedAt: closedAt,
+      retryAtMs: 0,
+      failures: 0,
+    };
   }
 }
+
 export function validateHistoryQuery(query: TransitReportQuery): void {
   if (
     !Number.isSafeInteger(query.fromMs) ||

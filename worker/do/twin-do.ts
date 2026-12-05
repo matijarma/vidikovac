@@ -2,87 +2,83 @@
 // motion engine runs. A singleton that wakes on its own alarm every 10 s in
 // step with the feed's republish, fetches the frame once with a conditional
 // GET, hands it to the engine's tick (worker/twin/tick.ts: match, speed,
-// plan, laws, hindsight), remembers the fleet in a state row so an eviction
-// between two alarms loses nothing, records the raw bytes for replay, counts
-// its own hindsight into MetricsDO, and publishes one payload the feed
-// pipeline serves from its per-colo cache (worker/feed/modules/zet-rt.ts
-// asks `publish()`). Owner decision D1: the engine lives here, on the
-// server, so every viewer sees one world and the first frame of a fresh page
-// already moves.
+// plan, laws, hindsight), measures its own forecasts, extracts episodes for
+// /statistika, and publishes one payload the feed pipeline serves from its
+// per-colo cache (worker/feed/modules/zet-rt.ts asks `publish()`). Owner
+// decision D1: the engine lives here, on the server, so every viewer sees one
+// world and the first frame of a fresh page already moves.
+//
+// Storage on the free plan (rework L5): the twin works in memory. An ordinary
+// tick writes nothing but its alarm:
+// - every 2 minutes one R2 object of the period's recordings
+//   (worker/twin/recording-batch.ts) and one checkpoint of everything held in
+//   memory (worker/twin/checkpoint.ts), from which a fresh object resumes;
+// - every 15 minutes one history delivery (worker/twin/delivery.ts);
+// - every hour one counter batch to MetricsDO (worker/twin/hour-counters.ts),
+//   the learned partitions the hour touched (worker/twin/learned-store.ts) and
+//   the forecast rollups that moved (worker/twin/forecast-store.ts), with a
+//   flush mark in `meta` in the same transaction: a checkpoint written before
+//   that flush must not bring the same hour back (see `adoptCheckpoint`).
 //
 // Alarm discipline (the reviewer's A6): alarms are at-least-once and may run
 // late, and the object may be evicted between two of them. So `alarm()` arms
-// the next alarm before it does anything, never throws (a throwing alarm is
-// retried with backoff and would double-fetch), keys a tick by the feed's
-// header time (a repeat is "no new evidence", but still a re-plan), refuses
-// to fetch twice within the floor, and rebuilds its memory from the last
-// state row on a cold start. The static assets (index, network) load lazily
-// behind memoised, never-throwing promises; a tick without them still
-// publishes free-plane plans rather than nothing.
+// the next alarm before it does anything (once; only a backoff deadline
+// earlier than that re-arms), never throws, keys a tick by the feed's header
+// time (a repeat is "no new evidence", but still a re-plan), refuses to fetch
+// twice within the floor, and rebuilds its memory from the checkpoint on a
+// cold start. When the free plan's daily write limit is spent, arming fails:
+// the twin keeps what it has, publishes it marked stale instead of ageing it
+// into an empty map, and the cron watchdog (`ensureRunning`) arms it again
+// once writes work after 00:00 UTC.
 
 import { DurableObject } from 'cloudflare:workers';
-import { RECOVERY_UUID, RecoveryMaintenance, sourceId } from '../recovery/access';
-import { parseSnapshotReceipt, receiptKey, verifyBaselineReceipt } from '../recovery/receipt';
-import { activateLearningBaseline, cleanLearningState, kvMarker, reconcileLearningEpoch, replayActivation, storedBaseline, type ActivationResult, type BaselineIdentity } from '../twin/learning-baseline';
 import type { OrderReport } from '../../shared/motion/order';
 import { emptyPlanCountsByKind, FUTURE_TOLERANCE_S, PLAN_EVENTS, type PlanCountsByKind } from '../../shared/motion/plan';
 import type { ExpectIndex } from '../../shared/motion/expect';
 import type { GraphNetwork } from '../../shared/motion/network';
 import type { TripIndex } from '../../shared/motion/trips';
 import type { Env } from '../env';
-import type { TwinTickDim } from '../../shared/metric-events';
+import type { ServerEvent, TwinTickDim } from '../../shared/metric-events';
 import type { FeedPayload } from '../feed/payload';
 import { type ZetRoutes } from '../feed/modules/zet-routes';
-import { logError, logInfo } from '../log';
-import { metricsStub, recordMetric } from '../metrics';
-import type { MetricsEntry } from '../metrics-do';
+import { describeError, logError, logInfo } from '../log';
+import { metricsStub } from '../metrics';
 import { createEngine, type Engine } from '../twin/engine';
 import { shapeLive } from '../stats/public';
 import type { LiveTables } from '../../shared/statistika';
-import { patternPathResolver, zagrebBands, type PatternPathResolver } from '../../shared/motion/times';
+import { zagrebBands } from '../../shared/motion/times';
 import { decodeFeed } from '../twin/feed-decode';
 import { BUCKETS, horizonKey, type HindsightCounts, type HindsightSignCounts, HORIZONS_S, SIGN_BUCKETS } from '../../shared/motion/hindsight';
-import { emptyAggregates, emptyHistogram, histogramMedian, isEmptyAggregates, mergeAggregates, mergeHistograms, parseKey, recordEvidence, type LearnedAggregates } from '../../shared/motion/learn';
+import { emptyAggregates, emptyHistogram, histogramMedian, isEmptyAggregates, mergeAggregates, mergeHistograms, parseHistogram, parseKey, recordEvidence, type LearnedAggregates } from '../../shared/motion/learn';
 import { pushDwellRecent, trimDwellRecent, type DwellOverride, type DwellRecent, type DwellRow } from '../../shared/motion/dwell';
 import type { JunctionRow } from '../../shared/motion/junction';
-import { indexRowsFromIndex } from '../twin/index-load';
-import {
-  INDEX_RECHECK_MS,
-  LEARN_FLUSH_MS,
-  adoptGraph,
-  ensureSchema,
-  flushDwellRecent,
-  flushLearned,
-  indexCheckedAt,
-  indexFeedVersion,
-  indexNeedsBackfill,
-  learnFlushedAt,
-  learnedGraphHash,
-  loadDwellRecent,
-  loadLatestState,
-  loadLearned,
-  lookupTrips,
-  markIndexChecked,
-  markLearnFlushed,
-  replaceIndex,
-  saveState,
-} from '../twin/persist';
+import { INDEX_RECHECK_MS, deserializeState, ensureSchema, learnedGraphHash, metaGet, metaSet, serializeState } from '../twin/persist';
+import { dropGraphPartitions, loadLearnedPartitions, touchedPartitions, writePartitions, allPartitions } from '../twin/learned-store';
 import { buildPayload, type TripJoin } from '../twin/publish';
-import { recordFrame, recordAcquisition, recordProcessing, RecordingBudget, type AcquisitionReceipt, type RecordOutcome } from '../twin/record';
-import { UpstreamError, parseRetryAfter } from '../feed/http';
-import { AGE_INTERVAL_MS, beginPoll, nextCollectorWakeAt, pollDue, pollFailed, pollSucceeded } from '../twin/poll';
-import { collectorHealth, emptyCollectorState, loadCollectorState, saveCollectorState, type CollectorState, type ProcessingOutcome } from '../twin/collector-state';
+import { legacyFrameKey, processingFile, receiptFile, type AcquisitionReceipt } from '../twin/record';
+import { RECORDING_PUT_TIMEOUT_MS, RecordingBatch } from '../twin/recording-batch';
+import { UpstreamError, makeFetchContext, parseRetryAfter } from '../feed/http';
+import { moduleSpec } from '../feed/registry';
+import type { ModuleSnapshot } from '../feed/schema';
+import { AGE_INTERVAL_MS, beginPoll, nextCollectorWakeAt, pollDue, pollFailed, pollPhaseMs, pollSucceeded } from '../twin/poll';
+import { collectorHealth, emptyCollectorState, parseCollectorState, type CollectorState, type ProcessingOutcome } from '../twin/collector-state';
 import type { CollectorHealth } from '../../shared/collector-health';
 import { FEED_VERSION } from '../../app/src/motion/network-meta';
-import { twinExpectSource, twinIndexSource, twinNetworkSource, twinOverridesSource, twinUpstream, twinRecordingBucket, twinRoutes, twinTransitRelease } from '../twin/seams';
+import { twinExpectSource, twinIndexSource, twinNetworkSource, twinOverridesSource, twinUpstream, twinRoutes, twinTransitRelease } from '../twin/seams';
 import { twinTransitIdentity, vehicleReleaseId, type TwinTransitIdentity } from '../twin/transit-identity';
 import type { TransitReleaseState } from '../city/transit-release';
 import { emptyState, type TwinState } from '../twin/state';
 import { runTick } from '../twin/tick';
-import { collectForecasts, readForecastAccuracy } from '../twin/forecast-store';
+import { ForecastStore } from '../twin/forecast-store';
 import type { ForecastAccuracy, ForecastMode } from '../../shared/forecast-measurement';
 import { transitReleaseId } from '../twin/transit-release';
 import { wireProductionObservations } from '../twin/transit-production';
+import { randomSalt, TransitHistoryStore, type ObservationSalts, type ObservationSnapshot } from '../twin/transit-history-store';
+import { historyStub } from './history-do';
+import type { HistoryDelivery, HistoryDeliveryAck } from '../twin/history-delivery';
+import { HourCounters, type HourCounterRow } from '../twin/hour-counters';
+import { CHECKPOINT_MS, checkpointCopyKey, readCheckpointAtAnyAge, writeCheckpoint, type TwinCheckpoint } from '../twin/checkpoint';
+import { importLearnedBlob, type LearnedImportResult } from '../twin/learned-import';
 import { TWIN_DO_NAME } from '../twin/twin-name';
 import { newTrack, pushFix } from '../../shared/motion/track';
 
@@ -100,7 +96,7 @@ export const STALE_INDEX_SHARE = 0.5;
  *  one; `future`: more than FUTURE_TOLERANCE_S ahead of the clock). The
  *  other dim the twin writes under `twin_tick`, `overrides_unreadable`, is a
  *  fault of the object and not of a tick, so it is not one of these; all
- *  live in protocol.ts's TWIN_TICK_DIMS. */
+ *  live in shared/metric-events.ts's TWIN_TICK_DIMS. */
 export type TickOutcome = Exclude<TwinTickDim, 'overrides_unreadable'>;
 
 /** The live F11 tables, as /stats asks for them over RPC. */
@@ -134,16 +130,17 @@ export interface TickReport {
   cold: boolean;
   indexLoaded: boolean;
   networkLoaded: boolean;
-  recorded: RecordOutcome | 'unchanged';
+  /** Whether this tick's acquisition joined the current recording batch. */
+  recorded: 'batched' | 'skipped' | 'unchanged';
   order: OrderReport | null;
   /** Graded fixes this tick, summed over horizons. */
   hindsightSamples: number;
-  /** Bytes of the state row written this tick. */
+  /** Bytes of the serialized state at the last checkpoint. */
   stateBytes: number;
   /** Evidence mined this tick (C1, F11): cruise samples per edge, standing
    *  samples per stop, junction waits and the node passes beside them. */
   learned: { edges: number; dwells: number; waits: number; passes: number };
-  /** True when this tick flushed the pending aggregates into SQLite (once a minute). */
+  /** True when this tick flushed the hour's learned partitions into SQLite. */
   learnedFlushed: boolean;
   /** What the planner had to intervene about this tick, by kind (F11). */
   plan: PlanCountsByKind;
@@ -155,6 +152,28 @@ export interface ColdLoad {
   indexMs: number;
 }
 
+/** The learning epoch as the readiness contract asks for it. Epochs were a
+ *  property of the pre-rework storage; the rebuilt twin learns in one world. */
+export type LearningBaselineStatus =
+  | { status: 'legacy' }
+  | { status: 'active'; epoch: number; method: string; activatedAt: number; snapshotId: string | null; quarantines: number };
+
+/** Why the twin's own durable writes fail, while they do. */
+export interface StorageHealth {
+  failing: boolean;
+  sinceMs: number | null;
+  /** `alarm` when the next alarm could not be armed, `sql` when a flush failed. */
+  reason: 'alarm' | 'sql' | null;
+  lastError: string | null;
+}
+
+/** What the on-demand checkpoint route answers. */
+export interface CheckpointReceipt {
+  key: string;
+  sha256: string;
+  releaseId: string | null;
+}
+
 /** The singleton in production; a test names its own object so no state
  *  or alarm leaks from one test into the next within a file. */
 export function twinStub(env: Env, name: string = TWIN_DO_NAME): DurableObjectStub<TwinDO> {
@@ -162,9 +181,60 @@ export function twinStub(env: Env, name: string = TWIN_DO_NAME): DurableObjectSt
   return namespace.get(namespace.idFromName(name));
 }
 
-/** The histogram as one batched metrics write: one entry per (horizon, bucket) with its count. */
-function hindsightEntries(counts: HindsightCounts): MetricsEntry[] {
-  const entries: MetricsEntry[] = [];
+const HOUR_MS = 3_600_000;
+const ACQUISITION_KEY = 'acquisition';
+const ROOT_SALT_KEY = 'processing-root-salt';
+const SALT_KEY = 'processing-salt';
+const DEPLOYMENT_KEY = 'processing-deployment';
+const IMPORT_KEY = 'learned-import';
+/** How long a checkpoint read may hold up a cold start; one read past it is tried once more, then the twin starts afresh. */
+const CHECKPOINT_READ_TIMEOUT_MS = 5_000;
+/** The `meta` row of the last hourly flush (FlushMark). */
+const FLUSH_MARK_KEY = 'hour-flush';
+
+/** What the hourly flushes have made durable, by when: a checkpoint saved
+ *  before `learnedAtMs` holds pending learned evidence the partitions already
+ *  have, one saved before `forecastAtMs` forecast rollups SQLite already has,
+ *  and every counter row of an hour at or before `counters` (hour-counters.ts
+ *  hourKey) has reached MetricsDO. */
+export interface FlushMark {
+  learnedAtMs: number;
+  forecastAtMs: number;
+  counters: string | null;
+}
+
+function readFlushMark(sql: SqlStorage): FlushMark {
+  const none: FlushMark = { learnedAtMs: 0, forecastAtMs: 0, counters: null };
+  try {
+    const value = JSON.parse(metaGet(sql, FLUSH_MARK_KEY) ?? 'null') as Partial<FlushMark> | null;
+    if (!value) return none;
+    return {
+      learnedAtMs: typeof value.learnedAtMs === 'number' ? value.learnedAtMs : 0,
+      forecastAtMs: typeof value.forecastAtMs === 'number' ? value.forecastAtMs : 0,
+      counters: typeof value.counters === 'string' ? value.counters : null,
+    };
+  } catch {
+    return none;
+  }
+}
+
+/** MetricsDO as the hourly send sees it: `recordBatch` (lane L9) files each
+ *  row at its own Zagreb day and hour; `recordMany` stamps the hour it arrives. */
+interface MetricsSink {
+  recordBatch?: (rows: HourCounterRow[]) => Promise<unknown>;
+  recordMany(entries: { event: ServerEvent; dim1: string; dim2: string; count: number }[]): Promise<void>;
+}
+
+/** An RPC to a method the receiver does not have (a MetricsDO before lane L9). */
+function isMissingMethod(error: unknown): boolean {
+  return error instanceof Error && /does not implement|is not a function/i.test(error.message);
+}
+
+type MetricCell = { event: ServerEvent; dim1: string; dim2: string; count: number };
+
+/** The histogram as counter cells: one per (horizon, bucket) with its count. */
+function hindsightEntries(counts: HindsightCounts): MetricCell[] {
+  const entries: MetricCell[] = [];
   for (const horizon of HORIZONS_S) {
     for (const bucket of BUCKETS) {
       const count = counts[horizon][bucket];
@@ -174,9 +244,9 @@ function hindsightEntries(counts: HindsightCounts): MetricsEntry[] {
   return entries;
 }
 
-/** The signed histogram (F7), written in the same batch as the unsigned one. */
-function hindsightSignEntries(counts: HindsightSignCounts): MetricsEntry[] {
-  const entries: MetricsEntry[] = [];
+/** The signed histogram (F7), counted beside the unsigned one. */
+function hindsightSignEntries(counts: HindsightSignCounts): MetricCell[] {
+  const entries: MetricCell[] = [];
   for (const horizon of HORIZONS_S) {
     for (const bucket of SIGN_BUCKETS) {
       const count = counts[horizon][bucket];
@@ -186,14 +256,14 @@ function hindsightSignEntries(counts: HindsightSignCounts): MetricsEntry[] {
   return entries;
 }
 
-/** The planner's own interventions this tick (F11) as metric cells: the
+/** The planner's own interventions this tick (F11) as counter cells: the
  *  published floor under a noisy anchor, a junction wait booked, a stand the
  *  D8 fix kept at its platform, and an ETA bound the planner refused to
  *  believe. Counters like the register's -- a tick's events, which MetricsDO
  *  sums over the hour. */
-function planEntries(counts: PlanCountsByKind | null): MetricsEntry[] {
+function planEntries(counts: PlanCountsByKind | null): MetricCell[] {
   if (!counts) return [];
-  const entries: MetricsEntry[] = [];
+  const entries: MetricCell[] = [];
   for (const kind of ['tram', 'bus'] as const) {
     for (const event of PLAN_EVENTS) {
       if (counts[kind][event] > 0) entries.push({ event: 'twin_plan', dim1: event, dim2: kind, count: counts[kind][event] });
@@ -202,16 +272,11 @@ function planEntries(counts: PlanCountsByKind | null): MetricsEntry[] {
   return entries;
 }
 
-/** The ordering register's pass as metric cells (E3): one entry per counter
- *  that moved, in the same batched write as the hindsight histograms.
- *
- *  `report.relations` is deliberately NOT among them. It is a gauge -- how
- *  many relations stand at the end of this pass -- and MetricsDO sums what it
- *  is given over the hour, which would make "relations" a meaningless running
- *  total of a standing count. The deltas (`established` and `dropped`) are
- *  what a counter can honestly carry; the standing count is derivable from
- *  them and is on the tick report either way. */
-function orderEntries(report: OrderReport | null): MetricsEntry[] {
+/** The ordering register's pass as counter cells (E3): one per counter that
+ *  moved. `report.relations` is deliberately NOT among them: it is a gauge,
+ *  and MetricsDO sums what it is given over the hour; the deltas
+ *  (`established` and `dropped`) are what a counter can honestly carry. */
+function orderEntries(report: OrderReport | null): MetricCell[] {
   if (!report) return [];
   const counts: [string, number][] = [
     ['established', report.established],
@@ -224,27 +289,16 @@ function orderEntries(report: OrderReport | null): MetricsEntry[] {
   return counts.filter(([, count]) => count > 0).map(([dim1, count]) => ({ event: 'twin_order' as const, dim1, dim2: 'tram', count }));
 }
 
-/** The learning epoch as the private admin route reports it. */
-export type LearningBaselineStatus =
-  | { status: 'legacy' }
-  | { status: 'active'; epoch: number; method: string; activatedAt: number; snapshotId: string | null; quarantines: number };
-
-/** What an activation request answers: the epoch, and whether this request created it. */
-export type LearningBaselineActivation = Extract<LearningBaselineStatus, { status: 'active' }> & { created: boolean };
-
-/** Refusals cross RPC as data (as recovery maintenance does), never as thrown errors. */
-export type LearningBaselineOutcome = { ok: true; value: LearningBaselineActivation } | { ok: false; error: string };
-
 export class TwinDO extends DurableObject<Env> {
-  private readonly recovery: RecoveryMaintenance;
   private state: TwinState | null = null;
+  /** The fleet the checkpoint brought, until the first restore adopts it. */
+  private savedState: TwinState | null = null;
   private payload: FeedPayload | null = null;
   private warm = false;
   private collector: CollectorState = emptyCollectorState();
-  private collectorLoaded = false;
+  private checkpointRead: Promise<void> | null = null;
   private tickInFlight: Promise<TickReport> | null = null;
   private requestActive = false;
-  private readonly recordingBudget = new RecordingBudget();
   private restoreInFlight: Promise<void> | null = null;
   private ageInFlight: Promise<ReturnType<TwinDO['advance']> | null> | null = null;
   private lastReport: TickReport | null = null;
@@ -257,10 +311,8 @@ export class TwinDO extends DurableObject<Env> {
    *  U2), read once per life and retried with the hourly asset check;
    *  independent of the engine, so a twin without geometry still judges. */
   private expect: ExpectIndex | null = null;
-  /** Built on first use from the loaded network, for the SQLite join path. */
-  private pathResolver: PatternPathResolver | null = null;
   private coldLoad: ColdLoad | null = null;
-  /** Everything learned so far: the tables plus the unflushed minute; the engine's times read it live (C1). */
+  /** Everything learned so far: the partitions plus what the hour added; the engine's times read it live (C1). */
   private learned: LearnedAggregates = emptyAggregates();
   private learnedLoaded = false;
   /** The rolling window of measured dwells, by reference: the engine's dwell
@@ -273,25 +325,47 @@ export class TwinDO extends DurableObject<Env> {
   /** This life loaded a rail graph other than the one the stored rows were
    *  learned under, so nothing keyed by an edge index survives from before. */
   private graphChanged = false;
-  /** The active learning epoch (learning-baseline.ts), null before any activation. */
-  private epoch: BaselineIdentity | null = null;
-  /** Bumped by an activation, so a restore that awaited across one re-reads its row. */
-  private learningGeneration = 0;
   /** The deployed transit release, read with the assets (Wave 2): its id rides
    *  on every published vehicle while the loaded artefacts are its own. */
   private transitRelease: TransitReleaseState | null = null;
+  private forecast: ForecastStore;
+  private observation: TransitHistoryStore | null = null;
+  private savedObservation: ObservationSnapshot | null = null;
+  private counters = new HourCounters();
+  private recording = new RecordingBatch();
+  /** This tick's acquisition, recorded once processing has said what it made of it. */
+  private pendingRecord: { receipt: AcquisitionReceipt; bytes: Uint8Array | undefined; base: Record<string, unknown> } | null = null;
+  /** The 2-minute slot of the last checkpoint; null before the first tick of a life. */
+  private checkpointSlot: number | null = null;
+  /** The hour of the last hourly flush; null before the first tick of a life. */
+  private flushedHour: number | null = null;
+  private lastStateBytes = 0;
+  /** The last tick's vehicles held off the map and ZET's own statement counts, for the hourly size line. */
+  private lastShape: { hidden: { depot: number; parked: number; bed: number }; operator: Record<string, number> } | null = null;
+  /** The old graph's edge and node partitions could not be dropped: never load them. */
+  private graphDropPending = false;
+  private storageFailure: { sinceMs: number; reason: 'alarm' | 'sql'; error: string } | null = null;
+  private lastAlarmAtMs = 0;
+  private armedAtMs: number | null = null;
+  private acquisitionOn = true;
+  /** The last hourly flush, as `meta` holds it. */
+  private flushMark: FlushMark = { learnedAtMs: 0, forecastAtMs: 0, counters: null };
+  /** Whether MetricsDO takes `recordBatch`: unknown until the first send of a life. */
+  private metricsBatch: boolean | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    this.recovery = new RecoveryMaintenance(ctx, env, 'twin');
+    this.forecast = new ForecastStore(ctx.storage.sql);
     ctx.blockConcurrencyWhile(async () => {
-      if (this.recovery.preserveImportedStorage) return;
       ensureSchema(ctx.storage.sql);
-      // Before anything reads the learned tables: tables restored from an
-      // older world than this object has activated are quarantined again.
-      this.epoch = reconcileLearningEpoch(ctx.storage, kvMarker(ctx.storage), this.now());
-      this.loadCollector();
+      this.acquisitionOn = metaGet(ctx.storage.sql, ACQUISITION_KEY) !== 'off';
+      this.flushMark = readFlushMark(ctx.storage.sql);
     });
+  }
+
+  /** Where on ZET's 10-second grid this twin polls (ZET_POLL_PHASE_MS, default 5000). */
+  private get phaseMs(): number {
+    return pollPhaseMs(this.env.ZET_POLL_PHASE_MS);
   }
 
   /** Wall clock; a method so tests can pin it with vi.spyOn. */
@@ -299,194 +373,453 @@ export class TwinDO extends DurableObject<Env> {
     return Date.now();
   }
 
+  // ---- durable writes ---------------------------------------------------------
+
+  private noteStorageFailure(reason: 'alarm' | 'sql', error: unknown): void {
+    if (!this.storageFailure) {
+      this.storageFailure = { sinceMs: this.now(), reason, error: describeError(error) };
+      logError('twin_storage_failing', error, { reason });
+    } else this.storageFailure = { ...this.storageFailure, reason, error: describeError(error) };
+  }
+
+  private noteStorageWorks(): void {
+    if (this.storageFailure) logInfo('twin_storage_recovered', { sinceMs: this.storageFailure.sinceMs, reason: this.storageFailure.reason });
+    this.storageFailure = null;
+  }
+
+  private async arm(atMs: number): Promise<boolean> {
+    try {
+      await this.ctx.storage.setAlarm(atMs);
+      this.armedAtMs = atMs;
+      if (this.storageFailure?.reason === 'alarm') this.noteStorageWorks();
+      return true;
+    } catch (error) {
+      this.noteStorageFailure('alarm', error);
+      return false;
+    }
+  }
+
+  /** The durable identity of the processing: the root salt for good, the
+   *  deployment salt rotated with each deployment. Written only when it changes. */
+  private observationSalts(): ObservationSalts {
+    const sql = this.ctx.storage.sql;
+    const deployment = this.env.CF_VERSION_METADATA?.id;
+    let rootSalt = metaGet(sql, ROOT_SALT_KEY);
+    let salt = metaGet(sql, SALT_KEY);
+    const rotate = deployment !== undefined && metaGet(sql, DEPLOYMENT_KEY) !== deployment;
+    const writes: [string, string][] = [];
+    if (!rootSalt) writes.push([ROOT_SALT_KEY, rootSalt = randomSalt()]);
+    if (rotate || !salt) {
+      writes.push([SALT_KEY, salt = randomSalt()]);
+      if (deployment !== undefined) writes.push([DEPLOYMENT_KEY, deployment]);
+    }
+    // A day whose writes are spent still collects, on salts this life keeps in memory.
+    try {
+      for (const [key, value] of writes) metaSet(sql, key, value);
+    } catch (error) {
+      this.noteStorageFailure('sql', error);
+    }
+    return { rootSalt, salt };
+  }
+
+  // ---- the checkpoint ---------------------------------------------------------
+
+  /** Once per life: the checkpoint becomes memory (adoptCheckpoint). A read
+   *  slower than CHECKPOINT_READ_TIMEOUT_MS is tried once more before the twin
+   *  starts afresh. Never throws. */
+  private loadCheckpointOnce(): Promise<void> {
+    return this.checkpointRead ??= (async () => {
+      try {
+        let read = await this.readCheckpointBounded();
+        if (read === 'timeout') {
+          logInfo('twin_checkpoint_read_slow', { timeoutMs: CHECKPOINT_READ_TIMEOUT_MS });
+          read = await this.readCheckpointBounded();
+        }
+        if (read === 'timeout') {
+          logError('twin_checkpoint_read_failed', new Error('checkpoint-read-timeout'));
+          return;
+        }
+        if (read) this.adoptCheckpoint(read.checkpoint, read.fresh);
+      } catch (error) {
+        logError('twin_checkpoint_restore_failed', error);
+      }
+    })();
+  }
+
+  private async readCheckpointBounded(): Promise<{ checkpoint: TwinCheckpoint; fresh: boolean } | null | 'timeout'> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        readCheckpointAtAnyAge(this.env, this.now()),
+        new Promise<'timeout'>((resolve) => { timer = setTimeout(() => resolve('timeout'), CHECKPOINT_READ_TIMEOUT_MS); }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
+  /** The checkpoint as memory. A fresh one (at most 15 minutes old) is resumed
+   *  from whole. An older one describes a fleet that has gone: only what it
+   *  owed others comes back (its closed history deliveries and open window,
+   *  its unsent counters, its unflushed learned evidence and forecast
+   *  rollups), never the fleet, the collector, the episode cursors or the
+   *  forecasts being graded. Either way, an accumulator an hourly flush made
+   *  durable after the checkpoint was written (the flush mark) is not taken a
+   *  second time. */
+  private adoptCheckpoint(saved: TwinCheckpoint, fresh: boolean): void {
+    const mark = this.flushMark;
+    const learnedFlushed = saved.savedAtMs < mark.learnedAtMs;
+    const forecastFlushed = saved.savedAtMs < mark.forecastAtMs;
+    if (fresh) {
+      const collector = parseCollectorState(saved.collector);
+      if (collector) this.collector = collector;
+    }
+    if (saved.state !== null) {
+      try {
+        const state = deserializeState(saved.state);
+        const pendingLearned = learnedFlushed ? emptyAggregates() : state.pendingLearned;
+        // The life before mined every vehicle's fixes past this checkpoint and
+        // flushed them: the first pair a restored vehicle forms, across that
+        // gap, is evidence the partitions already hold, so it is skipped
+        // (shared/motion/learn.ts extractEvidence mines pairs past `sinceSec`,
+        // and moves the cursor to the newest fix whatever it mined).
+        if (fresh && learnedFlushed) for (const id of Object.keys(state.tracks)) state.learnedUpTo[id] = Number.MAX_SAFE_INTEGER;
+        if (fresh) this.savedState = { ...state, pendingLearned };
+        else if (!isEmptyAggregates(pendingLearned)) {
+          // Not the fleet: the unflushed hour, under the graph it was learned on.
+          const graph = (state as TwinState & { motionNetwork?: string | null }).motionNetwork ?? null;
+          this.savedState = Object.assign(emptyState(), { pendingLearned, motionNetwork: graph });
+        }
+      } catch (error) {
+        logError('twin_checkpoint_state_unreadable', error);
+      }
+    }
+    const forecast = saved.forecast && {
+      ...saved.forecast,
+      ...(fresh ? {} : { truth: [], issues: [], graded: [], latest: null }),
+      ...(forecastFlushed ? { daily: [] } : {}),
+    };
+    this.forecast = ForecastStore.fromJSON(this.ctx.storage.sql, forecast);
+    this.savedObservation = fresh || !saved.observation ? saved.observation : TransitHistoryStore.closedOnly(saved.observation);
+    const counters = HourCounters.fromJSON(saved.counters);
+    counters.dropThrough(mark.counters);
+    this.counters = counters;
+    logInfo('twin_checkpoint_restored', { savedAtMs: saved.savedAtMs, ageMs: this.now() - saved.savedAtMs, fresh, learnedFlushed, forecastFlushed });
+  }
+
+  private snapshot(): TwinCheckpoint {
+    const state = this.state ?? this.savedState;
+    const serialized = state ? serializeState(state) : null;
+    this.lastStateBytes = serialized?.length ?? 0;
+    return {
+      version: 1,
+      savedAtMs: this.now(),
+      deploymentId: this.env.CF_VERSION_METADATA?.id ?? null,
+      releaseId: transitReleaseId(this.transitRelease, this.index, this.net),
+      collector: this.collector,
+      state: serialized,
+      forecast: this.forecast.toJSON(),
+      observation: this.observation ? this.observation.toJSON() : this.savedObservation,
+      counters: this.counters.toJSON(),
+    };
+  }
+
+  /** A checkpoint put that never settles must not hold the alarm: past the bound it is a failed write. */
+  private async writeCheckpointBounded(snapshot: TwinCheckpoint, key?: string): Promise<{ key: string; sha256: string }> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        writeCheckpoint(this.env, snapshot, key),
+        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('checkpoint-timeout')), RECORDING_PUT_TIMEOUT_MS); }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
+  /** The 2-minute boundary's two R2 objects: the recordings of the period, then the checkpoint. */
+  private async persistBoundary(nowMs: number): Promise<void> {
+    const slot = Math.floor(nowMs / CHECKPOINT_MS);
+    if (this.checkpointSlot === null) {
+      this.checkpointSlot = slot;
+      return;
+    }
+    if (slot === this.checkpointSlot) return;
+    this.checkpointSlot = slot;
+    try {
+      const snapshot = this.snapshot();
+      await this.writeCheckpointBounded(snapshot);
+      this.observation?.markCheckpointed(snapshot.savedAtMs);
+    } catch (error) {
+      logError('twin_checkpoint_failed', error);
+    }
+  }
+
+  private async flushRecording(nowMs: number): Promise<void> {
+    if (!this.recording.due(nowMs)) return;
+    await this.recording.flush(this.env);
+    this.collector.rawRecording = this.recording.last.outcome;
+    this.collector.receiptRecording = this.recording.last.outcome;
+    this.collector.recordingIssue = this.recording.last.issue;
+  }
+
+  /** The hour's writes, on the first tick of the next hour: counters to
+   *  MetricsDO, the learned partitions the hour touched, the forecast rollups that moved. */
+  private async hourly(nowMs: number): Promise<boolean> {
+    // The counters keep their own hour (a restored checkpoint's included).
+    const sentThrough = await this.counters.flushIfHourChanged(nowMs, (rows) => this.sendCounters(rows));
+    const hour = Math.floor(nowMs / HOUR_MS);
+    if (this.flushedHour === null || hour === this.flushedHour) {
+      this.flushedHour ??= hour;
+      // The first tick of a life sends a restored hour without flushing storage: its mark stands alone.
+      if (sentThrough !== null) this.writeFlushMark({ ...this.flushMark, counters: sentThrough });
+      return false;
+    }
+    this.flushedHour = hour;
+    return this.flushStorage(nowMs, sentThrough);
+  }
+
+  private writeFlushMark(mark: FlushMark): void {
+    try {
+      metaSet(this.ctx.storage.sql, FLUSH_MARK_KEY, JSON.stringify(mark));
+      this.flushMark = mark;
+    } catch (error) {
+      this.noteStorageFailure('sql', error);
+    }
+  }
+
+  /** The hour's counters to MetricsDO in one call, bounded like the R2 puts:
+   *  past the bound it is a failed send, and the rows wait for the next hour. */
+  private async sendCounters(rows: HourCounterRow[]): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        this.sendCounterRows(rows),
+        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('metrics-timeout')), RECORDING_PUT_TIMEOUT_MS); }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
+  /** Each row whole to `recordBatch`, which files it at its own Zagreb day and
+   *  hour; to a MetricsDO without it, `recordMany`, which files the batch at
+   *  the hour it arrives (the hour after, for an hourly send). */
+  private async sendCounterRows(rows: HourCounterRow[]): Promise<void> {
+    const sink = metricsStub(this.env) as unknown as MetricsSink;
+    if (this.metricsBatch !== false && typeof sink.recordBatch === 'function') {
+      try {
+        await sink.recordBatch(rows.map((row) => ({ ...row })));
+        this.metricsBatch = true;
+        return;
+      } catch (error) {
+        if (this.metricsBatch === true || !isMissingMethod(error)) throw error;
+        this.metricsBatch = false;
+        logInfo('twin_metrics_batch_unavailable', { fallback: 'recordMany' });
+      }
+    }
+    this.metricsBatch = false;
+    await sink.recordMany(rows.map((row) => ({ event: row.event, dim1: row.dim1, dim2: row.dim2, count: row.count })));
+  }
+
+  /** Writes the learned partitions the pending evidence touched, the flush
+   *  mark and the forecast rollups that moved, in one transaction: either the
+   *  hour is durable and marked so, or none of it is. */
+  private flushStorage(nowMs: number, countersThrough: string | null = null): boolean {
+    let learnedFlushed = false;
+    try {
+      const state = this.state;
+      const learn = state !== null && !isEmptyAggregates(state.pendingLearned) && this.learnedLoaded;
+      const mark: FlushMark = {
+        learnedAtMs: learn ? nowMs : this.flushMark.learnedAtMs,
+        forecastAtMs: nowMs,
+        counters: countersThrough ?? this.flushMark.counters,
+      };
+      this.ctx.storage.transactionSync(() => {
+        if (learn) writePartitions(this.ctx.storage, this.learned, touchedPartitions(state.pendingLearned));
+        metaSet(this.ctx.storage.sql, FLUSH_MARK_KEY, JSON.stringify(mark));
+        // Last: the forecast store marks its rows clean in memory once its statements ran.
+        this.forecast.flush(this.ctx.storage, nowMs);
+      });
+      this.flushMark = mark;
+      if (learn) {
+        state.pendingLearned = emptyAggregates();
+        learnedFlushed = true;
+      }
+      if (this.storageFailure?.reason === 'sql') this.noteStorageWorks();
+    } catch (error) {
+      this.noteStorageFailure('sql', error);
+    }
+    // Once an hour, with the flush: how big the serialized fleet was at the
+    // last checkpoint, against the ~2 MB a state row once had to fit (I5), how
+    // many vehicles are on the map and how many held off it (in a depot,
+    // parked, in bed), and ZET's own statements (U1). logInfo takes scalars,
+    // so the operator's counts are spread, not nested.
+    if (learnedFlushed && this.state) {
+      const pins = this.payload?.items.filter((item) => item.id.startsWith('vehicle:')).length ?? 0;
+      const { depot, parked, bed } = this.lastShape?.hidden ?? { depot: 0, parked: 0, bed: 0 };
+      logInfo('twin_state_size', { bytes: this.lastStateBytes, vehicles: Object.keys(this.state.tracks).length, pins,
+        hidden: depot + parked + bed, depot, parked, bed, ...(this.lastShape?.operator ?? {}) });
+    }
+    return learnedFlushed;
+  }
+
+  // ---- RPC ------------------------------------------------------------------
+
   /** The current payload for the feed pipeline. The first reader ever pays
-   *  for one inline tick; every later reader gets what the alarm produced. */
+   *  for one inline tick; every later reader gets what the alarm produced.
+   *  While the twin cannot write, it keeps its last vehicles, marked stale. */
   async publish(): Promise<FeedPayload> {
-    this.recovery.assertRuntimeActive();
     await this.ensureRunning();
     if (!this.payload) await this.tick();
-    else if (this.now() - (this.collector.lastPublishedAtMs ?? 0) >= AGE_INTERVAL_MS) await this.ageSafely();
+    else if (!this.storageFailure && this.now() - (this.collector.lastPublishedAtMs ?? 0) >= AGE_INTERVAL_MS) await this.ageSafely();
     if (!this.payload) this.emptyPayload();
     return this.decoratePayload(this.payload!);
+  }
+
+  /** The published wire for /api/data/zet-rt, from memory: the zet-rt
+   *  module's snapshot exactly as the feed cache builds it around `publish()`
+   *  (never partial: the module does not degrade on its sources), and the
+   *  instant it stops being valid. */
+  async publishBytes(): Promise<{ body: Uint8Array; validUntilMs: number }> {
+    const fresh = await moduleSpec('zet-rt').fetcher(makeFetchContext(() => new Date(this.now()), () => this.publish()));
+    const snapshot: ModuleSnapshot = { ...fresh, status: 'live' };
+    const validUntilMs = Date.parse(snapshot.validUntil ?? '') || this.now() + AGE_INTERVAL_MS;
+    return { body: new TextEncoder().encode(JSON.stringify(snapshot)), validUntilMs };
   }
 
   /** The transit release this deployment serves and what the twin loaded, for
    *  the readiness contract. Read-only: reads ASSETS, never the upstream. */
   async transitIdentity(): Promise<TwinTransitIdentity> {
-    this.recovery.assertRuntimeActive();
     const state = await twinTransitRelease(this.env);
     return twinTransitIdentity(this.env.CF_VERSION_METADATA?.id ?? null, state, this.index, this.net);
   }
 
   /** Recent position accuracy, for one mode. Does not load planner assets or fetch ZET. */
   forecastAccuracy(mode: ForecastMode, sinceDay: string, untilDay: string): ForecastAccuracy {
-    this.recovery.assertRuntimeActive();
-    return readForecastAccuracy(this.ctx.storage.sql, mode, sinceDay, untilDay, this.now());
+    return this.forecast.readAccuracy(mode, sinceDay, untilDay, this.now());
   }
 
-  /** Read-only: no source request, alarm write, restore or model execution. */
-  health(): CollectorHealth {
-    this.recovery.assertRuntimeActive();
-    this.loadCollector();
+  /** Read-only: no source request, alarm write or model execution. */
+  async health(): Promise<CollectorHealth> {
+    await this.loadCheckpointOnce();
     return collectorHealth(this.collector, this.now(), this.requestActive, this.env.CF_VERSION_METADATA?.id ?? null);
   }
 
-  /** The learning epoch, for the private admin route. Read-only. */
-  learningBaseline(): LearningBaselineStatus {
-    this.recovery.assertRuntimeActive();
-    if (!this.epoch) return { status: 'legacy' };
-    const quarantines = this.ctx.storage.sql.exec<{ n: number }>('SELECT count(*) AS n FROM learning_quarantines').one().n;
-    return this.baselineView(this.epoch, quarantines);
+  /** The twin's own durable writes: failing since when, and why. */
+  storageHealth(): StorageHealth {
+    const failure = this.storageFailure;
+    return { failing: failure !== null, sinceMs: failure?.sinceMs ?? null, reason: failure?.reason ?? null, lastError: failure?.error ?? null };
   }
 
-  /**
-   * The explicit learning-baseline activation (W2.1), reached only through
-   * the Access-gated admin route after its deployment-readiness check. The
-   * receipt is rechecked against the snapshot ledgers themselves; the network
-   * awaits all precede one synchronous transaction, and the decision is taken
-   * on the storage as it stands after them. The same key and receipt replay
-   * the same answer; anything else after an activation is refused.
-   */
-  async activateLearningBaseline(value: unknown, requestKey: string): Promise<LearningBaselineOutcome> {
+  /** The readiness contract still asks; the rebuilt twin has one learning world. */
+  learningBaseline(): LearningBaselineStatus {
+    return { status: 'legacy' };
+  }
+
+  /** POST /api/admin/twin/checkpoint: a checkpoint now, also kept as a dated copy the twin never reads back. */
+  async checkpointNow(): Promise<CheckpointReceipt> {
+    await this.loadCheckpointOnce();
+    const snapshot = this.snapshot();
+    await this.writeCheckpointBounded(snapshot);
+    this.observation?.markCheckpointed(snapshot.savedAtMs);
+    const copy = await this.writeCheckpointBounded(snapshot, checkpointCopyKey(snapshot.savedAtMs));
+    return { ...copy, releaseId: snapshot.releaseId };
+  }
+
+  /** POST /api/admin/twin/acquisition: stop or resume polling ZET. The alarm keeps ageing what the twin holds. */
+  setAcquisition(on: boolean): { on: boolean } {
+    metaSet(this.ctx.storage.sql, ACQUISITION_KEY, on ? 'on' : 'off');
+    this.acquisitionOn = on;
+    logInfo('twin_acquisition', { on });
+    return { on };
+  }
+
+  /** POST /api/admin/twin/import: the learned state of the old twin (scripts/export-learned-state.mjs), once. */
+  async importLearned(blob: Uint8Array): Promise<{ ok: true; value: LearnedImportResult } | { ok: false; error: string }> {
     try {
-      return { ok: true, value: await this.activateOnce(value, requestKey) };
+      const sql = this.ctx.storage.sql;
+      await this.loadCheckpointOnce();
+      const prior = metaGet(sql, IMPORT_KEY);
+      if (prior) return { ok: false, error: 'already-imported' };
+      // The rail graph decides whether edge and node cells carry over; the
+      // partitions the import merges into must be in memory first.
+      await this.ensureAssets(this.now(), !this.warm);
+      this.loadLearnedOnce();
+      const graph = this.net?.graphHash ?? learnedGraphHash(sql);
+      const result = importLearnedBlob(blob, graph);
+      mergeAggregates(this.learned, result.learned);
+      // Every partition is rewritten from memory, the hour's pending evidence included: marked durable with it.
+      const mark: FlushMark = { ...this.flushMark, learnedAtMs: this.now() };
+      this.ctx.storage.transactionSync(() => {
+        writePartitions(this.ctx.storage, this.learned, allPartitions(this.learned));
+        for (const row of result.forecastDaily) {
+          sql.exec('INSERT OR IGNORE INTO forecast_daily (mode, day, horizon, provenance, body) VALUES (?, ?, ?, ?, ?)',
+            row.mode, row.day, row.horizon, row.provenance, row.body);
+        }
+        metaSet(sql, IMPORT_KEY, JSON.stringify({ snapshotId: result.summary.snapshotId, manifestSha256: result.summary.manifestSha256, atMs: this.now() }));
+        metaSet(sql, FLUSH_MARK_KEY, JSON.stringify(mark));
+      });
+      this.flushMark = mark;
+      if (this.state) this.state.pendingLearned = emptyAggregates();
+      logInfo('twin_learned_imported', { snapshotId: result.summary.snapshotId, edges: result.summary.edges, stops: result.summary.stops, nodes: result.summary.nodes });
+      return { ok: true, value: result.summary };
     } catch (error) {
       const message = error instanceof Error ? error.message : '';
-      // Refusals are code-shaped; anything else (a storage failure that
-      // rolled the transaction back) is logged and reported generically.
       if (/^[a-z][a-z-]{1,80}$/.test(message)) return { ok: false, error: message };
-      logError('learning_baseline_failed', error);
-      return { ok: false, error: 'baseline-activation-failed' };
+      logError('twin_import_failed', error);
+      return { ok: false, error: 'import-failed' };
     }
   }
-
-  private async activateOnce(value: unknown, requestKey: string): Promise<LearningBaselineActivation> {
-    this.recovery.assertRuntimeActive();
-    if (!this.ctx.id.equals(sourceId(this.env, 'twin'))) throw new Error('baseline-source-forbidden');
-    if (typeof requestKey !== 'string' || !RECOVERY_UUID.test(requestKey)) throw new Error('baseline-request-key-invalid');
-    const receipt = parseSnapshotReceipt(value);
-    if (!receipt) throw new Error('baseline-receipt-invalid');
-    const request = { receipt: receiptKey(receipt), requestKey };
-    // A retry also repairs a key-value marker that is missing or behind.
-    this.syncEpochWithStorage(true);
-    if (this.epoch) return this.activationView(replayActivation(this.epoch, request));
-    const captured = await verifyBaselineReceipt(this.env, receipt, this.now(), await this.recovery.status(receipt.snapshotId));
-    // A concurrent request may have activated during those awaits.
-    this.syncEpochWithStorage(true);
-    if (this.epoch) return this.activationView(replayActivation(this.epoch, request));
-    // The snapshot must be a rollback point of THIS world: captured before
-    // any activation and under the rail graph the tables are keyed by now.
-    if (captured.learningBaseline !== null || captured.graphHash !== learnedGraphHash(this.ctx.storage.sql)) throw new Error('baseline-snapshot-context-changed');
-    let result: ActivationResult;
-    try {
-      result = activateLearningBaseline(this.ctx.storage, kvMarker(this.ctx.storage), this.now(), request);
-    } catch (error) {
-      // Synchronously, before anything else can run: should the epoch have
-      // committed after all, memory adopts it rather than keep legacy state.
-      this.syncEpochWithStorage();
-      throw error;
-    }
-    // Adopt unless memory already holds this epoch (adoption clears memory).
-    if ((this.epoch as BaselineIdentity | null)?.epoch !== result.identity.epoch) this.adoptBaseline(result.identity);
-    return this.activationView(result);
-  }
-
-  /**
-   * Memory never runs behind a committed epoch. Called synchronously at every
-   * decision that reads or writes learned state (a tick, an ageing pass, a
-   * restore, an activation): one `meta` read, and only when SQL holds a newer
-   * epoch than memory does memory adopt it -- dropping its node/dwell minute,
-   * aggregates and dwell window -- and the key-value marker get repaired.
-   */
-  private syncEpochWithStorage(repairMarker = false): void {
-    const stored = storedBaseline(this.ctx.storage.sql);
-    const behind = stored !== null && (this.epoch === null || this.epoch.epoch < stored.epoch);
-    if (behind) this.adoptBaseline(stored);
-    if (!behind && !repairMarker) return;
-    try {
-      const identity = reconcileLearningEpoch(this.ctx.storage, kvMarker(this.ctx.storage), this.now());
-      if (identity && this.epoch?.epoch !== identity.epoch) this.adoptBaseline(identity);
-    } catch (error) {
-      // The `meta` epoch already governs memory; the marker is repaired on the next attempt.
-      logError('learning_epoch_reconcile_failed', error);
-    }
-  }
-
-  /** Memory follows the committed quarantine, in place: the engine's dwell
-   *  and junction tables read these very objects. Edge times stay. */
-  private adoptBaseline(identity: BaselineIdentity): void {
-    this.epoch = identity;
-    this.learningGeneration++;
-    this.learned.stops = {};
-    this.learned.nodes = {};
-    this.learned.nodePasses = {};
-    for (const stop of Object.keys(this.dwellRecent)) delete this.dwellRecent[stop];
-    // Optional experiments must be explicitly rebuilt for the committed epoch.
-    // Drop every shared reference before another planner or checkpoint can run.
-    if (this.engine?.episodePlanning) this.engine.episodePlanning.learning.cells = {};
-    if (this.engine?.transitObservation?.learning) this.engine.transitObservation.learning.cells = {};
-    if (this.engine) {
-      this.engine.episodePlanning = undefined;
-      if (this.engine.transitObservation) this.engine.transitObservation.learning = null;
-    }
-    if (this.state) this.state = cleanLearningState(this.state, identity.epoch);
-  }
-
-  private baselineView(identity: BaselineIdentity, quarantines: number): Extract<LearningBaselineStatus, { status: 'active' }> {
-    let snapshotId: string | null = null;
-    try { snapshotId = parseSnapshotReceipt(JSON.parse(identity.receipt))?.snapshotId ?? null; } catch { snapshotId = null; }
-    return { status: 'active', epoch: identity.epoch, method: identity.method, activatedAt: identity.activatedAt, snapshotId, quarantines };
-  }
-
-  private activationView(result: ActivationResult): LearningBaselineActivation {
-    const quarantines = this.ctx.storage.sql.exec<{ n: number }>('SELECT count(*) AS n FROM learning_quarantines').one().n;
-    return { ...this.baselineView(result.identity, quarantines), created: result.created };
-  }
-
-  private loadCollector(): void {
-    if (this.collectorLoaded) return;
-    this.collector = loadCollectorState(this.ctx.storage.sql, this.now());
-    this.collectorLoaded = true;
-  }
-
-  private persistCollector(): void { saveCollectorState(this.ctx.storage.sql, this.collector); }
 
   private decoratePayload(payload: FeedPayload): FeedPayload {
     const health = collectorHealth(this.collector, this.now(), this.requestActive, this.env.CF_VERSION_METADATA?.id ?? null);
     const source = payload.sources?.zet;
     if (!source) return payload;
     const { fetchedAt: _oldTickClock, ...rest } = source;
-    return { ...payload, sources: { ...payload.sources, zet: { ...rest, collector: health,
+    return { ...payload, sources: { ...payload.sources, zet: { ...rest, ...(this.storageFailure ? { status: 'stale' as const } : {}), collector: health,
       ...(health.lastHttpSuccessAtMs === null ? {} : { fetchedAt: new Date(health.lastHttpSuccessAtMs).toISOString() }) } } };
   }
 
-  /** The watchdog only restores the ageing alarm; the persisted poll deadline remains authoritative. */
+  /** The cron watchdog: arms the alarm when none is armed. The persisted poll deadline remains authoritative. */
   async ensureRunning(): Promise<void> {
-    this.recovery.assertRuntimeActive();
-    this.loadCollector();
-    this.persistCollector();
-    if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(nextCollectorWakeAt(this.collector.poll, this.now()));
+    await this.loadCheckpointOnce();
+    const now = this.now();
+    if (!this.storageFailure && now - this.lastAlarmAtMs < 3 * AGE_INTERVAL_MS) return;
+    try {
+      if ((await this.ctx.storage.getAlarm()) !== null) return;
+    } catch (error) {
+      logError('twin_alarm_unreadable', error);
+    }
+    await this.arm(nextCollectorWakeAt(this.collector.poll, now, this.phaseMs));
   }
 
   async alarm(): Promise<void> {
-    if (this.recovery.inert) return;
-    this.loadCollector();
-    await this.ctx.storage.setAlarm(this.now() + AGE_INTERVAL_MS);
+    await this.loadCheckpointOnce();
+    const entry = this.now();
+    this.lastAlarmAtMs = entry;
+    const armedAt = nextCollectorWakeAt(this.collector.poll, entry, this.phaseMs);
+    await this.arm(armedAt);
     try {
+      await this.flushRecording(entry);
+      const flushed = await this.hourly(entry);
       // A slow acquisition/storage write must not stop expiry of old pins.
       if (this.tickInFlight) await this.ageSafely();
       else await this.tick();
+      if (flushed && this.lastReport) this.lastReport.learnedFlushed = true;
     } catch (error) {
       this.processingFailure('engine_error', error);
       this.emptyPayload();
-      this.persistCollector();
       logError('twin_tick_failed', error);
     }
+    // Only a backoff deadline earlier than the armed alarm re-arms.
+    const wake = nextCollectorWakeAt(this.collector.poll, this.now(), this.phaseMs);
+    if (this.armedAtMs !== null && wake < this.armedAtMs) await this.arm(wake);
+    await this.persistBoundary(this.now());
   }
 
-  /** All acquisition entrypoints share one in-flight request and one persisted reservation. */
+  /** All acquisition entrypoints share one in-flight request. */
   async tick(): Promise<TickReport> {
-    this.recovery.assertRuntimeActive();
     if (this.tickInFlight) return this.tickInFlight;
     const work = this.tickOnce();
     this.tickInFlight = work;
@@ -498,31 +831,32 @@ export class TwinDO extends DurableObject<Env> {
     return { outcome, headerTs: this.state?.headerTs ?? this.collector.lastAcceptedHeaderSec, newFixes: 0, evicted: 0,
       unknownTrips: this.collector.unknownTripCount, vehicles: Object.keys(this.state?.tracks ?? {}).length, cold,
       indexLoaded: this.index !== null, networkLoaded: this.net !== null, recorded: 'unchanged', order: null,
-      hindsightSamples: 0, stateBytes: 0, learned: { edges: 0, dwells: 0, waits: 0, passes: 0 }, learnedFlushed: false,
+      hindsightSamples: 0, stateBytes: this.lastStateBytes, learned: { edges: 0, dwells: 0, waits: 0, passes: 0 }, learnedFlushed: false,
       plan: emptyPlanCountsByKind() };
   }
 
   private async finish(report: TickReport): Promise<TickReport> {
     this.lastReport = report;
-    this.persistCollector();
     if (this.payload) this.payload = this.decoratePayload(this.payload);
-    await this.ctx.storage.setAlarm(nextCollectorWakeAt(this.collector.poll, this.now()));
-    recordMetric(this.env, 'twin_tick', report.outcome, report.cold ? 'cold' : 'warm');
+    this.count('twin_tick', report.outcome, report.cold ? 'cold' : 'warm');
     return report;
+  }
+
+  private count(event: ServerEvent, dim1 = '', dim2 = '', n = 1): void {
+    this.counters.add(event, dim1, dim2, n);
   }
 
   private processingFailure(outcome: 'decode_error' | 'engine_error', error: unknown): void {
     this.collector.lastProcessingOutcome = outcome;
     this.collector.lastProcessingError = outcome;
     this.collector.forceUnconditional = true;
-    this.persistCollector();
-    recordMetric(this.env, 'twin_processing', outcome);
+    this.count('twin_processing', outcome);
     logError(`twin_${outcome}`, error);
   }
 
   private emptyPayload(): void {
     const now = this.now();
-    this.payload = { items: [], validUntil: new Date(nextCollectorWakeAt(this.collector.poll, now)).toISOString(),
+    this.payload = { items: [], validUntil: new Date(nextCollectorWakeAt(this.collector.poll, now, this.phaseMs)).toISOString(),
       ...(this.collector.lastAcceptedHeaderSec === null ? {} : { sourceUpdatedAt: new Date(this.collector.lastAcceptedHeaderSec * 1000).toISOString() }),
       sources: { zet: { status: 'down', itemCount: 0 } } };
     this.collector.lastPublishedAtMs = now;
@@ -539,51 +873,50 @@ export class TwinDO extends DurableObject<Env> {
 
   private async ageOnce(): Promise<ReturnType<TwinDO['advance']> | null> {
     try {
+      await this.loadCheckpointOnce();
       if (!this.state) await this.restore();
       await this.ensureAssets(this.now(), !this.warm);
       const routes = await twinRoutes();
-      this.syncEpochWithStorage();
       const result = this.advance(this.state ?? emptyState(), null, this.now(), routes);
       this.collector.lastPublishedAtMs = result.publishedAtMs;
       this.collector.lastProcessingOutcome = 'aged';
-      this.persistCollector();
       return result;
     } catch (error) {
       this.processingFailure('engine_error', error);
       this.emptyPayload();
-      this.persistCollector();
       return null;
     }
   }
 
-  private async capture(receipt: AcquisitionReceipt, bytes?: Uint8Array): Promise<string> {
-    const result = await recordAcquisition(twinRecordingBucket(this.env), receipt, bytes, this.recordingBudget, promise => this.ctx.waitUntil(promise));
-    this.collector.rawRecording = result.raw;
-    this.collector.receiptRecording = result.receipt;
-    this.collector.recordingIssue = result.issue;
-    this.persistCollector();
-    return result.base;
+  /** This tick's acquisition joins the recording batch, with what processing made of it. */
+  private record(report: { headerSec: number | null; outcome: string; processedAtMs: number; publishedAtMs: number | null; accepted: boolean }, legacyKey: string | null): void {
+    const pending = this.pendingRecord;
+    this.pendingRecord = null;
+    if (!pending) return;
+    try {
+      this.recording.add({ receipt: pending.base as never, processing: processingFile(report), legacyKey }, pending.bytes ?? new Uint8Array(0));
+    } catch (error) {
+      logError('twin_record_failed', error);
+    }
+  }
+
+  private capture(receipt: AcquisitionReceipt, bytes?: Uint8Array): void {
+    this.pendingRecord = { receipt, bytes, base: receiptFile(receipt, bytes) };
   }
 
   private async tickOnce(): Promise<TickReport> {
-    this.loadCollector();
+    await this.loadCheckpointOnce();
     const cold = !this.warm;
     this.warm = true;
-    if (!pollDue(this.collector.poll, this.now())) {
+    if (!this.acquisitionOn || !pollDue(this.collector.poll, this.now())) {
       const aged = await this.ageSafely();
       return this.finish({ ...this.baseline('deferred', cold), ...(aged ? { evicted: aged.evicted, vehicles: Object.keys(aged.state.tracks).length } : {}) });
     }
 
-    // Read only the validator before acquisition. Asset loading/model restore
-    // happens AFTER raw capture, so a broken engine cannot stop the archive.
-    const saved = this.state === null
-      ? this.ctx.storage.sql.exec<{ etag: string | null }>('SELECT etag FROM state ORDER BY tick_at DESC LIMIT 1').toArray()[0]
-      : null;
-    const etag = this.collector.forceUnconditional ? null : this.state?.etag ?? saved?.etag ?? null;
+    // Asset loading/model restore happens AFTER acquisition, so a broken engine cannot stop the archive.
+    const etag = this.collector.forceUnconditional ? null : (this.state ?? this.savedState)?.etag ?? null;
     const attemptedAt = this.now();
-    this.collector.poll = beginPoll(this.collector.poll, attemptedAt);
-    // There is no await between the durable reservation and request start.
-    this.persistCollector();
+    this.collector.poll = beginPoll(this.collector.poll, attemptedAt, this.phaseMs);
     let response: Response;
     let bytes: Uint8Array | undefined;
     let responseAt: number | null = null;
@@ -597,14 +930,14 @@ export class TwinDO extends DurableObject<Env> {
       if (!response.ok && status !== 304) throw new UpstreamError(`upstream ${status} ${response.statusText}`, {
         kind: 'http', status, retryAfterAtMs: parseRetryAfter(response.headers.get('retry-after'), responseAt), attemptedAtMs: attemptedAt, receivedAtMs: responseAt });
       // A header is not a complete response. Body failures must continue
-      // the existing failure streak rather than reset it to30s each time.
+      // the existing failure streak rather than reset it to 30 s each time.
       this.collector.poll = { ...this.collector.poll, lastResponseAtMs: responseAt, lastHttpStatus: status };
       if (status !== 304) {
         bytes = new Uint8Array(await response.arrayBuffer());
         receivedAt = this.now();
         this.collector.lastReceivedAtMs = receivedAt;
       }
-      this.collector.poll = pollSucceeded(this.collector.poll, status, receivedAt ?? responseAt);
+      this.collector.poll = pollSucceeded(this.collector.poll, status, receivedAt ?? responseAt, this.phaseMs);
       this.requestActive = false;
     } catch (error) {
       this.requestActive = false;
@@ -613,20 +946,20 @@ export class TwinDO extends DurableObject<Env> {
       const outcome = failure?.kind === 'http' ? failure.status === 429 ? 'rate_limited' : 'http_error'
         : failure?.kind === 'timeout' || (error instanceof Error && error.name === 'TimeoutError') ? 'timeout' : 'network_error';
       const httpStatus = failure?.kind === 'http' ? failure.status : null;
-      this.collector.poll = pollFailed(this.collector.poll, outcome, at, httpStatus, failure?.retryAfterAtMs ?? null, Math.random());
-      this.persistCollector();
-      recordMetric(this.env, 'twin_acquisition', outcome, String(httpStatus ?? status ?? 'none'));
-      const base = await this.capture({ version: 1, sourceObjectId: this.ctx.id.toString(), sequence: this.collector.poll.sequence,
+      this.collector.poll = pollFailed(this.collector.poll, outcome, at, httpStatus, failure?.retryAfterAtMs ?? null, Math.random(), this.phaseMs);
+      this.count('twin_acquisition', outcome, String(httpStatus ?? status ?? 'none'));
+      // ZET asked for a pause: the next fetch waits it out (pollFailed), and it is counted.
+      if ((httpStatus === 429 || httpStatus === 503) && failure?.retryAfterAtMs != null) this.count('twin_poll_backoff', String(httpStatus));
+      this.capture({ version: 1, sourceObjectId: this.ctx.id.toString(), sequence: this.collector.poll.sequence,
         attemptedAtMs: attemptedAt, responseAtMs: httpStatus === null ? responseAt : at, receivedAtMs: null, httpStatus: httpStatus ?? status,
         outcome, nextFetchAtMs: this.collector.poll.nextFetchAtMs, retryAfterAtMs: this.collector.poll.retryAfterAtMs, artifactFeedVersion: FEED_VERSION });
       const aged = await this.ageSafely();
-      await recordProcessing(twinRecordingBucket(this.env), base, { headerSec: this.state?.headerTs ?? null, outcome: aged ? 'aged' : 'engine_error', processedAtMs: this.now(), publishedAtMs: this.collector.lastPublishedAtMs, accepted: false }, this.recordingBudget, promise => this.ctx.waitUntil(promise));
-      return this.finish({ ...this.baseline('error', cold), ...(aged ? { evicted: aged.evicted, vehicles: Object.keys(aged.state.tracks).length } : {}) });
+      this.record({ headerSec: this.state?.headerTs ?? null, outcome: aged ? 'aged' : 'engine_error', processedAtMs: this.now(), publishedAtMs: this.collector.lastPublishedAtMs, accepted: false }, null);
+      return this.finish({ ...this.baseline('error', cold), recorded: 'batched', ...(aged ? { evicted: aged.evicted, vehicles: Object.keys(aged.state.tracks).length } : {}) });
     }
 
-    this.persistCollector();
-    recordMetric(this.env, 'twin_acquisition', status === 304 ? 'not_modified' : 'http_success', String(status));
-    const base = await this.capture({ version: 1, sourceObjectId: this.ctx.id.toString(), sequence: this.collector.poll.sequence,
+    this.count('twin_acquisition', status === 304 ? 'not_modified' : 'http_success', String(status));
+    this.capture({ version: 1, sourceObjectId: this.ctx.id.toString(), sequence: this.collector.poll.sequence,
       attemptedAtMs: attemptedAt, responseAtMs: responseAt, receivedAtMs: receivedAt, httpStatus: status,
       outcome: this.collector.poll.lastOutcome, nextFetchAtMs: this.collector.poll.nextFetchAtMs, retryAfterAtMs: null, artifactFeedVersion: FEED_VERSION }, bytes);
     let decoded: ReturnType<typeof decodeFeed> | null = null;
@@ -638,27 +971,25 @@ export class TwinDO extends DurableObject<Env> {
       } catch (error) {
         this.processingFailure('decode_error', error);
         await this.ageSafely();
-        await recordProcessing(twinRecordingBucket(this.env), base, { headerSec: null, outcome: 'decode_error', processedAtMs: this.now(), publishedAtMs: this.collector.lastPublishedAtMs, accepted: false }, this.recordingBudget, promise => this.ctx.waitUntil(promise));
-        return this.finish(this.baseline('error', cold));
+        this.record({ headerSec: null, outcome: 'decode_error', processedAtMs: this.now(), publishedAtMs: this.collector.lastPublishedAtMs, accepted: false }, null);
+        return this.finish({ ...this.baseline('error', cold), recorded: 'batched' });
       }
     }
 
-    let recorded: RecordOutcome | 'unchanged' = 'unchanged';
+    let legacyKey: string | null = null;
     try {
       if (!this.state) await this.restore();
       await this.ensureAssets(this.now(), cold);
       const header = decoded?.headerTs ?? null;
-      // Only the archival eligibility uses this earlier header value. Never
-      // retain a TwinState across an R2 or dependency await.
+      // Only the archival eligibility uses this earlier header value.
       const priorHeader = this.state?.headerTs ?? null;
       if (decoded !== null && header !== null && bytes && header !== priorHeader
         && (priorHeader === null || header >= priorHeader) && header * 1000 <= this.now() + FUTURE_TOLERANCE_S * 1000) {
-        recorded = await recordFrame(twinRecordingBucket(this.env), header, bytes, this.recordingBudget, promise => this.ctx.waitUntil(promise));
+        legacyKey = legacyFrameKey(header);
       }
       const routes = await twinRoutes();
       // Dependencies are settled. Select the newest state/clock and decide
       // and advance synchronously, so an ageing tick cannot be overwritten.
-      this.syncEpochWithStorage();
       const previous = this.state ?? emptyState();
       const nowMs = this.now();
       const refused: TickOutcome | null = header === null ? null
@@ -681,31 +1012,29 @@ export class TwinDO extends DurableObject<Env> {
         this.collector.forceUnconditional = false;
         this.collector.metadataInvalid = false;
       }
-      recordMetric(this.env, 'twin_processing', processing);
-      this.persistCollector();
-      await recordProcessing(twinRecordingBucket(this.env), base, { headerSec: header, outcome: processing, processedAtMs: publishedAt, publishedAtMs: publishedAt, accepted }, this.recordingBudget, promise => this.ctx.waitUntil(promise));
+      this.count('twin_processing', processing);
+      this.record({ headerSec: header, outcome: processing, processedAtMs: publishedAt, publishedAtMs: publishedAt, accepted }, legacyKey);
       const outcome: TickOutcome = refused ?? (unchanged ? 'unchanged' : this.index !== null && result.tripIds > 0 && result.unknownTrips / result.tripIds > STALE_INDEX_SHARE ? 'stale_index' : 'ok');
       return this.finish({ ...this.baseline(outcome, cold), headerTs: result.state.headerTs, vehicles: Object.keys(result.state.tracks).length,
-        newFixes: result.newFixes, evicted: result.evicted, unknownTrips: result.unknownTrips, recorded, order: result.order,
-        hindsightSamples: result.hindsightSamples, stateBytes: result.stateBytes, learned: result.learned, learnedFlushed: result.learnedFlushed, plan: result.plan });
+        newFixes: result.newFixes, evicted: result.evicted, unknownTrips: result.unknownTrips, recorded: 'batched', order: result.order,
+        hindsightSamples: result.hindsightSamples, learned: result.learned, plan: result.plan });
     } catch (error) {
       this.processingFailure('engine_error', error);
       this.emptyPayload();
-      await recordProcessing(twinRecordingBucket(this.env), base, { headerSec: decoded?.headerTs ?? null, outcome: 'engine_error', processedAtMs: this.now(), publishedAtMs: this.collector.lastPublishedAtMs, accepted: false }, this.recordingBudget, promise => this.ctx.waitUntil(promise));
-      return this.finish({ ...this.baseline('error', cold), recorded });
+      this.record({ headerSec: decoded?.headerTs ?? null, outcome: 'engine_error', processedAtMs: this.now(), publishedAtMs: this.collector.lastPublishedAtMs, accepted: false }, legacyKey);
+      return this.finish({ ...this.baseline('error', cold), recorded: 'batched' });
     }
   }
 
-  /** Runs the engine's tick over a frame (or none), publishes, persists,
-   *  counts the hindsight. The one path every observation goes through. */
+  /** Runs the engine's tick over a frame (or none), publishes, measures and
+   *  counts. The one path every observation goes through. */
   private advance(
     prev: TwinState,
     feed: ReturnType<typeof decodeFeed> | null,
     nowMs: number,
     routes: ZetRoutes,
     receivedAtMs: number | null = null,
-  ): { state: TwinState; publishedAtMs: number; newFixes: number; evicted: number; order: OrderReport | null; unknownTrips: number; tripIds: number; hindsightSamples: number; stateBytes: number; learned: TickReport['learned']; learnedFlushed: boolean; plan: PlanCountsByKind } {
-    const headerTs = feed?.headerTs ?? prev.headerTs;
+  ): { state: TwinState; publishedAtMs: number; newFixes: number; evicted: number; order: OrderReport | null; unknownTrips: number; tripIds: number; hindsightSamples: number; learned: TickReport['learned']; plan: PlanCountsByKind } {
     // The joins for every trip in view: the frame's trips plus the tracks already followed.
     const tripIds = new Set<string>();
     for (const track of Object.values(prev.tracks)) if (track.tripId !== null) tripIds.add(track.tripId);
@@ -740,49 +1069,39 @@ export class TwinDO extends DurableObject<Env> {
       }
       prev = { ...prev, tracks, published: {}, pendingLearned: { ...emptyAggregates(), stops: prev.pendingLearned.stops } };
     }
-    const result = runTick({ state: prev, feed, nowMs, joins, routes, engine: this.engine, validUntilMs: nextCollectorWakeAt(this.collector.poll, nowMs), expect: this.expect,
+    const result = runTick({ state: prev, feed, nowMs, joins, routes, engine: this.engine, validUntilMs: nextCollectorWakeAt(this.collector.poll, nowMs, this.phaseMs), expect: this.expect,
       releaseId: vehicleReleaseId(this.transitRelease, this.index, this.net) });
-    // The row says which epoch its unflushed minute and dwell window belong
-    // to; before an activation it carries no such field at all.
-    if (this.epoch) result.state.learningEpoch = this.epoch.epoch;
     // Reports stamped a day ahead (ZET's midnight defect) are a feed fault,
     // not a planner decision, so they stay out of `twin_plan` and its public
     // shares: one line per tick that refused any.
     if (result.rejectedFuture > 0) logInfo('twin_future_fixes', { count: result.rejectedFuture, headerTs: feed?.headerTs ?? undefined });
-    // A change of the city's service state is one log line (U2): the
-    // learned writers that would count it are the next round's.
+    // A change of the city's service state is one log line (U2).
     const before = prev.service?.state ?? 'unknown';
     const after = result.state.service.state;
     if (after !== before) logInfo('twin_service', { from: before, to: after, seen: result.state.service.last?.seen, expected: result.state.service.last?.expected });
     // What the tick learned joins the live aggregates the planner reads now,
-    // and the pending minute in the state row; once a minute the pending
-    // minute reaches the tables in one transaction and the row starts over.
+    // and the pending hour in the state; on the first tick of the next hour
+    // the touched partitions reach SQLite and the state's hour starts over.
     recordEvidence(this.learned, result.learned);
     // The rolling window the dwell table reads lives here, beside the
     // aggregates, for the same reason: the engine holds it by reference.
     for (const dwell of result.learned.dwells) pushDwellRecent(this.dwellRecent, dwell.stopId, dwell.atSec, dwell.seconds);
     // In place: the engine's dwell table closes over THIS object (F11).
     trimDwellRecent(this.dwellRecent, Math.floor(nowMs / 1000));
-    const learnedFlushed = this.flushLearnedIfDue(result.state, nowMs);
-    // Keep identity in the SAME row as its arcs. The learned-table marker
-    // can commit before an isolate dies, while the old state row remains.
+    // Keep identity in the SAME state as its arcs.
     Object.assign(result.state, { motionNetwork: this.engine?.net.graphHash ?? null });
-    let stateBytes = 0;
-    const commitState = () => { stateBytes = saveState(this.ctx.storage.sql, result.state); };
-    // Delivery commits independently. Measurement transactions may roll back,
-    // throw, or stall their remote outbox without rolling back this state.
-    commitState();
     try {
       this.engine?.transitObservation?.checkpoint(result.state, feed, receivedAtMs ?? nowMs, () => {});
     } catch (error) {
-      recordMetric(this.env, 'twin_measurement', 'episodes', 'failed');
+      this.count('twin_measurement', 'episodes', 'failed');
       logError('twin_episode_measurement_failed', error);
     }
     this.state = result.state;
     this.payload = result.payload;
+    this.lastShape = { hidden: result.hidden, operator: result.operator as unknown as Record<string, number> };
     const publishedAtMs = this.now();
     try {
-      collectForecasts(this.ctx.storage, {
+      this.forecast.collect({
         issuedAtMs: publishedAtMs,
         frame: feed !== null && receivedAtMs !== null ? { feed, receivedAtMs } : null,
         state: result.state,
@@ -794,39 +1113,20 @@ export class TwinDO extends DurableObject<Env> {
         deploymentId: this.env.CF_VERSION_METADATA?.id ?? null,
       });
     } catch (error) {
-      recordMetric(this.env, 'twin_measurement', 'forecasts', 'failed');
+      this.count('twin_measurement', 'forecasts', 'failed');
       logError('twin_forecast_measurement_failed', error);
     }
     // An unavailable engine leaves reports unplaced; retry the rematch when
     // assets arrive, never resurrecting a retained old arc.
     if (this.engine) this.graphChanged = false;
-    // Once a minute, on the same cadence as the flush: how big the serialized
-    // row actually is, against the Durable Object's ~2 MB row cap (I5). The
-    // round's own replay measured 1.42 MB at the morning peak and production
-    // has never measured it at all; `published` is the part that grows with
-    // the fleet, and shrinking it is the next round's work. The same line
-    // says how many of the vehicles are on the map and how many are held off
-    // it (in a depot, or parked), so a group held in service at one place
-    // (four trams for 69 to 76 minutes at Sveti Duh on 25 Sep) shows here.
-    // The operator's counts ride along (U1): logInfo takes scalars, so they
-    // are spread, not nested.
-    if (learnedFlushed) {
-      const pins = result.payload.items.filter((item) => item.id.startsWith('vehicle:')).length;
-      const { depot, parked, bed } = result.hidden;
-      logInfo('twin_state_size', { bytes: stateBytes, vehicles: Object.keys(result.state.tracks).length, pins, hidden: depot + parked + bed, depot, parked, bed, ...result.operator });
-    }
 
     let hindsightSamples = 0;
     const unsigned = hindsightEntries(result.hindsight);
-    for (const entry of unsigned) hindsightSamples += entry.count ?? 0;
-    const entries = [...unsigned, ...hindsightSignEntries(result.hindsightSign), ...orderEntries(result.order), ...planEntries(result.plan)];
-    if (entries.length > 0) {
-      // One batched write per tick, never one RPC per vehicle; the signed
-      // histogram and the ordering register ride in the same batch, so none
-      // of them drifts apart from the others.
-      void metricsStub(this.env)
-        .recordMany(entries)
-        .catch((error: unknown) => logError('twin_hindsight_failed', error));
+    for (const entry of unsigned) hindsightSamples += entry.count;
+    // Summed over the hour in memory: the signed histogram and the ordering
+    // register beside the hindsight, so none of them drifts from the others.
+    for (const entry of [...unsigned, ...hindsightSignEntries(result.hindsightSign), ...orderEntries(result.order), ...planEntries(result.plan)]) {
+      this.count(entry.event, entry.dim1, entry.dim2, entry.count);
     }
     return {
       state: result.state,
@@ -837,76 +1137,38 @@ export class TwinDO extends DurableObject<Env> {
       unknownTrips,
       tripIds: tripIds.size,
       hindsightSamples,
-      stateBytes,
       learned: { edges: result.learned.edges.length, dwells: result.learned.dwells.length, waits: result.learned.waits.length, passes: result.learned.passes.length },
-      learnedFlushed,
       plan: result.plan,
     };
   }
 
-  /** The minute's evidence into SQLite, once a minute, in one transaction
-   *  (LEARN_FLUSH_MS): the clock lives in the meta table so an eviction does
-   *  not reset it, and the unflushed minute lives in the state row so an
-   *  eviction does not lose it. */
-  private flushLearnedIfDue(state: TwinState, nowMs: number): boolean {
-    const sql = this.ctx.storage.sql;
-    const flushedAt = learnFlushedAt(sql);
-    if (flushedAt === null) {
-      markLearnFlushed(sql, nowMs);
-      return false;
-    }
-    if (nowMs - flushedAt < LEARN_FLUSH_MS) return false;
-    const nowSec = Math.floor(nowMs / 1000);
-    // The rolling dwell window rides the same cadence: only the samples taken
-    // since the last flush are written, and the ones that left the window are
-    // deleted, so a minute costs a handful of row writes (F11).
-    const wroteRecent = flushDwellRecent(this.ctx.storage, state.dwellRecent, Math.floor(flushedAt / 1000), nowSec) > 0;
-    if (isEmptyAggregates(state.pendingLearned) && !wroteRecent) {
-      markLearnFlushed(sql, nowMs);
-      return false;
-    }
-    flushLearned(this.ctx.storage, state.pendingLearned);
-    state.pendingLearned = emptyAggregates();
-    markLearnFlushed(sql, nowMs);
-    return true;
-  }
-
-  /** The static join per trip id: from the decoded index in memory when it
-   *  loaded, else from the SQLite copy an earlier life of the object made. */
+  /** The static join per trip id, from the decoded index; none before it loads. */
   private joinsFor(tripIds: readonly string[]): Map<string, TripJoin> {
-    if (this.index) {
-      const out = new Map<string, TripJoin>();
-      for (const id of tripIds) {
-        const record = this.index.tripsById.get(id);
-        if (!record) continue;
-        const pattern = this.index.patterns[record.pattern];
-        if (!pattern) continue;
-        const pathId = this.engine?.patternPathIds[record.pattern] ?? null;
-        out.set(id, {
-          direction: pattern.direction === 1 ? 1 : 0,
-          headsign: pattern.headsign,
-          shapeId: pattern.shape === '' ? null : pattern.shape,
-          startSec: record.start,
-          service: record.service,
-          ...(pathId === null ? {} : { pathId }),
-        });
-      }
-      return out;
+    const out = new Map<string, TripJoin>();
+    if (!this.index) return out;
+    for (const id of tripIds) {
+      const record = this.index.tripsById.get(id);
+      if (!record) continue;
+      const pattern = this.index.patterns[record.pattern];
+      if (!pattern) continue;
+      const pathId = this.engine?.patternPathIds[record.pattern] ?? null;
+      out.set(id, {
+        direction: pattern.direction === 1 ? 1 : 0,
+        headsign: pattern.headsign,
+        shapeId: pattern.shape === '' ? null : pattern.shape,
+        startSec: record.start,
+        service: record.service,
+        ...(pathId === null ? {} : { pathId }),
+      });
     }
-    // Cold start, the index not decoded yet: the SQLite copy answers, and it
-    // resolves the path the same way (F8), so an evicted twin does not put a
-    // shapeless trip on the route and direction's first synthetic path for as
-    // long as it takes the index to load.
-    const net = this.net;
-    const resolver = net ? (this.pathResolver ??= patternPathResolver(net)) : null;
-    return lookupTrips(this.ctx.storage.sql, tripIds, resolver === null || net === null ? undefined : (pattern) => {
-      const { pathIdx } = resolver.resolve({ route: pattern.route, direction: pattern.direction, shape: pattern.shape, stops: pattern.stops });
-      return pathIdx === null ? null : net.paths[pathIdx].id;
-    });
+    return out;
   }
 
-  /** Cold start: the last state row becomes memory, and the payload follows
-   *  from a re-plan on it (the assets load on the way). */
+  /** Cold start: the checkpoint's fleet becomes memory (the assets load on
+   *  the way). The tick or the ageing pass that asked for it plans next, on
+   *  this state, exactly as the life before would have: a restore adds no
+   *  re-plan of its own, so a twin evicted right after a checkpoint carries on
+   *  as if it had not been (test/twin/eviction.workers.test.ts). */
   private async restore(): Promise<void> {
     if (this.state) return;
     if (this.restoreInFlight) return this.restoreInFlight;
@@ -917,56 +1179,39 @@ export class TwinDO extends DurableObject<Env> {
   }
 
   private async restoreOnce(): Promise<void> {
-    const generation = this.learningGeneration;
-    let saved = loadLatestState(this.ctx.storage.sql);
+    await this.loadCheckpointOnce();
+    const saved = this.savedState;
     if (!saved) return;
     const loadAt = this.now();
     // A restore IS the cold start, whatever the tick that reached it thought.
     await this.ensureAssets(loadAt, true);
-    const routes = await twinRoutes();
     if (this.state) return;
-    this.syncEpochWithStorage();
-    // A learning activation during those awaits quarantined and rewrote the
-    // row; the copy read before them must not carry its old minute back.
-    if (this.learningGeneration !== generation) {
-      saved = loadLatestState(this.ctx.storage.sql);
-      if (!saved) return;
-    }
+    this.savedState = null;
     const now = this.now();
     const stateNetwork = (saved as TwinState & { motionNetwork?: string | null }).motionNetwork;
-    // Legacy rows have no identity. Re-derive them once rather than assume
-    // that the independently committed learned-table marker dates the arcs.
     if (!this.net || stateNetwork !== this.net.graphHash) this.graphChanged = true;
-    // The minute the last life had not flushed yet is knowledge too -- but
-    // its EDGE and NODE keys name edges and junctions of the graph that life
-    // ran, so if this one loaded a different graph (F8c) only the stop dwells
-    // carry over, the same split adoptGraph makes in the tables. The row
-    // itself is rewritten here and not only the live aggregates: `advance()`
-    // copies `pendingLearned` into the next state row and the first flush
-    // after this cold start would otherwise write the previous graph's minute
-    // straight back into the tables adoptGraph has just emptied. `published`
-    // goes the same way -- the hindsight rings hold plans indexed by the old
-    // artefact's path indices, which name other rails now.
+    // The hour the last life had not flushed yet is knowledge too -- but its
+    // EDGE and NODE keys name edges and junctions of the graph that life ran,
+    // so if this one loaded a different graph (F8c) only the stop dwells carry
+    // over. `published` goes the same way: the hindsight rings hold plans
+    // indexed by the old artefact's path indices.
     const fromRow: TwinState = this.graphChanged
       ? { ...saved, pendingLearned: { ...emptyAggregates(), stops: saved.pendingLearned.stops }, published: {} }
       : saved;
     this.loadLearnedOnce();
     mergeAggregates(this.learned, fromRow.pendingLearned);
-    // The rolling dwell window: what SQLite kept, plus whatever the last
-    // life had in its state row but had not flushed, newest thirty per
-    // platform inside the window (F11).
+    // The rolling dwell window rides in the state whole (F11).
     const nowSec = Math.floor(now / 1000);
-    const restored = loadDwellRecent(this.ctx.storage.sql, nowSec);
+    const restored: DwellRecent = {};
     for (const [stopId, samples] of Object.entries(saved.dwellRecent ?? {})) {
-      const seen = new Set((restored[stopId] ?? []).map(([at]) => at));
-      for (const [at, seconds] of samples) if (!seen.has(at)) pushDwellRecent(restored, stopId, at, seconds);
+      for (const [at, seconds] of samples) pushDwellRecent(restored, stopId, at, seconds);
     }
     // Into the object the engine already holds, never over it.
     for (const key of Object.keys(this.dwellRecent)) delete this.dwellRecent[key];
     Object.assign(this.dwellRecent, trimDwellRecent(restored, nowSec));
     const forState: DwellRecent = {};
     for (const [stopId, samples] of Object.entries(this.dwellRecent)) forState[stopId] = [...samples];
-    this.advance({ ...fromRow, dwellRecent: forState }, null, now, routes);
+    this.state = { ...fromRow, dwellRecent: forState };
   }
 
   /** Loads the trip index and the network once, re-checks them hourly, and
@@ -982,41 +1227,22 @@ export class TwinDO extends DurableObject<Env> {
   }
 
   private async loadAssets(now: number, coldStart: boolean): Promise<void> {
-    const sql = this.ctx.storage.sql;
     const cold: ColdLoad = { networkMs: 0, indexMs: 0 };
     this.transitRelease = await twinTransitRelease(this.env);
     if (!this.expect) this.expect = await twinExpectSource(this.env)();
     if (!this.index) {
       const t0 = Date.now();
-      const index = await twinIndexSource(this.env)();
+      this.index = await twinIndexSource(this.env)();
       cold.indexMs = Date.now() - t0;
-      if (index) {
-        this.index = index;
-        const stored = indexFeedVersion(sql);
-        const checked = indexCheckedAt(sql);
-        const replace = index.feedVersion !== stored || indexNeedsBackfill(sql);
-        if (replace || checked === null || now - checked >= INDEX_RECHECK_MS) {
-          if (replace) replaceIndex(this.ctx.storage, indexRowsFromIndex(index));
-          markIndexChecked(sql, now);
-        }
-      }
     }
     if (!this.net) {
       const t0 = Date.now();
       this.net = await twinNetworkSource(this.env)();
-      this.pathResolver = null; // a new network needs its own path indexes
       cold.networkMs = Date.now() - t0;
       // A rebuilt rail graph renumbers its edges (F8c), so everything keyed
       // by an edge index is about a different piece of track and goes. This
-      // must happen BEFORE loadLearnedOnce reads the tables.
-      if (this.net) {
-        const dropped = adoptGraph(this.ctx.storage, this.net.graphHash);
-        if (dropped !== null) {
-          this.graphChanged = true;
-          this.learned.edges = {};
-          logInfo('twin_graph_changed', { graph: this.net.graphHash, droppedEdgeRows: dropped });
-        }
-      }
+      // must happen BEFORE loadLearnedOnce reads the partitions.
+      if (this.net) this.adoptGraph(this.net.graphHash);
     }
     if (this.net && this.index && !this.engine) {
       this.loadLearnedOnce();
@@ -1025,26 +1251,90 @@ export class TwinDO extends DurableObject<Env> {
       const overrides = await twinOverridesSource(this.env)();
       this.dwellOverrides = overrides.overrides;
       this.dwellOverridesError = overrides.error;
-      // Once per load attempt, not once per tick: a file the owner has just
-      // broken takes every hand-written default out of the planner, and the
-      // counter is what says when that started (I3). /stats carries the
-      // message itself beside the dwell table.
-      if (overrides.error !== null) recordMetric(this.env, 'twin_tick', 'overrides_unreadable', coldStart ? 'cold' : 'warm');
+      // Once per load attempt, not once per tick (I3).
+      if (overrides.error !== null) this.count('twin_tick', 'overrides_unreadable', coldStart ? 'cold' : 'warm');
       this.engine = createEngine(this.net, this.index, this.learned, { overrides: this.dwellOverrides, dwellRecent: this.dwellRecent });
-      try { await wireProductionObservations(this.ctx, this.env, this.engine); }
-      catch (error) {
-        recordMetric(this.env, 'twin_measurement', 'setup', 'failed');
-        logError('twin_observation_setup_failed', error);
-      }
+      await this.wireObservation();
       this.coldLoad = cold;
-      logInfo('twin_assets_loaded', { networkMs: cold.networkMs, indexMs: cold.indexMs, edges: this.net.edges.length, trips: this.index.tripsById.size });
+      logInfo('twin_assets_loaded', { networkMs: cold.networkMs, indexMs: cold.indexMs, edges: this.net.edges.length, trips: this.index.tripsById.size, now });
+    } else if (this.engine && !this.observation) {
+      // The release check that found no verified release (or failed) at the
+      // cold start is tried again with every hourly asset check.
+      await this.wireObservation();
     }
   }
 
-  /** The learned tables into memory, once per life; later ticks add to it in place. */
+  /** Episode extraction and history delivery on the engine. Without a
+   *  verified release, or when the check fails, the store the checkpoint
+   *  brought stays saved (it rides on in the checkpoints) for the next try. */
+  private async wireObservation(): Promise<void> {
+    if (!this.engine) return;
+    try {
+      const store = await wireProductionObservations(this.env, this.engine, {
+        salts: this.observationSalts(),
+        restored: this.savedObservation,
+        nowMs: this.now(),
+        deliver: (delivery) => this.deliver(delivery),
+        background: (promise) => this.ctx.waitUntil(promise),
+        failure: () => this.count('twin_measurement', 'episodes', 'failed'),
+      });
+      if (!store) return;
+      this.observation = store;
+      this.savedObservation = null;
+      store.onDropped = (month) => this.count('twin_history_dropped', month);
+      store.onRefused = (month) => this.count('twin_history_refused', month);
+      store.holdUntilCheckpointed = true;
+    } catch (error) {
+      this.count('twin_measurement', 'setup', 'failed');
+      logError('twin_observation_setup_failed', error);
+    }
+  }
+
+  private async deliver(delivery: HistoryDelivery): Promise<HistoryDeliveryAck> {
+    try {
+      const stub = historyStub(this.env, delivery.month) as unknown as { deliver(d: HistoryDelivery): Promise<HistoryDeliveryAck> };
+      return await stub.deliver(delivery);
+    } catch (error) {
+      this.count('twin_measurement', 'history', 'failed');
+      throw error;
+    }
+  }
+
+  /** A new rail graph drops the partitions keyed by its edges and nodes. */
+  private adoptGraph(graphHash: string): void {
+    const sql = this.ctx.storage.sql;
+    const stored = learnedGraphHash(sql);
+    if (stored === graphHash) return;
+    if (stored === null) {
+      // Nothing learned under any graph yet: this one is simply recorded.
+      try { metaSet(sql, 'graph_hash', graphHash); } catch (error) { this.noteStorageFailure('sql', error); }
+      return;
+    }
+    let dropped = 0;
+    try {
+      this.ctx.storage.transactionSync(() => {
+        dropped = dropGraphPartitions(this.ctx.storage);
+        metaSet(sql, 'graph_hash', graphHash);
+      });
+    } catch (error) {
+      // The partitions of the old graph are still there: this life must not read them.
+      this.graphDropPending = true;
+      this.noteStorageFailure('sql', error);
+    }
+    this.graphChanged = true;
+    this.learned.edges = {};
+    logInfo('twin_graph_changed', { graph: graphHash, droppedPartitions: dropped });
+  }
+
+  /** The learned partitions into memory, once per life; later ticks add to it in place. */
   private loadLearnedOnce(): void {
     if (this.learnedLoaded) return;
-    const fromTables = loadLearned(this.ctx.storage.sql);
+    const fromTables = loadLearnedPartitions(this.ctx.storage.sql);
+    if (this.graphDropPending) {
+      fromTables.edges = {};
+      fromTables.nodes = {};
+      fromTables.nodePasses = {};
+    }
     // Anything already counted this life (a tick before the assets arrived) stays.
     mergeAggregates(fromTables, this.learned);
     this.learned.edges = fromTables.edges;
@@ -1064,10 +1354,11 @@ export class TwinDO extends DurableObject<Env> {
   async tables(nowSec?: number): Promise<TwinTables> {
     const at = nowSec ?? Math.floor(this.now() / 1000);
     const bands = zagrebBands(at);
-    if (!this.engine) return { at, dwell: [], junctions: [], overrides: 0, overridesError: this.dwellOverridesError, unmatched: [], collector: this.health() };
+    const collector = await this.health();
+    if (!this.engine) return { at, dwell: [], junctions: [], overrides: 0, overridesError: this.dwellOverridesError, unmatched: [], collector };
     return {
       at,
-      collector: this.health(),
+      collector,
       dwell: this.engine.dwell.rows(at, bands.hourBand, bands.dayType),
       junctions: this.engine.junctions.rows(bands.hourBand, bands.dayType),
       overrides: this.dwellOverrides.length,
@@ -1086,14 +1377,6 @@ export class TwinDO extends DurableObject<Env> {
     return shapeLive(await this.tables(nowSec), this.engine?.net ?? null);
   }
 
-  // Private maintenance: export fixed live SQL; import only UUID-derived inert objects.
-  recoverySnapshotStart(id: string) { return this.recovery.start(id); }
-  recoverySnapshotStatus(id: string) { return this.recovery.status(id); }
-  recoverySnapshotStep(id: string) { return this.recovery.step(id); }
-  recoveryImportStep(id: string, manifestHash: string) { return this.recovery.importStep(id, manifestHash); }
-  recoveryImportStatus(id: string) { return this.recovery.importStatus(id); }
-  recoveryLearningContext(id: string, root: string) { return this.recovery.learningContext(id, root); }
-
   // ---- test seams ------------------------------------------------------------
 
   /** The rolling dwell window as the twin holds it, for a restore test. */
@@ -1106,22 +1389,19 @@ export class TwinDO extends DurableObject<Env> {
     return { nodes: Object.keys(this.learned.nodes).length, passes: Object.keys(this.learned.nodePasses).length };
   }
 
-
-  /** The static join per trip id, as the tick sees it: which source answered
-   *  is the point (the decoded index, or the SQLite copy after an eviction). */
+  /** The static join per trip id, as the tick sees it. */
   joinsForTest(tripIds: readonly string[]): Record<string, TripJoin> {
     return Object.fromEntries(this.joinsFor(tripIds));
   }
 
-  /** Simulates an eviction: memory gone, storage kept. */
+  /** Simulates an eviction: memory gone, SQLite and R2 kept. */
   forgetForTest(): void {
-    // A real eviction ends in a fresh constructor, which reconciles the epoch.
-    this.epoch = reconcileLearningEpoch(this.ctx.storage, kvMarker(this.ctx.storage), this.now());
-    this.learningGeneration++;
     this.state = null;
+    this.savedState = null;
     this.payload = null;
     this.warm = false;
-    this.collectorLoaded = false;
+    this.collector = emptyCollectorState();
+    this.checkpointRead = null;
     this.tickInFlight = null;
     this.requestActive = false;
     this.restoreInFlight = null;
@@ -1133,7 +1413,6 @@ export class TwinDO extends DurableObject<Env> {
     this.net = null;
     this.engine = null;
     this.expect = null;
-    this.pathResolver = null;
     this.coldLoad = null;
     this.learned = emptyAggregates();
     this.learnedLoaded = false;
@@ -1141,6 +1420,43 @@ export class TwinDO extends DurableObject<Env> {
     this.dwellOverrides = [];
     this.dwellOverridesError = null;
     this.graphChanged = false;
+    this.graphDropPending = false;
+    this.forecast = new ForecastStore(this.ctx.storage.sql);
+    this.observation = null;
+    this.savedObservation = null;
+    this.counters = new HourCounters();
+    this.pendingRecord = null;
+    this.recording = new RecordingBatch();
+    this.lastStateBytes = 0;
+    this.lastShape = null;
+    this.checkpointSlot = null;
+    this.flushedHour = null;
+    this.storageFailure = null;
+    this.lastAlarmAtMs = 0;
+    this.armedAtMs = null;
+    this.flushMark = readFlushMark(this.ctx.storage.sql);
+    this.metricsBatch = null;
+  }
+
+  /** The flush mark as `meta` holds it. */
+  flushMarkForTest(): FlushMark {
+    return readFlushMark(this.ctx.storage.sql);
+  }
+
+  /** Everything the hour boundary would write, now (a test reading the tables). */
+  async flushForTest(): Promise<void> {
+    await this.counters.flushNow((rows) => this.sendCounters(rows));
+    this.flushStorage(this.now());
+  }
+
+  /** The counters summed in memory and not yet sent. */
+  countersForTest(): HourCounterRow[] {
+    return this.counters.rows();
+  }
+
+  /** The history store's deliveries waiting for an acknowledgement. */
+  pendingDeliveriesForTest(): readonly HistoryDelivery[] {
+    return this.observation?.pendingDeliveries() ?? [];
   }
 
   /** What the twin has learned, for a test: cells per table and the median
@@ -1169,3 +1485,6 @@ export class TwinDO extends DurableObject<Env> {
     return this.coldLoad;
   }
 }
+
+// Kept for importers of the histogram parser through this module.
+export { parseHistogram };

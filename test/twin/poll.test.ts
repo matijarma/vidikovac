@@ -12,6 +12,10 @@ import {
   pollDue,
   pollFailed,
   pollSucceeded,
+  DEFAULT_POLL_PHASE_MS,
+  phaseAlignUp,
+  phaseSlotStart,
+  pollPhaseMs,
   type PollState,
 } from '../../worker/twin/poll';
 
@@ -173,7 +177,10 @@ describe('poll schedule', () => {
       { ...good, nextFetchAtMs: null },
       { ...good, nextFetchAtMs: Infinity },
       { ...good, lastAttemptAtMs: '2026-11-27' },
-      { ...good, lastAttemptAtMs: T0, nextFetchAtMs: T0 + 9_999 },
+      // A next fetch at or before the attempt it follows. (Under 10 s after it is valid: with a
+      // phase the floor is the next slot after the attempt's own.)
+      { ...good, lastAttemptAtMs: T0, nextFetchAtMs: T0 },
+      { ...good, lastAttemptAtMs: T0, nextFetchAtMs: T0 - 1 },
       { ...good, lastHttpStatus: 42 },
       { ...good, lastHttpStatus: 600 },
       { ...good, lastOutcome: 'exploded' },
@@ -209,5 +216,68 @@ describe('poll schedule', () => {
     expect(nextCollectorWakeAt({ ...emptyPollState(), nextFetchAtMs: T0 + 0.25 }, T0)).toBe(T0 + 1);
     // Exactly at the ageing boundary: ageing wake.
     expect(nextCollectorWakeAt({ ...emptyPollState(), nextFetchAtMs: T0 + 10_000 }, T0)).toBe(T0 + 10_000);
+  });
+});
+
+describe('the poll phase (rework L5, cutover step 6)', () => {
+  // T0 is a whole minute, so T0 % 10 000 === 0; the grid of phase 5 000 is T0 + 5 000 + k * 10 000.
+  const P = DEFAULT_POLL_PHASE_MS;
+  const onGrid = (t: number) => ((t - P) % 10_000 + 10_000) % 10_000 === 0;
+
+  it('reads ZET_POLL_PHASE_MS as an integer in [0, 10 000), else 5 000', () => {
+    expect(DEFAULT_POLL_PHASE_MS).toBe(5_000);
+    expect(pollPhaseMs(undefined)).toBe(5_000);
+    expect(pollPhaseMs('2500')).toBe(2_500);
+    expect(pollPhaseMs('0')).toBe(0);
+    for (const bad of ['', ' ', '10000', '-1', '2.5', 'soon', null, {}]) expect(pollPhaseMs(bad)).toBe(5_000);
+    expect(phaseSlotStart(T0 + 4_999, P)).toBe(T0 - 5_000);
+    expect(phaseSlotStart(T0 + 5_000, P)).toBe(T0 + 5_000);
+    expect(phaseAlignUp(T0 + 5_000, P)).toBe(T0 + 5_000);
+    expect(phaseAlignUp(T0 + 5_001, P)).toBe(T0 + 15_000);
+  });
+
+  it('puts every alarm and every fetch on the grid, one alarm and one fetch per 10 s however late each runs', () => {
+    let s = emptyPollState();
+    // The first tick of a life runs off the grid (a viewer's request); everything after it is on the grid.
+    let now = T0 + 1_234;
+    const fetches: number[] = [];
+    const alarms: number[] = [];
+    for (let i = 0; i < 30; i += 1) {
+      expect(pollDue(s, now)).toBe(true);
+      fetches.push(now);
+      // A real tick: the request starts a little after the alarm, the answer comes later still.
+      s = beginPoll(s, now + 7, P);
+      s = pollSucceeded(s, 200, now + 7 + 340, P);
+      const wake = nextCollectorWakeAt(s, now, P);
+      alarms.push(wake);
+      // The alarm is armed once, at entry; it fires a little late.
+      now = wake + 45;
+    }
+    expect(alarms.every(onGrid)).toBe(true);
+    for (let i = 1; i < alarms.length; i += 1) expect(alarms[i] - alarms[i - 1]).toBe(10_000);
+    // Every alarm fetched: never a second, short alarm to reach a floor measured from a late request start.
+    expect(fetches).toHaveLength(30);
+    expect(fetches.slice(1).every((t) => onGrid(t - 45))).toBe(true);
+  });
+
+  it('honours Retry-After on a 429 or 503: the next fetch waits at least that long, on the grid', () => {
+    for (const [outcome, status] of [['rate_limited', 429], ['http_error', 503]] as const) {
+      const started = beginPoll(emptyPollState(), T0 + 5_010, P);
+      // ZET asks for 37 s, beyond the 30 s local backoff.
+      const paused = pollFailed(started, outcome, T0 + 5_200, status, T0 + 5_200 + 37_000, 0, P);
+      expect(paused.retryAfterAtMs).toBe(T0 + 42_200);
+      expect(paused.nextFetchAtMs).toBe(T0 + 45_000);
+      expect(onGrid(paused.nextFetchAtMs)).toBe(true);
+      expect(pollDue(paused, T0 + 35_000)).toBe(false);
+      expect(pollDue(paused, T0 + 45_000)).toBe(true);
+      // The ageing alarm keeps the grid while the pause runs.
+      expect(nextCollectorWakeAt(paused, T0 + 5_300, P)).toBe(T0 + 15_000);
+    }
+    // A Retry-After shorter than the local backoff: the backoff (30 s) governs, still on the grid.
+    const started = beginPoll(emptyPollState(), T0 + 5_010, P);
+    const short = pollFailed(started, 'rate_limited', T0 + 5_200, 429, T0 + 8_000, 0, P);
+    expect(short.nextFetchAtMs).toBe(T0 + 45_000);
+    // Without a phase, as before: 10 s after the request start.
+    expect(pollSucceeded(beginPoll(emptyPollState(), T0 + 7), 200, T0 + 100).nextFetchAtMs).toBe(T0 + 10_007);
   });
 });

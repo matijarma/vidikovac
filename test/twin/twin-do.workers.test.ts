@@ -1,12 +1,18 @@
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { gunzipSync } from 'node:zlib';
 import type { Env } from '../../worker/env';
 import { TwinDO, twinStub } from '../../worker/do/twin-do';
 import { metricsStub, zagrebDayHour } from '../../worker/metrics';
-import { FEED_TICK_MS, TICK_CUSHION_MS, TICK_MIN_DELAY_MS, nextTickAt } from '../../worker/twin/clock';
-import { ensureSchema, indexCheckedAt, indexFeedVersion, indexNeedsBackfill, LEARN_FLUSH_MS, lookupTrips } from '../../worker/twin/persist';
+import { FEED_TICK_MS, TICK_MIN_DELAY_MS } from '../../worker/twin/clock';
+import { AGE_INTERVAL_MS } from '../../worker/twin/poll';
 import { setTwinIndexSourceForTest, setTwinNetworkSourceForTest, setTwinUpstreamForTest } from '../../worker/twin/seams';
 import { recordingKey } from '../../worker/twin/record';
+import { RECORDING_BATCH_MS, RECORDING_V2_PREFIX, batchKey, decodeRecords } from '../../worker/twin/recording-format';
+import { CHECKPOINT_KEY } from '../../worker/twin/checkpoint';
+import type { TwinState } from '../../worker/twin/state';
+import { emptyHistogram, stopKey, type LearnedAggregates } from '../../shared/motion/learn';
+import { zagrebBands } from '../../shared/motion/times';
 import { evalPathPlan } from '../../shared/motion/plan';
 import { isFreeMotion, isPathMotion, type PathMotion } from '../../shared/motion/wire';
 import { corridorIndex } from './engine-fixture';
@@ -14,6 +20,7 @@ import { frame, type FrameVehicle } from './frames';
 import { corridorSpec, lonLatOf, syntheticNetwork } from '../motion/synthetic-network';
 
 const testEnv = env as unknown as Env;
+const HOUR_MS = 3_600_000;
 
 // The corridor (test/motion/synthetic-network.ts) as the twin's world: route
 // '1' east along the trunk (path 1_0), route '2' north (path 2_0), bus '109'
@@ -36,7 +43,9 @@ function tram(vehicleId: string, tripId: string, routeId: string, x: number, at:
 // A day ahead of the real clock: the alarms the twin arms around T0 are then
 // always in the future, so miniflare never fires one on its own mid-test;
 // runDurableObjectAlarm fires them by hand where a test wants that.
-const T0 = Math.floor(Date.now() / 1000) + 86_400;
+// T0 ends in 3 (seconds), so the ticks the tests pin at T0 + 2 s, T0 + 12 s ... fall on the twin's
+// default poll grid (worker/twin/poll.ts DEFAULT_POLL_PHASE_MS: epoch % 10 000 === 5 000).
+const T0 = Math.floor((Date.now() / 1000 + 86_400) / 10) * 10 + 3;
 
 // One object per test: the production singleton would carry memory and an
 // alarm from one test into the next.
@@ -69,15 +78,36 @@ async function pinClock(stub: DurableObjectStub<TwinDO>, ms: number): Promise<vo
 const armedAlarm = (stub: DurableObjectStub<TwinDO>) => runInDurableObject(stub, (_i: TwinDO, state) => state.storage.getAlarm());
 const pin = (payload: { items: { id: string }[] }, id: string) => payload.items.find((item) => item.id === `vehicle:${id}`) as { id: string; geo?: { coordinates: number[] }; data?: Record<string, unknown>; motion?: unknown } | undefined;
 
+/**
+ * Fires the alarm just past the first 2-minute boundary after `firstMs` (and
+ * not before `notBeforeMs`, so the clock never runs backwards), which flushes
+ * the recording batch whose first acquisition was at `firstMs`; that batch's
+ * records, decoded.
+ */
+async function flushedBatch(stub: DurableObjectStub<TwinDO>, firstMs: number, firstSequence: number, notBeforeMs = firstMs) {
+  const boundary = (Math.floor(firstMs / RECORDING_BATCH_MS) + 1) * RECORDING_BATCH_MS;
+  await pinClock(stub, Math.max(boundary, notBeforeMs) + 1_000);
+  await runInDurableObject(stub, (instance: TwinDO) => instance.alarm());
+  const object = await testEnv.RECORDINGS!.get(batchKey(firstMs, firstSequence));
+  expect(object).not.toBeNull();
+  return decodeRecords(gunzipSync(new Uint8Array(await object!.arrayBuffer())));
+}
+
 beforeEach(() => {
   setTwinIndexSourceForTest(async () => INDEX);
   setTwinNetworkSourceForTest(async () => NET);
 });
 
-afterEach(() => {
+afterEach(async () => {
   setTwinUpstreamForTest(null);
   setTwinIndexSourceForTest(null);
   setTwinNetworkSourceForTest(null);
+  // The checkpoint outlives the object that wrote it, and every twin reads the
+  // same key: a later test's fresh twin would resume from this one's fleet.
+  for (const prefix of ['private/twin/', `${RECORDING_V2_PREFIX}/`]) {
+    const listed = await testEnv.RECORDINGS!.list({ prefix });
+    if (listed.objects.length > 0) await testEnv.RECORDINGS!.delete(listed.objects.map((object) => object.key));
+  }
 });
 
 describe('TwinDO', () => {
@@ -110,11 +140,19 @@ describe('TwinDO', () => {
     expect(a.geo!.coordinates[0]).toBeCloseTo(lon, 4);
     expect(a.geo!.coordinates[1]).toBeCloseTo(lat, 4);
     expect((pin(payload, 'c')!.motion as PathMotion).path).toBe('2_0');
-    expect(await armedAlarm(stub)).toBe(nextTickAt(T0, T0 * 1000 + 2_000));
-    const stored = await testEnv.RECORDINGS!.get(recordingKey(T0));
-    expect(Array.from(new Uint8Array(await stored!.arrayBuffer()))).toEqual(Array.from(bytes));
+    // The watchdog armed the next wake, one age interval on, before the inline tick.
+    expect(await armedAlarm(stub)).toBe(T0 * 1000 + 2_000 + AGE_INTERVAL_MS);
     const report = await runInDurableObject(stub, (instance: TwinDO) => instance.lastReportForTest());
-    expect(report).toMatchObject({ outcome: 'ok', indexLoaded: true, networkLoaded: true, cold: true });
+    expect(report).toMatchObject({ outcome: 'ok', indexLoaded: true, networkLoaded: true, cold: true, recorded: 'batched' });
+
+    // The frame joined the 2-minute batch, filed under its header, and the
+    // first alarm past the boundary puts it in R2 byte for byte.
+    const records = await flushedBatch(stub, T0 * 1000 + 2_000, 1);
+    expect(records).toHaveLength(1);
+    expect(records[0].entry.legacyKey).toBe(recordingKey(T0));
+    expect(records[0].entry.processing).toMatchObject({ outcome: 'accepted', accepted: true, headerSec: T0 });
+    expect(Array.from(records[0].raw)).toEqual(Array.from(bytes));
+    expect(await stub.health()).toMatchObject({ rawRecording: 'stored', receiptRecording: 'stored', recordingIssue: null });
   });
 
   it('carries the plan forward across ticks, sends the ETag it was given, refuses a second fetch inside the floor, and grades its own plans into one batched histogram write', async () => {
@@ -138,7 +176,12 @@ describe('TwinDO', () => {
     const payload = await stub.publish();
     const a = pin(payload, 'a')!;
     expect(evalPathPlan((a.motion as PathMotion).plan as [number, number][], 0)).toBeGreaterThan(600); // the plan has followed the tram east
-    // The histogram reached MetricsDO as counted cells, not one write per vehicle.
+    // The histogram is summed in memory as counted cells, not one write per
+    // vehicle or per tick, and reaches MetricsDO in one batch.
+    const held = (await stub.countersForTest()).filter((r) => r.event === 'twin_hindsight');
+    expect(held.reduce((sum, r) => sum + r.count, 0)).toBe(graded);
+    await stub.flushForTest();
+    expect(await stub.countersForTest()).toEqual([]);
     const after = (await metricsStub(testEnv).query(day)).filter((r) => r.event === 'twin_hindsight');
     expect(after.reduce((sum, r) => sum + r.count, 0) - before).toBe(graded);
     expect(after.every((r) => ['10s', '30s', '60s'].includes(r.dim1) && ['lt25', 'lt50', 'lt100', 'lt200', 'ge200'].includes(r.dim2))).toBe(true);
@@ -148,10 +191,10 @@ describe('TwinDO', () => {
     expect(calls()).toBe(4);
   });
 
-  it('writes what the ordering register did into one twin_order batch per tick', async () => {
+  it('counts what the ordering register did as twin_order cells, sent in one batch', async () => {
     // Two trams on the trunk, the leader 400 m ahead and both moving: by the
     // second frame the register has written the relation, and every tick
-    // reports what it DID (E3) -- dim1 the register's own event vocabulary,
+    // counts what it DID (E3): dim1 the register's own event vocabulary,
     // dim2 the kind.
     const script = [0, 1, 2].map((k) =>
       frame(T0 + 10 * k, [tram('a', 't1a', '1', 1000 + 80 * k, T0 + 10 * k - 2), tram('b', 't1b', '1', 600 + 80 * k, T0 + 10 * k - 2)]),
@@ -168,6 +211,7 @@ describe('TwinDO', () => {
       await pinClock(stub, (T0 + 10 * k) * 1000 + 2_000);
       expect(await stub.tick()).toMatchObject({ outcome: 'ok' });
     }
+    await stub.flushForTest();
     const after = await orderRows();
     expect(after.reduce((sum, r) => sum + r.count, 0)).toBeGreaterThan(before);
     expect(after.every((r) => ['established', 'dropped', 'hold', 'push', 'concession', 'swap'].includes(r.dim1))).toBe(true);
@@ -178,29 +222,34 @@ describe('TwinDO', () => {
     expect(after.some((r) => r.dim1 === 'relation')).toBe(false);
   });
 
-  it('treats a 304 and a repeated header as no new evidence but still re-plans: validUntil moves, the plan stands, nothing new is recorded; an upstream error keeps the last payload', async () => {
+  it('treats a 304 and a repeated header as no new evidence but still re-plans: validUntil moves, the plan stands, no new frame is filed; an upstream error keeps the last payload', async () => {
     const first = frame(T0, [tram('a', 't1a', '1', 400, T0 - 5)]);
     const { upstream } = scriptedUpstream([first, 304, first, new Error('upstream 503 Service Unavailable')]);
     setTwinUpstreamForTest(upstream);
     const stub = freshTwin();
     await pinClock(stub, T0 * 1000 + 2_000);
     await stub.publish();
-    const recordedBefore = (await testEnv.RECORDINGS!.list({ prefix: recordingKey(T0).slice(0, recordingKey(T0).lastIndexOf('/') + 1) })).objects.length;
     await pinClock(stub, T0 * 1000 + 12_000);
     expect(await stub.tick()).toMatchObject({ outcome: 'unchanged', headerTs: T0, newFixes: 0 });
     await pinClock(stub, T0 * 1000 + 22_000);
     expect(await stub.tick()).toMatchObject({ outcome: 'unchanged', headerTs: T0, newFixes: 0 });
     let payload = await stub.publish();
-    expect(payload.validUntil).toBe(new Date(nextTickAt(T0, T0 * 1000 + 22_000)).toISOString());
+    expect(payload.validUntil).toBe(new Date(T0 * 1000 + 22_000 + AGE_INTERVAL_MS).toISOString());
     expect((pin(payload, 'a')!.motion as PathMotion).path).toBe('1_0');
-    expect((await testEnv.RECORDINGS!.list({ prefix: recordingKey(T0).slice(0, recordingKey(T0).lastIndexOf('/') + 1) })).objects.length).toBe(recordedBefore);
     await pinClock(stub, T0 * 1000 + 32_000);
     expect(await stub.tick()).toMatchObject({ outcome: 'error' });
     payload = await stub.publish();
     expect(pin(payload, 'a')).toBeDefined();
+    // Every acquisition is a record of the batch, but only the new frame is
+    // filed under its header: the 304 brought no bytes, the repeat no new frame.
+    const records = await flushedBatch(stub, T0 * 1000 + 2_000, 1, T0 * 1000 + 32_000);
+    expect(records.map((r) => r.entry.receipt.sequence)).toEqual([1, 2, 3, 4]);
+    expect(records.map((r) => r.entry.legacyKey)).toEqual([recordingKey(T0), null, null, null]);
+    expect(records.map((r) => r.entry.processing?.outcome)).toEqual(['accepted', 'unchanged', 'unchanged', 'aged']);
+    expect(records[1].raw.byteLength).toBe(0);
   });
 
-  it('the alarm ticks and re-arms one tick plus the cushion after the new header; ensureRunning arms once and leaves an armed alarm alone', async () => {
+  it('the alarm arms its next wake as it enters and ticks; ensureRunning arms once and leaves an armed alarm alone', async () => {
     const { upstream } = scriptedUpstream([frame(T0, [tram('a', 't1a', '1', 400, T0 - 5)]), frame(T0 + 10, [tram('a', 't1a', '1', 500, T0 + 4)])]);
     setTwinUpstreamForTest(upstream);
     const stub = freshTwin();
@@ -209,7 +258,9 @@ describe('TwinDO', () => {
     const alarmNow = T0 * 1000 + 2_000 + FEED_TICK_MS;
     await pinClock(stub, alarmNow);
     expect(await runDurableObjectAlarm(stub)).toBe(true);
-    expect(await armedAlarm(stub)).toBe(nextTickAt(T0 + 10, alarmNow));
+    // Armed once, at entry: one age interval on (the fetch deadline is not
+    // strictly inside it), and the tick's new deadline is not earlier.
+    expect(await armedAlarm(stub)).toBe(alarmNow + AGE_INTERVAL_MS);
     expect((await runInDurableObject(stub, (instance: TwinDO) => instance.lastReportForTest()))?.headerTs).toBe(T0 + 10);
 
     const idle = freshTwin();
@@ -217,37 +268,47 @@ describe('TwinDO', () => {
     expect(await armedAlarm(idle)).toBeNull();
     await idle.ensureRunning();
     const first = await armedAlarm(idle);
-    expect(first).toBe(nextTickAt(null, T0 * 1000));
+    // From an instant off the grid, the next instant on it (phase 5 000): 2 s later.
+    expect(first).toBe(T0 * 1000 + 2_000);
     await pinClock(idle, T0 * 1000 + 5_000);
     await idle.ensureRunning();
     expect(await armedAlarm(idle)).toBe(first);
   });
 
-  it('restores the fleet from its last state row after losing its memory, rebuilding the plans from the persisted tracks; the next tick says cold', async () => {
+  it('restores the fleet from its R2 checkpoint after losing its memory, rebuilding the plans from the checkpointed tracks; that tick says cold, the next warm', async () => {
     const { upstream } = scriptedUpstream([frame(T0, [tram('a', 't1a', '1', 400, T0 - 5)]), frame(T0 + 10, [tram('a', 't1a', '1', 500, T0 + 4)])]);
     setTwinUpstreamForTest(upstream);
     const stub = freshTwin();
     await pinClock(stub, T0 * 1000 + 2_000);
     await stub.publish();
     await pinClock(stub, (T0 + 10) * 1000 + 2_000);
-    const live = await stub.tick();
-    expect(live.stateBytes).toBeGreaterThan(0);
+    expect(await stub.tick()).toMatchObject({ outcome: 'ok', vehicles: 1 });
+    // The 2-minute checkpoint, taken now rather than waited for: it carries the fleet.
+    const receipt = await stub.checkpointNow();
+    expect(receipt.key).toMatch(/^private\/twin\/checkpoints\/.+\.json\.gz$/);
+    const stored = await testEnv.RECORDINGS!.get(CHECKPOINT_KEY);
+    expect(stored).not.toBeNull();
+    const saved = JSON.parse(new TextDecoder().decode(gunzipSync(new Uint8Array(await stored!.arrayBuffer())))) as { state: string | null };
+    expect(Object.keys((JSON.parse(saved.state!) as { tracks: Record<string, unknown> }).tracks)).toEqual(['a']);
+
     await runInDurableObject(stub, (instance: TwinDO) => instance.forgetForTest());
+    // The new life's first tick: the collector came back too, so no fetch
+    // inside the floor; the fleet is the checkpoint's, re-planned.
+    expect(await stub.tick()).toMatchObject({ outcome: 'deferred', cold: true, vehicles: 1 });
     const restored = await stub.publish();
     const a = pin(restored, 'a')!;
     expect((a.motion as PathMotion).path).toBe('1_0');
     expect(a.data).toMatchObject({ direction: 0, headsign: 'Kraj 1_0' });
     expect(evalPathPlan((a.motion as PathMotion).plan as [number, number][], 0)).toBeGreaterThan(450);
     await pinClock(stub, (T0 + 20) * 1000 + 2_000);
-    expect(await stub.tick()).toMatchObject({ cold: false }); // the restore/deferred wake was this life's cold tick
+    expect(await stub.tick()).toMatchObject({ cold: false }); // the restoring tick was this life's cold one
   });
 
   // F8: a shapeless pattern runs the synthetic path built from its own stop
-  // sequence. The decoded index resolves that once at load; the SQLite copy an
-  // earlier life wrote has to resolve it the same way, or an evicted twin whose
-  // index asset is slow (or unreadable) would put such a trip on the route and
-  // direction's FIRST synthetic path until the index came back.
-  it('carries the resolved path id in the SQLite join too, not only in the decoded index', async () => {
+  // sequence, which the decoded index resolves once at load. Since the
+  // storage rewrite (L5) the index has no SQLite copy: an evicted twin whose
+  // index asset is unreadable joins nothing until the index comes back.
+  it('carries the resolved path id in the decoded join, and joins nothing while the index is unreadable', async () => {
     const { upstream } = scriptedUpstream([
       frame(T0, [tram('a', 't9', '9', 400, T0 - 5)]),
       frame(T0 + 10, [tram('a', 't9', '9', 500, T0 + 4)]),
@@ -255,88 +316,17 @@ describe('TwinDO', () => {
     setTwinUpstreamForTest(upstream);
     const stub = freshTwin();
     await pinClock(stub, T0 * 1000 + 2_000);
-    await stub.publish(); // the index is in memory, and its rows reach SQLite
+    await stub.publish();
 
     const warm = await runInDurableObject(stub, (instance: TwinDO) => instance.joinsForTest(['t9']));
     expect(warm.t9).toMatchObject({ shapeId: null, pathId: 'path:9:0:abc', service: 'wd' });
 
-    // Memory gone and the index asset unreadable: only the SQLite copy answers.
     await runInDurableObject(stub, (instance: TwinDO) => instance.forgetForTest());
     setTwinIndexSourceForTest(async () => null);
     await pinClock(stub, (T0 + 10) * 1000 + 2_000);
     const report = await stub.tick();
     expect(report).toMatchObject({ indexLoaded: false, networkLoaded: true });
-    const cold = await runInDurableObject(stub, (instance: TwinDO) => instance.joinsForTest(['t9']));
-    expect(cold.t9).toMatchObject({ shapeId: null, pathId: 'path:9:0:abc', service: 'wd' });
-    // (The plans themselves are free-plane while the index is missing -- the
-    // engine needs both assets -- so it is the join that is worth asserting:
-    // the moment the index returns, that join already names the right path.)
-  });
-
-  it('migrates an existing trip table without losing rows and leaves unknown legacy services absent', async () => {
-    const stub = freshTwin();
-    const migrated = await runInDurableObject(stub, (_instance: TwinDO, state) => {
-      const sql = state.storage.sql;
-      sql.exec('ALTER TABLE trips DROP COLUMN service');
-      sql.exec("INSERT INTO trips VALUES ('legacy', 0, 'legacy-block', 100)");
-      ensureSchema(sql);
-      ensureSchema(sql); // an already-migrated database is safe too
-      sql.exec("INSERT INTO patterns VALUES (0, '1', 0, '1_0', 'Terminus', '[]', '[]', '[]')");
-      const before = lookupTrips(sql, ['legacy']).get('legacy');
-      sql.exec("UPDATE trips SET service = 'wd' WHERE trip_id = 'legacy'");
-      return { before, after: lookupTrips(sql, ['legacy']).get('legacy') };
-    });
-    expect(migrated.before).toMatchObject({ shapeId: '1_0', startSec: 100, block: 'legacy-block' });
-    expect(migrated.before).not.toHaveProperty('service');
-    expect(migrated.after).toMatchObject({ service: 'wd' });
-  });
-
-  it.each(['missing-column', 'unmarked-column'])('backfills a same-version %s index before a later cold lookup', async (legacy) => {
-    setTwinUpstreamForTest(scriptedUpstream([
-      frame(T0, [tram('a', 't9', '9', 400, T0 - 5)]),
-      frame(T0 + 10, [tram('a', 't9', '9', 500, T0 + 4)]),
-    ]).upstream);
-    const stub = freshTwin();
-    await pinClock(stub, T0 * 1000 + 2_000);
-    await stub.publish();
-
-    // Keep the feed version and fresh checked-at time. Simulate either a
-    // pre-service database or the earlier migration that left empty rows.
-    const upgraded = await runInDurableObject(stub, (instance: TwinDO, state) => {
-      const sql = state.storage.sql;
-      sql.exec("DELETE FROM meta WHERE key = 'index_schema_version'");
-      if (legacy === 'missing-column') sql.exec('ALTER TABLE trips DROP COLUMN service');
-      else sql.exec("UPDATE trips SET service = ''");
-      ensureSchema(sql);
-      ensureSchema(sql);
-      instance.forgetForTest();
-      return {
-        feedVersion: indexFeedVersion(sql),
-        checkedAt: indexCheckedAt(sql),
-        pending: indexNeedsBackfill(sql),
-        join: lookupTrips(sql, ['t9']).get('t9'),
-      };
-    });
-    expect(upgraded).toMatchObject({ feedVersion: INDEX.feedVersion, checkedAt: T0 * 1000 + 2_000, pending: true });
-    expect(upgraded.join).not.toHaveProperty('service');
-
-    await stub.publish(); // same version, same clock, but backfill is pending
-    const refreshed = await runInDurableObject(stub, (_instance: TwinDO, state) => {
-      ensureSchema(state.storage.sql); // must not re-arm a completed backfill
-      return {
-        feedVersion: indexFeedVersion(state.storage.sql),
-        pending: indexNeedsBackfill(state.storage.sql),
-        join: lookupTrips(state.storage.sql, ['t9']).get('t9'),
-      };
-    });
-    expect(refreshed).toMatchObject({ feedVersion: INDEX.feedVersion, pending: false, join: { service: 'wd' } });
-
-    await runInDurableObject(stub, (instance: TwinDO) => instance.forgetForTest());
-    setTwinIndexSourceForTest(async () => null);
-    await pinClock(stub, (T0 + 10) * 1000 + 2_000);
-    expect(await stub.tick()).toMatchObject({ indexLoaded: false, networkLoaded: true });
-    const cold = await runInDurableObject(stub, (instance: TwinDO) => instance.joinsForTest(['t9']));
-    expect(cold.t9).toMatchObject({ shapeId: null, pathId: 'path:9:0:abc', service: 'wd' });
+    expect(await runInDurableObject(stub, (instance: TwinDO) => instance.joinsForTest(['t9']))).toEqual({});
   });
 
   it('evicts a vehicle silent for more than three minutes', async () => {
@@ -380,27 +370,51 @@ describe('TwinDO', () => {
     expect(await runInDurableObject(blind, (instance: TwinDO) => instance.lastReportForTest())).toMatchObject({ outcome: 'ok', networkLoaded: false, indexLoaded: true });
   });
 
-  // The review's I5. The serialized state row measured 1.42 MB at the
-  // morning peak against the Durable Object's ~2 MB row cap, and nothing in
-  // production ever saw the number: one line a minute, beside the flush.
-  it('logs how big the state row is, once a minute beside the learning flush', async () => {
+  // The review's I5. The serialized state measured 1.42 MB at the morning
+  // peak, and nothing in production ever saw the number. Since the storage
+  // rewrite (L5) the state travels in the 2-minute checkpoint, and its size
+  // there is logged once an hour, beside the hourly flush of the learned
+  // partitions; the tick report carries the same number.
+  it('logs how big the checkpointed state is on the hourly flush, the number the tick report carries', async () => {
     const script = [0, 1].map((k) => frame(T0 + 10 * k, [tram('a', 't1a', '1', 400 + 100 * k, T0 + 10 * k - 3)]));
     setTwinUpstreamForTest(scriptedUpstream(script).upstream);
     const stub = freshTwin();
     const logged = vi.spyOn(console, 'log');
+    const sizeLines = () => logged.mock.calls.flat().map(String).filter((line) => line.includes('twin_state_size'));
     try {
       await pinClock(stub, T0 * 1000 + 2_000);
-      await stub.publish(); // the first tick only starts the flush clock
-      expect(logged.mock.calls.flat().filter((line) => String(line).includes('twin_state_size'))).toHaveLength(0);
-      // A minute and a second on: the flush is due, and the line goes with it.
-      await pinClock(stub, (T0 + 10) * 1000 + 2_000 + LEARN_FLUSH_MS + 1_000);
-      const report = await stub.tick();
+      await stub.publish();
+      // The first alarm of a life only starts the hour.
+      const tickAt = (T0 + 10) * 1000 + 2_000;
+      await pinClock(stub, tickAt);
+      await runInDurableObject(stub, (instance: TwinDO) => instance.alarm());
+      // A standing sample in the hour, as a tick that saw one leaves it: in
+      // the live aggregates and in the hour's pending evidence.
+      await runInDurableObject(stub, (instance: TwinDO) => {
+        const twin = instance as unknown as { state: TwinState; learned: LearnedAggregates };
+        const bands = zagrebBands(tickAt / 1000);
+        const key = stopKey('T600', bands.hourBand, bands.dayType);
+        const sample = emptyHistogram();
+        sample[1] = 1;
+        twin.state.pendingLearned.stops[key] = [...sample];
+        twin.learned.stops[key] = [...sample];
+      });
+      await stub.checkpointNow();
+      expect(sizeLines()).toHaveLength(0);
+      // The first alarm of the next hour flushes the hour, and the line goes with it.
+      await pinClock(stub, (Math.floor(tickAt / HOUR_MS) + 1) * HOUR_MS + 2_000);
+      await runInDurableObject(stub, (instance: TwinDO) => instance.alarm());
+      const report = (await runInDurableObject(stub, (instance: TwinDO) => instance.lastReportForTest()))!;
       expect(report.learnedFlushed).toBe(true);
-      const lines = logged.mock.calls.flat().map(String).filter((line) => line.includes('twin_state_size'));
+      const lines = sizeLines();
       expect(lines).toHaveLength(1);
-      expect(lines[0]).toMatch(/twin_state_size bytes=\d+ vehicles=1 pins=1 hidden=0 depot=0 parked=0 bed=0 noServiceAlerts=0 tripEntities=0 stopEntities=0 routeEntities=0 canceledUpdates=0 skippedStops=0 textAlerts=0$/);
+      expect(lines[0]).toMatch(/twin_state_size bytes=\d+ vehicles=1 pins=1( |$)/);
       // The same number the tick report carries, so /stats and the log agree.
-      expect(lines[0]).toContain(`bytes=${report.stateBytes}`);
+      expect(report.stateBytes).toBeGreaterThan(0);
+      expect(lines[0]).toContain(`bytes=${report.stateBytes} `);
+      // The vehicles held off the map and what the operator's last frame said
+      // ride along (U1; worker/twin/operator.ts says they go to this line).
+      expect(lines[0]).toMatch(/ pins=1 hidden=0 depot=0 parked=0 bed=0 noServiceAlerts=0 tripEntities=0 stopEntities=0 routeEntities=0 canceledUpdates=0 skippedStops=0 textAlerts=0$/);
     } finally {
       logged.mockRestore();
     }

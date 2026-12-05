@@ -19,6 +19,8 @@ export interface Env {
   RECORDINGS?: R2Bucket;
   /** Unset means production. Test bypasses require exactly "test". */
   APP_ENV?: string;
+  /** The twin's phase on ZET's 10-second grid, ms (worker/twin/poll.ts pollPhaseMs); default 5000. */
+  ZET_POLL_PHASE_MS?: string;
   /** "off" pauses optional engagement ingestion; nonce cleanup remains active. */
   ENGAGEMENT_ENABLED?: string;
   /** Keys the page-engagement tokens (worker/engagement.ts); a secret, at least 16 characters. */

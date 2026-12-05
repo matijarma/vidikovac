@@ -14,7 +14,6 @@
 // for the full reconciliation against the plan text originally handed to
 // task B4.
 import { DurableObject } from 'cloudflare:workers';
-import { RecoveryMaintenance } from './recovery/access';
 import type { Env } from './env';
 import { isMetricEvent, isReadableEvent, zagrebDayHour } from './metrics';
 import { isCivilDay } from './open/time';
@@ -174,13 +173,11 @@ function isCursor(after: unknown, sinceDay: string, untilDay: string): after is 
 }
 
 export class MetricsDO extends DurableObject<Env> {
-  private readonly recovery: RecoveryMaintenance;
   /** The Zagreb day the retention sweep last ran on, in this instance's life. */
   private prunedDay = '';
 
   /** Read-only deployment/capability identity; does not touch counter rows. */
   runtimeIdentity(): { apiVersion: 1; deploymentId: string | null; statsPaging: boolean } {
-    this.recovery.assertRuntimeActive();
     return { apiVersion: 1, deploymentId: this.env.CF_VERSION_METADATA?.id ?? null,
       statsPaging: typeof (this as unknown as { page?: unknown }).page === 'function' };
   }
@@ -207,9 +204,7 @@ export class MetricsDO extends DurableObject<Env> {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    this.recovery = new RecoveryMaintenance(ctx, env, 'metrics');
     ctx.blockConcurrencyWhile(async () => {
-      if (this.recovery.preserveImportedStorage) return;
       ctx.storage.sql.exec(
         `CREATE TABLE IF NOT EXISTS metrics_hourly (
            day TEXT NOT NULL,
@@ -256,7 +251,6 @@ export class MetricsDO extends DurableObject<Env> {
    * the entries in a single batch are effectively simultaneous.
    */
   async recordMany(entries: readonly MetricsEntry[]): Promise<void> {
-    this.recovery.assertRuntimeActive();
     const { day, hour } = zagrebDayHour(new Date());
     this.prune(day);
     for (const entry of entries) {
@@ -358,12 +352,6 @@ export class MetricsDO extends DurableObject<Env> {
     return foldPublic(rows);
   }
 
-  // Recovery imports are isolated; these never overwrite the live counter singleton.
-  recoverySnapshotStart(id: string) { return this.recovery.start(id); }
-  recoverySnapshotStatus(id: string) { return this.recovery.status(id); }
-  recoverySnapshotStep(id: string) { return this.recovery.step(id); }
-  recoveryImportStep(id: string, manifestHash: string) { return this.recovery.importStep(id, manifestHash); }
-  recoveryImportStatus(id: string) { return this.recovery.importStatus(id); }
 
   /**
    * What /stats draws for the window sinceDay..untilDay (inclusive, Zagreb
@@ -599,7 +587,7 @@ export class MetricsDO extends DurableObject<Env> {
    * Ordinary live constructors rearm existing transient rows on restart.
    */
   private engagementInert(): boolean {
-    return this.recovery.inert || this.engagementInertSeam();
+    return this.engagementInertSeam();
   }
 
   /**

@@ -1,14 +1,17 @@
 import { env, SELF, runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { gunzipSync } from 'node:zlib';
 import type { Env } from '../../worker/env';
 import { TwinDO, twinStub } from '../../worker/do/twin-do';
 import { setTwinIndexSourceForTest, setTwinNetworkSourceForTest, setTwinUpstreamForTest, setTwinRecordingBucketForTest, setTwinRoutesSourceForTest } from '../../worker/twin/seams';
-import { markLearnFlushed } from '../../worker/twin/persist';
-import { emptyHistogram, stopKey } from '../../shared/motion/learn';
+import { loadLearnedPartitions } from '../../worker/twin/learned-store';
+import { RECORDING_PUT_TIMEOUT_MS } from '../../worker/twin/recording-batch';
+import { RECORDING_BATCH_MS, RECORDING_V2_PREFIX, batchKey, decodeRecords } from '../../worker/twin/recording-format';
+import { emptyHistogram, histogramCount, stopKey, type LearnedAggregates } from '../../shared/motion/learn';
 import type { TwinState } from '../../worker/twin/state';
 import { zagrebBands } from '../../shared/motion/times';
 import { loadZetRoutes } from '../../worker/feed/modules/zet-routes';
-import { acquisitionBase, recordingKey } from '../../worker/twin/record';
+import { acquisitionBase } from '../../worker/twin/record';
 import { corridorIndex } from './engine-fixture';
 import { frame } from './frames';
 import { corridorSpec, lonLatOf, syntheticNetwork } from '../motion/synthetic-network';
@@ -17,23 +20,42 @@ import type { PathMotion } from '../../shared/motion/wire';
 const e = env as unknown as Env;
 const NET = syntheticNetwork(corridorSpec());
 const INDEX = corridorIndex(NET, [{ tripId: 'trip', pathId: '1_0' }]);
-const T = (Math.floor(Date.now() / 1000) + 86_400) * 1000;
+// On the twin's default poll grid (worker/twin/poll.ts DEFAULT_POLL_PHASE_MS: epoch % 10 000 === 5 000),
+// so every floor, backoff and Retry-After deadline below is already a grid instant.
+const T = (Math.floor((Date.now() / 1000 + 86_400) / 10) * 10 + 5) * 1000;
+const HOUR_MS = 3_600_000;
 let sequence = 0;
 const fresh = () => twinStub(e, `collector-test-${++sequence}`);
 const pinClock = (stub: DurableObjectStub<TwinDO>, at: number) => runInDurableObject(stub, (instance: TwinDO) => { vi.spyOn(instance, 'now').mockReturnValue(at); });
 const frameAt = (at: number) => frame(Math.floor(at / 1000), [{ vehicleId: 'tram', tripId: 'trip', routeId: '1', ...lonLatOf({ x: 400, y: 0 }), at: Math.floor(at / 1000) }]);
+/** The first 2-minute boundary after `ms`. */
+const nextBoundary = (ms: number) => (Math.floor(ms / RECORDING_BATCH_MS) + 1) * RECORDING_BATCH_MS;
+
+/** Fires the alarm just past the boundary after `firstMs`, which flushes the recording batch begun then; its records. */
+async function flushedBatch(stub: DurableObjectStub<TwinDO>, firstMs: number, firstSequence = 1) {
+  await pinClock(stub, nextBoundary(firstMs) + 1_000);
+  await runInDurableObject(stub, (instance: TwinDO) => instance.alarm());
+  const object = await e.RECORDINGS!.get(batchKey(firstMs, firstSequence));
+  expect(object).not.toBeNull();
+  return decodeRecords(gunzipSync(new Uint8Array(await object!.arrayBuffer())));
+}
 
 beforeEach(() => {
   setTwinIndexSourceForTest(async () => INDEX);
   setTwinNetworkSourceForTest(async () => NET);
   vi.spyOn(Math, 'random').mockReturnValue(0);
 });
-afterEach(() => {
+afterEach(async () => {
   setTwinUpstreamForTest(null); setTwinIndexSourceForTest(null); setTwinNetworkSourceForTest(null); setTwinRecordingBucketForTest(null); setTwinRoutesSourceForTest(null); vi.restoreAllMocks();
+  // Every twin reads the one checkpoint key: a later test's fresh twin must not resume from this one's.
+  for (const prefix of ['private/twin/', `${RECORDING_V2_PREFIX}/`]) {
+    const listed = await e.RECORDINGS!.list({ prefix });
+    if (listed.objects.length > 0) await e.RECORDINGS!.delete(listed.objects.map((object) => object.key));
+  }
 });
 
 describe('the durable source collector', () => {
-  it('honours a15-minute429 pause through cold restore while holding and evicting silent vehicles', async () => {
+  it('honours a 15-minute 429 pause through a cold restore from the checkpoint while holding and evicting silent vehicles', async () => {
     let calls = 0;
     setTwinUpstreamForTest(async () => ++calls === 1 ? new Response(frameAt(T), { status: 200, headers: { etag: 'good' } })
       : new Response('rate limited', { status: 429, headers: { 'retry-after': '900' } }));
@@ -42,11 +64,18 @@ describe('the durable source collector', () => {
     const held = await stub.health();
     expect(held).toMatchObject({ state: 'backoff', lastHttpStatus: 429, consecutiveFailures: 1, nextFetchAtMs: T + 910_000,
       lastHttpSuccessAtMs: T, lastAcceptedHeaderSec: T / 1000 });
+    // ZET's pause is counted, once.
+    const paused = (await runInDurableObject(stub, (instance: TwinDO) => instance.countersForTest())).filter((r) => r.event === 'twin_poll_backoff');
+    expect(paused.map((r) => [r.dim1, r.count])).toEqual([['429', 1]]);
+    // The 2-minute checkpoint, taken now rather than waited for; then an eviction.
+    await stub.checkpointNow();
     await runInDurableObject(stub, (instance: TwinDO) => instance.forgetForTest());
     await pinClock(stub, T + 45_000);
     await stub.ensureRunning();
+    expect(await stub.health()).toMatchObject({ state: 'backoff', consecutiveFailures: 1, nextFetchAtMs: T + 910_000, lastHttpSuccessAtMs: T });
     const silent = await stub.publish();
     expect(calls).toBe(2);
+    expect(await runInDurableObject(stub, (instance: TwinDO) => instance.lastReportForTest())).toMatchObject({ outcome: 'deferred', cold: true });
     const tram = silent.items.find(item => item.id === 'vehicle:tram')!;
     expect(tram).toBeDefined();
     expect(Math.max(...(tram.motion as PathMotion).plan.map(knot => knot[1]))).toBeLessThanOrEqual(601);
@@ -88,22 +117,32 @@ describe('the durable source collector', () => {
     const long = fresh(); await pinClock(long, T); await long.tick();
     expect((await long.health()).nextFetchAtMs).toBe(deadline);
     expect((await long.health()).lastHttpSuccessAtMs).toBeNull();
+    expect((await runInDurableObject(long, (instance: TwinDO) => instance.countersForTest())).filter((r) => r.event === 'twin_poll_backoff')
+      .map((r) => [r.dim1, r.count])).toEqual([['503', 1]]);
     setTwinUpstreamForTest(async () => new Response('', { status: 429, headers: { 'retry-after': 'not-a-deadline' } }));
     const local = fresh(); await pinClock(local, T); await local.tick();
     expect((await local.health()).nextFetchAtMs).toBe(T + 30_000);
+    // No deadline to wait out: nothing counted as ZET's pause.
+    expect((await runInDurableObject(local, (instance: TwinDO) => instance.countersForTest())).some((r) => r.event === 'twin_poll_backoff')).toBe(false);
   });
 
   it('archives undecodable bytes and keeps HTTP success distinct from processing and data freshness', async () => {
     const bytes = new Uint8Array([255, 255, 255, 255]);
     setTwinUpstreamForTest(async () => new Response(bytes, { status: 200 }));
-    const stub = fresh(); await pinClock(stub, T); await stub.tick();
+    const stub = fresh(); await pinClock(stub, T);
+    expect(await stub.tick()).toMatchObject({ outcome: 'error', recorded: 'batched' });
     expect(await stub.health()).toMatchObject({ lastHttpStatus: 200, lastHttpSuccessAtMs: T, lastAcceptedHeaderSec: null,
-      lastGoodProcessingAtMs: null, lastProcessingError: 'decode_error', rawRecording: 'stored' });
+      lastGoodProcessingAtMs: null, lastProcessingError: 'decode_error' });
+    // The acquisition is one record of the 2-minute batch: the receipt, what processing made of it, the raw bytes.
+    const records = await flushedBatch(stub, T);
+    expect(records).toHaveLength(1);
+    expect((await stub.health()).rawRecording).toBe('stored');
     const base = acquisitionBase({ sourceObjectId: stub.id.toString(), sequence: 1, attemptedAtMs: T });
-    expect(Array.from(new Uint8Array(await (await e.RECORDINGS!.get(`${base}.pb`))!.arrayBuffer()))).toEqual(Array.from(bytes));
-    const receipt = await (await e.RECORDINGS!.get(`${base}.json`))!.json<Record<string, unknown>>();
-    expect(receipt).toMatchObject({ attemptedAtMs: T, receivedAtMs: T, httpStatus: 200, forecastMethod: 'legacy-v0-mixed-mode-feed-clock' });
-    expect(await (await e.RECORDINGS!.get(`${base}.processing.json`))!.json()).toMatchObject({ outcome: 'decode_error', accepted: false });
+    expect(Array.from(records[0].raw)).toEqual(Array.from(bytes));
+    expect(records[0].entry.receipt).toMatchObject({ attemptedAtMs: T, receivedAtMs: T, httpStatus: 200, rawKey: `${base}.pb`,
+      forecastMethod: 'legacy-v0-mixed-mode-feed-clock' });
+    expect(records[0].entry.processing).toMatchObject({ outcome: 'decode_error', accepted: false });
+    expect(records[0].entry.legacyKey).toBeNull();
   });
 
   it('captures raw data before a model-processing exception', async () => {
@@ -114,10 +153,13 @@ describe('the durable source collector', () => {
       vi.spyOn(instance as unknown as { advance: (...args: unknown[]) => unknown }, 'advance').mockImplementation(() => { throw new Error('injected-model-failure'); });
     });
     expect((await stub.tick()).outcome).toBe('error');
-    expect(await stub.health()).toMatchObject({ lastHttpSuccessAtMs: T, lastProcessingError: 'engine_error', rawRecording: 'stored', lastGoodProcessingAtMs: null });
-    const base = acquisitionBase({ sourceObjectId: stub.id.toString(), sequence: 1, attemptedAtMs: T });
-    expect(Array.from(new Uint8Array(await (await e.RECORDINGS!.get(`${base}.pb`))!.arrayBuffer()))).toEqual(Array.from(bytes));
+    expect(await stub.health()).toMatchObject({ lastHttpSuccessAtMs: T, lastProcessingError: 'engine_error', lastGoodProcessingAtMs: null });
     expect((await stub.publish()).items).toEqual([]);
+    const records = await flushedBatch(stub, T);
+    expect(records).toHaveLength(1);
+    expect(Array.from(records[0].raw)).toEqual(Array.from(bytes));
+    expect(records[0].entry.processing).toMatchObject({ outcome: 'engine_error', accepted: false });
+    expect((await stub.health()).rawRecording).toBe('stored');
   });
 
   it('grows backoff across repeated body-read failures instead of treating HTTP headers as success', async () => {
@@ -128,55 +170,96 @@ describe('the durable source collector', () => {
     expect(await stub.health()).toMatchObject({ consecutiveFailures: 2, lastHttpSuccessAtMs: null, nextFetchAtMs: T + 90_000 });
   });
 
-  it('continues acquisitions with bounded outstanding archive work when R2 never settles, ignoring late completions', async () => {
-    let writes = 0, release!: () => void, calls = 0;
+  it('stops waiting for a batch put that never settles after RECORDING_PUT_TIMEOUT_MS, keeps acquiring, flushes the next batch and ignores the late completion', async () => {
+    let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
-    setTwinRecordingBucketForTest({ put: async () => { writes++; await gate; return {}; } } as unknown as R2Bucket);
-    setTwinUpstreamForTest(async () => new Response(frameAt(T + 10_000 * calls++), { status: 200 }));
-    const stub = fresh(); await pinClock(stub, T);
+    const objects = new Map<string, Uint8Array>();
+    const batchPuts: string[] = [];
+    setTwinRecordingBucketForTest({
+      get: async () => null,
+      put: async (key: string, body: Uint8Array) => {
+        if (key.startsWith(`${RECORDING_V2_PREFIX}/`)) {
+          batchPuts.push(key);
+          if (batchPuts.length === 1) await gate;
+        }
+        objects.set(key, new Uint8Array(body));
+        return {};
+      },
+    } as unknown as R2Bucket);
+    let at = T, calls = 0;
+    setTwinUpstreamForTest(async () => { calls++; return new Response(frameAt(at), { status: 200 }); });
+    const stub = fresh();
+    const pin = async (ms: number) => { at = ms; await pinClock(stub, ms); };
     try {
-      await stub.tick();
-      expect((await stub.health()).recordingIssue).toBe('timeout');
-      await pinClock(stub, T + 10_000); await stub.tick();
-      const latest = await stub.health();
-      expect(latest).toMatchObject({ sequence: 2, lastAcceptedHeaderSec: (T + 10_000) / 1000, recordingIssue: 'busy', rawRecording: 'skipped' });
+      await pin(T); await stub.tick();
+      // Past the boundary and the fetch floor: the alarm flushes the first batch, whose put never settles.
+      const first = Math.max(nextBoundary(T), T + 10_000) + 1_000;
+      await pin(first);
+      await runInDurableObject(stub, (instance: TwinDO) => instance.alarm());
+      expect(await stub.health()).toMatchObject({ sequence: 2, lastAcceptedHeaderSec: first / 1000, recordingIssue: 'timeout', rawRecording: 'failed' });
       expect(calls).toBe(2);
-      expect(writes).toBe(2); // one capture and one compatibility write, no unbounded retained buffers
+      // The next boundary's batch is put and settles.
+      const second = nextBoundary(first) + 1_000;
+      await pin(second);
+      await runInDurableObject(stub, (instance: TwinDO) => instance.alarm());
+      const flushed = await stub.health();
+      expect(flushed).toMatchObject({ sequence: 3, lastAcceptedHeaderSec: second / 1000, recordingIssue: null, rawRecording: 'stored' });
+      expect(calls).toBe(3);
+      expect(batchPuts).toEqual([batchKey(T, 1), batchKey(first, 2)]);
+      const records = decodeRecords(gunzipSync(objects.get(batchKey(first, 2))!));
+      expect(records.map((record) => record.entry.receipt.sequence)).toEqual([2]);
+      // The first put completing late changes nothing the twin reports.
       release();
       await new Promise(resolve => setTimeout(resolve, 10));
-      expect(await stub.health()).toMatchObject({ sequence: latest.sequence, lastAcceptedHeaderSec: latest.lastAcceptedHeaderSec, recordingIssue: 'busy', rawRecording: 'skipped' });
+      expect(await stub.health()).toMatchObject({ sequence: flushed.sequence, lastAcceptedHeaderSec: flushed.lastAcceptedHeaderSec, recordingIssue: null, rawRecording: 'stored' });
     } finally { release(); }
-  });
+  }, RECORDING_PUT_TIMEOUT_MS + 50_000);
 
-  it('does not replay an already-flushed pending minute when ageing runs during archival I/O', async () => {
-    let callNumber = 0;
-    const stamps = [T, T + 70_000, T + 140_000];
-    setTwinUpstreamForTest(async () => new Response(frameAt(stamps[Math.min(callNumber++, 2)]), { status: 200 }));
-    const stub = fresh(); await pinClock(stub, T); await stub.tick();
+  it('writes the hour\'s pending evidence once when an ageing call runs while the alarm awaits its batch put', async () => {
+    let at = T;
+    setTwinUpstreamForTest(async () => new Response(frameAt(at), { status: 200 }));
+    const stub = fresh();
     const bands = zagrebBands(T / 1000), key = stopKey('T600', bands.hourBand, bands.dayType);
+    await pinClock(stub, T);
+    // The first alarm of a life starts the hour; its fetch opens a recording batch.
+    await runInDurableObject(stub, (instance: TwinDO) => instance.alarm());
+    const nextHour = (Math.floor(T / HOUR_MS) + 1) * HOUR_MS + 2_000;
     await runInDurableObject(stub, async (instance: TwinDO, state) => {
-      const pending = emptyHistogram(); pending[1] = 1;
-      (instance as unknown as { state: TwinState }).state.pendingLearned.stops[key] = pending;
-      markLearnFlushed(state.storage.sql, T);
+      const twin = instance as unknown as { state: TwinState; learned: LearnedAggregates };
+      const stored = () => {
+        const cell = loadLearnedPartitions(state.storage.sql).stops[key];
+        return cell ? histogramCount(cell) : 0;
+      };
+      // A standing sample in the hour, as a tick that saw one leaves it.
+      const sample = emptyHistogram(); sample[1] = 1;
+      twin.state.pendingLearned.stops[key] = [...sample];
+      twin.learned.stops[key] = [...sample];
       let entered!: () => void, release!: () => void;
       const atArchive = new Promise<void>(resolve => { entered = resolve; });
       const gate = new Promise<void>(resolve => { release = resolve; });
-      const expected = recordingKey((T + 70_000) / 1000);
-      const bucket = (instance as unknown as { env: Env }).env.RECORDINGS!;
-      setTwinRecordingBucketForTest({ put: async (...args: Parameters<R2Bucket['put']>) => {
-        if (args[0] === expected) { entered(); await gate; }
-        return bucket.put(...args);
-      } } as unknown as R2Bucket);
-      vi.spyOn(instance, 'now').mockReturnValue(T + 70_000);
-      const pendingTick = instance.tick(); await atArchive;
+      setTwinRecordingBucketForTest({
+        get: async () => null,
+        put: async (name: string) => {
+          if (name.startsWith(`${RECORDING_V2_PREFIX}/`)) { entered(); await gate; }
+          return {};
+        },
+      } as unknown as R2Bucket);
+      at = nextHour;
+      vi.spyOn(instance, 'now').mockReturnValue(nextHour);
+      const alarm = instance.alarm(); await atArchive;
       try {
-        await instance.publish(); // flushes while this same actor's acquisition awaits archival I/O
-        expect(state.storage.sql.exec<{ n: number }>('SELECT n FROM stop_dwell WHERE stop = ? AND band = ? AND daytype = ?', 'T600', bands.hourBand, bands.dayType).one().n).toBe(1);
-        expect((instance as unknown as { state: TwinState }).state.pendingLearned.stops[key]).toBeUndefined();
+        await instance.publish(); // ages the fleet while this same object's alarm awaits archival I/O
+        expect(stored()).toBe(0);
       } finally { release(); }
-      await pendingTick;
-      vi.spyOn(instance, 'now').mockReturnValue(T + 140_000); await instance.tick();
-      expect(state.storage.sql.exec<{ n: number }>('SELECT n FROM stop_dwell WHERE stop = ? AND band = ? AND daytype = ?', 'T600', bands.hourBand, bands.dayType).one().n).toBe(1);
+      await alarm;
+      expect(instance.lastReportForTest()?.learnedFlushed).toBe(true);
+      expect(stored()).toBe(1);
+      expect(twin.state.pendingLearned.stops[key]).toBeUndefined();
+      at = nextHour + 70_000;
+      vi.spyOn(instance, 'now').mockReturnValue(nextHour + 70_000);
+      await instance.alarm();
+      await instance.flushForTest();
+      expect(stored()).toBe(1);
     });
   });
 
@@ -193,11 +276,11 @@ describe('the durable source collector', () => {
       const olderAge = instance.publish(); await blocked;
       try {
         await instance.tick();
-        expect(instance.health().lastAcceptedHeaderSec).toBe((T + 25_000) / 1000);
+        expect((await instance.health()).lastAcceptedHeaderSec).toBe((T + 25_000) / 1000);
       } finally { release(); }
       const result = await olderAge;
       expect(result.sourceUpdatedAt).toBe(new Date(T + 25_000).toISOString());
-      expect(instance.health().lastAcceptedHeaderSec).toBe((T + 25_000) / 1000);
+      expect((await instance.health()).lastAcceptedHeaderSec).toBe((T + 25_000) / 1000);
     });
   });
 

@@ -15,6 +15,11 @@ export interface HourCounterRow {
   count: number;
 }
 
+/** A Zagreb hour as a sortable key: `YYYY-MM-DDTHH`. */
+export function hourKey(day: string, hour: number): string {
+  return `${day}T${String(hour).padStart(2, '0')}`;
+}
+
 export interface HourCountersSnapshot {
   day: string | null;
   hour: number | null;
@@ -43,8 +48,10 @@ export class HourCounters {
     return [...this.cells.values()].map((row) => ({ ...row, day: this.day ?? row.day, hour: this.hour ?? row.hour }));
   }
 
-  /** On the first call of a new hour, sends the finished hour's rows (one call) and starts the next. */
-  async flushIfHourChanged(nowMs: number, send: (rows: HourCounterRow[]) => Promise<void>): Promise<void> {
+  /** On the first call of a new hour, sends the finished hour's rows (one
+   *  call) and starts the next. Resolves to the newest hour the send covered
+   *  (`hourKey`), or null when nothing was sent or the send failed. */
+  async flushIfHourChanged(nowMs: number, send: (rows: HourCounterRow[]) => Promise<void>): Promise<string | null> {
     const { day, hour } = zagrebDayHour(new Date(nowMs));
     if (this.day === null || this.hour === null) {
       this.day = day;
@@ -53,33 +60,46 @@ export class HourCounters {
         row.day = day;
         row.hour = hour;
       }
-      return;
+      return null;
     }
-    if (day === this.day && hour === this.hour) return;
+    if (day === this.day && hour === this.hour) return null;
     const finished = [...this.unsent, ...this.rows()];
     this.cells.clear();
     this.unsent = [];
     this.day = day;
     this.hour = hour;
-    await this.send(finished, send);
+    return this.send(finished, send);
   }
 
-  /** Sends everything counted so far, whatever the hour (an operator's checkpoint, a test). */
-  async flushNow(send: (rows: HourCounterRow[]) => Promise<void>): Promise<void> {
+  /** Sends everything counted so far, whatever the hour (a test reading the table). */
+  async flushNow(send: (rows: HourCounterRow[]) => Promise<void>): Promise<string | null> {
     const rows = [...this.unsent, ...this.rows()];
     this.cells.clear();
     this.unsent = [];
-    await this.send(rows, send);
+    return this.send(rows, send);
   }
 
-  private async send(rows: HourCounterRow[], send: (rows: HourCounterRow[]) => Promise<void>): Promise<void> {
-    if (rows.length === 0) return;
+  /** Forgets every row of an hour at or before `key`: what a restored
+   *  checkpoint holds of hours a later life has already sent. */
+  dropThrough(key: string | null): void {
+    if (key === null) return;
+    if (this.day !== null && this.hour !== null && hourKey(this.day, this.hour) <= key) this.cells.clear();
+    this.unsent = this.unsent.filter((row) => hourKey(row.day, row.hour) > key);
+  }
+
+  private async send(rows: HourCounterRow[], send: (rows: HourCounterRow[]) => Promise<void>): Promise<string | null> {
+    if (rows.length === 0) return null;
     try {
       await send(rows);
     } catch {
       // Kept for the next hour's single send; bounded by the counters' own small key space.
       this.unsent = rows;
+      return null;
     }
+    return rows.reduce<string | null>((newest, row) => {
+      const key = hourKey(row.day, row.hour);
+      return newest === null || key > newest ? key : newest;
+    }, null);
   }
 
   toJSON(): HourCountersSnapshot {

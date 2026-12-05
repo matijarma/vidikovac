@@ -1169,7 +1169,7 @@ export async function loadRealEngine(networkPath: string, tripsPath: string, ove
   const net: GraphNetwork = decodeNetwork(networkRaw);
   const index: TripIndex = decodeTripIndex(tripsRaw);
   // The owner's dwell table, exactly as the twin reads it through ASSETS
-  // (worker/twin/index-load.ts): a replay that skipped it would measure a
+  // (worker/twin/assets.ts): a replay that skipped it would measure a
   // planner the deploy does not run. A missing file is no overrides.
   let overrides: ReturnType<typeof parseDwellOverrides> = [];
   if (overridesPath !== undefined) {

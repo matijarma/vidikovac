@@ -38,9 +38,8 @@ export interface TripNext {
 }
 
 export interface TwinState {
-  /** The learning epoch (learning-baseline.ts) whose evidence this row's
-   *  unflushed minute and dwell window hold; absent before any activation,
-   *  so a pre-activation row is byte-for-byte what it always was. */
+  /** The learning epoch of the pre-rework storage, kept on states that carry
+   *  it; the rebuilt twin (rework L5) learns in one world and never sets it. */
   learningEpoch?: number;
   /** The last frame's header time in seconds, null before the first frame. */
   headerTs: number | null;
