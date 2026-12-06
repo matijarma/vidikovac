@@ -7,7 +7,10 @@
 // the publication rule (export.ts foldCells: threshold PUBLISH_MIN_CELL, rounded
 // to PUBLISH_ROUND_TO, days never merged) folds a surface's day under the
 // threshold into that day's `ostalo` cell, and drops what even that cannot
-// protect. "Every page together" is the published cells summed, never a figure
+// protect. A surface's day folds as a pair: if its openings or its interactions
+// are under the threshold, both go to `ostalo` (F6), so no row, `ostalo`
+// included, ever shows more interactions than openings (an `engaged` milestone
+// always counts its `visible` on the same day, metrics-do.ts). "Every page together" is the published cells summed, never a figure
 // of its own, so subtracting the surfaces from it reveals nothing that was
 // dropped. A row of any other cohort, or a surface outside the vocabulary, is no
 // count of ours. Pure, so the unit project pins it.
@@ -43,15 +46,27 @@ export function dayList(since: string, through: string): string[] {
   return days;
 }
 
-/** The public cohort's rows, summed over the hours of each day, folded under the publication rule. */
+/** The public cohort's rows, summed over the hours of each day, folded under the publication rule, openings and
+ *  interactions of a surface's day as a pair. */
 export function foldUsage(rows: readonly MetricsDailyRow[]): FoldedRow[] {
-  const cells: FoldCell[] = [];
+  // hour '' from the start: the day is the finest grain the report publishes.
+  const days = new Map<string, { day: string; surface: string; visible: number; engaged: number }>();
   for (const r of rows) {
     if (!EVENTS.has(r.event) || !isEngagementSurface(r.dim1) || r.dim2 !== 'public') continue;
-    // hour '' from the start: the day is the finest grain the report publishes.
-    cells.push({ day: r.day, hour: '', event: r.event, dim1: r.dim1, dim2: '', count: r.count });
+    const k = `${r.day}|${r.dim1}`;
+    const at = days.get(k) ?? { day: r.day, surface: r.dim1, visible: 0, engaged: 0 };
+    if (r.event === 'page_visible') at.visible += r.count; else at.engaged += r.count;
+    days.set(k, at);
   }
-  return foldCells(cells);
+  const cells: FoldCell[] = [];
+  for (const { day, surface, visible, engaged } of days.values()) {
+    if (visible > 0) cells.push({ day, hour: '', event: 'page_visible', dim1: surface, dim2: '', count: visible });
+    // An interaction is one of the day's openings (metrics-do.ts counts its visible with it); the cap only guards rows
+    // that say otherwise, so that no row, the folded rest included, can show more interactions than openings.
+    const interacted = Math.min(engaged, visible);
+    if (interacted > 0) cells.push({ day, hour: '', event: 'page_engaged', dim1: surface, dim2: '', count: interacted });
+  }
+  return foldCells(cells, ENGAGEMENT_EVENTS);
 }
 
 /**

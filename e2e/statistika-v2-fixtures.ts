@@ -561,7 +561,8 @@ export function usageV2Fixture(shape: 'sparse' | 'empty' | 'busy' = 'sparse'): P
   // Openings per day per surface, in the order of ENGAGEMENT_SURFACES.
   const scale: Record<typeof shape, readonly number[]> = {
     busy: [140, 30, 60, 25, 12, 14, 6, 4],
-    sparse: [12, 2, 8, 1, 2, 1, 0, 0],
+    // sparse: the app and /statistika/ pass the pair rule on some days (openings and interactions both at 10), the rest folds.
+    sparse: [13, 2, 13, 1, 2, 1, 0, 0],
     empty: [1, 0, 1, 0, 0, 0, 0, 0],
   };
   const rows: MetricsDailyRow[] = [];

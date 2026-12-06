@@ -86,6 +86,9 @@ describe('POST /api/admin/metrics/import', () => {
     );
     expect(await (await post(grown)).json()).toMatchObject({ cellsChanged: 1, countAdded: 4 });
     const usage = await metricsStub(testEnv).usageCells('2026-11-28');
-    expect(usage.cells.find((c) => c.day === '2026-11-29' && c.event === 'page_visible' && c.dim1 === 'statistika')?.count).toBe(10);
+    // The usage report reads the imported openings. /statistika/'s 11 openings came with 4 interactions, so its day folds
+    // as a pair (F6): with the app's 9, Snimka's 5 and Prijava's 2 into ostalo, 27 -> 25; the 7 interactions are dropped.
+    const day = usage.cells.filter((c) => c.day === '2026-11-29');
+    expect(day).toEqual([{ month: '2026-11', day: '2026-11-29', hour: '', event: 'page_visible', dim1: 'ostalo', dim2: 'ostalo', count: 25 }]);
   });
 });

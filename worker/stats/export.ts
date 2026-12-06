@@ -84,30 +84,61 @@ function hourSortKey(hour: string): number {
  *  foldCells works in. */
 export type FoldCell = Omit<FoldedRow, 'month'>;
 
+/** One place of a cell: its day, hour and dimensions, without the event. */
+function place(c: Cell): string {
+  return `${c.day}|${c.hour}|${c.dim1}|${c.dim2}`;
+}
+
+/**
+ * One folding pass: a cell under the threshold goes where `fold` sends it. With `together`, the cells of those
+ * events at one place stand or fold as one: if any of them is under the threshold (an absent one counts 0), all of
+ * them fold, so a place never shows one of the events under its own name while the other sits in "ostalo".
+ */
+function foldPass(cells: Map<CellKey, Cell>, together: ReadonlySet<string>, fold: (c: Cell) => Cell): Map<CellKey, Cell> {
+  const small = new Set<string>();
+  if (together.size > 0) {
+    const counts = new Map<string, Map<string, number>>();
+    for (const c of cells.values()) {
+      if (!together.has(c.event)) continue;
+      const at = counts.get(place(c)) ?? new Map<string, number>();
+      at.set(c.event, (at.get(c.event) ?? 0) + c.count);
+      counts.set(place(c), at);
+    }
+    for (const [at, byEvent] of counts) {
+      if ([...together].some((event) => (byEvent.get(event) ?? 0) < PUBLISH_MIN_CELL)) small.add(at);
+    }
+  }
+  const out = new Map<CellKey, Cell>();
+  for (const c of cells.values()) {
+    const keep = c.count >= PUBLISH_MIN_CELL && !(together.has(c.event) && small.has(place(c)));
+    add(out, keep ? c : fold(c));
+  }
+  return out;
+}
+
 /**
  * The three folding passes over already-aggregated cells: sub-threshold cells
  * lose their dimensions into the hour's "ostalo", what is still under the
  * threshold folds into the day's "ostalo" (hour ''), and what even that cannot
  * protect is dropped; the rest is rounded to PUBLISH_ROUND_TO. An event keeps its
  * name through every pass, and days never merge.
+ *
+ * `together` names events that fold as a group (the usage report's openings and
+ * interactions): at one place, if any of them is under the threshold, all of them
+ * fold in passes 1 and 2. That folds more, never less. Pass 3 still judges each
+ * cell alone: an "ostalo" with enough openings but too few interactions keeps its
+ * openings and drops its interactions.
  */
-export function foldCells(input: Iterable<FoldCell>): FoldedRow[] {
+export function foldCells(input: Iterable<FoldCell>, together: readonly string[] = []): FoldedRow[] {
   const cells = new Map<CellKey, Cell>();
   for (const c of input) add(cells, c);
+  const group: ReadonlySet<string> = new Set(together);
 
-  // Pass 1: sub-threshold cells fold into the hour's ostalo cell.
-  const pass1 = new Map<CellKey, Cell>();
-  for (const c of cells.values()) {
-    if (c.count >= PUBLISH_MIN_CELL) add(pass1, c);
-    else add(pass1, { ...c, dim1: OSTALO, dim2: OSTALO });
-  }
+  // Pass 1: sub-threshold cells (or groups) fold into the hour's ostalo cell.
+  const pass1 = foldPass(cells, group, (c) => ({ ...c, dim1: OSTALO, dim2: OSTALO }));
 
   // Pass 2: still under threshold -> the day's ostalo cell (hour '').
-  const pass2 = new Map<CellKey, Cell>();
-  for (const c of pass1.values()) {
-    if (c.count >= PUBLISH_MIN_CELL) add(pass2, c);
-    else add(pass2, { ...c, hour: '', dim1: OSTALO, dim2: OSTALO });
-  }
+  const pass2 = foldPass(pass1, group, (c) => ({ ...c, hour: '', dim1: OSTALO, dim2: OSTALO }));
 
   // Pass 3: drop what could not be protected, round the rest.
   const out: FoldedRow[] = [];
