@@ -1802,8 +1802,26 @@ class R2GetResult(unittest.TestCase):
 
 
 def jsonc(path: Path):
-    """wrangler.jsonc without its // comments (none of its strings holds //)."""
-    return json.loads(re.sub(r'//[^\n]*', '', path.read_text()))
+    """wrangler.jsonc without its // comments; a // inside a string (a URL such as LEGACY_ORIGIN) is kept."""
+    text, out, i, in_string = path.read_text(), [], 0, False
+    while i < len(text):
+        ch = text[i]
+        if in_string:
+            out.append(ch)
+            if ch == '\\':
+                out.append(text[i + 1]); i += 1
+            elif ch == '"':
+                in_string = False
+        elif ch == '"':
+            in_string = True; out.append(ch)
+        elif text.startswith('//', i):
+            while i < len(text) and text[i] != '\n':
+                i += 1
+            continue
+        else:
+            out.append(ch)
+        i += 1
+    return json.loads(''.join(out))
 
 
 class Configuration(Run):

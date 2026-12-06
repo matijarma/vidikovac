@@ -130,7 +130,7 @@ describe('MetricsDO on the free plan', () => {
     // Worst case: a capped engagement day on top of every class's baseline is still inside the Free limit.
     const baseline = Object.values(DAILY_CEILING).reduce((sum, c) => sum + c.rowsWritten, 0);
     expect(baseline + ENGAGEMENT_DAY_ROWS_CAP).toBeLessThanOrEqual(FREE_LIMITS.rowsWritten * HEADROOM);
-  });
+  }, 90_000); // 1,000 sequential DO calls: about 6 s alone, past 30 s on a busy host (G-INT-W2)
 
   it('past the cap an event answers paused, writes nothing, and the day is kept as paused', async () => {
     const stub = fresh();
