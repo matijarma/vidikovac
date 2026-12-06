@@ -3,6 +3,13 @@ import { defineConfig } from 'vitest/config';
 import { cloudflareTest } from '@cloudflare/vitest-pool-workers';
 import { base64Fixtures } from './test/setup/base64-fixtures';
 
+// scripts/budget-day.mjs replays a copied corpus day through test/budget/day.workers.test.ts: the copy is bound
+// read-only as BUDGET_CORPUS, the run's directory writable as BUDGET_OUT, and the span as BUDGET_DAY_SPEC.
+// Unset (every other run), the bindings do not exist and that test is skipped.
+const budgetDay = process.env.BUDGET_DAY_DIR && process.env.BUDGET_DAY_SPEC
+  ? { dir: process.env.BUDGET_DAY_DIR, spec: process.env.BUDGET_DAY_SPEC, out: JSON.parse(process.env.BUDGET_DAY_SPEC).outDir as string }
+  : null;
+
 // Three projects, selected with `npx vitest run --project unit|workers|accept`.
 //   unit:    pure modules, node environment, files test/**/*.test.ts
 //   workers: anything touching bindings or Durable Objects, runs inside workerd
@@ -53,7 +60,14 @@ export default defineConfig({
                 ENGAGEMENT_SECRET: 'test-engagement-secret',
                 APP_ENV: 'test',
                 E2E_ADMIN_BYPASS: 'test-admin-bypass-value-0123456789',
+                ...(budgetDay ? { BUDGET_DAY_SPEC: budgetDay.spec } : {}),
               },
+              ...(budgetDay ? {
+                serviceBindings: {
+                  BUDGET_CORPUS: { disk: { path: budgetDay.dir, writable: false } },
+                  BUDGET_OUT: { disk: { path: budgetDay.out, writable: true } },
+                },
+              } : {}),
             },
           }),
           base64Fixtures(),
