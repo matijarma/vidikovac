@@ -36,7 +36,8 @@
 .sada-map-canvas .maplibregl-ctrl-attrib a { color: var(--tone-text-muted); }
 .sada-map-canvas .maplibregl-ctrl-attrib.maplibregl-compact { min-block-size: var(--target); border-radius: var(--r-pill); background: var(--tone-surface-1); }
 .sada-map-canvas .maplibregl-ctrl-attrib.maplibregl-compact:not(.maplibregl-compact-show) { min-inline-size: var(--target); padding-inline-end: 0; }
-.sada-map-canvas .maplibregl-ctrl-attrib-button { inline-size: var(--target); block-size: var(--target); background-repeat: no-repeat; background-position: center; }
+.sada-map-canvas .maplibregl-ctrl-attrib-button { inline-size: var(--target); block-size: var(--target); background-repeat: no-repeat; background-position: center; background-color: transparent; border-radius: var(--r-pill); }
+:root[data-theme-resolved='dark'] .sada-map-canvas .maplibregl-ctrl-attrib-button { filter: invert(1) hue-rotate(180deg); }
 @media (min-width: 60rem) { .sada-map { display: none; } }
 
 /* Sada's one quiet note while ZET sends no positions or its fleet deviates (layers/grad-sada.ts sadaStateNote; the
