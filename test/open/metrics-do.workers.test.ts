@@ -36,7 +36,7 @@ describe('MetricsDO', () => {
 
   it('upserts (day, hour, event, dim1, dim2) at the Zagreb day and hour each row names', async () => {
     const s = stub();
-    expect(await s.recordBatch([now('twin_acquisition', 'ok', 'warm'), now('twin_acquisition', 'error')])).toEqual({ stored: 2, dropped: 0 });
+    expect(await s.recordBatch([now('twin_acquisition', 'ok', 'warm'), now('twin_acquisition', 'error')])).toEqual({ stored: 2, dropped: 0, repeated: 0 });
     await s.recordBatch([now('twin_acquisition', 'ok', 'warm', 4)]);
     const list = await rows();
     expect(total(list, 'twin_acquisition', 'ok', 'warm')).toBe(5);
@@ -77,6 +77,23 @@ describe('MetricsDO', () => {
     ]);
   });
 
+  it('counts a named source\'s hour once: a repeat after a lost answer adds nothing, an unnamed caller counts every time', async () => {
+    const namespace = testEnv.METRICS_DO as DurableObjectNamespace<MetricsDO>;
+    const s = namespace.get(namespace.idFromName('batch-repeats'));
+    const yesterday = zagrebDayHour(new Date(Date.now() - 86_400_000)).day;
+    const row = (hour: number, count: number): MetricsBatchRow => ({ day: yesterday, hour, event: 'twin_tick', dim1: 'ok', dim2: 'warm', count });
+    expect(await s.recordBatch([row(10, 6)], 'twin')).toEqual({ stored: 1, dropped: 0, repeated: 0 });
+    // The twin did not hear the answer: hour 10 again, with hour 11 that failed meanwhile.
+    expect(await s.recordBatch([row(10, 6), row(11, 4)], 'twin')).toEqual({ stored: 1, dropped: 0, repeated: 1 });
+    // Another source's hour 10 is its own.
+    expect(await s.recordBatch([{ ...row(10, 2), event: 'source_fetch', dim1: 'zet-rt', dim2: 'ok' }], 'feed')).toEqual({ stored: 1, dropped: 0, repeated: 0 });
+    // No source: counted every time (recordMetric's one-row batches).
+    await s.recordBatch([row(12, 1)]);
+    await s.recordBatch([row(12, 1)]);
+    const list = (await s.query('2020-01-01')).filter((r) => r.event === 'twin_tick');
+    expect(list.map((r) => [r.hour, r.count])).toEqual([[10, 6], [11, 4], [12, 2]]);
+  });
+
   it('drops what is not a producer row instead of throwing, and clamps long dimensions', async () => {
     const namespace = testEnv.METRICS_DO as DurableObjectNamespace<MetricsDO>;
     const s = namespace.get(namespace.idFromName('batch-drops'));
@@ -96,13 +113,13 @@ describe('MetricsDO', () => {
       { ...now('twin_tick', 'ok'), count: 0 },
       now('twin_tick', 'x'.repeat(200)),
     ]);
-    expect(result).toEqual({ stored: 1, dropped: 10 });
+    expect(result).toEqual({ stored: 1, dropped: 10, repeated: 0 });
     const list = await s.query('2020-01-01');
     expect(list.filter((r) => r.event !== 'twin_tick')).toEqual([]);
     expect(list.map((r) => [r.day, r.hour, r.dim1])).toEqual([[today.day, today.hour, 'x'.repeat(64)]]);
     // A runaway batch stores BATCH_MAX_ROWS at most.
     const flood = Array.from({ length: BATCH_MAX_ROWS + 5 }, (_, i) => now('source_fetch', `m${i}`, 'ok'));
-    expect(await s.recordBatch(flood)).toEqual({ stored: BATCH_MAX_ROWS, dropped: 5 });
+    expect(await s.recordBatch(flood)).toEqual({ stored: BATCH_MAX_ROWS, dropped: 5, repeated: 0 });
   });
 
   it('query validates the day shape and orders rows', async () => {

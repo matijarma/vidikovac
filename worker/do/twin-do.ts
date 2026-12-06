@@ -220,8 +220,11 @@ function readFlushMark(sql: SqlStorage): FlushMark {
 
 /** MetricsDO as the hourly send sees it: `recordBatch` (lane L9) files each
  *  row at its own Zagreb day and hour; `recordMany` stamps the hour it arrives. */
+/** How the twin names itself to MetricsDO.recordBatch: a repeated hour from this source is not counted again. */
+const METRICS_SOURCE = 'twin';
+
 interface MetricsSink {
-  recordBatch?: (rows: HourCounterRow[]) => Promise<unknown>;
+  recordBatch?: (rows: HourCounterRow[], source?: string) => Promise<unknown>;
   recordMany(entries: { event: ServerEvent; dim1: string; dim2: string; count: number }[]): Promise<void>;
 }
 
@@ -567,7 +570,8 @@ export class TwinDO extends DurableObject<Env> {
    *  MetricsDO, the learned partitions the hour touched, the forecast rollups that moved. */
   private async hourly(nowMs: number): Promise<boolean> {
     // The counters keep their own hour (a restored checkpoint's included).
-    const sentThrough = await this.counters.flushIfHourChanged(nowMs, (rows) => this.sendCounters(rows));
+    // The hourly send names its source, so a repeat after a lost answer is not counted twice (MetricsDO.recordBatch).
+    const sentThrough = await this.counters.flushIfHourChanged(nowMs, (rows) => this.sendCounters(rows, METRICS_SOURCE));
     const hour = Math.floor(nowMs / HOUR_MS);
     if (this.flushedHour === null || hour === this.flushedHour) {
       this.flushedHour ??= hour;
@@ -590,11 +594,11 @@ export class TwinDO extends DurableObject<Env> {
 
   /** The hour's counters to MetricsDO in one call, bounded like the R2 puts:
    *  past the bound it is a failed send, and the rows wait for the next hour. */
-  private async sendCounters(rows: HourCounterRow[]): Promise<void> {
+  private async sendCounters(rows: HourCounterRow[], source?: string): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
-        this.sendCounterRows(rows),
+        this.sendCounterRows(rows, source),
         new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('metrics-timeout')), RECORDING_PUT_TIMEOUT_MS); }),
       ]);
     } finally {
@@ -605,11 +609,11 @@ export class TwinDO extends DurableObject<Env> {
   /** Each row whole to `recordBatch`, which files it at its own Zagreb day and
    *  hour; to a MetricsDO without it, `recordMany`, which files the batch at
    *  the hour it arrives (the hour after, for an hourly send). */
-  private async sendCounterRows(rows: HourCounterRow[]): Promise<void> {
+  private async sendCounterRows(rows: HourCounterRow[], source?: string): Promise<void> {
     const sink = metricsStub(this.env) as unknown as MetricsSink;
     if (this.metricsBatch !== false && typeof sink.recordBatch === 'function') {
       try {
-        await sink.recordBatch(rows.map((row) => ({ ...row })));
+        await sink.recordBatch(rows.map((row) => ({ ...row })), source);
         this.metricsBatch = true;
         return;
       } catch (error) {

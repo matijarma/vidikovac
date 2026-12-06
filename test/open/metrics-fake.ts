@@ -24,7 +24,7 @@ export interface PendingWrite {
 export function delayedMetrics(): { binding: Env['METRICS_DO']; writes: PendingWrite[] } {
   const writes: PendingWrite[] = [];
   const stub = {
-    recordBatch(rows: readonly { day: string; hour: number; event: string; dim1: string; dim2: string; count: number }[]): Promise<{ stored: number; dropped: number }> {
+    recordBatch(rows: readonly { day: string; hour: number; event: string; dim1: string; dim2: string; count: number }[]): Promise<{ stored: number; dropped: number; repeated: number }> {
       const [row] = rows;
       return new Promise((resolve, reject) => {
         const write: PendingWrite = {
@@ -36,7 +36,7 @@ export function delayedMetrics(): { binding: Env['METRICS_DO']; writes: PendingW
           committed: false,
           land: () => {
             write.committed = true;
-            resolve({ stored: 1, dropped: 0 });
+            resolve({ stored: 1, dropped: 0, repeated: 0 });
           },
           fail: (error) => reject(error),
         };

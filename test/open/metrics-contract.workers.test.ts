@@ -31,7 +31,7 @@ describe('metrics contract (R-14, R-29, R-42, R-44)', () => {
     const { day, hour } = zagrebDayHour(new Date());
     const row = (event: string, dim1: string): MetricsBatchRow => ({ day, hour, event: event as MetricsBatchRow['event'], dim1, dim2: '', count: 1 });
     expect(await stub.recordBatch([row('twin_order', 'hold'), row('twin_order', 'hold'), row('not_an_event', 'x'), row('panel_open', 'kultura'), row('session_start', 'kiosk')]))
-      .toEqual({ stored: 2, dropped: 3 });
+      .toEqual({ stored: 2, dropped: 3, repeated: 0 });
     const rows = await stub.query('2000-01-01');
     expect(rows).toHaveLength(1);
     const cell: MetricsDailyRow = rows[0]!;

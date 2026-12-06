@@ -273,7 +273,8 @@ export class FeedDO extends DurableObject<Env> {
 
   /** The finished hour's rows, each filed at its own Zagreb day and hour (MetricsDO.recordBatch, lane L9). */
   private async sendCounters(rows: HourCounterRow[]): Promise<void> {
-    await metricsStub(this.env).recordBatch(rows);
+    // Named, so an hour sent again after a lost answer is not counted twice.
+    await metricsStub(this.env).recordBatch(rows, 'feed');
   }
 
   /** Test seam: the hour's counters so far. */

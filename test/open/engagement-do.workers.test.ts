@@ -186,7 +186,7 @@ describe('MetricsDO.recordEngagement', () => {
       { day, hour, event: 'page_engaged', dim1: 'statistika', dim2: 'public', count: 1 },
       { day, hour, event: 'static_watch', dim1: 'current', dim2: '', count: 1 },
     ]);
-    expect(result).toEqual({ stored: 1, dropped: 2 });
+    expect(result).toEqual({ stored: 1, dropped: 2, repeated: 0 });
     const rows = await stub.query('2000-01-01');
     expect(rows.map((r) => r.event)).toEqual(['static_watch']);
   });

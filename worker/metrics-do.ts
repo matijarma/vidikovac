@@ -86,12 +86,17 @@ export interface MetricsBatchRow {
   count: number;
 }
 
-/** What recordBatch did with a batch: rows stored, and rows refused (outside the vocabulary, an engagement event, a
- *  bad or future day or hour, a day past retention, or past BATCH_MAX_ROWS). */
+/** What recordBatch did with a batch: rows stored, rows refused (outside the vocabulary, an engagement event, a
+ *  bad or future day or hour, a day past retention, or past BATCH_MAX_ROWS), and rows of an hour this source had
+ *  already delivered (an at-least-once retry: not counted again). */
 export interface MetricsBatchResult {
   stored: number;
   dropped: number;
+  repeated: number;
 }
+
+/** A producer that names itself in recordBatch: a short slug. */
+const SOURCE_RE = /^[a-z][a-z0-9-]{0,31}$/;
 
 /** The most rows one batch stores: the twin's busiest hour is under a hundred cells. */
 export const BATCH_MAX_ROWS = 2_000;
@@ -284,6 +289,16 @@ export class MetricsDO extends DurableObject<Env> {
       // Two small facts that must outlive an eviction: the engagement meter of the day (META_METER, JSON
       // {day, rows}) and the latest day the cap stopped counting (META_PAUSED, a Zagreb day).
       ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS meta (key TEXT NOT NULL PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID`);
+      // The hours each named producer has delivered (recordBatch's `source`): one row per source and hour, so an
+      // hourly batch the producer sends again after a lost answer is not counted twice. Pruned with the counters.
+      ctx.storage.sql.exec(
+        `CREATE TABLE IF NOT EXISTS batch_hours (
+           source TEXT NOT NULL,
+           day TEXT NOT NULL,
+           hour INTEGER NOT NULL,
+           PRIMARY KEY (source, day, hour)
+         ) WITHOUT ROWID`,
+      );
       // What importLegacy has already added per cell, so importing the same export twice adds nothing the second
       // time, and a later export of the same old store adds only what grew.
       ctx.storage.sql.exec(
@@ -309,17 +324,37 @@ export class MetricsDO extends DurableObject<Env> {
    * closed vocabulary, an engagement event, a malformed hour or day, a day more than one ahead of today, a day past retention and every row
    * past BATCH_MAX_ROWS is dropped, never thrown on: a bad write must not become anyone's error path. One
    * transaction, so a batch is stored whole or not at all.
+   *
+   * `source` (a slug: 'twin', 'feed') makes the send at-least-once safe: a producer that delivers each finished hour
+   * once, and repeats it whole when it did not hear the answer, names itself, and the hours of that source already
+   * stored are skipped (one row a source and hour remembers them). A caller without a source (recordMetric's one-row
+   * batches, a test's mid-hour flush) is counted every time.
    */
-  async recordBatch(rows: readonly MetricsBatchRow[]): Promise<MetricsBatchResult> {
+  async recordBatch(rows: readonly MetricsBatchRow[], source?: string): Promise<MetricsBatchResult> {
     const today = zagrebDayHour(new Date(this.clock())).day;
     this.prune(today);
     const cutoff = retentionCutoff(today);
     // One day of lead: a producer's clock may stand just past midnight; anything later is a producer's bug.
     const latest = addCivilDays(today, 1);
     const kept = (Array.isArray(rows) ? rows : []).slice(0, BATCH_MAX_ROWS).filter((r) => isBatchRow(r, cutoff, latest));
+    const named = typeof source === 'string' && SOURCE_RE.test(source) ? source : null;
     const sql = this.ctx.storage.sql;
-    this.ctx.storage.transactionSync(() => {
-      for (const r of kept) {
+    let repeated = 0;
+    const stored = this.ctx.storage.transactionSync(() => {
+      let fresh = kept;
+      if (named !== null) {
+        const hours = [...new Set(kept.map((r) => `${r.day}|${r.hour}`))];
+        const seen = new Set<string>();
+        for (const key of hours) {
+          const [day, hour] = key.split('|') as [string, string];
+          const known = sql.exec(`SELECT 1 FROM batch_hours WHERE source = ? AND day = ? AND hour = ?`, named, day, Number(hour)).toArray().length > 0;
+          if (known) seen.add(key);
+          else sql.exec(`INSERT INTO batch_hours (source, day, hour) VALUES (?, ?, ?)`, named, day, Number(hour));
+        }
+        fresh = kept.filter((r) => !seen.has(`${r.day}|${r.hour}`));
+        repeated = kept.length - fresh.length;
+      }
+      for (const r of fresh) {
         sql.exec(
           `INSERT INTO metrics_hourly (day, hour, event, dim1, dim2, count) VALUES (?, ?, ?, ?, ?, ?)
            ON CONFLICT (day, hour, event, dim1, dim2) DO UPDATE SET count = count + excluded.count`,
@@ -331,8 +366,9 @@ export class MetricsDO extends DurableObject<Env> {
           Math.min(COUNT_MAX, Math.floor(r.count)),
         );
       }
+      return fresh.length;
     });
-    return { stored: kept.length, dropped: (Array.isArray(rows) ? rows.length : 0) - kept.length };
+    return { stored, dropped: (Array.isArray(rows) ? rows.length : 0) - kept.length, repeated };
   }
 
   /**
@@ -828,5 +864,6 @@ export class MetricsDO extends DurableObject<Env> {
     if (this.prunedDay === today) return;
     this.prunedDay = today;
     this.ctx.storage.sql.exec(`DELETE FROM metrics_hourly WHERE day < ?`, retentionCutoff(today));
+    this.ctx.storage.sql.exec(`DELETE FROM batch_hours WHERE day < ?`, retentionCutoff(today));
   }
 }

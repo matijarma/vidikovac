@@ -1,7 +1,7 @@
 // MetricsDO within its free-plan budget (rework L9; shared/free-plan-budget.ts).
 //
-// A day with nobody watching is 24 hourly counter batches from the twin and 24
-// single-row timetable checks: its SQL rows (every cursor's rowsWritten and
+// A day with nobody watching is 24 hourly counter batches from the twin (named,
+// so each hour also writes its one dedupe row) and 24 single-row timetable checks: its SQL rows (every cursor's rowsWritten and
 // rowsRead, counted) and its Durable Object requests stay under the metrics
 // class's DAILY_CEILING times HEADROOM.
 //
@@ -96,7 +96,7 @@ describe('MetricsDO on the free plan', () => {
     let requests = 0;
     for (let h = 0; h < 24; h++) {
       const { day, hour } = zagrebDayHour(new Date(T0 + h * HOUR_MS));
-      await stub.recordBatch(twinHour(day, hour));
+      await stub.recordBatch(twinHour(day, hour), 'twin');
       await stub.recordBatch([{ day, hour, event: 'static_watch', dim1: 'current', dim2: '', count: 1 }]);
       requests += 2;
     }
