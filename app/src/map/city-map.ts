@@ -30,12 +30,11 @@ import { ROUTE_TYPE_TRAM } from '../motion/schematic';
 import { vehicleKind, type VehicleKind } from './vehicle-mark';
 import { tr } from '../transport/strings';
 import type { CityLabels } from './city-layers';
-import type { BasemapProfile, BasemapStyleOptions, MapTheme, OverlayPalette, StyleLayerLike, StyleOp } from './basemap';
-import type { GlyphMode, OverlayOptions, ProzorOptions } from './overlays';
+import type { BasemapStyleOptions, MapTheme, OverlayPalette, StyleLayerLike, StyleOp } from './basemap';
+import type { GlyphMode, OverlayOptions } from './overlays';
 import { idsInFrame, frameRadiusFor, type FrameCircle } from './frame';
 import type { RenderedFeature, SourcePoint } from './name-census';
 import { vetExternal } from '../../../shared/kiosk/external-text-boundary';
-import type { TileLabelFeature } from './external-labels';
 
 // --- Kept for callers: the first basemap was the OpenStreetMap community
 // raster, whose usage policy forbids app traffic. The vector basemap
@@ -85,7 +84,7 @@ const PUSH_TOLERANCE_MS = 1;
  *  what the dashboard's quake map and its work points still ask for; a point
  *  with one is drawn by its own layer, with its own mark and
  *  its own honesty rule (map/overlays.ts). */
-export type PlaceKind = 'event' | 'quake' | 'assembly' | 'pharmacy' | 'seat' | 'city';
+export type PlaceKind = 'event' | 'quake' | 'seat' | 'city';
 
 /** A value a place may carry alongside its name, flat, for a layer filter to
  *  read: an event's `source` and `phase`, a quake's `mag`, a pharmacy's
@@ -366,7 +365,7 @@ export interface MapCamera {
   zoom: number;
 }
 
-/** What a public screen asks of its one map (kiosk/mapview.ts's KioskMapView): every field optional. */
+/** A camera update and its optional stop or route selection. */
 export interface MapView {
   center?: [number, number];
   zoom?: number;
@@ -489,13 +488,6 @@ export interface CityMapOptions {
    *  screen raises it: a finger on a wall is not a mouse on a desk, and its
    *  stop rings are small at city zoom. Default HIT_TOLERANCE_PX. */
   hitTolerancePx?: number;
-  /** Which basemap this surface reads: 'prozor' for the public screen, whose
-   *  ground is two landuse tones under hairline streets, with no POI, no
-   *  neighbourhood name and every label that remains sized from a stated
-   *  viewing geometry (map/basemap.ts). Default 'default'. */
-  basemapProfile?: BasemapProfile;
-  /** The public screen's overlay set (map/overlays.ts ProzorOptions, plan D4); absent, today's drawing. Changed live with setProzor. */
-  prozor?: ProzorOptions;
   /** The zoom the pills and the stop rings draw from when the surface fits its
    *  frame below their thresholds (map/frame.ts markZoomFor; the desk's Karta
    *  in a narrow window, lane p-map). Changed live with setMarkZoom. */
@@ -593,16 +585,8 @@ export interface CityMapHandle {
   network?(): Network | null;
   /** The vehicles as the model draws them right now. */
   vehicles?(): VehicleInfo[];
-  /** The public screen's overlay set, changed live: the stop's routes when the
-   *  stop changes, the field's zoom when it is re-measured (one map lives for
-   *  the screen's life, R-54). null draws every surface as before. */
-  setProzor?(prozor: ProzorOptions | null): void;
   /** CityMapOptions.markZoom, changed live: null keeps the marks' own thresholds. */
   setMarkZoom?(zoom: number | null): void;
-  /** Unique `name` values of the symbols MapLibre actually placed for a layer
-   *  (the e2e's proof that the prozor profile places few street names);
-   *  [] before the style loads or for a layer the style does not carry. */
-  placedNames?(layerId: string): string[];
 }
 
 /** A page's own layer on the city map (CityMapHandle.addStageLayer): one GeoJSON source, keyed by `promoteId` for
@@ -702,8 +686,6 @@ interface MapApi {
   getLayer?(id: string): unknown;
   setSprite?(url: string): void;
   queryRenderedFeatures(geometry: unknown, options?: { layers?: string[] }): RenderedFeature[];
-  querySourceFeatures?(source: string, options: { sourceLayer: string }): TileLabelFeature[];
-  /** Decision 19's name hysteresis only; a stand-in without them runs none. */
   setFeatureState?(feature: { source: string; id: string }, state: Record<string, unknown>): void;
   easeTo(options: Record<string, unknown>): void;
   jumpTo(options: Record<string, unknown>): void;
@@ -824,7 +806,6 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
   container.dataset.presentationProfile=options.presentationProfile??'desktop';
   let scale = options.symbolScale ?? profile.symbolScale;
   let destroyCensus: (() => void) | null = null;
-  let attribution: unknown = null;
   let points = options.points ?? [];
   let lines = options.lines ?? [];
   let disposed = false;
@@ -865,7 +846,6 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
   let focusedApplied: string | null = null;
   /** The pull-in shape the overlays were last built for (tripShape), on the same once-per-change rule. */
   let tripApplied: number | null = null;
-  let prozor: ProzorOptions | null = options.prozor ?? null;
   let markZoom: number | null = options.markZoom ?? null;
   /** The desk's presented frame (round 4 kiosk lane, D-F4): the circle the workspace framed the camera on, read
    *  back off the frame move (map/frame.ts frameRadiusFor) since the circle itself is not handed over. The desk
@@ -873,7 +853,7 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
    *  the next frame move replaces it. Only the desktop profile; the phone's stage frames the whole screen. */
   let deskFrame: FrameCircle | null = null;
   /** The zoom the pills draw and merge from here (overlays.ts pillZoomFor): the glyph mode's answer, else the surface's markZoom or the public screen's. */
-  const pillZoomNow = (l: MaplibreModule): number => l.pillZoomFor(glyphMode, { markZoom: markZoom ?? prozor?.markZoom ?? null });
+  const pillZoomNow = (l: MaplibreModule): number => l.pillZoomFor(glyphMode, { markZoom: markZoom ?? null });
   let cityLabels: CityLabels = cityLabelsOf(options.cityLabels);
   let hitTolerance = options.hitTolerancePx ?? profile.hitTolerancePx;
   let closuresVisible = options.closures !== false;
@@ -990,11 +970,10 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
       ? null
       : { routeId, colour: l.lineColour(routeId, vehicleKind(type ?? ROUTE_TYPE_TRAM) === 'bus' ? p.routeBus : p.routeTram) };
     const shape = tripShape();
-    return { scale, modes, closuresVisible, selection, emphasis, prozor, markZoom, glyphMode, screenStopId: stop?.id ?? null, lineFocus: lineFocus === true, focus, heldNames,
+    return { scale, modes, closuresVisible, selection, emphasis, markZoom, glyphMode, lineFocus: lineFocus === true, focus,
       ...(shape !== null ? { trip: { shape } } : {}),
-      // Decision 58: a placed wall's frame draws the stops inside it alone; the desk's presented frame the same (D-F4).
-      ...(prozor?.frame ? { frameStopIds: idsInFrame(stopsData.features, prozor.frame) }
-        : prozor === null && deskFrame && profile === MAP_PRESENTATIONS.desktop ? { frameStopIds: idsInFrame(stopsData.features, deskFrame) } : {}) };
+      // A framed desktop map focuses on nearby stops until the user zooms in.
+      ...(deskFrame && profile === MAP_PRESENTATIONS.desktop ? { frameStopIds: idsInFrame(stopsData.features, deskFrame) } : {}) };
   }
 
   /** The vehicle the clustering must leave standing: the selected one, or the
@@ -1088,9 +1067,6 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
   //   data-own-name   the screen's own name as MapLibre drew it ('' when
   //                   not): decision 19 draws it always, and data-overlaps
   //                   counts every OTHER name a pill crosses
-  //   data-own-name-crossed the seconds a pill has crossed the own name, on
-  //                   the public screen (name-census.ts nameTick, ten looks a
-  //                   second)
   //   data-hidden-names the names the style would draw on the screen (the
   //                   name layers' own filter, text and zoom over what their
   //                   sources were handed, nameCandidates) that the collision
@@ -1132,9 +1108,6 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
   function probeKeyOf(m: MapApi): string {
     return `${m.getZoom().toFixed(2)}|${selection ? `${selection.kind}:${selection.id}` : ''}|${probeHasMarks ? 1 : 0}|${probeVersion}`;
   }
-  /** The names decision 19's hysteresis holds on the public screen
-   *  (name-census.ts createRenderCensus), which the overlays are built with. */
-  let heldNames: readonly string[] = [];
 
   /** The point features a name layer's source was last handed, for
    *  nameCandidates: the stops as the map was built with them, the screen's
@@ -1142,8 +1115,8 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
   function sourcePoints(l: MaplibreModule, id: string): readonly SourcePoint[] {
     if (id === l.SOURCES.stops) return stopsData.features;
     if (id === l.SOURCES.screenStop) return l.screenStopGeoJson(stop).features as SourcePoint[];
-    if (id === l.SOURCES.places) return l.pointsToGeoJson(points.filter((p) => p.place !== 'city'), wallLabels).features;
-    if (l.CITY_POINTS && id === l.CITY_POINTS) return l.pointsToGeoJson(points.filter((p) => p.place === 'city'), wallLabels).features;
+    if (id === l.SOURCES.places) return l.pointsToGeoJson(points.filter((p) => p.place !== 'city')).features;
+    if (l.CITY_POINTS && id === l.CITY_POINTS) return l.pointsToGeoJson(points.filter((p) => p.place === 'city')).features;
     return [];
   }
 
@@ -1369,12 +1342,12 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
   let staticSignature = '';
   function applyStatic(): void {
     if (!styled || !lib) return;
-    const signature = JSON.stringify([points.filter((p) => p.at === undefined), lines, wallLabels]);
+    const signature = JSON.stringify([points.filter((p) => p.at === undefined), lines]);
     if (signature === staticSignature) return;
     staticSignature = signature;
-    setData(lib.SOURCES.places, lib.pointsToGeoJson(points.filter(p=>p.place!=='city'), wallLabels));
-    if (lib.CITY_POINTS) setData(lib.CITY_POINTS, lib.pointsToGeoJson(points.filter(p=>p.place==='city'), wallLabels));
-    setData(lib.SOURCES.closures, lib.linesToGeoJson(lines, wallLabels));
+    setData(lib.SOURCES.places, lib.pointsToGeoJson(points.filter(p=>p.place!=='city')));
+    if (lib.CITY_POINTS) setData(lib.CITY_POINTS, lib.pointsToGeoJson(points.filter(p=>p.place==='city')));
+    setData(lib.SOURCES.closures, lib.linesToGeoJson(lines));
   }
 
   function installNetwork(network: Network | null): void {
@@ -1512,11 +1485,6 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
     return { center: ZAGREB_CENTER, zoom: options.zoom ?? l.CITY_ZOOM };
   }
 
-  let updateTileLabels: ((map: MapApi, locale: string) => void) | undefined;
-  const wallLabels = options.presentationProfile === 'public-display' || options.basemapProfile === 'prozor';
-  function refreshTileLabels(): void {
-    if (styled && map) updateTileLabels?.(map, locale ?? 'hr');
-  }
   function buildMap(l: MaplibreModule): void {
     // No WebGL2, no map: MapLibre v6 would hand back a half-built one instead of throwing (maplibre-entry.ts).
     // The throw takes the caller's no-WebGL path, so the page gets 'unavailable' and its lists.
@@ -1525,14 +1493,11 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
     // fail-closed region write. Restore its safe name once that import settles.
     labelRegion();
     const style = l.basemapStyle(theme, basemapOptions());
-    const vetted = wallLabels ? l.prepareWallStyle(style) : null;
-    updateTileLabels = vetted?.refresh;
-    const safeStyle = vetted?.style ?? style;
-    basemap = safeStyle.layers;
+    basemap = style.layers;
     const start = initialCamera(l);
     const created = new l.Map({
       container,
-      style: safeStyle as never,
+      style: style as never,
       center: start.center,
       zoom: start.zoom,
       minZoom: l.MAP_MIN_ZOOM,
@@ -1544,10 +1509,7 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
       pitchWithRotate: false,
       touchPitch: false,
       cooperativeGestures: options.cooperative === true,
-      // The collision fade: 300 ms, and on the public screen always (decision
-      // 19): a name yielding to a passing pill fades rather than blinks, and a
-      // fade is no movement across the screen.
-      fadeDuration: reduced && !options.prozor ? 0 : 300,
+      fadeDuration: reduced ? 0 : 300,
       locale: controlStrings(),
     }) as unknown as MapApi;
     map = created;
@@ -1563,8 +1525,8 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
     canvas.removeAttribute('aria-label');
     // The compact credit sits bottom-left: on the phone stage the right edge holds the zoom and the tools, and on a
     // short stage (a small phone, a landscape one) the two would collide.
-    mountAttribution(created, l);
-    const compact = profile !== MAP_PRESENTATIONS['public-display'] && options.attributionCompact === true;
+    created.addControl(new l.AttributionControl({ compact: options.attributionCompact === true, customAttribution: l.MAP_ATTRIBUTION_HTML }), 'bottom-right');
+    const compact = options.attributionCompact === true;
     if (compact) {
       // MapLibre initially expands even its compact control. Keep the full
       // credit in the native disclosure, without covering the phone's map
@@ -1575,8 +1537,8 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
     // A scale bar belongs to a map one can move; on a thumbnail it only collided with the credit (kajimafix 01.8).
     if (interactive) created.addControl(new l.ScaleControl({ maxWidth: 80, unit: 'metric' }), 'bottom-left');
     if (interactive) created.addControl(new l.NavigationControl({ showCompass: false }), 'top-right');
-    // A person's own position, under the zoom on the right: asked for only on the tap, never on load. A public wall has no owner to locate.
-    if (interactive && !options.prozor && typeof l.GeolocateControl === 'function') created.addControl(new l.GeolocateControl({ positionOptions: { enableHighAccuracy: true }, fitBoundsOptions: { maxZoom: 16 }, showAccuracyCircle: true }), 'top-right');
+    // A person's own position, under the zoom on the right: asked for only on the tap, never on load.
+    if (interactive && typeof l.GeolocateControl === 'function') created.addControl(new l.GeolocateControl({ positionOptions: { enableHighAccuracy: true }, fitBoundsOptions: { maxZoom: 16 }, showAccuracyCircle: true }), 'top-right');
     created.on('error', onMapError);
     created.on('styleimagemissing', (event) => onImageMissing(created, event));
     created.on('sourcedata', onSourceData);
@@ -1585,7 +1547,6 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
     created.on('move', onCameraMove);
     created.on('moveend', onMoveEnd);
     created.on('moveend', () => { if (map === created) writeCenterProbe(created); });
-    created.on('moveend', refreshTileLabels);
     if (options.onCamera) created.on('zoomend', () => { const camera = cameraOf(created); if (camera) options.onCamera!(camera); });
     // The one moment MapLibre has finished painting what it was given: the
     // honest place to ask it what it drew (see the probe comment above), and,
@@ -1602,15 +1563,10 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
       overlays: () => overlays,
       cityOverlays: () => cityOverlays,
       sourcePoints: (id) => sourcePoints(l, id),
-      stop: () => stop,
-      prozor: () => prozor !== null,
-      stopMarks: () => prozor?.stopMarks !== false,
-      hold: (names) => { heldNames = names; applyOverlays(); },
     });
     destroyCensus = census.destroy;
     created.on('idle', census.idle);
     created.on('render', census.settled);
-    created.on('render', census.nameTick);
     if (interactive) {
       l.bindCityMapPointer(created, l, {
         container,
@@ -1643,14 +1599,6 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
     watchTheme();
   }
 
-  function mountAttribution(created: MapApi, l: MaplibreModule): void {
-    if (attribution) created.removeControl?.(attribution);
-    const passive = profile === MAP_PRESENTATIONS['public-display'];
-    attribution = passive ? new l.StaticAttributionControl()
-      : new l.AttributionControl({ compact: options.attributionCompact === true, customAttribution: l.MAP_ATTRIBUTION_HTML });
-    created.addControl(attribution, 'bottom-right');
-  }
-
   /** The status once the basemap's tiles in view are in (or have failed):
    *  `ready` or `tiles-failed`, the moment MapLibre's 'load' used to mark
    *  before the overlays went on with the style. `loaded` is 'load' itself,
@@ -1680,14 +1628,12 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
     // every shape are built and re-tiled.
     created.addSource(l.SOURCES.network, geojson(empty));
     stopsData = empty;
-    // Keyed by the platform id, so the name hysteresis addresses one stop's
-    // name by feature state (decision 19).
     created.addSource(l.SOURCES.stops, { ...geojson(empty), promoteId: 'id' });
-    created.addSource(l.SOURCES.closures, geojson(l.linesToGeoJson(lines, wallLabels)));
-    created.addSource(l.SOURCES.places, geojson(l.pointsToGeoJson(points.filter(p=>p.place!=='city'), wallLabels)));
+    created.addSource(l.SOURCES.closures, geojson(l.linesToGeoJson(lines)));
+    created.addSource(l.SOURCES.places, geojson(l.pointsToGeoJson(points.filter(p=>p.place!=='city'))));
     if (l.CITY_POINTS) {
-      created.addSource(l.CITY_POINTS, geojson(l.pointsToGeoJson(points.filter(p=>p.place==='city'), wallLabels)));
-      created.addSource(l.CITY_PATHS, geojson(l.linesToGeoJson(cityPaths, wallLabels)));
+      created.addSource(l.CITY_POINTS, geojson(l.pointsToGeoJson(points.filter(p=>p.place==='city'))));
+      created.addSource(l.CITY_PATHS, geojson(l.linesToGeoJson(cityPaths)));
     }
     created.addSource(l.SOURCES.bodies, geojson(empty));
     created.addSource(l.SOURCES.screenStop, geojson(l.screenStopGeoJson(stop)));
@@ -1710,7 +1656,6 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
     if (ghosts !== null) putGhosts(created, l);
     for (const entry of stageLayers) putStageLayer(created, l, entry);
     styled = true;
-    refreshTileLabels();
     // A resize or a deliberate presentation can arrive before the library or
     // style finishes loading. Apply the latest request before reporting ready,
     // never certify the constructor's now-obsolete frame.
@@ -1784,7 +1729,6 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
   /** A basemap tile arriving after a failure: the basemap is back. */
   function onSourceData(event: MapEventLike): void {
     if (lib === null || event.sourceId !== lib.BASEMAP_SOURCE || event.tile === undefined) return;
-    refreshTileLabels();
     basemapFailing = false;
     if (styled && status === 'tiles-failed') setStatus('ready');
   }
@@ -1886,22 +1830,6 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
         /* a layer id the style does not carry */
       }
     }
-  }
-
-  /** The names MapLibre actually placed for one layer, once each: what the
-   *  collision pass let through, not what the tiles carry. Nothing before the
-   *  style is up, and nothing for a layer the style does not carry (asking
-   *  MapLibre about one would fire an error event, which onMapError logs as a
-   *  bug). */
-  function placedNames(layerId: string): string[] {
-    const m = map;
-    if (!m || !styled || (m.getLayer && !m.getLayer(layerId))) return [];
-    const names = new Set<string>();
-    for (const feature of m.queryRenderedFeatures(undefined, { layers: [layerId] })) {
-      const name = feature.properties.name;
-      if (typeof name === 'string' && name) names.add(name);
-    }
-    return [...names];
   }
 
   /** Re-derives the overlays for the current state and applies what changed: paint on a theme flip, filters and visibility for a selection or a mode toggle. */
@@ -2062,24 +1990,17 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
     }
   }
 
-  /** Every option the basemap is built from, in one place. A theme or locale
-   *  flip rebuilds the layer list, and before this builder existed both sites
-   *  wrote the object out by hand and dropped anything not in that literal --
-   *  a silent regression on the surface that flips theme twice a day. The
-   *  kiosk set's street-name padding rides along (basemap.ts roads_labels_major). */
   function basemapOptions(): BasemapStyleOptions {
-    return { locale, origin: deps.origin, placeLabels: options.placeLabels, profile: options.basemapProfile, ...(prozor ? { labelPadding: prozor.labelPadding, majorStreetNames: prozor.majorStreetNames !== false } : {}) };
+    return { locale, origin: deps.origin, placeLabels: options.placeLabels };
   }
 
-  /** Re-derives the basemap for the current theme and options and applies what moved: a face flip, a locale switch, a changed prozor set. */
+  /** Re-derives the basemap for the current theme and options and applies what moved: a theme or locale change. */
   function applyBasemap(): void {
     const l = lib;
     if (!map || !styled || !l) return;
-    const raw = l.basemapLayers(theme, basemapOptions());
-    const nextBasemap = wallLabels ? l.wallLabelLayers(raw).layers : raw;
+    const nextBasemap = l.basemapLayers(theme, basemapOptions());
     applyOps(map, l.styleDiff(basemap, nextBasemap));
     basemap = nextBasemap;
-    refreshTileLabels();
   }
 
   function setTheme(next: MapTheme): void {
@@ -2188,14 +2109,14 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
   const move = (center: [number, number], zoom: number, frame = false): void => {
     pendingSelectionFit = null;
     if (!styled) { pendingCamera = { center: [...center], zoom }; pendingFrame = frame; }
-    const jump = frame || reduced || profile === MAP_PRESENTATIONS['public-display'];
+    const jump = frame || reduced;
     map?.easeTo({ center, zoom, offset: frame ? [0, 0] : offsetFor(), duration: jump ? 0 : CAMERA_MS });
     if (frame) presentDeskFrame(center, zoom);
   };
 
   /** A frame move on the desk: the presented circle, read back off the camera and the map's box (D-F4). */
   function presentDeskFrame(center: [number, number], zoom: number): void {
-    if (profile !== MAP_PRESENTATIONS.desktop || prozor !== null) return;
+    if (profile !== MAP_PRESENTATIONS.desktop) return;
     const radiusM = frameRadiusFor({ lat: center[1] }, zoom, container.clientWidth, container.clientHeight);
     const next: FrameCircle | null = radiusM === null ? null : { lon: center[0], lat: center[1], radiusM };
     if (JSON.stringify(next) === JSON.stringify(deskFrame)) return;
@@ -2286,7 +2207,7 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
       lineFocus = on;
       applyOverlays();
     },
-    setCityPaths(next) { cityPaths=next; if(styled&&lib?.CITY_PATHS)setData(lib.CITY_PATHS,lib.linesToGeoJson(next,wallLabels)); },
+    setCityPaths(next) { cityPaths=next; if(styled&&lib?.CITY_PATHS)setData(lib.CITY_PATHS,lib.linesToGeoJson(next)); },
     setGhosts(next) {
       ghosts = next;
       if (styled && map && lib) putGhosts(map, lib);
@@ -2328,10 +2249,8 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
       const next=MAP_PRESENTATIONS[name],size=nextScale??next.symbolScale;
       if(next===profile&&size===scale)return;
       const rescaled=size!==scale;
-      const changedProfile = next !== profile;
       profile=next;scale=size;hitTolerance=next.hitTolerancePx;
       container.dataset.presentationProfile=name;
-      if (changedProfile && map && lib) mountAttribution(map, lib);
       if(rescaled&&map&&styled&&lib)putOverlayImages(map,lib,true);
       lastPushedSignature='';
       applyOverlays();applyCityOverlays();
@@ -2388,13 +2307,5 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
       lastPushedSignature = '';
       applyOverlays();
     },
-    setProzor(next) {
-      if (JSON.stringify(next) === JSON.stringify(prozor)) return;
-      prozor = next;
-      // The set's street-name padding lives on a basemap layer; the rest on the overlays.
-      applyBasemap();
-      applyOverlays();
-    },
-    placedNames,
   };
 }

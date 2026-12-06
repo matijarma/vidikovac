@@ -15,7 +15,7 @@
 // a blue countdown ("za 4 min") or a blue clock past the countdown horizon, a
 // timetable departure a grey clock; no word says which.
 import type { ArrivalRow } from '../../../shared/city/arrivals';
-import { CLOCK_RANGE_TAIL, type NearbyKind, type NearbyRow, type NearbyTrain, railPlaceName } from '../city/nearby';
+import { type NearbyKind, type NearbyRow, type NearbyTrain, railPlaceName } from '../city/nearby';
 import { candidateValue, REVEAL_IMMINENT_MS, type TaktCandidate } from '../../../shared/kiosk/takt';
 import type { I18n } from '../i18n/i18n';
 import { escapeAttribute as a, escapeHtml as e } from '../ui/dom/escape';
@@ -46,7 +46,7 @@ export function railTrains(row: NearbyRow): readonly NearbyTrain[] {
 /** Past this many minutes a tracked departure shows a clock, as shared/city/arrivals.ts does. */
 export const COUNTDOWN_HORIZON_MIN = 10;
 
-/** A row with no moment: the "uvijek" row, the pharmacy at night. */
+/** A row with no moment: the "uvijek" row. */
 export function isTimeless(row: Valued): boolean {
   return row.always || row.atMs === null || !Number.isFinite(row.atMs);
 }
@@ -58,8 +58,7 @@ type Valued = Pick<NearbyRow, 'id' | 'atMs' | 'always'> & { kind: NearbyKind; un
 const IMMINENT_MS = REVEAL_IMMINENT_MS;
 
 /** Each row as a takt candidate (shared/kiosk/takt.ts, brief §5.2(a)): reserved are the first and last trams, the ZET
- *  notice, the first timeless row and the first departure; a fact under way (a closure, a road
- *  state, a cut under way, a place or an exhibition open now) stands by its end, a timeless row by nothing. */
+ *  notice, the first timeless row and the first departure; a fact under way (a closure or a place open now) stands by its end, a timeless row by nothing. */
 export function rowCandidates<T extends Valued>(rows: readonly T[], now: number): Map<T, TaktCandidate> {
   const reserved = new Set<T>(rows.filter((row) => row.kind === 'first' || row.kind === 'last' || row.kind === 'notice'));
   const timeless = rows.find(isTimeless);
@@ -73,7 +72,7 @@ export function rowCandidates<T extends Valued>(rows: readonly T[], now: number)
     if (isTimeless(row)) {
       atMs = undefined;
       untilMs = undefined;
-    } else if (row.kind === 'closure' || row.kind === 'road' || cutUnderWay(row) || openNow(row)) {
+    } else if (row.kind === 'closure' || openNow(row)) {
       untilMs = row.atMs!;
     } else {
       atMs = row.atMs!;
@@ -92,20 +91,14 @@ export function rowCandidates<T extends Valued>(rows: readonly T[], now: number)
   return out;
 }
 
-/** A cut under way stands at its end (city/nearby.ts cutRows): it is now, not the day its end falls on. */
-function cutUnderWay(row: Valued): boolean {
-  return row.kind === 'cut' && row.untilMs !== undefined && row.atMs === row.untilMs;
-}
-
 /** A place open now, or an exhibition whose venue is open now: the row stands at its closing time. */
 function openNow(row: Valued): boolean {
   return row.kind === 'open' || (row.kind === 'opening' && row.detail?.kind === 'exhibit' && row.detail.openNow);
 }
 
-/** A row about now, whatever day its time falls on: a train (a departure), a road state and a cut under way (their
- *  moment is their end, as a closure's), a place or an exhibition open now (its closing time). */
+/** Train departures and places open now belong with today’s rows. */
 function aboutNow(row: NearbyRow): boolean {
-  return row.kind === 'rail' || row.kind === 'road' || openNow(row) || cutUnderWay(row);
+  return row.kind === 'rail' || openNow(row);
 }
 
 /**
@@ -199,7 +192,7 @@ export function dayLabel(row: NearbyRow, now: number, i18n: I18n): string {
   if (isTimeless(row) || row.kind === 'departure' || row.kind === 'notice' || row.kind === 'last' || row.kind === 'closure' || aboutNow(row)) return '';
   const days = daysAhead(row.atMs!, now);
   if (days <= 0) return '';
-  if (days === 1) return i18n.t('kiosk.say.tomorrow');
+  if (days === 1) return i18n.t('city.say.tomorrow');
   return (i18n.getLocale().startsWith('en') ? WEEKDAY_EN : WEEKDAY_HR).format(new Date(row.atMs!));
 }
 
@@ -211,23 +204,20 @@ export function dayLabel(row: NearbyRow, now: number, i18n: I18n): string {
  */
 export function timeLabel(row: NearbyRow, now: number, i18n: I18n): string {
   // A notice has no moment: its publish time in the time cell would read as an event then. ZET is credited instead.
-  if (row.kind === 'notice') return i18n.t('kiosk.nearby.zetSays');
-  if (isTimeless(row)) return i18n.t('kiosk.nearby.always');
+  if (row.kind === 'notice') return i18n.t('city.nearby.zetSays');
+  if (isTimeless(row)) return i18n.t('city.nearby.always');
   const atMs = row.atMs!;
   if (row.kind === 'departure' && row.live && atMs - now <= COUNTDOWN_HORIZON_MIN * 60_000) {
     const minutes = Math.max(0, Math.round((atMs - now) / 60_000));
     return minutes === 0 ? i18n.t('arrivals.now') : i18n.t('arrivals.inMinutes', { n: minutes });
   }
   // A rolling end (shared/city/closures.ts) is no end: the street is closed, "u tijeku".
-  if (row.kind === 'closure' && row.endKnown === false) return i18n.t('kiosk.nearby.ongoing');
-  const until = (end: number): string => `${i18n.t('kiosk.nearby.until')} ${daysAhead(end, now) === 0 ? clock(end) : dayMonth(end)}`;
+  if (row.kind === 'closure' && row.endKnown === false) return i18n.t('city.nearby.ongoing');
+  const until = (end: number): string => `${i18n.t('city.nearby.until')} ${daysAhead(end, now) === 0 ? clock(end) : dayMonth(end)}`;
   // DHMZ's radar sees rain near Zagreb now (R3): the row's moment is the image's, so the column says "sada".
   if (row.kind === 'rain' && row.detail?.kind === 'radar') return i18n.t('arrivals.now');
-  if (row.kind === 'closure' || row.kind === 'road') return until(atMs);
-  // A whole-day water cut has no hours to print; a cut under way says when it ends; a place open now when it closes.
-  if (row.kind === 'cut' && row.detail?.kind === 'cut' && row.detail.allDay) return i18n.t('kiosk.say.allDay');
-  if (cutUnderWay(row)) return until(row.untilMs!);
-  if (openNow(row)) return `${i18n.t('kiosk.nearby.until')} ${clock(atMs)}`;
+  if (row.kind === 'closure') return until(atMs);
+  if (openNow(row)) return `${i18n.t('city.nearby.until')} ${clock(atMs)}`;
   return clock(atMs);
 }
 
@@ -245,11 +235,8 @@ export function rowTextKinds(row: TimelineRow): { title: ExternalTextKind; sub: 
     case 'closure': return { title: 'name', sub: 'summary' };
     case 'event': return { title: 'title', sub: 'name' };
     case 'opening': return row.detail?.kind === 'exhibit' ? { title: 'title', sub: 'name' } : { title: 'name', sub: 'summary' };
-    case 'pharmacy': return { title: 'title', sub: 'address' };
     case 'rail': return { title: 'headsign', sub: 'name' };
     case 'rain': return { title: 'title', sub: 'summary' };
-    case 'cut': return { title: 'address', sub: 'summary' };
-    case 'road': return { title: 'name', sub: 'summary' };
     case 'open': return { title: 'name', sub: 'summary' };
     case 'always':
       if (row.id.startsWith('always:heritage:')) return { title: 'name', sub: 'address' };
@@ -269,9 +256,6 @@ export function vettedTimelineRow(row: TimelineRow): boolean {
       && /^(?:[A-Za-z0-9]{1,6} (?:[01]\d|2[0-3]):[0-5]\d)(?: · [A-Za-z0-9]{1,6} (?:[01]\d|2[0-3]):[0-5]\d)*$/u.test(value)) {
       return value.split(' · ').every(pair => vetExternal('headsign', pair.split(' ')[0], 'row') !== null);
     }
-    // A cut's sub is our own words and our own clock range ("bez struje 08:00–14:00"): the words are read as prose,
-    // the range by its grammar, never as a phone number.
-    if (row.kind === 'cut' && value && CLOCK_RANGE_TAIL.test(value)) return optionalExternal(subKind, value.replace(CLOCK_RANGE_TAIL, ''));
     return optionalExternal(subKind, value);
   };
   return vetExternal(kind, row.title, 'row') !== null
@@ -287,7 +271,7 @@ function railSub(row: NearbyRow, sub: string, i18n: I18n): string {
   const later = railTrains(row).slice(1);
   if (later.length === 0) return sub;
   const then = later.map((train) => `${clock(train.atMs)} ${railPlaceName(train.to)}`).join(', ');
-  return `${sub ? `${sub} · ` : ''}${i18n.t('kiosk.nearby.zatim')} ${then}`;
+  return `${sub ? `${sub} · ` : ''}${i18n.t('city.nearby.zatim')} ${then}`;
 }
 
 /** One row's markup: time cell (the time, the day word under it), the spine mark, title and sub (always present, empty when there is none). */

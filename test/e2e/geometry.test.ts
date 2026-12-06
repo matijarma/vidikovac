@@ -1,7 +1,6 @@
 // The mobile gates' rule engine has one source: e2e/geometry.ts carries the
 // thresholds and the rules, and both consumers read them from there, the
 // Playwright gate (e2e/mobile.spec.ts) by import and the production audit
-// (scripts/audit-production.mjs) through a throwaway Vite loader. This file
 // holds the numbers the plan fixes, checks that the page-side function can be
 // shipped into a browser (it may reference nothing but its argument and the
 // DOM), and keeps the two consumers from growing a copy of the rules.
@@ -130,17 +129,8 @@ describe('the page-side function in a DOM', () => {
 });
 
 describe('one source for the rules', () => {
-  const audit = read('scripts/audit-production.mjs');
   const spec = read('e2e/mobile.spec.ts');
   const thresholds = ['TYPE_FLOOR_PX', 'TARGET_MIN_PX', 'TARGET_PX', 'HEADER_MAX_PX', 'EDGE_TOLERANCE_PX', 'DESKTOP_MIN_PX', 'TYPE_FLOOR_EXEMPT'];
-
-  it('audit-production.mjs loads the rules from e2e/geometry.ts through a Vite loader and declares no threshold or rule of its own', () => {
-    expect(audit).toContain("ssrLoadModule('/e2e/geometry.ts')");
-    expect(audit).toContain("ssrLoadModule('/app/src/core/breakpoints.ts')");
-    expect(audit).toContain('ruleViolations(');
-    for (const name of thresholds) expect(audit, `${name} is imported, never redefined`).not.toMatch(new RegExp(`const ${name}\b`));
-    expect(audit, 'no type-floor walk of its own').not.toMatch(/createTreeWalker|parseFloat\([^)]*fontSize/);
-  });
 
   it('mobile.spec.ts reads the thresholds from e2e/geometry.ts and walks no text of its own', () => {
     expect(spec).toMatch(/from '\.\/geometry'/);

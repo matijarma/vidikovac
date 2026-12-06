@@ -120,8 +120,8 @@ describe('catalogs', () => {
     expect(hr.city.back).toBe('Natrag na mjesta');
     expect(en.city.back).toBe('Back to places');
     expect(hr.transport.vehiclesNow_few).toBe('{count} vozila u pokretu');
-    expect(hr.kiosk.sentence.kicker.promet).toBe('Promet');
-    expect(hr.kiosk.sentence.vehicles_few).toBe('{count} vozila');
+    expect(hr.city.sentence.kicker.promet).toBe('Promet');
+    expect(hr.city.sentence.vehicles_few).toBe('{count} vozila');
   });
   it('carries none of the keys the waves found dead', () => {
     for (const key of DEAD_KEYS) {
@@ -187,9 +187,9 @@ describe('createLanguageToggle', () => {
 // Croatian quote in the catalogue and the docs; the wall's three copies of the template agree.
 describe('the header event sentence quotes its title „like this”', () => {
   it('closes with U+201D in the catalogue, the typed family and the fallback copy', () => {
-    expect(hr.kiosk.sentence.event).toBe('{time} počinje događanje „{title}” ({venue}).');
-    expect(SENTENCE_FAMILIES.event.hr).toBe(hr.kiosk.sentence.event);
-    expect(SENTENCE_COPY_HR.event).toBe(hr.kiosk.sentence.event);
-    expect(hr.kiosk.sentence.event).not.toContain('“');
+    expect(hr.city.sentence.event).toBe('{time} počinje događanje „{title}” ({venue}).');
+    expect(SENTENCE_FAMILIES.event.hr).toBe(hr.city.sentence.event);
+    expect(SENTENCE_COPY_HR.event).toBe(hr.city.sentence.event);
+    expect(hr.city.sentence.event).not.toContain('“');
   });
 });

@@ -426,7 +426,30 @@
     "from": "from {time}",
     "ongoing": "ongoing"
   },
-  "kiosk": {
+  "motion": {
+    "note": "Each position is computed from that vehicle’s own reports, the track geometry and the timetable; ZET publishes neither heading nor speed.",
+    "direction": "towards {towards}",
+    "directionUnknown": "direction unknown",
+    "nextStop": "next stop {stop}",
+    "ahead": "then: {stops}",
+    "delay": "route delay: {word}",
+    "delayUnknown": "route delay unknown",
+    "lineUnknown": "line unknown",
+    "canvasHint": "Use the arrow keys to pick a vehicle; Escape closes the card.",
+    "vehicleList": "Vehicles in frame",
+    "listHint": "Use the arrow keys to pick a vehicle; Enter opens the card.",
+    "compass": {
+      "N": "north",
+      "NE": "north-east",
+      "E": "east",
+      "SE": "south-east",
+      "S": "south",
+      "SW": "south-west",
+      "W": "west",
+      "NW": "north-west"
+    }
+  },
+  "city": {
     "weather": {
       "humidity": "humidity {value} %",
       "wind": "wind {dir} {speed} m/s",
@@ -439,8 +462,7 @@
     },
     "say": {
       "today": "today",
-      "tomorrow": "tomorrow",
-      "allDay": "all day"
+      "tomorrow": "tomorrow"
     },
     "sentence": {
       "kicker": {
@@ -464,7 +486,6 @@
       "lastTram": "The last tram {route} leaves {time}.",
       "firstTram": "The first tram {route} leaves {time}.",
       "event": "{title} starts {time}, {venue}.",
-      "pharmacy": "24/7 duty pharmacy: {address}.",
       "always": "{name}: {text}",
       "outage": "ZET is not sending vehicle positions; timetable departures, unconfirmed.",
       "weatherTemperature": "The temperature in Zagreb is {temp}.",
@@ -481,19 +502,11 @@
       "trainAt": "{station}: train towards {to} leaves at {time}.",
       "rainAt": "Around {time} {condition}; chance {p}.",
       "forecastTomorrow": "Tomorrow {condition}, {min} to {max} °C.",
-      "supplyCutToday": "{street}: no {what} today from {from} to {until}.",
-      "supplyCutTomorrow": "{street}: no {what} tomorrow from {from} to {until}.",
-      "roadUntil": "{street}: {what} until {until}.",
       "openUntil": "{name}: open until {time}.",
       "eventLastTram": "After “{title}” the last tram {route} leaves {time}.",
       "bikesEmpty": "BAJS {station}: 0 bikes; BAJS {other}: {bikes}.",
       "airIndex": "Air quality: {word}, index {index}; station {station}.",
       "warningUntil": "DHMZ: {event} until {until}.",
-      "utility": {
-        "struja": "power",
-        "voda": "water",
-        "plin": "gas"
-      },
       "rainNow": "DHMZ radar: rain near Zagreb.",
       "bioToday": "DHMZ: {text}",
       "heatWave": "Heat wave: level {level}, {day}.",
@@ -537,42 +550,11 @@
         "benzinska": "petrol station",
         "ordinacija": "doctor’s office"
       },
-      "road": {
-        "radovi": "roadworks",
-        "regulacija": "temporary traffic regulation",
-        "zatvoreno": "closed to traffic",
-        "zastoj": "congestion"
-      },
       "rainRadar": "rain nearby"
     },
-    "paired": {
+    "transit": {
       "serviceLine": "ZET: {seen} moving, about {expected} by the timetable"
-    }
-  },
-  "motion": {
-    "note": "Each position is computed from that vehicle’s own reports, the track geometry and the timetable; ZET publishes neither heading nor speed.",
-    "direction": "towards {towards}",
-    "directionUnknown": "direction unknown",
-    "nextStop": "next stop {stop}",
-    "ahead": "then: {stops}",
-    "delay": "route delay: {word}",
-    "delayUnknown": "route delay unknown",
-    "lineUnknown": "line unknown",
-    "canvasHint": "Use the arrow keys to pick a vehicle; Escape closes the card.",
-    "vehicleList": "Vehicles in frame",
-    "listHint": "Use the arrow keys to pick a vehicle; Enter opens the card.",
-    "compass": {
-      "N": "north",
-      "NE": "north-east",
-      "E": "east",
-      "SE": "south-east",
-      "S": "south",
-      "SW": "south-west",
-      "W": "west",
-      "NW": "north-west"
-    }
-  },
-  "city": {
+    },
     "bikeCount_one": "{count} bike",
     "bikeCount_other": "{count} bikes",
     "bikeCountUnknown": "– bikes",

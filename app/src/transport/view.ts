@@ -398,7 +398,7 @@ export interface StopDetailData {
    *  numbers and that the times are the timetable's (arrivals.noteReduced, filled by transport/workspace.ts). */
   serviceNote?: string;
   /** ZET sends no positions (shared/city/service-state.ts positionsUnavailable: down or unconfirmed, upgrade U0): the
-   *  sheet claims no estimate and no vehicle count, and says so once with the wall's own note (kiosk.nearby.outageNote). */
+   *  sheet claims no estimate and no vehicle count, and says so once with the wall's own note (city.nearby.outageNote). */
   positionsUnavailable?: boolean;
 }
 
@@ -492,7 +492,7 @@ function arrivalsSection(i18n: I18n, d: StopDetailData): string {
     .join('');
   // While ZET sends no positions no row is an estimate, so the note says what the times are instead of naming the
   // estimate's source ("Procjena iz ZET-ovih podataka…"; round 1 desktop F3, phone F2), with rows or without.
-  const outage = d.positionsUnavailable ? `<p class="t-note" data-testid="stop-outage">${esc(i18n.t('kiosk.nearby.outageNote'))}</p>` : '';
+  const outage = d.positionsUnavailable ? `<p class="t-note" data-testid="stop-outage">${esc(i18n.t('city.nearby.outageNote'))}</p>` : '';
   // A board still on its way holds the room its three lead rows will take (Sada's held list does the same,
   // city/nearby-markup.ts RESERVED_NEARBY_ROW), so the routes under it stand still when the rows land instead of
   // being pushed down by them; the loading word stays for a reader who cannot see the reserved rows.

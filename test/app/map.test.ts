@@ -510,7 +510,7 @@ describe('the city places’ marks', () => {
 
   it('draws no venue whose name is empty or refused: a disc on a map that names places is never a bare count', () => {
     const place = (id: string, title: string, props: Record<string, string | number | boolean>) => ({ id, lon: 15.97, lat: 45.81, title, place: 'city' as const, props });
-    const fc = pointsToGeoJson([place('culture-1', '', { category: 'culture', badge: '4', eventCount: 4 }), place('culture-2', 'Gavella', { category: 'culture', badge: '1', eventCount: 1 }), place('bajs-1', '', { category: 'bikes', badge: '7' }), place('air-1', '', { category: 'air', badge: '' })], false);
+    const fc = pointsToGeoJson([place('culture-1', '', { category: 'culture', badge: '4', eventCount: 4 }), place('culture-2', 'Gavella', { category: 'culture', badge: '1', eventCount: 1 }), place('bajs-1', '', { category: 'bikes', badge: '7' }), place('air-1', '', { category: 'air', badge: '' })]);
     expect(fc.features.map((f) => f.properties.id)).toEqual(['culture-2', 'bajs-1', 'air-1']);
   });
 

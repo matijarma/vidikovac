@@ -169,7 +169,7 @@ describe('the sentence card', () => {
   it('writes one sentence with its kicker from the facts of this place when the page gives none', () => {
     const card = renderGradSada(ctx()).querySelector<HTMLElement>('article[data-testid=sada-sentence]')!;
     expect(['promet', 'kultura', 'vrijeme', 'bicikli', 'nocas', 'radovi']).toContain(card.dataset.kicker);
-    expect(text(card.querySelector('.sada-kicker'))).toBe(hr.kiosk.sentence.kicker[card.dataset.kicker as keyof typeof hr.kiosk.sentence.kicker]);
+    expect(text(card.querySelector('.sada-kicker'))).toBe(hr.city.sentence.kicker[card.dataset.kicker as keyof typeof hr.city.sentence.kicker]);
     const sentence = text(card.querySelector('.sada-sentence-text'));
     expect(sentence.length).toBeGreaterThan(0);
     expect(sentence.length).toBeLessThanOrEqual(80);
@@ -183,7 +183,7 @@ describe('the sentence card', () => {
     expect(text(card)).toBe('KulturaU 20:00 počinje koncert na Trgu.');
     expect(renderGradSada(ctx({ sentence: null })).querySelector('[data-testid=sada-sentence]')).toBeNull();
     const english = renderGradSada(ctx({ i18n: createDefaultI18n('en'), sentence }));
-    expect(text(english.querySelector('.sada-kicker'))).toBe(en.kiosk.sentence.kicker.kultura);
+    expect(text(english.querySelector('.sada-kicker'))).toBe(en.city.sentence.kicker.kultura);
   });
 });
 
@@ -206,8 +206,8 @@ describe('the state note', () => {
   };
 
   it.each([
-    ['down', zetWith({ status: 'down', items: [] }), hr.kiosk.nearby.outageNote],
-    ['unconfirmed (the feed twelve minutes old)', zetWith({ sourceUpdatedAt: iso(NOW - 12 * 60_000) }), hr.kiosk.nearby.outageNote],
+    ['down', zetWith({ status: 'down', items: [] }), hr.city.nearby.outageNote],
+    ['unconfirmed (the feed twelve minutes old)', zetWith({ sourceUpdatedAt: iso(NOW - 12 * 60_000) }), hr.city.nearby.outageNote],
     ['silent', zetWith({}, { state: 'silent', seen: 2, expected: 460 }), 'ZET: u pokretu 2 vozila, po voznom redu oko 460. Polasci su iz voznog reda, bez potvrde vozila.'],
     ['reduced (the two numbers alone: a live row stays live)', zetWith({}, { state: 'reduced', seen: 96, expected: 247 }), 'ZET: u pokretu 96 vozila, po voznom redu oko 250'],
   ])('shows exactly one note while ZET is %s, at the head of the departures and in no row', (_state, zet, want) => {
@@ -357,18 +357,6 @@ describe('a breadth mark\'s row on Karta (F5: the yellow dot opens its row)', ()
     expect(el.querySelector('.city-kicker')!.compareDocumentPosition(el.querySelector('h3')!) & FOLLOWING).toBeTruthy();
     expect(el.querySelector('a')).toBeNull();
     expect(nearbyTitleKind(OPEN)).toBe('name');
-  });
-
-  it('a road state: until when, the road and the state in plain words', () => {
-    const road: NearbyRow = {
-      id: 'road:hak1', kind: 'road', atMs: at('2026-09-11T20:00:00'), always: false, title: 'Savska cesta', sub: 'zatvoreno za promet',
-      live: false, source: 'hak', map: point(15.968, 45.801), detail: { kind: 'road', state: 'zatvoreno' },
-    };
-    const el = detail(road)!;
-    expect(el.dataset.kind).toBe('road');
-    expect(text(el.querySelector('.city-kicker'))).toBe('do 20:00 · zatvoreno za promet');
-    expect(text(el.querySelector('h3'))).toBe('Savska cesta');
-    expect(el.querySelector('a')).toBeNull();
   });
 
   it('an exhibition carries the list row\'s own link into Događanja', () => {

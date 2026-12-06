@@ -3,12 +3,6 @@ export type MapMode = 'map' | 'schema';
 
 export const MAP_MODE_STORAGE_KEY = 'kajima:map-mode:v1';
 
-/** A standing kiosk override; Prozor has no scene rotation or chapter pin. */
-export function parseKioskMapMode(search: string): MapMode | null {
-  const value = new URLSearchParams(search).get('prikaz');
-  return value === 'shema' ? 'schema' : value === 'karta' ? 'map' : null;
-}
-
 export interface MapModeStore {
   snapshot(): MapMode;
   set(mode: MapMode): void;

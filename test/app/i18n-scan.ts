@@ -11,7 +11,7 @@
 //   - a local wrapper such as `const t = (key) => escapeHtml(i18n.t(\`presentation.${key}\`))`
 //     (app/src/experience/presentation.ts; the prefix is read from the wrapper) or the
 //     pass-through `const t = (key) => i18n.t(key)` of app/src/common/strings.ts;
-//   - app/src/common/strings.ts `group('name', ['a', …])` (kiosk.name.a), `forms('name', 'base')`
+//   - app/src/common/strings.ts `group('name', ['a', …])` (city.name.a), `forms('name', 'base')`
 //     (a plural base) and `record([...], (k) => \`prefix${k}\`)`;
 //   - `tr(i18n, 'k')` (transport.k), `trPlural(i18n, 'base', n)` (a plural base under
 //     transport.) and `ct(i18n, 'k')` (city.k: app/src/city/strings.ts is the thin adapter over
@@ -71,7 +71,7 @@ export const DYNAMIC_PREFIXES: readonly string[] = Object.freeze([
  *  the wall, code entry, landing page, sessions and Sigurnost with their keys: 473 remained, so the floor is 400. */
 export const MIN_I18N_KEYS = 400;
 
-/** Files whose group()/forms()/record() helpers build kiosk keys. */
+/** Files whose group()/forms()/record() helpers build city keys. */
 const STRINGS_FILES = new Set(['app/src/common/strings.ts']);
 /** Helper definitions whose inner `.t(…)` is their implementation, not a reference. */
 const STRINGS_HELPERS = new Set(['group', 'forms', 'record']);
@@ -220,7 +220,7 @@ export function scanI18nSource(file: string, source: string, into: I18nScan = em
           readKey(args[1], { ...sinkFor(node, 'ct', '', 'cityWords'), dynamic: () => {}, unresolved: () => {} });
         }
         else if (stringsFile && (name === 'group' || name === 'forms') && args[0] && ts.isStringLiteral(args[0])) {
-          const prefix = `kiosk.${args[0].text}.`;
+          const prefix = `city.${args[0].text}.`;
           if (name === 'group' && args[1] && ts.isArrayLiteralExpression(args[1])) {
             for (const el of args[1].elements) readKey(el as ts.Expression, sinkFor(el, 'group', prefix, 'keys'));
           } else if (name === 'forms') readKey(args[1], sinkFor(node, 'forms', prefix, 'plurals'));

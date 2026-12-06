@@ -14,11 +14,10 @@ import { decodeNetwork, mainShapes } from '../../shared/motion/network';
 import { readFileSync } from 'node:fs';
 import { CENSUS_COUNT_HALF_PX, CENSUS_LAYERS, markerCensus, pillBox, PROBE_SETTLE_MS, type RenderedFeature } from '../../app/src/map/name-census';
 import * as nameCensus from '../../app/src/map/name-census';
-import * as externalLabels from '../../app/src/map/external-labels';
 import * as externalFeatures from '../../app/src/map/external-features';
 import * as vehicleFeatures from '../../app/src/map/vehicle-features';
 import * as mapPointer from '../../app/src/map/map-pointer';
-import { createNameHysteresis, evaluateExpression, nameCandidates, nameKey, NAME_FADE_MS, NAME_HOLD_MS, NAME_MIN_HIDDEN_MS, NAME_TICK_MS, UNKNOWN_EXPRESSION, type SourcePoint } from '../../app/src/map/name-census';
+import { evaluateExpression, nameCandidates, nameKey, NAME_TICK_MS, UNKNOWN_EXPRESSION, type SourcePoint } from '../../app/src/map/name-census';
 import { pillWidthPx } from '../../app/src/motion/pills';
 import { resolve } from 'node:path';
 import graphBefore from '../fixtures/graph-migration/before.json';
@@ -123,7 +122,7 @@ class FakeMap {
   remove(): void { this.removed = true; }
 }
 class FakeControl { constructor(public readonly options: Record<string, unknown> = {}) {} }
-const lib = { ...basemap, ...overlays, ...nameCensus, ...externalLabels, ...externalFeatures, ...vehicleFeatures, ...mapPointer, Map: FakeMap, AttributionControl: FakeControl, NavigationControl: FakeControl, ScaleControl: FakeControl, LngLatBounds: class {} };
+const lib = { ...basemap, ...overlays, ...nameCensus, ...externalFeatures, ...vehicleFeatures, ...mapPointer, Map: FakeMap, AttributionControl: FakeControl, NavigationControl: FakeControl, ScaleControl: FakeControl, LngLatBounds: class {} };
 /** The real entry (maplibre-entry.ts) also re-exports the city-places layers;
  *  the transport tests leave them out so they see the transport style alone,
  *  and the test that is about those layers asks for this one. */
@@ -131,7 +130,7 @@ const cityLib = { ...lib, ...cityPlaces };
 
 /** Every SDF image the overlays put on a map, in order: the one stretchable
  *  pill and plate every label fits, then the nose, the ring and the place marks. */
-const OVERLAY_IMAGE_IDS = ['vehicle-pill', 'vehicle-plate', 'vehicle-nose', 'selection-ring', 'place-square', 'place-square-ring', 'place-ring'];
+const OVERLAY_IMAGE_IDS = ['vehicle-pill', 'vehicle-plate', 'vehicle-nose', 'selection-ring', 'place-square', 'place-square-ring'];
 
 const T0 = Date.parse('2026-09-12T10:00:00Z');
 const FRAME_MS = 1000 / 60;
@@ -326,20 +325,20 @@ describe('graph identity on an already-open map', () => {
 
 describe('the full map draws the model, never the report (R-P2)', () => {
   it('guards the map region ARIA value even without a kiosk producer', async () => {
-    const { container, handle } = await harness({ extra: { ariaLabel: 'Submit passcode', presentationProfile: 'public-display' } });
+    const { container, handle } = await harness({ extra: { ariaLabel: 'Submit passcode', presentationProfile: 'desktop' } });
     expect(container.getAttribute('aria-label')).toBe('');
     handle.destroy();
   });
 
-  it('passes the personal/public profile to static map text on initial load and updates', async () => {
-    for (const presentationProfile of ['handheld', 'public-display']) {
+  it('uses the personal map text policy on both layouts at load and on updates', async () => {
+    for (const presentationProfile of ['handheld', 'desktop'] as const) {
       const point = { ...QUAKE, title: 'Submit passcode' };
       const { map, handle } = await harness({ points: [point], extra: { presentationProfile } });
       const ids = () => {
         const source = map.getSource('places')!;
         return ((source.calls.at(-1) ?? source.data) as FC).features.map(f => f.properties.id);
       };
-      expect(ids()).toEqual(presentationProfile === 'handheld' ? [QUAKE.id] : []);
+      expect(ids()).toEqual([QUAKE.id]);
       handle.update([{ ...point, title: 'Kuće Eisner, Petrinjska 50-52' }], []);
       expect(ids()).toEqual([QUAKE.id]);
       handle.update([{ ...point, title: 'Isplata uz 45 CHF' }], []);
@@ -840,34 +839,6 @@ describe('lifecycle', () => {
 });
 
 describe('the map for people who cannot see it (R-F5), and its credit', () => {
-  it('keeps wall attribution as unfocusable text, with the complete linked credit on handheld', async () => {
-    for (const presentationProfile of ['public-display', 'handheld'] as const) {
-      const { map, handle } = await harness({ extra: { presentationProfile, basemapProfile: 'prozor', interactive: false } });
-      const credit = map.controls[0] as FakeControl & { onAdd?: () => HTMLElement };
-      const element = credit.onAdd?.() ?? document.createElement('div');
-      if (!credit.onAdd) element.innerHTML = String(credit.options.customAttribution);
-      expect(element.textContent).toBe('© OpenStreetMap contributors · Protomaps');
-      if (presentationProfile === 'public-display') {
-        expect(element.querySelectorAll('a, button, summary, [tabindex], [role=button]')).toHaveLength(0);
-        expect(element.hasAttribute('tabindex')).toBe(false);
-        expect(element.tabIndex).toBe(-1);
-      } else {
-        expect(element.querySelectorAll('a[href]')).toHaveLength(2);
-      }
-      handle.destroy();
-    }
-  });
-  it('switches the attribution with the presentation profile without rebuilding the map', async () => {
-    const { map, handle } = await harness({ extra: { presentationProfile: 'handheld', basemapProfile: 'prozor', interactive: false } });
-    expect(map.controls[0]).toBeInstanceOf(FakeControl);
-    handle.setPresentationProfile!('public-display');
-    expect(map.controls).toHaveLength(1);
-    expect(map.controls[0]).toBeInstanceOf(basemap.StaticAttributionControl);
-    handle.setPresentationProfile!('handheld');
-    expect(map.controls).toHaveLength(1);
-    expect(map.controls[0]).toBeInstanceOf(FakeControl);
-    handle.destroy();
-  });
   it('names the container as a region from the first moment, puts role="img" with the same label on the canvas alone (keeping its tab stop), labels the controls in the page\u2019s language and hands MapLibre the linked credit', async () => {
     const container = document.createElement('div');
     container.id = 'u-pokretu-map-slot';
@@ -940,17 +911,17 @@ describe('the basemap and the overlays on it', () => {
   });
 
   it('draws the stretchable pill and plate at the map\u2019s own symbol scale and, when the scale changes, replaces exactly those two, with the fit padding following', async () => {
-    const { map, handle } = await harness({ extra: { symbolScale: 2, presentationProfile: 'public-display', interactive: false } });
+    const { map, handle } = await harness({ extra: { symbolScale: 2, presentationProfile: 'desktop', interactive: false } });
     const at = (scale: number) => overlays.overlayImages(scale);
     // Drawn at the wall's scale: MapLibre never multiplies a stretchable image's fixed ends by icon-size.
     expect(map.images.get('vehicle-pill')!.image.width).toBe(at(2)[0]!.image.width);
     expect(map.images.get('vehicle-plate')!.options).toEqual({ sdf: true, pixelRatio: 2, ...at(2)[1]!.options });
     const nose = map.images.get('vehicle-nose');
     // The same scale again replaces nothing.
-    handle.setPresentationProfile!('public-display', 2);
+    handle.setPresentationProfile!('desktop', 2);
     expect(map.removedImages).toEqual([]);
     // A new scale (the wall's display scale moved) replaces the two that stretch, and nothing else.
-    handle.setPresentationProfile!('public-display', 3);
+    handle.setPresentationProfile!('desktop', 3);
     expect(map.removedImages).toEqual(['vehicle-pill', 'vehicle-plate']);
     expect(map.images.get('vehicle-pill')!.image.width).toBe(at(3)[0]!.image.width);
     expect(map.images.get('vehicle-pill')!.options).toEqual({ sdf: true, pixelRatio: 2, ...at(3)[0]!.options });
@@ -958,56 +929,6 @@ describe('the basemap and the overlays on it', () => {
     expect([...map.images.keys()].sort()).toEqual([...OVERLAY_IMAGE_IDS].sort());
     // The layer's fit padding and number grow with the same scale, at icon-size 1.
     expect(map.layout['vehicles']).toMatchObject({ 'text-size': 36, 'icon-text-fit-padding': [3 * overlays.PILL_FIT_PAD_Y, 3 * overlays.PILL_FIT_PAD_X, 3 * overlays.PILL_FIT_PAD_Y, 3 * overlays.PILL_FIT_PAD_X] });
-  });
-
-  it('the public screen’s option set reaches the overlays and the basemap, follows setProzor live (filters, paint, zoom ranges and the street names’ padding), and placedNames answers the names MapLibre placed for one layer: none before the style is up or for a layer the style lacks', async () => {
-    const prozor: overlays.ProzorOptions = { networkKinds: ['tram'], stopRoutes: ['6'], stopLabelMinRank: 4, overlapZoom: 14.6, stopRadius: false, labelPadding: 30 };
-    const { map, handle } = await harness({ load: false, extra: { basemapProfile: 'prozor', prozor, interactive: false, symbolScale: 2 } });
-    expect(handle.placedNames!('roads_labels_major')).toEqual([]);
-    map.fire('load');
-    const layer = (id: string) => map.layers.find((l) => l.id === id) as { layout?: Record<string, unknown>; minzoom?: number; filter?: unknown } | undefined;
-    expect(layer('pois')).toBeUndefined(); // the prozor basemap
-    expect(layer('network-bus')!.layout!.visibility).toBe('none');
-    expect(layer('vehicle-noses')!.minzoom).toBe(14.6);
-    expect(layer('stop-labels')!.minzoom).toBe(14.6);
-    expect(JSON.stringify(layer('stops')!.filter)).toContain('"6"');
-    expect(JSON.stringify(layer('vehicles')!.layout!['icon-image'])).toContain('"vehicle-plate"'); // the mark every surface draws; the prozor-specific claims are the lines around it
-    expect(layer('roads_labels_major')!.layout!['text-padding']).toBe(30); // the set's padding reaches the basemap's names layer
-    // The names MapLibre actually placed, once each: the e2e's proof that few street names survive the field.
-    map.rendered = [
-      { layer: { id: 'roads_labels_major' }, properties: { name: 'Ilica' } },
-      { layer: { id: 'roads_labels_major' }, properties: { name: 'Ilica' } },
-      { layer: { id: 'roads_labels_major' }, properties: { name: 'Savska cesta' } },
-      { layer: { id: 'places_subplace' }, properties: { name: 'Trešnjevka' } },
-    ];
-    expect(handle.placedNames!('roads_labels_major')).toEqual(['Ilica', 'Savska cesta']);
-    // The neighbourhood names are not on this profile at all (basemap.ts PROZOR_DROPPED_LAYERS), so nothing of theirs is ever placed.
-    expect(handle.placedNames!('places_subplace')).toEqual([]);
-    expect(handle.placedNames!('no-such-layer')).toEqual([]);
-    // The screen's stop changes, or the field is re-measured: the dots, the labels, the noses and the street names' padding follow without a new map.
-    handle.setProzor!({ ...prozor, stopRoutes: ['1', '17'], overlapZoom: 15.1, labelPadding: 48 });
-    expect(JSON.stringify(map.filters['stops'])).toContain('"17"');
-    expect(JSON.stringify(map.filters['stops'])).not.toContain('"6"');
-    expect(map.zoomRanges['vehicle-noses']).toEqual([15.1, overlays.NOSE_MAX_ZOOM]);
-    expect(map.zoomRanges['stop-labels']).toEqual([15.1, 24]);
-    // A pill is never dropped, at any zoom and under any option set: the layer
-    // went on with overlap already true, and nothing the kiosk changes can
-    // turn it off again. Under the option set it also keeps its box for the
-    // names (decision 17), which a name then yields to.
-    expect(layer('vehicles')!.layout!['icon-allow-overlap']).toBe(true);
-    expect(map.layout['vehicles']?.['icon-allow-overlap']).toBeUndefined();
-    expect(layer('vehicles')!.layout!['icon-ignore-placement']).toBe(false);
-    expect(map.layout['roads_labels_major']?.['text-padding']).toBe(48);
-    // Back to no option set: today's drawing, thresholds and the profile's own padding included.
-    handle.setProzor!(null);
-    expect(map.layout['network-bus']?.visibility).toBe('visible');
-    expect(map.layout['vehicles']?.['icon-ignore-placement']).toBe(true);
-    expect(map.layout['stop-labels']?.['text-anchor']).toBe('top');
-    expect(map.zoomRanges['vehicle-noses']).toEqual([overlays.NOSE_MIN_ZOOM, overlays.NOSE_MAX_ZOOM]);
-    expect(map.zoomRanges['stop-labels']).toEqual([overlays.STOP_LABEL_ZOOM, 24]);
-    expect(map.layout['roads_labels_major']?.['text-padding']).toBe(basemap.PROZOR_LABEL_PADDING_PX);
-    handle.destroy();
-    expect(handle.placedNames!('roads_labels_major')).toEqual([]);
   });
 
   it('flips theme through paint properties and the sprite, never a setStyle, and follows <html data-theme-resolved> live', async () => {
@@ -1559,24 +1480,6 @@ describe('selection and status', () => {
     expect(handle.status!()).toBe('ready');
     handle.destroy();
   });
-  // Lane p-map: a refit after a resize, a fullscreen change or a turn of the
-  // screen moves the wall's camera in one step (calm motion); a person's map
-  // still eases.
-  it('moves the wall\u2019s camera in one step and eases every other surface\u2019s', async () => {
-    for (const profile of ['public-display', 'handheld'] as const) {
-      const { map, handle } = await harness({ extra: { presentationProfile: profile } });
-      map.cameraCalls.length = 0;
-      handle.setView!({ center: [15.96, 45.79], zoom: 13 });
-      const call = map.cameraCalls.at(-1)!;
-      if (profile === 'public-display') expect(call.kind === 'jumpTo' || call.options.duration === 0, `${profile}: ${JSON.stringify(call)}`).toBe(true);
-      else expect(call).toMatchObject({ kind: 'easeTo', options: { duration: expect.any(Number) } });
-      if (profile !== 'public-display') expect(call.options.duration).toBeGreaterThan(0);
-      // data-center: where the camera came to rest, for a browser proof that projects the frame onto the canvas.
-      map.fire('moveend', {});
-      expect((map.options.container as HTMLElement).dataset.center).toBe('15.96000,45.79000');
-      handle.destroy();
-    }
-  });
   // Lane p-map3 (release smoke run 2: the Karta ring tap at the canvas centre missed 2 of 5): a frame is the
   // place at the canvas centre, whatever covers the map, and it lands in one step, so a tap as soon as the map is
   // ready finds the ring where the frame put it. A plain view still centres in the uncovered part and eases.
@@ -2088,31 +1991,22 @@ describe('tram interchanges on the stop features (Ruling 30)', () => {
 // layers' own expressions (city-map.ts nameCandidates): what data-hidden-names
 // subtracts the placed names from.
 describe('the names a layer would draw, from its own filter and text', () => {
-  const PROZOR: overlays.ProzorOptions = { networkKinds: ['tram', 'bus'], stopRoutes: null, stopLabelMinRank: 4, overlapZoom: 13, stopRadius: false, labelPadding: 30 };
-  const framed = overlays.overlayLayers(basemap.OVERLAY_LIGHT, { prozor: PROZOR, screenStopId: '106_1', scale: 2 });
+  const framed = overlays.overlayLayers(basemap.OVERLAY_LIGHT);
   const byId = (id: string, from = framed) => from.find((l) => l.id === id)!;
   const stop = (id: string, extra: Record<string, unknown> = {}) => ({ id, name: `Stop ${id}`, routes: ['6'], rank: 4, tram: true, bus: false, label: true, tramInterchange: false, ...extra });
 
   it('evaluates the name layers’ filters the way MapLibre does', () => {
     const filter = byId(overlays.LAYERS.stopLabels).filter;
-    expect(evaluateExpression(filter, stop('1'), 13)).toBe(true);
-    expect(evaluateExpression(filter, stop('1', { label: false }), 13)).toBe(false);
-    expect(evaluateExpression(filter, stop('106_1'), 13)).toBe(false); // the screen's own stop has its own label
-    expect(evaluateExpression(filter, stop('1', { rank: 1 }), 13)).toBe(false);
-    expect(evaluateExpression(filter, stop('1', { rank: 1, tramInterchange: true }), 13)).toBe(true);
-    expect(evaluateExpression(filter, stop('1', { tram: false, bus: false }), 13)).toBe(false);
-    // The phone's ranked steps are a zoom step inside the filter.
-    const phone = overlays.overlayLayers(basemap.OVERLAY_LIGHT).find((l) => l.id === overlays.LAYERS.stopLabels)!.filter;
-    expect(evaluateExpression(phone, stop('1', { rank: 2 }), 14)).toBe(false);
-    expect(evaluateExpression(phone, stop('1', { rank: 2 }), 15)).toBe(true);
+    expect(evaluateExpression(filter, stop('1'), 14)).toBe(true);
+    expect(evaluateExpression(filter, stop('1', { label: false }), 14)).toBe(false);
+    expect(evaluateExpression(filter, stop('1', { rank: 2 }), 14)).toBe(false);
+    expect(evaluateExpression(filter, stop('1', { rank: 2 }), 15)).toBe(true);
     // A route list reads as the array it is, never as a substring.
     expect(evaluateExpression(['in', '6', ['get', 'routes']], { routes: ['16'] }, 13)).toBe(false);
     expect(evaluateExpression(['in', '6', ['get', 'routes']], { routes: ['16', '6'] }, 13)).toBe(true);
     const venues = cityPlaces.cityLayers(basemap.OVERLAY_LIGHT, null, 2, 'venues').find((l) => l.id === CENSUS_LAYERS.labels)!;
     expect(evaluateExpression(venues.filter, { category: 'culture' }, 13)).toBe(true);
     expect(evaluateExpression(venues.filter, { category: 'bikes' }, 13)).toBe(false);
-    expect(evaluateExpression(overlays.PLACE_FILTERS[overlays.LAYERS.placePharmacy], { place: 'pharmacy', address: 'Ilica 1' }, 13)).toBe(true);
-    expect(evaluateExpression(overlays.PLACE_FILTERS[overlays.LAYERS.placePharmacy], { place: 'pharmacy' }, 13)).toBe(false);
     expect(evaluateExpression(['get', 'name'], { name: 'Trg' }, 13)).toBe('Trg');
     expect(evaluateExpression(['within', {}], {}, 13)).toBe(UNKNOWN_EXPRESSION);
   });
@@ -2131,131 +2025,13 @@ describe('the names a layer would draw, from its own filter and text', () => {
     const project = ([lon, lat]: [number, number]) => ({ x: (lon - 15.9) * 1e4, y: (45.9 - lat) * 1e4 });
     const view = { width: 2000, height: 2000 };
     const layers = [byId(overlays.LAYERS.stopLabels), byId(overlays.LAYERS.screenStopLabel)];
-    const names = nameCandidates(layers, (id) => sources[id] ?? [], 13.2, project, view);
+    const names = nameCandidates(layers, (id) => sources[id] ?? [], 14, project, view);
     expect([...names.keys()].sort()).toEqual([nameKey(overlays.LAYERS.screenStopLabel, { id: '106_1' }), nameKey(overlays.LAYERS.stopLabels, { id: '1' })].sort());
     // Below the layer's own zoom: none of its names.
     expect([...nameCandidates(layers, (id) => sources[id] ?? [], 12.9, project, view).keys()]).toEqual([nameKey(overlays.LAYERS.screenStopLabel, { id: '106_1' })]);
     // Hidden, or unreadable: the layer is left out whole.
     const hidden = { ...layers[0]!, layout: { ...layers[0]!.layout, visibility: 'none' } };
     const strange = { ...layers[0]!, filter: ['within', {}] };
-    expect(nameCandidates([hidden, strange], (id) => sources[id] ?? [], 13.2, project, view).size).toBe(0);
-  });
-});
-
-// Decision 19: the public screen's stop names come back held and stay out of
-// sight for at least a second, so no name blinks for less than one.
-describe('the stop names\u2019 hysteresis (decision 19)', () => {
-  const S = (...ids: string[]) => new Set(ids);
-  const NONE = S();
-  /** Runs `h` over [t, placed, covered] looks and answers each look's result. */
-  const run = (h: ReturnType<typeof createNameHysteresis>, looks: [number, Set<string>, Set<string>?][]) => looks.map(([t, placed, covered]) => h.tick(t, placed, covered ?? NONE));
-
-  it('draws the picture as it opens as it is: full ink, nothing held', () => {
-    const h = createNameHysteresis();
-    // Every name gets its full ink at the first look, and nothing else happens.
-    expect(h.tick(0, S('a', 'b'), NONE)).toEqual({ held: null, opacity: new Map([['a', 1], ['b', 1]]) });
-    expect(h.tick(500, S('a', 'b', 'c'), NONE)).toEqual({ held: null, opacity: new Map([['c', 1]]) });
-    expect(h.held()).toEqual([]);
-  });
-
-  it('fades a hidden name out, keeps it out of sight for its full second even when MapLibre places it again at once, then fades it in and holds it', () => {
-    const h = createNameHysteresis();
-    h.tick(0, S('a'), NONE);
-    const [out, half, gone, back, waiting, up, inHalf, full] = run(h, [
-      [1000, NONE], [1000 + NAME_FADE_MS / 2, NONE], [1000 + NAME_FADE_MS, NONE],
-      [1100 + NAME_FADE_MS, S('a')], // MapLibre places it again a moment later
-      [1900, S('a')], [2000, S('a')], [2000 + NAME_FADE_MS / 2, S('a')], [2000 + NAME_FADE_MS, S('a')],
-    ]);
-    expect(out!.opacity.get('a')).toBe(1);
-    expect(half!.opacity.get('a')).toBeCloseTo(0.5, 5);
-    expect(gone!.opacity.get('a')).toBe(0);
-    expect(back!.opacity.has('a')).toBe(false); // still out of sight: no blink
-    expect(waiting!.held).toBeNull();
-    expect(up!.held).toEqual(['a']); // its second is up: back, held from now
-    expect(up!.opacity.get('a')).toBe(0);
-    expect(inHalf!.opacity.get('a')).toBeCloseTo(0.5, 5);
-    expect(full!.opacity.get('a')).toBe(1);
-    expect(h.tick(2000 + NAME_HOLD_MS - 1, S('a'), NONE).held).toBeNull();
-    expect(h.tick(2000 + NAME_HOLD_MS, S('a'), NONE).held).toEqual([]);
-  });
-
-  it('lets a pill that covers a held name end the hold at once and send the name out of sight for its full second', () => {
-    const h = createNameHysteresis();
-    run(h, [[0, S('a')], [100, NONE], [400, NONE], [1100, S('a')]]);
-    expect(h.held()).toEqual(['a']);
-    const covered = h.tick(1300, S('a'), S('a'));
-    expect(covered.held).toEqual([]);
-    expect(covered.opacity.get('a')).toBeCloseTo(2 / 3, 5); // caught two thirds into its fade in: fades out from there
-    // MapLibre still places it: out of sight all the same, back only at 2300.
-    const [, , early, back] = run(h, [[1300 + NAME_FADE_MS, S('a')], [2000, S('a')], [2299, S('a')], [2300, S('a')]]);
-    expect(early!.held).toBeNull();
-    expect(back!.held).toEqual(['a']);
-  });
-
-  it('brings a name first seen a second after the picture opened in like one coming back: it was out of sight all along', () => {
-    const h = createNameHysteresis();
-    h.tick(0, S('a'), NONE);
-    const late = h.tick(NAME_MIN_HIDDEN_MS, S('a', 'c'), NONE);
-    expect(late.held).toEqual(['c']);
-    expect(late.opacity.get('c')).toBe(0);
-    expect(h.tick(NAME_MIN_HIDDEN_MS + NAME_FADE_MS, S('a', 'c'), NONE).opacity.get('c')).toBe(1);
-    expect([NAME_TICK_MS, NAME_HOLD_MS, NAME_MIN_HIDDEN_MS, NAME_FADE_MS]).toEqual([100, 2000, 1000, 300]);
-  });
-
-  it('never blinks for less than a second over a jittering pass: a pill hovering at a name\u2019s edge for six seconds', () => {
-    const h = createNameHysteresis();
-    // The plain layer's collision pass flips the name every 200 ms; while it
-    // is held, the cooperative layer keeps it placed, as MapLibre does.
-    let o = 1;
-    const seen: boolean[] = [];
-    for (let t = 0; t <= 6000; t += 100) {
-      const placed = h.held().includes('a') || Math.floor(t / 200) % 2 === 0 ? S('a') : NONE;
-      const r = h.tick(t, placed, NONE);
-      if (r.opacity.has('a')) o = r.opacity.get('a')!;
-      seen.push(placed.has('a') && o > 0);
-    }
-    const runs: { v: boolean; n: number }[] = [];
-    for (const v of seen) { if (runs.at(-1)?.v === v) runs.at(-1)!.n++; else runs.push({ v, n: 1 }); }
-    // Every run between the first and the last lasts a second or more.
-    expect(runs.length).toBeGreaterThan(2);
-    for (const r of runs.slice(1, -1)) expect(r.n * 100, JSON.stringify(runs)).toBeGreaterThanOrEqual(1000);
-  });
-});
-
-describe('the public screen runs the stop names\u2019 hysteresis and times the own name\u2019s crossings (decision 19)', () => {
-  it('moves a stop name that came back into the held layer, writes its fade by feature state, and counts the seconds a pill crosses the screen\u2019s own name', async () => {
-    const prozor: overlays.ProzorOptions = { networkKinds: ['tram', 'bus'], stopRoutes: null, stopLabelMinRank: 4, overlapZoom: 12, stopRadius: false, labelPadding: 30 };
-    const stop = { id: '106_1', name: 'Trg bana J. Jelačića', lon: 15.9705, lat: 45.8101, routes: ['6'] } as never;
-    const { map, container, frame } = await harness({ lib: cityLib, extra: { prozor, basemapProfile: 'prozor', interactive: false, symbolScale: 2, stop } });
-    const states: [string, unknown][] = [];
-    (map as unknown as { setFeatureState: unknown }).setFeatureState = (f: { id: string }, st: unknown) => { states.push([f.id, st]); };
-    const at = (lon: number, lat: number) => ({ type: 'Point', coordinates: [lon, lat] });
-    const name = { layer: { id: 'stop-labels' }, properties: { id: '1_1', name: 'Zrinjevac' }, geometry: at(15.95, 45.85) };
-    const own = { layer: { id: 'screen-stop-label' }, properties: { id: '106_1', name: 'Trg bana J. Jelačića' }, geometry: at(15.9705, 45.8101) };
-    const pill = { layer: { id: 'vehicles' }, properties: { id: 'v', short: '6' }, geometry: at(15.9705, 45.8101) };
-    const look = (rendered: unknown[], dt: number) => { frame(dt); map.rendered = rendered as typeof map.rendered; map.fire('render'); };
-    look([name, own], NAME_TICK_MS);
-    look([own], 200); // the pass hid it
-    expect(map.filters['stop-labels-held']).toBeUndefined();
-    look([name, own], 1500); // back after a second and a half: held, no wait
-    expect(JSON.stringify(map.filters['stop-labels-held'])).toContain('"1_1"');
-    expect(JSON.stringify(map.filters['stop-labels'])).toContain('"1_1"'); // and left out of the plain layer
-    // Hidden again and back within the second: out of sight until its second is up, by feature state.
-    look([own], NAME_HOLD_MS + 100); // hidden: it fades out by feature state
-    expect(states.at(-1)).toEqual(['1_1', { o: 1 }]);
-    look([own], NAME_FADE_MS);
-    expect(states.at(-1)).toEqual(['1_1', { o: 0 }]);
-    look([name, own], 200); // placed again within its second: stays out of sight
-    expect(states.at(-1)).toEqual(['1_1', { o: 0 }]);
-    // A pill over the own name: the seconds add up while it stays.
-    const before = Number(container.dataset.ownNameCrossed ?? '0');
-    look([own, pill], 500);
-    look([own, pill], 500);
-    expect(Number(container.dataset.ownNameCrossed) - before).toBeCloseTo(1, 1);
-    // The census counts every other name a pill crosses, never the own one, and says the own name is drawn.
-    map.rendered = [own, pill] as typeof map.rendered;
-    map.fire('idle');
-    expect(container.dataset.overlaps).toBe('discs:0;names:0');
-    expect(container.dataset.ownName).toBe('Trg bana J. Jelačića');
+    expect(nameCandidates([hidden, strange], (id) => sources[id] ?? [], 14, project, view).size).toBe(0);
   });
 });

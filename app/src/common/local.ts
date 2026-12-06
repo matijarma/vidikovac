@@ -15,7 +15,7 @@ import { dist, toPlane } from '../../../shared/motion/geo';
 import { distanceM } from '../../../shared/city/geo';
 import { dataNumber, dataText } from '../panels/panel';
 import { dayKey, fmtNumber, fmtTemp, sameZagrebDay } from './format';
-import { fill, type KioskStrings } from './strings';
+import { fill, type CityStrings } from './strings';
 
 export type SourceState = 'loading' | 'live' | 'stale' | 'down';
 
@@ -49,7 +49,7 @@ export interface WeatherNow {
   attribution: string;
 }
 
-export function weatherNow(modules: readonly ModuleSnapshot[], strings: KioskStrings, locale: string): WeatherNow {
+export function weatherNow(modules: readonly ModuleSnapshot[], strings: CityStrings, locale: string): WeatherNow {
   const snapshot = byModule(modules)['dhmz-now'];
   const observation = snapshot?.items.find((item) => item.kind === 'observation') ?? snapshot?.items[0];
   const state = sourceState(snapshot);
@@ -92,7 +92,7 @@ const COMPASS_DEG: Record<string, number> = {
 };
 const COMPASS8 = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'] as const;
 
-export function compassLabel(dir: string, strings: KioskStrings): string {
+export function compassLabel(dir: string, strings: CityStrings): string {
   const key = dir.trim().toUpperCase();
   if (!key || key === 'C' || /^[-–—]+$/.test(key)) return '';
   const deg = COMPASS_DEG[key];
@@ -178,8 +178,8 @@ export function forecastDayStart(at: number, days = 0, hour = 0): number {
 
 /** The same day word on the weather page and in its header fact. */
 export function forecastDayWord(i18n: I18n, at: number, now: number): string {
-  if (sameZagrebDay(at, now)) return i18n.t('kiosk.say.today');
-  if (sameZagrebDay(at, forecastDayStart(now, 1))) return i18n.t('kiosk.say.tomorrow');
+  if (sameZagrebDay(at, now)) return i18n.t('city.say.today');
+  if (sameZagrebDay(at, forecastDayStart(now, 1))) return i18n.t('city.say.tomorrow');
   const locale = i18n.getLocale();
   const word = new Intl.DateTimeFormat(locale, { weekday: 'long', timeZone: 'Europe/Zagreb' }).format(at);
   return locale.startsWith('en') ? word : word.toLocaleLowerCase('hr');

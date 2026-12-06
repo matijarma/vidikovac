@@ -13,11 +13,7 @@
 // own output is a pure post-transform over the layer list it returns: one
 // "house" pass that every surface gets (the POI palette collapsed onto the
 // product's two inks, a label halo as strong as the glyph renderer allows,
-// buildings, parks and water settled one step off the ground) and one
-// optional `profile: 'prozor'` pass on top of it, for the public screen that
-// is read from three metres (kiosk/mapview.ts): a flavour override table
-// applied before upstream generates its layers, and a layer pass over what it
-// generated. Every other surface -- the phone, the desk -- stays on 'default'.
+// buildings, parks and water settled one step off the ground).
 //
 // Pure: no DOM, no MapLibre import. The library that builds the layers is
 // 38 kB and only ever loaded through maplibre-entry.ts's dynamic import, so
@@ -28,11 +24,6 @@ import { MAP_CONFIG } from '../core/contracts';
 import { PILL_INKS } from '../motion/pills';
 
 export type MapTheme = 'light' | 'dark';
-
-/** Which basemap the surface asks for: 'prozor' is the public screen's window
- *  onto the city, read from across a room (kiosk/mapview.ts, plan D3); the
- *  phone and the desk (transport/workspace.ts) stay on 'default'. */
-export type BasemapProfile = 'default' | 'prozor';
 
 /** The one vector source every basemap layer reads from. */
 export const BASEMAP_SOURCE = 'basemap';
@@ -106,11 +97,8 @@ export function spriteUrl(theme: MapTheme, origin?: string): string {
  *  palette group the two override blocks below never reached, so the failure
  *  survived every other colour decision in this file.
  *
- *  It collapses onto the two inks the product already has, on every surface
- *  (phone, desk and screen alike -- this is a correctness fix, not a screen
- *  profile): full ink for what a person would walk to (nature, transport,
- *  civic, the sights) and muted ink for the commercial groups. The prozor
- *  profile drops the layer entirely. Measured: 15.40:1 and 6.85:1 by day,
+ *  It collapses onto the two inks the product already has: full ink for what a person would walk to (nature, transport,
+ *  civic, the sights) and muted ink for the commercial groups. Measured: 15.40:1 and 6.85:1 by day,
  *  15.50:1 and 9.23:1 by night. The eight keys are upstream's whole group;
  *  `red` and `turquoise` reach no layer but are set so no future upstream
  *  layer can reintroduce an unmeasured hue. */
@@ -283,104 +271,13 @@ const DARK_OVERRIDES: Partial<Flavor> = {
   pois: POI_INK_DARK,
 };
 
-// --- The prozor ground (plan D3, D12; R-KP3) --------------------------------
-//
-// Under what the public screen draws over it -- the tram network's own rail,
-// the vehicle marks and the screen's own stop dots (the `figure` palette key:
-// map/overlays.ts) -- the basemap is the ground and nothing on it competes.
-// Upstream paints landuse as eleven layers from twenty
-// flavour keys; here the whole of it collapses onto two tones -- one green for
-// everything planted, the canvas for everything else -- with the buildings
-// one step off the canvas as faint blocks. Applied over the house palette
-// BEFORE upstream generates its layers, so every fill takes the tone from
-// the same table, and the layer pass below only has to touch geometry, the
-// streets and the labels.
-//
-// Every literal is a hand-copy of ui/tokens.css (MapLibre paints literals;
-// the token is named beside each), except the two greens, which the token
-// sheet does not carry: each is its canvas pulled a step toward the success
-// role's hue and kept inside the canvas family (measured 1.08:1 by day and
-// 1.16:1 by night against the ground -- texture, not a surface).
-const PROZOR_LIGHT_GROUND = '#f1f4f7'; // --palette-light-canvas
-const PROZOR_LIGHT_GREEN = '#dde9e2'; // the canvas toward --palette-light-success
-const PROZOR_DARK_GROUND = '#111922'; // --palette-dark-canvas
-const PROZOR_DARK_GREEN = '#1d3534'; // the canvas toward --palette-dark-success
-
-const PROZOR_LIGHT: Partial<Flavor> = {
-  background: PROZOR_LIGHT_GROUND,
-  earth: PROZOR_LIGHT_GROUND,
-  // Blocks: --palette-light-surface-2, the sheet's own raised surface.
-  buildings: '#e5eaf0',
-  // Planted: one green.
-  park_a: PROZOR_LIGHT_GREEN,
-  park_b: PROZOR_LIGHT_GREEN,
-  wood_a: PROZOR_LIGHT_GREEN,
-  wood_b: PROZOR_LIGHT_GREEN,
-  scrub_a: PROZOR_LIGHT_GREEN,
-  scrub_b: PROZOR_LIGHT_GREEN,
-  zoo: PROZOR_LIGHT_GREEN,
-  beach: PROZOR_LIGHT_GREEN,
-  sand: PROZOR_LIGHT_GREEN,
-  glacier: PROZOR_LIGHT_GREEN,
-  // Every other landuse is the ground: a hospital, a school, a factory yard
-  // are not figures on a screen about the tram.
-  hospital: PROZOR_LIGHT_GROUND,
-  school: PROZOR_LIGHT_GROUND,
-  industrial: PROZOR_LIGHT_GROUND,
-  pedestrian: PROZOR_LIGHT_GROUND,
-  pier: PROZOR_LIGHT_GROUND,
-  aerodrome: PROZOR_LIGHT_GROUND,
-  runway: PROZOR_LIGHT_GROUND,
-  military: PROZOR_LIGHT_GROUND,
-  // Water as on every surface: ultramarine at 12 % over the canvas.
-  water: '#bad6ea',
-  // Neighbourhood names in the label role, street names in the muted tier, both haloed by the ground.
-  subplace_label: '#40536b', // --palette-light-label
-  subplace_label_halo: PROZOR_LIGHT_GROUND,
-  roads_label_major: '#47586d', // --palette-light-text-muted
-  roads_label_major_halo: PROZOR_LIGHT_GROUND,
-};
-
-const PROZOR_DARK: Partial<Flavor> = {
-  background: PROZOR_DARK_GROUND,
-  earth: PROZOR_DARK_GROUND,
-  // Blocks: --palette-dark-surface-1.
-  buildings: '#192430',
-  park_a: PROZOR_DARK_GREEN,
-  park_b: PROZOR_DARK_GREEN,
-  wood_a: PROZOR_DARK_GREEN,
-  wood_b: PROZOR_DARK_GREEN,
-  scrub_a: PROZOR_DARK_GREEN,
-  scrub_b: PROZOR_DARK_GREEN,
-  zoo: PROZOR_DARK_GREEN,
-  beach: PROZOR_DARK_GREEN,
-  sand: PROZOR_DARK_GREEN,
-  glacier: PROZOR_DARK_GREEN,
-  hospital: PROZOR_DARK_GROUND,
-  school: PROZOR_DARK_GROUND,
-  industrial: PROZOR_DARK_GROUND,
-  pedestrian: PROZOR_DARK_GROUND,
-  pier: PROZOR_DARK_GROUND,
-  aerodrome: PROZOR_DARK_GROUND,
-  runway: PROZOR_DARK_GROUND,
-  military: PROZOR_DARK_GROUND,
-  // A restrained river blue, shared with the interactive map.
-  water: '#0b2538',
-  subplace_label: '#b8c5d5', // --palette-dark-label
-  subplace_label_halo: PROZOR_DARK_GROUND,
-  roads_label_major: '#9badc2', // --palette-dark-text-subtle
-  roads_label_major_halo: PROZOR_DARK_GROUND,
-};
-
-/** The upstream flavour for `theme` with the product palette over it, the
- *  prozor ground over that when asked, and the three self-hosted fontstacks
+/** The upstream flavour for `theme` with the product palette and the three self-hosted fontstacks
  *  named, so no layer ever asks the glyph endpoint for a face it does not
  *  carry. */
-export function flavorFor(theme: MapTheme, profile: BasemapProfile = 'default'): Flavor {
+export function flavorFor(theme: MapTheme): Flavor {
   const base = namedFlavor(theme);
   const house = theme === 'dark' ? DARK_OVERRIDES : LIGHT_OVERRIDES;
-  const prozor = profile === 'prozor' ? (theme === 'dark' ? PROZOR_DARK : PROZOR_LIGHT) : {};
-  return { ...base, ...house, ...prozor, regular: MAP_FONTS.regular, bold: MAP_FONTS.medium, italic: MAP_FONTS.italic };
+  return { ...base, ...house, regular: MAP_FONTS.regular, bold: MAP_FONTS.medium, italic: MAP_FONTS.italic };
 }
 
 /** What sits on top of the basemap -- vehicles, the route network, stops,
@@ -420,12 +317,6 @@ export interface OverlayPalette {
   bikeSpent: string;
   /** The "0" on a spent disc, at 4.5:1 on `bikeSpent`. */
   bikeSpentText: string;
-  /** The public screen's own figure (plan D4): the ink itself by day, the
-   *  muted paper tier by night, at `figureOpacity`; drawn only under a
-   *  ProzorOptions set, now just the screen's own stop dots (the tram
-   *  network's colour moved to `rail` above). */
-  figure: string;
-  figureOpacity: number;
   stopFill: string;
   stopStroke: string;
   label: string;
@@ -441,7 +332,7 @@ export interface OverlayPalette {
   selection: string;
   selectionHalo: string;
   screenStop: string;
-  /** The own-place marker's disc (overlays.ts screenStop / screenStopOver): paper in both faces, ringed in the face's
+  /** The own-place marker's disc (overlays.ts screenStop): paper in both faces, ringed in the face's
    *  screenStop blue, so "here" is the one white disc on the map by day and by night and never the colour of a tram pill
    *  standing on it (owner, 5 Oct 2026: the dark face's halo read as a black circle, and a blue disc on a blue pill as a
    *  hollow ring). */
@@ -472,8 +363,6 @@ export const OVERLAY_LIGHT: Readonly<OverlayPalette> = Object.freeze({
   bikeText: '#fbfcfe',
   bikeSpent: '#b8c9dc', // --palette-dark-transit
   bikeSpentText: '#34465c', // --palette-light-transit
-  figure: '#142334', // --palette-light-text-primary, the ink
-  figureOpacity: 0.9,
   stopFill: '#f1f4f7',
   stopStroke: '#47586d',
   label: '#142334',
@@ -498,8 +387,6 @@ export const OVERLAY_DARK: Readonly<OverlayPalette> = Object.freeze({
   bikeText: '#fbfcfe',
   bikeSpent: '#34465c', // --palette-light-transit
   bikeSpentText: '#b8c5d5', // --palette-dark-text-muted
-  figure: '#b8c5d5', // --palette-dark-text-muted: the screen's own stop dots, a step under the paper the plates are cut from
-  figureOpacity: 0.7,
   stopFill: '#111922',
   stopStroke: '#b8c5d5',
   label: '#f1f4f7',
@@ -523,21 +410,6 @@ export function overlayPalette(theme: MapTheme): Readonly<OverlayPalette> {
  *  and Protomaps as the archive builder. Static markup, never feed text. */
 export const MAP_ATTRIBUTION_HTML =
   '<a href="https://www.openstreetmap.org/copyright" rel="noopener noreferrer" target="_blank">© OpenStreetMap contributors</a> · <a href="https://protomaps.com" rel="noopener noreferrer" target="_blank">Protomaps</a>';
-
-/** The wall keeps the same credit, without a disclosure, link or tab stop. */
-export class StaticAttributionControl {
-  private element?: HTMLElement;
-  onAdd(): HTMLElement {
-    const credit = document.createElement('div');
-    credit.className = 'maplibregl-ctrl maplibregl-ctrl-attrib';
-    const source = document.createElement('template');
-    source.innerHTML = MAP_ATTRIBUTION_HTML;
-    credit.textContent = source.content.textContent;
-    this.element = credit;
-    return credit;
-  }
-  onRemove(): void { this.element?.remove(); }
-}
 
 /** A loose structural view of a style layer: enough for the diff below and
  *  the tests without binding this module to the style-spec types. The
@@ -570,55 +442,9 @@ export interface BasemapStyleOptions {
   origin?: string;
   /** false drops every `places_*` layer (city, region, country names): a map inset a few centimetres across has no room for "Zagreb" over its streets. Default true; no surface asks for it today. */
   placeLabels?: boolean;
-  /** 'prozor' draws the public screen's ground: two landuse tones, hairline
-   *  streets, faint blocks, no POI and no neighbourhood name, and nothing that
-   *  cannot reach the readability floor; 'default' (the phone and the desk)
-   *  is the house pass alone. */
-  profile?: BasemapProfile;
-  /** The prozor profile's collision padding around a major street name, in
-   *  tile pixels: PROZOR_LABEL_PADDING_PX unless the kiosk's option set widens
-   *  it for a field that shows more ground than the wall's
-   *  (overlays.ts ProzorOptions.labelPadding). */
-  labelPadding?: number;
-  /** Ruling 29: false drops `roads_labels_major` from the prozor profile.
-   *  The promotion below is derived for a field 2.8 km across; a field that
-   *  holds the whole city reads those 22 px names as its subject, over the
-   *  route plates that are. Default true. */
-  majorStreetNames?: boolean;
+
 }
 
-// --- Reading a map from three metres ---------------------------------------
-//
-// Every size in the prozor profile comes out of one stated viewing geometry,
-// not out of taste, and the derivation lives here so there is one place to
-// argue with. A 55-inch 16:9 panel at 1920 x 1080 is 1218 mm of glass across,
-// so one CSS pixel is about 0.625 mm. Noto Sans' cap height is 0.71 em, so
-// the capitals of a label of n CSS px stand 0.71 * 0.625 * n mm tall, and
-// from three metres that subtends
-//
-//     (0.71 * 0.625 * n / 3000) rad  =  0.509 n arcminutes.
-//
-// Ten arcminutes is where a known word stops being reliably recognised at a
-// glance, which puts the floor at 20 CSS px; past 14 arcminutes (28 px) one
-// name costs more of the box than the streets under it.
-//
-// The rule that follows, and the one thing a size table alone cannot say: a
-// label that cannot reach the floor is DROPPED, never shrunk. An unreadable
-// label is noise wearing a halo, and worse than noise -- it takes a collision
-// slot a readable name would have had.
-export const PROZOR_PANEL_PX_MM = 0.625;
-export const PROZOR_VIEWING_MM = 3000;
-export const PROZOR_CAP_HEIGHT_EM = 0.71;
-export const PROZOR_ARCMIN_PER_PX = ((PROZOR_CAP_HEIGHT_EM * PROZOR_PANEL_PX_MM) / PROZOR_VIEWING_MM) * (180 / Math.PI) * 60;
-export const PROZOR_RECOGNITION_ARCMIN = 10;
-/** 20 px, derived from the geometry above rather than typed in. */
-export const PROZOR_TEXT_MIN_PX = Math.ceil(PROZOR_RECOGNITION_ARCMIN / PROZOR_ARCMIN_PER_PX);
-/** 28 px, 14.2 arcminutes: the ceiling. */
-export const PROZOR_TEXT_MAX_PX = 28;
-/** What a label of this many CSS px subtends at PROZOR_VIEWING_MM, in arcminutes. */
-export function prozorArcminutes(textSizePx: number): number {
-  return textSizePx * PROZOR_ARCMIN_PER_PX;
-}
 /** MapLibre's SDF glyph atlas carries a fixed spread, so a halo wider than an
  *  eighth of the text size clips against the edge of the field. Every halo in
  *  this file is capped through here, never typed in. */
@@ -720,198 +546,15 @@ function houseLayer(layer: StyleLayerLike): StyleLayerLike {
   return withHalo(layer.id === 'pois' ? boundPoiIcons(layer) : layer, HOUSE_HALO_PX);
 }
 
-// --- The prozor profile ----------------------------------------------------
-
-/** Layers the prozor profile drops outright, over and above every tunnel
- *  layer and every `*_casing` layer (streets are hairlines with no casing,
- *  R-KP3). A POI, a shield, a one-way arrow, a minor street name and a house
- *  number are what a person zooms in for on a phone; a region, a country, an
- *  island and the city's own name over its own streets orient nobody who is
- *  already standing in Zagreb; no country border crosses this box; a service
- *  road and a footpath are ground texture the figure does not need. A
- *  neighbourhood name (`places_subplace`) goes with them: on a window onto
- *  the whole city JARUN and KUSTOSIJA in 26 px capitals were the biggest
- *  words on a picture that is about the trams moving through them, and a
- *  person reading a screen in a cafe is already standing in the
- *  neighbourhood. The default (phone) profile keeps upstream's small ones. */
-export const PROZOR_DROPPED_LAYERS: readonly string[] = Object.freeze([
-  'pois', 'roads_labels_minor', 'roads_shields', 'roads_oneway', 'address_label', 'boundaries', 'boundaries_country',
-  'places_locality', 'places_region', 'places_country', 'places_subplace', 'earth_label_islands', 'water_waterway_label', 'roads_other', 'roads_minor_service',
-]);
-const PROZOR_DROPPED = new Set<string>(PROZOR_DROPPED_LAYERS);
-function prozorDrops(id: string): boolean {
-  return PROZOR_DROPPED.has(id) || id.startsWith('roads_tunnels_') || id.endsWith('_casing');
-}
-
-/** Of the major roads, the ones whose names a field of 2.8 km can afford:
- *  the trunk of the hierarchy by OSM class. Tertiary and below stay drawn and
- *  unnamed; the count of names placed is proven in e2e, never assumed. */
-export const PROZOR_MAJOR_ROAD_DETAILS: readonly string[] = Object.freeze(['motorway', 'trunk', 'primary', 'secondary']);
-
-/** Collision padding around a major street name, in tile pixels at the
- *  archive's z14 (R-KP17): measured on the 1920 x 1080 wall's field, where
- *  the profile places two to three names around Jelačić beside the plates
- *  and the hub names. The kiosk widens it for a field that shows more ground
- *  than that wall's (BasemapStyleOptions.labelPadding, from kiosk/mapview.ts
- *  labelPadding, which keeps its own copy of this literal because it stays
- *  off this module's graph). */
-export const PROZOR_LABEL_PADDING_PX = 24;
-
-/** Streets are ground texture, never the figure (plan D12, R-KP3), and the
- *  two faces get there by opposite moves. By day the paper roads of the house
- *  palette left 1.09:1 against the canvas, invisible at three metres, so the
- *  streets are the ink itself let through thinly: --palette-light-text-primary
- *  at the --palette-light-border tint for the minor ones (0.14 in the token
- *  sheet, taken to 0.18 so a one-pixel hairline survives the panel), at
- *  --palette-light-border-strong (0.34) for the majors. By night the minor
- *  streets are --palette-dark-surface-2, a whisper over the canvas, and the
- *  majors are the paper (--palette-dark-text-primary) at a quarter -- about
- *  #454b86 composited, 2.5:1 -- so Ilica and Savska orient the eye without
- *  competing with the rails drawn over them. */
-const PROZOR_STREETS: Readonly<Record<MapTheme, { minor: string; minorOpacity: number; major: string; majorOpacity: number }>> = Object.freeze({
-  light: { minor: '#142334', minorOpacity: 0.18, major: '#142334', majorOpacity: 0.34 },
-  dark: { minor: '#23313f', minorOpacity: 1, major: '#f1f4f7', majorOpacity: 0.25 },
-});
-/** Which street layers take which of the two weights; a bridge draws exactly
- *  as its surface road (the same table row), and the footbridge -- the one
- *  `other` kind kept, because a bridge over the Sava is an orientation cue --
- *  as a minor. */
-const PROZOR_MINOR_ROADS = new Set(['roads_minor', 'roads_link', 'roads_bridges_minor', 'roads_bridges_link', 'roads_bridges_other']);
-const PROZOR_MAJOR_ROADS = new Set(['roads_major', 'roads_bridges_major']);
-const PROZOR_HIGHWAYS = new Set(['roads_highway', 'roads_bridges_highway']);
-
-type ZoomExpr = unknown[];
-const zoomSize = (...stops: number[]): ZoomExpr => ['interpolate', ['linear'], ['zoom'], ...stops];
-
-/** Line widths in CSS px across the field's own zoom range (12.7…15.5, the
- *  clamp of kiosk/mapview.ts's fieldZoom, whose floor the whole-city window
- *  lowered): a hairline, a line, a heavier line. The ramps carry a stop at
- *  12.5 rather than holding the street level's weight flat out to the city
- *  window, where the whole street grid is one texture and every pixel of it
- *  competes with the rails drawn over it. Under 1 px MapLibre still draws a
- *  crisp translucent hairline; above it the majors stay thinner than the
- *  kiosk's own 1.2 to 3 px tram rail (`rail`, overlays.ts's tramNetwork). */
-const PROZOR_MINOR_WIDTH = zoomSize(12.5, 0.6, 13.5, 0.8, 15.5, 1.2);
-const PROZOR_MAJOR_WIDTH = zoomSize(12.5, 1.2, 13.5, 1.6, 15.5, 2.4);
-const PROZOR_HIGHWAY_WIDTH = zoomSize(12.5, 1.5, 13.5, 2, 15.5, 3);
-
-/** The prozor profile's halo, still capped per layer by haloCap(). */
-const PROZOR_HALO_PX = 2;
-
-interface PromotedSpec {
-  size: ZoomExpr | number;
-  font?: string;
-  layout?: Record<string, unknown>;
-  paint?: Record<string, unknown>;
-  filter?: unknown;
-  minzoom?: number;
-}
-
-/** One promoted label layer: the new size, the halo recomputed from it, and
- *  whatever else that layer needs. */
-function promoted(layer: StyleLayerLike, spec: PromotedSpec): StyleLayerLike {
-  const layout: Record<string, unknown> = { ...(layer.layout ?? {}), 'text-size': spec.size, ...(spec.layout ?? {}) };
-  if (spec.font) layout['text-font'] = [spec.font];
-  const min = minTextSize(spec.size);
-  const paint: Record<string, unknown> = {
-    ...(layer.paint ?? {}),
-    ...(spec.paint ?? {}),
-    'text-halo-width': Math.min(PROZOR_HALO_PX, haloCap(Number.isFinite(min) ? min : PROZOR_TEXT_MIN_PX)),
-  };
-  const out: StyleLayerLike = { ...layer, layout, paint };
-  if (spec.filter !== undefined) out.filter = spec.filter;
-  if (spec.minzoom !== undefined) out.minzoom = spec.minzoom;
-  return out;
-}
-
-/** One street layer: a flat colour (upstream interpolates two tints for the
- *  minor roads; here there is one), its face's opacity and its weight. */
-function street(layer: StyleLayerLike, color: string, opacity: number, width: ZoomExpr): StyleLayerLike {
-  return { ...layer, paint: { ...(layer.paint ?? {}), 'line-color': color, 'line-opacity': opacity, 'line-width': width } };
-}
-
-/**
- * The layer pass over the house pass, applied only for the public screen,
- * after flavorFor('prozor') has already collapsed the fills.
- *
- * What it does, in order of how much it changes the picture: it drops the
- * layers listed above, so no POI name, no shop, no minor street name and no
- * neighbourhood name competes with the figure; it draws every street as a
- * hairline of one colour with no casing; it keeps only the trunk of the
- * street hierarchy named, spaced so a field holds a handful of names and not
- * Ilica five times; and it keeps the water labels at the promoted sizes,
- * because the Sava is the best orientation cue this city has.
- */
-function prozorLayer(layer: StyleLayerLike, flavor: Flavor, theme: MapTheme, labelPadding: number, majorStreetNames: boolean): StyleLayerLike | null {
-  if (prozorDrops(layer.id)) return null;
-  const streets = PROZOR_STREETS[theme];
-  if (PROZOR_MINOR_ROADS.has(layer.id)) return street(layer, streets.minor, streets.minorOpacity, PROZOR_MINOR_WIDTH);
-  if (PROZOR_MAJOR_ROADS.has(layer.id)) return street(layer, streets.major, streets.majorOpacity, PROZOR_MAJOR_WIDTH);
-  if (PROZOR_HIGHWAYS.has(layer.id)) return street(layer, streets.major, streets.majorOpacity, PROZOR_HIGHWAY_WIDTH);
-  switch (layer.id) {
-    case 'landuse_park':
-      // Upstream paints a barracks, a naval base and an airfield from the zoo
-      // key, which this profile turns green; they are ground here, and the
-      // flavour's own `military` key, which no upstream layer reads, says so.
-      return {
-        ...layer,
-        paint: {
-          ...(layer.paint ?? {}),
-          'fill-color': ['case', ['in', ['get', 'kind'], ['literal', ['military', 'naval_base', 'airfield']]], flavor.military, layer.paint?.['fill-color']],
-        },
-      };
-    case 'landuse_urban_green':
-      // Allotments and playgrounds at upstream's 0.7 would be a third tone between the green and the ground.
-      return { ...layer, paint: { ...(layer.paint ?? {}), 'fill-opacity': 1 } };
-    case 'roads_labels_major':
-      // Ruling 29: everything below is derived for the wall's 2.8 km field.
-      // A field that holds the whole city (Črnomerec to Maksimir, z12.7) is
-      // four times that ground, and the same 22 px names become the picture's
-      // subject -- the route plates, which ARE the subject, end up sharing
-      // their pixels with a street name. There, the names go entirely; from
-      // the quarter's own frame up they are exactly as derived.
-      if (!majorStreetNames) return null;
-      // Upstream's legacy kind filter rewritten as an expression (a legacy
-      // filter may not nest), narrowed to the four classes above. MapLibre
-      // reads symbol-spacing and text-padding in TILE pixels at the tile's
-      // own zoom, and the archive stops at z14 (about 4.7 m per tile pixel
-      // here), so these are ground distances, not screen ones: 360 keeps
-      // consecutive anchors on one street about 1.7 km apart (a name at most
-      // twice across the 2.8 km field), 24 is about 40 screen px of padding
-      // at the field's z14.7 (R-KP17; the first drawing's 900 / 40 read as
-      // screen px and placed one name in the whole field). How many names a
-      // field holds is the padding's to set, not the spacing's: MapLibre
-      // anchors every road once per tile whatever the spacing (360, 473, 745
-      // and 1100 all placed 7 to 8 on the totem, 16 Sept 2026), so a field
-      // that shows more ground than the wall's gets a wider padding from the
-      // kiosk (PROZOR_LABEL_PADDING_PX, kiosk/mapview.ts labelPadding). 22 px
-      // flat: 11.2 arcminutes, over the floor and under the neighbourhood
-      // names, so the two tiers never read as one.
-      return promoted(layer, {
-        size: 22,
-        font: MAP_FONTS.medium,
-        layout: { 'symbol-spacing': 360, 'text-padding': labelPadding },
-        filter: ['all', ['in', ['get', 'kind'], ['literal', ['highway', 'major_road']]], ['in', ['get', 'kind_detail'], ['literal', PROZOR_MAJOR_ROAD_DETAILS]]],
-      });
-    case 'water_label_lakes':
-    case 'water_label_ocean':
-      return promoted(layer, { size: zoomSize(11, PROZOR_TEXT_MIN_PX, 14, 22, 18, 24) });
-    default:
-      return layer;
-  }
-}
-
 /** The basemap layers alone for `theme`: what a live map diffs on a theme
  *  or locale change. */
 export function basemapLayers(theme: MapTheme, options: BasemapStyleOptions = {}): StyleLayerLike[] {
-  const flavor = flavorFor(theme, options.profile);
+  const flavor = flavorFor(theme);
   const upstream = protomapsLayers(BASEMAP_SOURCE, flavor, { lang: labelLanguage(options.locale) }) as unknown as StyleLayerLike[];
   const out: StyleLayerLike[] = [];
   for (const raw of upstream) {
     if (options.placeLabels === false && raw.id.startsWith('places_')) continue;
-    const house = houseLayer(raw);
-    const layer = options.profile === 'prozor' ? prozorLayer(house, flavor, theme, options.labelPadding ?? PROZOR_LABEL_PADDING_PX, options.majorStreetNames !== false) : house;
-    if (layer) out.push(layer);
+    out.push(houseLayer(raw));
   }
   return out;
 }

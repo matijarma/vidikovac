@@ -1,0 +1,949 @@
+{
+ "data": {
+  "viewer": {
+   "accounts": [
+    {
+     "workersInvocationsAdaptive": [
+      {
+       "sum": {
+        "requests": 1286,
+        "subrequests": 0,
+        "errors": 0,
+        "cpuTimeUs": 48000000
+       },
+       "quantiles": {
+        "cpuTimeP50": 700,
+        "cpuTimeP99": 330000
+       },
+       "dimensions": {
+        "date": "2026-12-01",
+        "scriptName": "vidikovac",
+        "status": "success"
+       }
+      },
+      {
+       "sum": {
+        "requests": 549,
+        "subrequests": 0,
+        "errors": 0,
+        "cpuTimeUs": 48000000
+       },
+       "quantiles": {
+        "cpuTimeP50": 62500,
+        "cpuTimeP99": 400000
+       },
+       "dimensions": {
+        "date": "2026-12-02",
+        "scriptName": "vidikovac",
+        "status": "success"
+       }
+      },
+      {
+       "sum": {
+        "requests": 505,
+        "subrequests": 0,
+        "errors": 0,
+        "cpuTimeUs": 50000000
+       },
+       "quantiles": {
+        "cpuTimeP50": 74400,
+        "cpuTimeP99": 456000
+       },
+       "dimensions": {
+        "date": "2026-12-03",
+        "scriptName": "vidikovac",
+        "status": "success"
+       }
+      },
+      {
+       "sum": {
+        "requests": 690,
+        "subrequests": 0,
+        "errors": 0,
+        "cpuTimeUs": 47000000
+       },
+       "quantiles": {
+        "cpuTimeP50": 3900,
+        "cpuTimeP99": 341000
+       },
+       "dimensions": {
+        "date": "2026-12-04",
+        "scriptName": "vidikovac",
+        "status": "success"
+       }
+      }
+     ],
+     "durableObjectsPeriodicGroups": [
+      {
+       "sum": {
+        "activeTime": 51661000000,
+        "cpuTime": 2200000000,
+        "rowsRead": 9450000,
+        "rowsWritten": 2590000,
+        "subrequests": 8690
+       },
+       "dimensions": {
+        "date": "2026-12-01",
+        "namespaceId": "00000000000000000000000000000001"
+       }
+      },
+      {
+       "sum": {
+        "activeTime": 1037000000,
+        "cpuTime": 73000000,
+        "rowsRead": 4000000,
+        "rowsWritten": 1590000,
+        "subrequests": 0
+       },
+       "dimensions": {
+        "date": "2026-12-01",
+        "namespaceId": "00000000000000000000000000000002"
+       }
+      },
+      {
+       "sum": {
+        "activeTime": 6399000000,
+        "cpuTime": 12400000,
+        "rowsRead": 780000,
+        "rowsWritten": 283000,
+        "subrequests": 0
+       },
+       "dimensions": {
+        "date": "2026-12-01",
+        "namespaceId": "00000000000000000000000000000003"
+       }
+      },
+      {
+       "sum": {
+        "activeTime": 1118000000,
+        "cpuTime": 7300000,
+        "rowsRead": 66,
+        "rowsWritten": 51,
+        "subrequests": 141
+       },
+       "dimensions": {
+        "date": "2026-12-01",
+        "namespaceId": "00000000000000000000000000000004"
+       }
+      },
+      {
+       "sum": {
+        "activeTime": 1200000,
+        "cpuTime": 0,
+        "rowsRead": 40,
+        "rowsWritten": 25,
+        "subrequests": 0
+       },
+       "dimensions": {
+        "date": "2026-12-01",
+        "namespaceId": "00000000000000000000000000000005"
+       }
+      },
+      {
+       "sum": {
+        "activeTime": 400000,
+        "cpuTime": 0,
+        "rowsRead": 30,
+        "rowsWritten": 20,
+        "subrequests": 0
+       },
+       "dimensions": {
+        "date": "2026-12-01",
+        "namespaceId": "00000000000000000000000000000006"
+       }
+      },
+      {
+       "sum": {
+        "activeTime": 51904000000,
+        "cpuTime": 2299000000,
+        "rowsRead": 9580000,
+        "rowsWritten": 2640000,
+        "subrequests": 8710
+       },
+       "dimensions": {
+        "date": "2026-12-02",
+        "namespaceId": "00000000000000000000000000000001"
+       }
+      },
+      {
+       "sum": {
+        "activeTime": 1087000000,
+        "cpuTime": 98000000,
+        "rowsRead": 8200000,
+        "rowsWritten": 1610000,
+        "subrequests": 0
+       },
+       "dimensions": {
+        "date": "2026-12-02",
+        "namespaceId": "00000000000000000000000000000002"
+       }
+      },
+      {
+       "sum": {
+        "activeTime": 6796000000,
+        "cpuTime": 12800000,
+        "rowsRead": 2310000,
+        "rowsWritten": 298000,
+        "subrequests": 0
+       },
+       "dimensions": {
+        "date": "2026-12-02",
+        "namespaceId": "00000000000000000000000000000003"
+       }
+      },
+      {
+       "sum": {
+        "activeTime": 1121000000,
+        "cpuTime": 7900000,
+        "rowsRead": 66,
+        "rowsWritten": 51,
+        "subrequests": 165
+       },
+       "dimensions": {
+        "date": "2026-12-02",
+        "namespaceId": "00000000000000000000000000000004"
+       }
+      },
+      {
+       "sum": {
+        "activeTime": 2000000,
+        "cpuTime": 0,
+        "rowsRead": 141,
+        "rowsWritten": 92,
+        "subrequests": 0
+       },
+       "dimensions": {
+        "date": "2026-12-02",
+        "namespaceId": "00000000000000000000000000000005"
+       }
+      },
+      {
+       "sum": {
+        "activeTime": 1000000,
+        "cpuTime": 0,
+        "rowsRead": 138,
+        "rowsWritten": 121,
+        "subrequests": 0
+       },
+       "dimensions": {
+        "date": "2026-12-02",
+        "namespaceId": "00000000000000000000000000000006"
+       }
+      },
+      {
+       "sum": {
+        "activeTime": 51780000000,
+        "cpuTime": 2250000000,
+        "rowsRead": 9500000,
+        "rowsWritten": 2610000,
+        "subrequests": 8700
+       },
+       "dimensions": {
+        "date": "2026-12-03",
+        "namespaceId": "00000000000000000000000000000001"
+       }
+      },
+      {
+       "sum": {
+        "activeTime": 1050000000,
+        "cpuTime": 85000000,
+        "rowsRead": 5100000,
+        "rowsWritten": 1600000,
+        "subrequests": 0
+       },
+       "dimensions": {
+        "date": "2026-12-03",
+        "namespaceId": "00000000000000000000000000000002"
+       }
+      },
+      {
+       "sum": {
+        "activeTime": 6500000000,
+        "cpuTime": 12600000,
+        "rowsRead": 1200000,
+        "rowsWritten": 290000,
+        "subrequests": 0
+       },
+       "dimensions": {
+        "date": "2026-12-03",
+        "namespaceId": "00000000000000000000000000000003"
+       }
+      },
+      {
+       "sum": {
+        "activeTime": 1120000000,
+        "cpuTime": 7500000,
+        "rowsRead": 66,
+        "rowsWritten": 51,
+        "subrequests": 150
+       },
+       "dimensions": {
+        "date": "2026-12-03",
+        "namespaceId": "00000000000000000000000000000004"
+       }
+      },
+      {
+       "sum": {
+        "activeTime": 1500000,
+        "cpuTime": 0,
+        "rowsRead": 90,
+        "rowsWritten": 60,
+        "subrequests": 0
+       },
+       "dimensions": {
+        "date": "2026-12-03",
+        "namespaceId": "00000000000000000000000000000005"
+       }
+      },
+      {
+       "sum": {
+        "activeTime": 600000,
+        "cpuTime": 0,
+        "rowsRead": 70,
+        "rowsWritten": 50,
+        "subrequests": 0
+       },
+       "dimensions": {
+        "date": "2026-12-03",
+        "namespaceId": "00000000000000000000000000000006"
+       }
+      },
+      {
+       "sum": {
+        "activeTime": 51720000000,
+        "cpuTime": 2230000000,
+        "rowsRead": 9520000,
+        "rowsWritten": 2620000,
+        "subrequests": 8705
+       },
+       "dimensions": {
+        "date": "2026-12-04",
+        "namespaceId": "00000000000000000000000000000001"
+       }
+      },
+      {
+       "sum": {
+        "activeTime": 1062000000,
+        "cpuTime": 80000000,
+        "rowsRead": 6300000,
+        "rowsWritten": 1600000,
+        "subrequests": 0
+       },
+       "dimensions": {
+        "date": "2026-12-04",
+        "namespaceId": "00000000000000000000000000000002"
+       }
+      },
+      {
+       "sum": {
+        "activeTime": 6650000000,
+        "cpuTime": 12500000,
+        "rowsRead": 1650000,
+        "rowsWritten": 287000,
+        "subrequests": 0
+       },
+       "dimensions": {
+        "date": "2026-12-04",
+        "namespaceId": "00000000000000000000000000000003"
+       }
+      },
+      {
+       "sum": {
+        "activeTime": 1122000000,
+        "cpuTime": 7600000,
+        "rowsRead": 66,
+        "rowsWritten": 51,
+        "subrequests": 158
+       },
+       "dimensions": {
+        "date": "2026-12-04",
+        "namespaceId": "00000000000000000000000000000004"
+       }
+      },
+      {
+       "sum": {
+        "activeTime": 1800000,
+        "cpuTime": 0,
+        "rowsRead": 100,
+        "rowsWritten": 70,
+        "subrequests": 0
+       },
+       "dimensions": {
+        "date": "2026-12-04",
+        "namespaceId": "00000000000000000000000000000005"
+       }
+      },
+      {
+       "sum": {
+        "activeTime": 700000,
+        "cpuTime": 0,
+        "rowsRead": 85,
+        "rowsWritten": 66,
+        "subrequests": 0
+       },
+       "dimensions": {
+        "date": "2026-12-04",
+        "namespaceId": "00000000000000000000000000000006"
+       }
+      }
+     ],
+     "durableObjectsInvocationsAdaptiveGroups": [
+      {
+       "sum": {
+        "requests": 8952
+       },
+       "dimensions": {
+        "date": "2026-12-01",
+        "namespaceId": "00000000000000000000000000000001"
+       }
+      },
+      {
+       "sum": {
+        "requests": 10216
+       },
+       "dimensions": {
+        "date": "2026-12-01",
+        "namespaceId": "00000000000000000000000000000002"
+       }
+      },
+      {
+       "sum": {
+        "requests": 36467
+       },
+       "dimensions": {
+        "date": "2026-12-01",
+        "namespaceId": "00000000000000000000000000000003"
+       }
+      },
+      {
+       "sum": {
+        "requests": 331
+       },
+       "dimensions": {
+        "date": "2026-12-01",
+        "namespaceId": "00000000000000000000000000000004"
+       }
+      },
+      {
+       "sum": {
+        "requests": 3
+       },
+       "dimensions": {
+        "date": "2026-12-01",
+        "namespaceId": "00000000000000000000000000000005"
+       }
+      },
+      {
+       "sum": {
+        "requests": 4
+       },
+       "dimensions": {
+        "date": "2026-12-01",
+        "namespaceId": "00000000000000000000000000000006"
+       }
+      },
+      {
+       "sum": {
+        "requests": 8977
+       },
+       "dimensions": {
+        "date": "2026-12-02",
+        "namespaceId": "00000000000000000000000000000001"
+       }
+      },
+      {
+       "sum": {
+        "requests": 10241
+       },
+       "dimensions": {
+        "date": "2026-12-02",
+        "namespaceId": "00000000000000000000000000000002"
+       }
+      },
+      {
+       "sum": {
+        "requests": 36597
+       },
+       "dimensions": {
+        "date": "2026-12-02",
+        "namespaceId": "00000000000000000000000000000003"
+       }
+      },
+      {
+       "sum": {
+        "requests": 340
+       },
+       "dimensions": {
+        "date": "2026-12-02",
+        "namespaceId": "00000000000000000000000000000004"
+       }
+      },
+      {
+       "sum": {
+        "requests": 14
+       },
+       "dimensions": {
+        "date": "2026-12-02",
+        "namespaceId": "00000000000000000000000000000005"
+       }
+      },
+      {
+       "sum": {
+        "requests": 22
+       },
+       "dimensions": {
+        "date": "2026-12-02",
+        "namespaceId": "00000000000000000000000000000006"
+       }
+      },
+      {
+       "sum": {
+        "requests": 8960
+       },
+       "dimensions": {
+        "date": "2026-12-03",
+        "namespaceId": "00000000000000000000000000000001"
+       }
+      },
+      {
+       "sum": {
+        "requests": 10230
+       },
+       "dimensions": {
+        "date": "2026-12-03",
+        "namespaceId": "00000000000000000000000000000002"
+       }
+      },
+      {
+       "sum": {
+        "requests": 36520
+       },
+       "dimensions": {
+        "date": "2026-12-03",
+        "namespaceId": "00000000000000000000000000000003"
+       }
+      },
+      {
+       "sum": {
+        "requests": 335
+       },
+       "dimensions": {
+        "date": "2026-12-03",
+        "namespaceId": "00000000000000000000000000000004"
+       }
+      },
+      {
+       "sum": {
+        "requests": 8
+       },
+       "dimensions": {
+        "date": "2026-12-03",
+        "namespaceId": "00000000000000000000000000000005"
+       }
+      },
+      {
+       "sum": {
+        "requests": 9
+       },
+       "dimensions": {
+        "date": "2026-12-03",
+        "namespaceId": "00000000000000000000000000000006"
+       }
+      },
+      {
+       "sum": {
+        "requests": 8968
+       },
+       "dimensions": {
+        "date": "2026-12-04",
+        "namespaceId": "00000000000000000000000000000001"
+       }
+      },
+      {
+       "sum": {
+        "requests": 10225
+       },
+       "dimensions": {
+        "date": "2026-12-04",
+        "namespaceId": "00000000000000000000000000000002"
+       }
+      },
+      {
+       "sum": {
+        "requests": 36550
+       },
+       "dimensions": {
+        "date": "2026-12-04",
+        "namespaceId": "00000000000000000000000000000003"
+       }
+      },
+      {
+       "sum": {
+        "requests": 338
+       },
+       "dimensions": {
+        "date": "2026-12-04",
+        "namespaceId": "00000000000000000000000000000004"
+       }
+      },
+      {
+       "sum": {
+        "requests": 10
+       },
+       "dimensions": {
+        "date": "2026-12-04",
+        "namespaceId": "00000000000000000000000000000005"
+       }
+      },
+      {
+       "sum": {
+        "requests": 12
+       },
+       "dimensions": {
+        "date": "2026-12-04",
+        "namespaceId": "00000000000000000000000000000006"
+       }
+      }
+     ],
+     "r2OperationsAdaptiveGroups": [
+      {
+       "sum": {
+        "requests": 33280
+       },
+       "dimensions": {
+        "date": "2026-12-01",
+        "bucketName": "vidikovac-feed",
+        "actionType": "PutObject"
+       }
+      },
+      {
+       "sum": {
+        "requests": 35580
+       },
+       "dimensions": {
+        "date": "2026-12-01",
+        "bucketName": "vidikovac-feed",
+        "actionType": "GetObject"
+       }
+      },
+      {
+       "sum": {
+        "requests": 42
+       },
+       "dimensions": {
+        "date": "2026-12-01",
+        "bucketName": "vidikovac-feed",
+        "actionType": "ListObjects"
+       }
+      },
+      {
+       "sum": {
+        "requests": 72
+       },
+       "dimensions": {
+        "date": "2026-12-01",
+        "bucketName": "vidikovac-maps",
+        "actionType": "PutObject"
+       }
+      },
+      {
+       "sum": {
+        "requests": 90
+       },
+       "dimensions": {
+        "date": "2026-12-01",
+        "bucketName": "vidikovac-maps",
+        "actionType": "DeleteObject"
+       }
+      },
+      {
+       "sum": {
+        "requests": 194
+       },
+       "dimensions": {
+        "date": "2026-12-01",
+        "bucketName": "vidikovac-maps",
+        "actionType": "HeadObject"
+       }
+      },
+      {
+       "sum": {
+        "requests": 50
+       },
+       "dimensions": {
+        "date": "2026-12-01",
+        "bucketName": "vidikovac-maps",
+        "actionType": "GetObject"
+       }
+      },
+      {
+       "sum": {
+        "requests": 33310
+       },
+       "dimensions": {
+        "date": "2026-12-02",
+        "bucketName": "vidikovac-feed",
+        "actionType": "PutObject"
+       }
+      },
+      {
+       "sum": {
+        "requests": 35620
+       },
+       "dimensions": {
+        "date": "2026-12-02",
+        "bucketName": "vidikovac-feed",
+        "actionType": "GetObject"
+       }
+      },
+      {
+       "sum": {
+        "requests": 42
+       },
+       "dimensions": {
+        "date": "2026-12-02",
+        "bucketName": "vidikovac-feed",
+        "actionType": "ListObjects"
+       }
+      },
+      {
+       "sum": {
+        "requests": 72
+       },
+       "dimensions": {
+        "date": "2026-12-02",
+        "bucketName": "vidikovac-maps",
+        "actionType": "PutObject"
+       }
+      },
+      {
+       "sum": {
+        "requests": 90
+       },
+       "dimensions": {
+        "date": "2026-12-02",
+        "bucketName": "vidikovac-maps",
+        "actionType": "DeleteObject"
+       }
+      },
+      {
+       "sum": {
+        "requests": 196
+       },
+       "dimensions": {
+        "date": "2026-12-02",
+        "bucketName": "vidikovac-maps",
+        "actionType": "HeadObject"
+       }
+      },
+      {
+       "sum": {
+        "requests": 50
+       },
+       "dimensions": {
+        "date": "2026-12-02",
+        "bucketName": "vidikovac-maps",
+        "actionType": "GetObject"
+       }
+      },
+      {
+       "sum": {
+        "requests": 33295
+       },
+       "dimensions": {
+        "date": "2026-12-03",
+        "bucketName": "vidikovac-feed",
+        "actionType": "PutObject"
+       }
+      },
+      {
+       "sum": {
+        "requests": 35590
+       },
+       "dimensions": {
+        "date": "2026-12-03",
+        "bucketName": "vidikovac-feed",
+        "actionType": "GetObject"
+       }
+      },
+      {
+       "sum": {
+        "requests": 42
+       },
+       "dimensions": {
+        "date": "2026-12-03",
+        "bucketName": "vidikovac-feed",
+        "actionType": "ListObjects"
+       }
+      },
+      {
+       "sum": {
+        "requests": 72
+       },
+       "dimensions": {
+        "date": "2026-12-03",
+        "bucketName": "vidikovac-maps",
+        "actionType": "PutObject"
+       }
+      },
+      {
+       "sum": {
+        "requests": 90
+       },
+       "dimensions": {
+        "date": "2026-12-03",
+        "bucketName": "vidikovac-maps",
+        "actionType": "DeleteObject"
+       }
+      },
+      {
+       "sum": {
+        "requests": 195
+       },
+       "dimensions": {
+        "date": "2026-12-03",
+        "bucketName": "vidikovac-maps",
+        "actionType": "HeadObject"
+       }
+      },
+      {
+       "sum": {
+        "requests": 50
+       },
+       "dimensions": {
+        "date": "2026-12-03",
+        "bucketName": "vidikovac-maps",
+        "actionType": "GetObject"
+       }
+      },
+      {
+       "sum": {
+        "requests": 33320
+       },
+       "dimensions": {
+        "date": "2026-12-04",
+        "bucketName": "vidikovac-feed",
+        "actionType": "PutObject"
+       }
+      },
+      {
+       "sum": {
+        "requests": 35610
+       },
+       "dimensions": {
+        "date": "2026-12-04",
+        "bucketName": "vidikovac-feed",
+        "actionType": "GetObject"
+       }
+      },
+      {
+       "sum": {
+        "requests": 42
+       },
+       "dimensions": {
+        "date": "2026-12-04",
+        "bucketName": "vidikovac-feed",
+        "actionType": "ListObjects"
+       }
+      },
+      {
+       "sum": {
+        "requests": 72
+       },
+       "dimensions": {
+        "date": "2026-12-04",
+        "bucketName": "vidikovac-maps",
+        "actionType": "PutObject"
+       }
+      },
+      {
+       "sum": {
+        "requests": 90
+       },
+       "dimensions": {
+        "date": "2026-12-04",
+        "bucketName": "vidikovac-maps",
+        "actionType": "DeleteObject"
+       }
+      },
+      {
+       "sum": {
+        "requests": 195
+       },
+       "dimensions": {
+        "date": "2026-12-04",
+        "bucketName": "vidikovac-maps",
+        "actionType": "HeadObject"
+       }
+      },
+      {
+       "sum": {
+        "requests": 50
+       },
+       "dimensions": {
+        "date": "2026-12-04",
+        "bucketName": "vidikovac-maps",
+        "actionType": "GetObject"
+       }
+      }
+     ],
+     "r2StorageAdaptiveGroups": [],
+     "kvOperationsAdaptiveGroups": [
+      {
+       "sum": {
+        "requests": 758
+       },
+       "dimensions": {
+        "date": "2026-12-03",
+        "actionType": "read"
+       }
+      },
+      {
+       "sum": {
+        "requests": 1808
+       },
+       "dimensions": {
+        "date": "2026-12-03",
+        "actionType": "write"
+       }
+      },
+      {
+       "sum": {
+        "requests": 762
+       },
+       "dimensions": {
+        "date": "2026-12-04",
+        "actionType": "read"
+       }
+      },
+      {
+       "sum": {
+        "requests": 1812
+       },
+       "dimensions": {
+        "date": "2026-12-04",
+        "actionType": "write"
+       }
+      }
+     ]
+    }
+   ]
+  }
+ },
+ "errors": null,
+ "extensions": {
+  "recorded": {
+   "note": "Recorded-shape response for the old production Worker, 1 to 4 Dec 2026, rebuilt from the measured figures (research note 01). Account and namespace ids are placeholders. Fields the note does not record are 0 (Worker subrequests and errors) or empty (R2 storage); KV was read for 3 and 4 Dec only.",
+   "account": "0123456789abcdef0123456789abcdef",
+   "script": "vidikovac",
+   "namespaces": {
+    "00000000000000000000000000000001": "TwinDO",
+    "00000000000000000000000000000002": "HistoryDO",
+    "00000000000000000000000000000003": "MetricsDO",
+    "00000000000000000000000000000004": "CatalogueDO",
+    "00000000000000000000000000000005": "BeaconDO",
+    "00000000000000000000000000000006": "RoomDO"
+   }
+  }
+ }
+}

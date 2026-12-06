@@ -8,6 +8,7 @@ import { loadZetRoutes, type ZetRoutes } from './zet-routes';
 // trip updates. Positions become map pins; the stop-time delays become one
 // honest summary per route, because a rider asks "is my tram late", not "what is
 // the delay at stop 311_1".
+// The router serves /api/data/zet-rt from TwinDO.publishBytes (which wraps the twin's payload through this module); FeedDO never fetches it, and the module remains as the parser for fixtures and tests.
 
 export const ZET_RT_URL = 'https://www.zet.hr/gtfs-rt-protobuf';
 /** Below this the difference is noise, not information. */

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from 'vitest';
-import { applyScale, DENSITY, prepareCanvas, repaintOn, tone } from '../../app/src/ui/canvas';
+import { DENSITY, prepareCanvas, repaintOn, tone } from '../../app/src/ui/canvas';
 
 describe('prepareCanvas', () => {
   it('returns null under happy-dom without throwing (no layout box)', () => {
@@ -187,24 +187,5 @@ describe('repaintOn', () => {
     expect(listener).toHaveBeenCalledTimes(1);
     off();
     raf.mockRestore();
-  });
-});
-
-describe('applyScale', () => {
-  it('writes --kiosk-scale as width / designWidth, rounded to 3 decimals', () => {
-    const el = document.createElement('div');
-    el.getBoundingClientRect = () => ({ width: 720 }) as DOMRect;
-    const scale = applyScale(el, 1080);
-    expect(scale).toBeCloseTo(2 / 3);
-    expect(el.style.getPropertyValue('--kiosk-scale')).toBe('0.667');
-  });
-
-  it('falls back to designWidth (scale 1) when there is no layout box', () => {
-    const el = document.createElement('div');
-    Object.defineProperty(el, 'getBoundingClientRect', { value: undefined });
-    Object.defineProperty(el, 'clientWidth', { value: 0, configurable: true });
-    const scale = applyScale(el, 1080);
-    expect(scale).toBe(1);
-    expect(el.style.getPropertyValue('--kiosk-scale')).toBe('1');
   });
 });

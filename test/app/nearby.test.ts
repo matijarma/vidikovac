@@ -1034,14 +1034,14 @@ describe('shorter complete labels (titleShort, subShort)', () => {
     expect(shorterLabel('Gavella', ['Gradsko dramsko kazalište Gavella', 'Gavella'])).toBeUndefined();
     expect(shorterLabel('Trg bana Josipa Jelačića', ['  Trg bana   J. Jelačića ', 'Trg'])).toBe('Trg bana J. Jelačića');
   });
-  it('offers none for the rows with no shorter whole label: departures, heritage, openings, the pharmacy; the last and first trams shorten only their line list', () => {
+  it('offers none for the rows with no shorter whole label: departures, heritage, openings; the last and first trams shorten only their line list', () => {
     const rows = [
       ...selectNearby(input(at('2026-09-22T19:30:00Z'))),
       ...selectNearby(input(at('2026-09-22T20:40:00Z'))),
       ...selectNearby(input(at('2026-09-23T01:00:00Z'))),
       ...selectNearby(input(at('2026-09-22T10:40:00Z'), { city: { ...CITY, streets: [] } })),
     ];
-    for (const r of rows.filter((x) => ['departure', 'always', 'last', 'first', 'opening', 'pharmacy', 'solar'].includes(x.kind) && !x.id.startsWith('always:story:'))) {
+    for (const r of rows.filter((x) => ['departure', 'always', 'last', 'first', 'opening', 'solar'].includes(x.kind) && !x.id.startsWith('always:story:'))) {
       expect(r.titleShort, r.id).toBeUndefined();
       // A promise row's twin is the next two lines of its own list (lane-w-fix8), nothing else has one.
       if (r.kind === 'last' || r.kind === 'first') expect(r.subShort === undefined || r.sub.startsWith(r.subShort), r.id).toBe(true);
@@ -1303,8 +1303,8 @@ describe('the operator\'s voice: cancelled trips and the ZET notice row (upgrade
       const strike = await feedOf('zet-rss-promet-2026-09-29.xml', 'zet-rss-novosti-2026-09-29.xml');
       const [row] = notices(rowsAt('2026-09-29T09:00:00+02:00', ['6'], strike));
       expect(row!.title).toBe('Obavijest građanima, poslodavcima i ustanovama o najavljenom štrajku u ZET-u');
-      expect(hr.t('kiosk.nearby.zetSays')).toBe('ZET javlja');
-      expect(en.t('kiosk.nearby.zetSays')).toBe('ZET reports');
+      expect(hr.t('city.nearby.zetSays')).toBe('ZET javlja');
+      expect(en.t('city.nearby.zetSays')).toBe('ZET reports');
     });
   });
 

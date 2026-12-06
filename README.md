@@ -90,7 +90,7 @@ Phone · desktop (static app, service worker)
      └─ R2            maps, recordings, checkpoints, exports
 ```
 
-The free plan is limited by storage writes, not by visitors, so every computation runs inside Durable Objects and state is kept in memory: frames and checkpoints go to R2 every 2 minutes, history every 15 minutes, counters every hour. Each Durable Object class has a daily ceiling in `shared/free-plan-budget.ts`, and the budget tests replay recorded days and fail if a class exceeds it. The design and its numbers are in the [rework definition](docs/rework-2026-12.md).
+The free plan is limited by storage writes, not by visitors, so every computation runs inside Durable Objects and state is kept in memory: frames and checkpoints go to R2 every 2 minutes, history every 15 minutes, counters every hour. Each Durable Object class has a daily ceiling in `shared/free-plan-budget.ts`, and the budget tests replay recorded days and fail if a class exceeds it ([free-plan budget](docs/free-plan-budget.md)). The design and its numbers are in the [rework definition](docs/rework-2026-12.md).
 
 ### Private by construction
 
@@ -167,6 +167,8 @@ npm run replay:grade -- test/fixtures/frames/2026-09-21-1715-1744 --out <prefix>
 node scripts/replay-twin.mjs <frames-dir> --fleet-series --standing   # Vehicle count, future pins and vehicles standing past their limit, frame by frame
 node scripts/replay-twin.mjs <frames-dir> --service-log --assert-normal   # The service state over a day; exit 1 on a reduced or silent minute
 npm run frames:sample -- <recordings>/2026/09/21 --from 151500 --to 154459 --out <dir>
+node scripts/budget-day.mjs --corpus <sealed day> [--hours 06-12]   # A recorded day through every Durable Object against its daily ceiling; exit 1 over budget
+node scripts/free-plan-usage.mjs --account <id> --since <YYYY-MM-DD>   # The live account's daily use against the Free limits (docs/free-plan-budget.md)
 ```
 
 Run build and browser work one at a time: browser tests manage local servers that share the built app. The tram-path grader (`replay:grade`, exit code 1 while a row misses its target) and the frame sampler are described with their thresholds and measured values in the [verification record](docs/history/kaj-verification.md).
@@ -189,6 +191,7 @@ The application stays as filed at [`/prijava/`](https://kajima.matijar.info/prij
 
 - [Product](PRODUCT.md) and [design](DESIGN.md): the governing decisions. The [September 17 redesign](docs/history/redesign-2026-09-17.md) replaced the historical [previous design system](newdesignsystem.md).
 - [Rework, December 2026](docs/rework-2026-12.md): why and how the app became a free web app on Cloudflare's free plan; its [execution plan](docs/rework-2026-12-plan/README.md).
+- [Free-plan budget](docs/free-plan-budget.md): each Durable Object class's daily ceiling, how a recorded day and the live account are measured against the Free limits, and the valves to apply when live use climbs.
 - [Croatian copy, December 2026](docs/copy-hr-2026-12.md): every new or changed Croatian string of the rework, for the owner's read-through.
 - [Architecture](docs/arhitektura.md) and [sources and licences](docs/izvori.md): technical and operational detail.
 - [Public transit statistics API](docs/statistika-v2-api.md): catalogue, historical filters, evidence limits and the legacy API.

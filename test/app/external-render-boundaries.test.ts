@@ -6,7 +6,6 @@ import { placeDetail, streetDetail } from '../../app/src/city/markup';
 import { emptyCity, type Place, type StreetStory } from '../../shared/city/types';
 import { vehicleLabel } from '../../app/src/map/city-map';
 import { pointsToGeoJson, linesToGeoJson } from '../../app/src/map/external-features';
-import { vettedTileLabels, wallLabelLayers } from '../../app/src/map/external-labels';
 import { vetExternal } from '../../shared/kiosk/external-text';
 import { selectNearby, type NearbyInput } from '../../app/src/city/nearby';
 import { rowMarkup, type TimelineRow } from '../../app/src/common/timeline';
@@ -37,35 +36,14 @@ describe('fail-closed component boundaries, with no upstream producer', () => {
     expect(streetDetail(i18n, street, true)).toBe('');
     expect(renderedText(placeDetail(i18n, { ...place, name: 'Kino', address: attack, description: attack }, emptyCity(), [], false, true))).not.toContain(attack);
   });
-  it('checks direct map features and loaded vector tile labels', () => {
-    expect(pointsToGeoJson([{ id: 'bad', title: attack, lon: 15.98, lat: 45.81 }]).features).toEqual([]);
-    expect(linesToGeoJson([{ id: 'bad', title: attack, coordinates: [[15.98, 45.81], [15.99, 45.82]] }]).features).toEqual([]);
-    const geometry = { type: 'Point', coordinates: [15.98, 45.81] };
-    const result = vettedTileLabels([{ type: 'Feature', geometry, properties: { name: attack } },
-      { type: 'Feature', geometry, properties: { name: 'Ilica' } }], 'hr');
-    expect(result.features.map(f => f.properties?.wallText)).toEqual(['Ilica']);
-    expect(vettedTileLabels([{ type: 'Feature', geometry, properties: { name: 'Ilica', 'name:en': attack } }], 'en').features).toEqual([]);
-  });
-  it('preserves personal-map rows except structural vectors, and keeps the Eisner range on both maps', () => {
+  it('preserves personal-map rows except structural vectors, including the Eisner address range', () => {
     const point = { id: 'eisner', title: 'Kuće Eisner, Petrinjska 50-52', lon: 15.98, lat: 45.81, props: { address: 'Petrinjska 50-52' } };
-    for (const publicDisplay of [false, true]) {
-      expect(pointsToGeoJson([point], publicDisplay).features[0]?.properties).toMatchObject({ title: point.title, address: point.props.address });
-      for (const title of ['dr.ai', 'Isplata uz 45 CHF', 'Petrinjska 50-52-1234']) {
-        expect(pointsToGeoJson([{ ...point, title }], publicDisplay).features).toEqual([]);
-        expect(linesToGeoJson([{ id: 'l', title, coordinates: [[15.98, 45.81], [15.99, 45.82]] }], publicDisplay).features).toEqual([]);
-      }
+    expect(pointsToGeoJson([point]).features[0]?.properties).toMatchObject({ title: point.title, address: point.props.address });
+    for (const title of ['dr.ai', 'Isplata uz 45 CHF', 'Petrinjska 50-52-1234']) {
+      expect(pointsToGeoJson([{ ...point, title }]).features).toEqual([]);
+      expect(linesToGeoJson([{ id: 'l', title, coordinates: [[15.98, 45.81], [15.99, 45.82]] }]).features).toEqual([]);
     }
-    expect(pointsToGeoJson([{ ...point, title: attack }], false).features[0]?.properties.title).toBe(attack);
-    expect(pointsToGeoJson([{ ...point, title: attack }], true).features).toEqual([]);
-  });
-  it('makes vector text fail closed before tiles arrive; theme copies cannot restore a raw text expression', () => {
-    for (const textField of [['get', 'name'], ['coalesce', ['get', 'name:hr'], ['get', 'name']]]) {
-      const result = wallLabelLayers([{ id: 'roads_labels_major', type: 'symbol', source: 'basemap', 'source-layer': 'roads',
-        layout: { 'text-field': textField, 'text-size': 28 }, filter: ['==', 'kind', 'major_road'] }]);
-      expect(result.sources).toEqual([{ id: 'wall-labels:basemap:roads', source: 'basemap', sourceLayer: 'roads' }]);
-      expect(result.layers[0]).toMatchObject({ source: 'wall-labels:basemap:roads', layout: { 'text-field': ['get', 'wallText'], 'text-size': 28 } });
-      expect(result.layers[0]).not.toHaveProperty('source-layer');
-    }
+    expect(pointsToGeoJson([{ ...point, title: attack }]).features[0]?.properties.title).toBe(attack);
   });
 });
 
@@ -107,7 +85,6 @@ describe('names and addresses keep their house-number range at every wall render
   it('prints every range-bearing name/address row kind the timeline draws', () => {
     const base = { atMs: null, always: true, live: false, source: 'heritage' } as const;
     const rows: TimelineRow[] = [
-      { ...base, id: 'always:pharmacy', kind: 'pharmacy', title: '24/7', sub: 'Petrinjska 50-52', source: 'ljekarne' },
       { ...base, id: 'always:heritage:p', kind: 'always', title: 'Kuće Eisner, Petrinjska 50-52', sub: 'Petrinjska 50-52' },
       { ...base, id: 'closure:p', kind: 'closure', atMs: now + 3_600_000, always: false, title: 'Petrinjska 50-52', sub: '', source: 'prometnice' },
       { ...base, id: 'event:p', kind: 'event', atMs: now + 3_600_000, always: false, title: 'Koncert', sub: 'Petrinjska 50-52 · Tramvaj 6', subShort: 'Petrinjska 50-52', source: 'dogadanja' },
@@ -123,7 +100,6 @@ describe('names and addresses keep their house-number range at every wall render
     expect(nearby(heritage('Kuće Eisner', hostile)).some(r => r.kind === 'always')).toBe(false);
     const base = { atMs: null, always: true, live: false, source: 'heritage' } as const;
     expect(rowMarkup({ ...base, id: 'always:heritage:p', kind: 'always', title: 'Kuće Eisner', sub: hostile }, now, i18n)).toBe('');
-    expect(rowMarkup({ ...base, id: 'always:pharmacy', kind: 'pharmacy', title: '24/7', sub: hostile }, now, i18n)).toBe('');
     expect(rowMarkup({ ...base, id: 'always:heritage:p', kind: 'always', title: hostile, sub: 'Petrinjska 50-52' }, now, i18n)).toBe('');
     const detail = placeDetail(i18n, heritage('Kuće Eisner, Petrinjska 50-52', hostile), emptyCity(), [], false, true);
     expect(renderedText(detail)).toContain('Kuće Eisner, Petrinjska 50-52');
