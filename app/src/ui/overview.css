@@ -36,7 +36,8 @@
 .sada-map-canvas .maplibregl-ctrl-attrib a { color: var(--tone-text-muted); }
 .sada-map-canvas .maplibregl-ctrl-attrib.maplibregl-compact { min-block-size: var(--target); border-radius: var(--r-pill); background: var(--tone-surface-1); }
 .sada-map-canvas .maplibregl-ctrl-attrib.maplibregl-compact:not(.maplibregl-compact-show) { min-inline-size: var(--target); padding-inline-end: 0; }
-.sada-map-canvas .maplibregl-ctrl-attrib-button { inline-size: var(--target); block-size: var(--target); background-repeat: no-repeat; background-position: center; }
+.sada-map-canvas .maplibregl-ctrl-attrib-button { inline-size: var(--target); block-size: var(--target); background-repeat: no-repeat; background-position: center; background-color: transparent; border-radius: var(--r-pill); }
+:root[data-theme-resolved='dark'] .sada-map-canvas .maplibregl-ctrl-attrib-button { filter: invert(1) hue-rotate(180deg); }
 @media (min-width: 60rem) { .sada-map { display: none; } }
 
 /* Sada's one quiet note while ZET sends no positions or its fleet deviates (layers/grad-sada.ts sadaStateNote; the
@@ -95,6 +96,8 @@
 .nearby-pill { padding: var(--sp-1) var(--sp-3); border-radius: var(--r-pill); background: var(--tone-surface-2); color: var(--tone-text-secondary); font-size: var(--type-secondary); font-weight: var(--weight-medium); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .nearby-rows { list-style: none; margin: 0; padding: 0; }
 .nearby-row { display: grid; grid-template-columns: 4.5rem minmax(0, 1fr); column-gap: var(--sp-3); align-items: start; min-block-size: 4rem; padding-block: var(--sp-3); border-block-end: 1px solid var(--tone-stroke); }
+/* The list's last row already draws a line: the credits under it take no second one. */
+.nearby + .provenance { border-block-start: 0; }
 .nearby-row:has(> .nearby-link) { padding-block: 0; }
 .nearby-link { grid-column: 1 / -1; display: grid; grid-template-columns: inherit; column-gap: inherit; align-items: start; min-block-size: 4rem; padding-block: var(--sp-3); color: inherit; text-decoration: none; }
 .nearby-link:active { background: var(--tone-surface-2); }

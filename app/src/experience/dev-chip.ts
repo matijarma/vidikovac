@@ -73,7 +73,9 @@ export function devChipMarkup(labels: DevLabels, options: { current: DevSurface 
  * it stands, so each target's line box is the wordmark's own and the small word shares its baseline; the targets are
  * 44 px squares centred in a header row at least that tall. The app's header (.ki-head, a grid of named areas,
  * ui/dashboard.css) gives the mark its own area `dev` right after the wordmark, pulled back over the column gap; the
- * area is empty and 0 wide outside DEV. Under 23rem of header the × steps back and its place is the menu's last row.
+ * area is empty and 0 wide outside DEV. Under 16rem of header the × steps back and its place is the menu's last row:
+ * the wordmark, the mark with its × and the weather chip take about 14.5rem, so a 320 to 430 px phone keeps the ×
+ * in the header (the old 23rem served a header that also held share and session), and 200 % text still folds it.
  * The /dev/ grid's header takes it inline. The menu opens under the suffix, above the page.
  *
  * Floating (before the header is drawn): a small pill fixed at the top centre, over the page and out of its flow.
@@ -99,7 +101,7 @@ export const DEV_CHIP_CSS = `
 .dev a:focus-visible,.dev summary:focus-visible{outline:2px solid var(--dev-focus);outline-offset:-2px}
 .ki-head>.dev{grid-area:dev;justify-self:start;margin-inline-start:calc(-1 * var(--sp-1,4px));--dev-strut:var(--type-body,1rem)}
 @media (min-width:60rem){.ki-head>.dev{margin-inline-start:calc(-1 * var(--sp-3,12px));--dev-strut:var(--type-title,1.5rem)}}
-@container header (max-width:23rem){.ki-head>.dev .dev-off{display:none}.ki-head>.dev .dev-menu-off{display:block}}
+@container header (max-width:16rem){.ki-head>.dev .dev-off{display:none}.ki-head>.dev .dev-menu-off{display:block}}
 .dev-head>.dev{--dev-strut:var(--type-title,1.5rem)}
 body>.dev{position:fixed;inset-block-start:0;inset-inline-start:50%;transform:translateX(-50%);--dev-strut:13px;font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;line-height:1}
 body>.dev::before{content:'';position:absolute;inset:8px 0;z-index:-1;border:1px solid var(--dev-stroke);border-radius:999px;background:var(--dev-surface);pointer-events:none}
