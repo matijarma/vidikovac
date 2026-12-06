@@ -55,7 +55,10 @@ export interface TripJoin {
 /** ZET reads as stale once three republishes have gone by without a new
  *  header: one miss is a late file, two a hiccup, three a source that has
  *  stopped talking. The snapshot's own `status` stays the twin's health
- *  (R-TE5); this only tells the client how fresh the evidence is. */
+ *  (R-TE5); this only tells the client how fresh the evidence is. It counts
+ *  ZET's republishes, not the twin's polls, so ZET_POLL_INTERVAL_MS leaves it
+ *  alone: the status is judged right after a fetch, when the newest header is
+ *  at most one republish old at any poll interval (30 s at most). */
 export const SOURCE_STALE_AFTER_MS = 3 * FEED_TICK_MS;
 
 export const SOURCE_KEY = 'zet';

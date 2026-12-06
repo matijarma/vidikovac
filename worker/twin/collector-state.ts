@@ -1,6 +1,6 @@
 import type { CollectorHealth } from '../../shared/collector-health';
 import { logError } from '../log';
-import { emptyPollState, parsePollState, type PollState } from './poll';
+import { MIN_FETCH_INTERVAL_MS, emptyPollState, parsePollState, type PollState } from './poll';
 import type { RecordingIssue } from './record';
 
 export type ProcessingOutcome = 'never' | 'accepted' | 'unchanged' | 'aged' | 'regressed' | 'future' | 'decode_error' | 'engine_error';
@@ -52,11 +52,28 @@ export function parseCollectorState(raw: unknown): CollectorState | null {
   return { ...value, poll, recordingIssue: ['timeout', 'busy', 'unavailable'].includes(value.recordingIssue ?? '') ? value.recordingIssue : null } as CollectorState;
 }
 
-export function collectorHealth(value: CollectorState, nowMs: number, inFlight: boolean, deploymentId: string | null = null): CollectorHealth {
+/** Past this, the accepted data reads as unavailable (the stale threshold, three poll intervals, stays below it at every allowed interval). */
+const UNAVAILABLE_AFTER_S = 180;
+
+/**
+ * The collector's health block. The accepted data reads as stale past three
+ * poll intervals (30 s at the default 10 s): the health is sampled at any
+ * moment between polls, so the age it sees is ZET's own republish lag plus
+ * up to one interval, and a longer interval must not turn every ordinary
+ * gap into "stale".
+ */
+export function collectorHealth(
+  value: CollectorState,
+  nowMs: number,
+  inFlight: boolean,
+  deploymentId: string | null = null,
+  intervalMs = MIN_FETCH_INTERVAL_MS,
+): CollectorHealth {
   const age = value.lastAcceptedHeaderSec === null ? null : Math.max(0, Math.floor(nowMs / 1000 - value.lastAcceptedHeaderSec));
   const backoff = value.poll.backoffUntilMs !== null && value.poll.nextFetchAtMs > nowMs;
+  const staleAfterS = (3 * intervalMs) / 1000;
   const state: CollectorHealth['state'] = value.metadataInvalid ? 'unavailable' : backoff ? 'backoff'
-    : value.lastProcessingError !== null ? 'processing-error' : age === null || age >= 180 ? 'unavailable' : age > 30 ? 'stale' : 'fresh';
+    : value.lastProcessingError !== null ? 'processing-error' : age === null || age >= UNAVAILABLE_AFTER_S ? 'unavailable' : age > staleAfterS ? 'stale' : 'fresh';
   return { version: 1, deploymentId, sampledAtMs: nowMs, state, requestInFlight: inFlight,
     sequence: value.poll.sequence, lastAttemptAtMs: value.poll.lastAttemptAtMs, lastResponseAtMs: value.poll.lastResponseAtMs,
     lastReceivedAtMs: value.lastReceivedAtMs, lastHttpSuccessAtMs: value.poll.lastHttpSuccessAtMs, lastHttpStatus: value.poll.lastHttpStatus,

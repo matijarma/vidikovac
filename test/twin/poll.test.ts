@@ -16,8 +16,12 @@ import {
   phaseAlignUp,
   phaseSlotStart,
   pollPhaseMs,
+  pollIntervalMs,
+  MAX_POLL_INTERVAL_MS,
+  POLL_INTERVAL_STEP_MS,
   type PollState,
 } from '../../worker/twin/poll';
+import { collectorHealth, emptyCollectorState } from '../../worker/twin/collector-state';
 
 const T0 = Date.UTC(2026, 10, 27, 12, 0, 0);
 
@@ -279,5 +283,84 @@ describe('the poll phase (rework L5, cutover step 6)', () => {
     expect(short.nextFetchAtMs).toBe(T0 + 45_000);
     // Without a phase, as before: 10 s after the request start.
     expect(pollSucceeded(beginPoll(emptyPollState(), T0 + 7), 200, T0 + 100).nextFetchAtMs).toBe(T0 + 10_007);
+  });
+});
+
+describe('the poll interval (rework F5: the S1/S2 fallback valve)', () => {
+  const P = DEFAULT_POLL_PHASE_MS;
+  const I = 15_000;
+  // T0 is a whole minute, so T0 % 15 000 === 0; the 15 s grid of phase 5 000 is T0 + 5 000 + k * 15 000.
+  const onGrid15 = (t: number) => ((t - P) % I + I) % I === 0;
+
+  it('reads ZET_POLL_INTERVAL_MS as 10 000 to 30 000 in steps of 5 000; unset is 10 000, anything else is clamped to 10 000 and rejected', () => {
+    expect([MAX_POLL_INTERVAL_MS, POLL_INTERVAL_STEP_MS]).toEqual([30_000, 5_000]);
+    for (const unset of [undefined, null, '', '  ']) expect(pollIntervalMs(unset)).toEqual({ intervalMs: 10_000, rejected: false });
+    for (const [raw, ms] of [['10000', 10_000], ['15000', 15_000], [' 20000 ', 20_000], ['25000', 25_000], ['30000', 30_000], [15_000, 15_000]] as const) {
+      expect(pollIntervalMs(raw)).toEqual({ intervalMs: ms, rejected: false });
+    }
+    for (const bad of ['5000', '9999', '12000', '15000.5', '35000', '-15000', '0', '1e4x', 'slow', {}, 17_500, Number.NaN]) {
+      expect(pollIntervalMs(bad), String(bad)).toEqual({ intervalMs: 10_000, rejected: true });
+    }
+  });
+
+  it('keeps the 10 s grid byte for byte when the interval is passed as its default', () => {
+    for (const at of [T0, T0 + 4_999, T0 + 5_000, T0 + 5_001, T0 + 123_456]) {
+      expect(phaseSlotStart(at, P, 10_000)).toBe(phaseSlotStart(at, P));
+      expect(phaseAlignUp(at, P, 10_000)).toBe(phaseAlignUp(at, P));
+      expect(nextCollectorWakeAt(emptyPollState(), at, P, 10_000)).toBe(nextCollectorWakeAt(emptyPollState(), at, P));
+    }
+  });
+
+  it('puts the 15 s grid on epoch % 15 000 === phase % 15 000', () => {
+    expect(phaseSlotStart(T0 + 4_999, P, I)).toBe(T0 - 10_000);
+    expect(phaseSlotStart(T0 + 5_000, P, I)).toBe(T0 + 5_000);
+    expect(phaseSlotStart(T0 + 19_999, P, I)).toBe(T0 + 5_000);
+    expect(phaseAlignUp(T0 + 5_001, P, I)).toBe(T0 + 20_000);
+    // Unphased, one interval after the request start.
+    expect(pollSucceeded(beginPoll(emptyPollState(), T0 + 7, undefined, I), 200, T0 + 100, undefined, I).nextFetchAtMs).toBe(T0 + 15_007);
+    expect(nextCollectorWakeAt(emptyPollState(), T0, undefined, I)).toBe(T0 + 15_000);
+  });
+
+  it('at 15 s: one alarm and one fetch per 15 s on the grid however late each runs; 5 760 a day', () => {
+    let s = emptyPollState();
+    let now = T0 + 1_234;
+    const fetches: number[] = [];
+    const alarms: number[] = [];
+    for (let i = 0; i < 40; i += 1) {
+      expect(pollDue(s, now)).toBe(true);
+      fetches.push(now);
+      s = beginPoll(s, now + 7, P, I);
+      s = pollSucceeded(s, 200, now + 7 + 340, P, I);
+      // After the first (off-grid) tick of a life, the next fetch is a whole 15 s slot away.
+      if (i > 0) expect(s.nextFetchAtMs - (now - 45)).toBe(15_000);
+      const wake = nextCollectorWakeAt(s, now, P, I);
+      alarms.push(wake);
+      now = wake + 45;
+    }
+    expect(alarms.every(onGrid15)).toBe(true);
+    for (let i = 1; i < alarms.length; i += 1) expect(alarms[i] - alarms[i - 1]).toBe(15_000);
+    expect(fetches.slice(1).every((t) => onGrid15(t - 45))).toBe(true);
+    expect(((alarms.length - 1) * 86_400_000) / (alarms[alarms.length - 1] - alarms[0])).toBe(5_760);
+  });
+
+  it('at 15 s: Retry-After and the local backoff still win, and land on the 15 s grid', () => {
+    const started = beginPoll(emptyPollState(), T0 + 5_010, P, I);
+    const paused = pollFailed(started, 'rate_limited', T0 + 5_200, 429, T0 + 5_200 + 37_000, 0, P, I);
+    expect(paused.nextFetchAtMs).toBe(T0 + 50_000);
+    expect(onGrid15(paused.nextFetchAtMs)).toBe(true);
+    expect(nextCollectorWakeAt(paused, T0 + 5_300, P, I)).toBe(T0 + 20_000);
+    const failed = pollFailed(started, 'timeout', T0 + 6_000, null, null, 0, P, I);
+    expect(failed.nextFetchAtMs).toBe(T0 + 50_000);
+  });
+
+  it('scales the collector health: stale past three intervals, unavailable at 180 s', () => {
+    const at = (ageS: number, intervalMs?: number) => {
+      const c = { ...emptyCollectorState(), lastAcceptedHeaderSec: T0 / 1000 - ageS };
+      return collectorHealth(c, T0, false, null, intervalMs).state;
+    };
+    expect([at(30), at(31)]).toEqual(['fresh', 'stale']);
+    expect([at(30, 10_000), at(31, 10_000)]).toEqual(['fresh', 'stale']);
+    expect([at(45, 15_000), at(46, 15_000)]).toEqual(['fresh', 'stale']);
+    expect([at(90, 30_000), at(91, 30_000), at(180, 30_000)]).toEqual(['fresh', 'stale', 'unavailable']);
   });
 });

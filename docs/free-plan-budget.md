@@ -79,7 +79,16 @@ The valves, in order:
 3. **Departures computed on the phone.** The phone computes departures from the static timetable instead of asking `CityDO`.
 4. **Longer cache times.** Longer edge cache times on public answers mean fewer Worker and Durable Object requests per viewer.
 
-The valves are about viewers. If the baseline itself climbs (the meter on a quiet night, or `budget-day.mjs` on a recorded day), the fault is in the code: find the class that moved and fix its writes.
+The valves are about viewers. One valve is about the twin itself:
+
+**The twin's poll interval, `ZET_POLL_INTERVAL_MS`: the fallback of spike S2 (duration) and S1 (CPU per tick).** It sets how often the twin polls ZET and wakes: 10000 (the default) to 30000 in steps of 5000. Any other value runs at 10000, and the twin logs `twin_poll_interval_rejected` once. Every alarm, fetch, ageing and published `validUntil` follows it. The grid becomes `epoch % interval === ZET_POLL_PHASE_MS % interval`, with one `setAlarm` per tick, and a `Retry-After` from ZET still wins. The collector's health reads stale past three intervals, and the router's edge TTL follows `validUntil` (at most 60 s), so neither needs its own change. Set it as a Worker variable in the dashboard; `keep_vars` keeps it across Git builds, so no code change is needed. Its daily effect at 15000, from the measured day below:
+- twin DO requests and alarms: 8,640 → 5,760;
+- twin rows written: about 9,100 → about 6,200;
+- duration: the twin wakes a third less often, so its active time should fall by about a third. Confirm that on the live meter.
+
+While the old collector still polls on its own 10 s grid, pair 15000 or 25000 with `ZET_POLL_PHASE_MS=2500`. With the default phase 5000, every other slot at those intervals lands on the old collector's second. At 20000 and 30000 the default phase is fine. Vehicles then move on frames up to 15 s apart; the engine's thresholds (silence after 30 s, forecast issues on 10 s slots) are unchanged and still hold at 15 s.
+
+If the baseline itself climbs (the meter on a quiet night, or `budget-day.mjs` on a recorded day), the fault is in the code: find the class that moved and fix its writes.
 
 ## Measured
 
