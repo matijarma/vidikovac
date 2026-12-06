@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { DATA_KEYS } from '../../worker/feed/schema';
-import type { ItemKind, FeedModuleId, ModuleSnapshot } from '../../worker/feed/schema';
+import type { ItemKind, ModuleId, ModuleSnapshot } from '../../worker/feed/schema';
 import { MODULES, MODULE_IDS } from '../../worker/feed/registry';
 import { FIXTURE_CONTEXTS } from './fixture-contexts';
 
-const EXPECTED_KINDS: Record<FeedModuleId, ItemKind[]> = {
+const EXPECTED_KINDS: Record<ModuleId, ItemKind[]> = {
+  'zet-rt': ['vehicle'],
   prometnice: ['closure'],
   'dhmz-now': ['observation'],
   'dhmz-forecast': ['forecast'],

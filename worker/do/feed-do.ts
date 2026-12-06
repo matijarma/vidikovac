@@ -18,7 +18,9 @@
 import { DurableObject } from 'cloudflare:workers';
 import type { Env } from '../env';
 import type { AirStation } from '../../shared/city/types';
+import type { FeedPayload } from '../feed/payload';
 import type { FetchContext, ModuleId, ModuleSpec } from '../feed/schema';
+import type { TwinDO } from './twin-do';
 import { FeedCache, PERSIST_INTERVAL_SECONDS, R2_BODY_BYTES, STALE_TTL_SECONDS, r2LastGoodKey, type FetchOutcome, type LastGoodStore } from '../feed/cache';
 import { TTL_HEADER } from '../feed/feed-stub';
 import { makeFetchContext } from '../feed/http';
@@ -31,6 +33,7 @@ import { json } from '../http';
 import { logError } from '../log';
 import { metricsStub } from '../metrics';
 import { HourCounters, type HourCounterRow, type HourCountersSnapshot } from '../twin/hour-counters';
+import { TWIN_DO_NAME } from '../twin/twin-name';
 
 const R2_MARK = 'r2:';
 const COUNTERS_KEY = 'counters';
@@ -51,7 +54,8 @@ export class FeedDO extends DurableObject<Env> {
   /** R2 class A operations this instance has made. */
   r2Puts = 0;
   /** The upstream context of one module refresh; a test seam (fixtures stand in for the sources). */
-  moduleContext: (spec: ModuleSpec) => FetchContext = () => makeFetchContext(() => this.now());
+  moduleContext: (spec: ModuleSpec) => FetchContext = (spec) =>
+    makeFetchContext(() => this.now(), spec.twin ? () => this.twinPublish() : undefined);
   /** The fetch the live city sources are read with; a test seam. */
   cityFetch: typeof fetch = (input, init) => fetch(input, init);
   /** The radar composite's upstream context; a test seam. */
@@ -170,6 +174,14 @@ export class FeedDO extends DurableObject<Env> {
     if (!cached.pollutants) return json({ error: 'unavailable' }, 503, { [TTL_HEADER]: '0' });
     const ttl = Math.max(1, Math.ceil((cached.expires - nowMs) / 1000));
     return json({ pollutants: cached.pollutants }, 200, { 'cache-control': 'public, max-age=600', [TTL_HEADER]: String(ttl) });
+  }
+
+  /** The twin's payload, for the module it feeds (R-TE8). */
+  private twinPublish(): Promise<FeedPayload> {
+    const namespace = this.env.TWIN_DO as DurableObjectNamespace<TwinDO>;
+    // The RPC stub's inferred return type widens the wire's tuples to plain
+    // arrays; the payload the twin builds is a FeedPayload and is serialised as one.
+    return namespace.get(namespace.idFromName(TWIN_DO_NAME)).publish() as unknown as Promise<FeedPayload>;
   }
 
   // --- last-good copies ---

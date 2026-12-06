@@ -86,7 +86,7 @@ const EXPECTED: Record<string, { url: string; text: string; licence: string }> =
   },
 };
 
-// Fourteen FeedDO modules plus the ZET snapshot served by TwinDO.
+// The fifteen feed modules after the rework of December 2026 (worker/feed/registry.ts MODULES).
 const MODULE_IDS = [
   'zet-rt', 'prometnice', 'dhmz-now', 'dhmz-forecast', 'dhmz-cap', 'emsc', 'glasnik', 'ckan-geo', 'dogadanja',
   'kultura-zg', 'programi', 'dhmz-hourly', 'dhmz-radar', 'dhmz-bio', 'dhmz-waves',
@@ -124,20 +124,18 @@ describe('app/src/data/izvori.json', () => {
   });
 });
 
-describe.skipIf(registryMissing)('parity with FeedDO and TwinDO attributions', () => {
-  it('every source attribution equals the JSON the page is built from', async () => {
+describe.skipIf(registryMissing)('parity with worker/feed/registry.ts', () => {
+  it('every registry attribution equals the JSON the page is built from', async () => {
     const { MODULES } = await import('../../worker/feed/registry');
-    const { ZET_RT_ATTRIBUTION } = await import('../../worker/twin/zet-rt');
-    const sources = { ...MODULES, 'zet-rt': { attribution: ZET_RT_ATTRIBUTION, tier: 'session' } };
     for (const source of izvori.sources) {
-      const spec = sources[source.module as keyof typeof sources];
+      const spec = MODULES[source.module as keyof typeof MODULES];
       expect(spec.attribution.text).toBe(source.text);
       expect(spec.attribution.url).toBe(source.url);
       expect(spec.attribution.licence).toBe(source.licence);
       // R-58: the page told readers four session modules were open.
       expect(spec.tier, source.module).toBe(source.tier);
     }
-    expect(Object.keys(sources).sort()).toEqual(izvori.sources.map((s) => s.module).sort());
+    expect(Object.keys(MODULES).sort()).toEqual(izvori.sources.map((s) => s.module).sort());
   });
 });
 

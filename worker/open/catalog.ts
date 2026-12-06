@@ -7,7 +7,7 @@
 // and source.url against the registry once it exists and fails on drift.
 // R-08's braced placeholders ({datum}, {naziv}, {vrijeme}) are filled at
 // render time from a live snapshot; this static catalogue keeps them literal.
-import type { FeedModuleId } from '../feed/schema';
+import type { ModuleId } from '../feed/schema';
 import { SITE } from '../../shared/site';
 
 export const OPEN_LICENCE = {
@@ -32,7 +32,7 @@ export interface OpenDistribution {
 }
 
 export interface OpenDataset {
-  module: FeedModuleId;
+  module: ModuleId;
   title: string;
   description: string;
   keywords: readonly string[];

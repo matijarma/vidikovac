@@ -11,7 +11,7 @@ import type { GraphNetwork } from '../../shared/motion/network';
 import type { TripIndex } from '../../shared/motion/trips';
 import type { Env } from '../env';
 import { upstreamFetchConditional } from '../feed/http';
-import { ZET_RT_URL } from './zet-rt';
+import { ZET_RT_URL } from '../feed/modules/zet-rt';
 import { loadZetRoutes, type ZetRoutes } from '../feed/modules/zet-routes';
 import { fetchDwellOverrides, fetchExpectIndex, fetchNetwork, fetchTripIndex, type DwellOverridesResult } from './assets';
 import { loadTransitRelease, type TransitReleaseState } from '../city/transit-release';

@@ -11,9 +11,10 @@
 //   refresh finishes in the background.
 // - Last-good copies live in memory and in FeedDO's SQLite table `snapshot`
 //   (worker/do/feed-do.ts); a body over R2_BODY_BYTES goes to R2 and the table
-//   keeps its key.
+//   keeps its key. The twin's module is never persisted: the twin holds its own
+//   state, and its snapshot changes every ten seconds.
 
-import type { FetchContext, FeedModuleId, ModuleSnapshot, ModuleSpec } from './schema';
+import type { FetchContext, ModuleId, ModuleSnapshot, ModuleSpec } from './schema';
 import { MODULES, moduleSpec } from './registry';
 import { DOGADANJA_AVAILABILITY_IDS } from './modules/dogadanja';
 import { CETVRTI_DATASET } from './modules/ckan-geo';
@@ -49,9 +50,9 @@ export interface LastGoodStore {
 
 export interface FeedCacheOptions {
   store: LastGoodStore;
-  /** The upstream context for one refresh. */
+  /** The upstream context for one refresh; the twin's payload for its module. */
   context: (spec: ModuleSpec) => FetchContext;
-  count: (id: FeedModuleId, outcome: FetchOutcome) => void;
+  count: (id: ModuleId, outcome: FetchOutcome) => void;
   now?: () => Date;
   /** Keeps a refresh that outlives its request running (the object's waitUntil). */
   background?: (work: Promise<unknown>) => void;
@@ -70,7 +71,7 @@ interface Current extends Served {
   freshUntilMs: number;
 }
 
-function sourceKeys(id: FeedModuleId): readonly string[] {
+function sourceKeys(id: ModuleId): readonly string[] {
   return id === 'dogadanja' ? DOGADANJA_AVAILABILITY_IDS : id === 'ckan-geo' ? [CETVRTI_DATASET] : [];
 }
 
@@ -118,9 +119,9 @@ function asStale(lastGood: ModuleSnapshot, nowMs: number, maxStale: number, flag
 }
 
 export class FeedCache {
-  private readonly current = new Map<FeedModuleId, Current>();
-  private readonly lastGood = new Map<FeedModuleId, ModuleSnapshot>();
-  private readonly inflight = new Map<FeedModuleId, Promise<Current>>();
+  private readonly current = new Map<ModuleId, Current>();
+  private readonly lastGood = new Map<ModuleId, ModuleSnapshot>();
+  private readonly inflight = new Map<ModuleId, Promise<Current>>();
   private readonly persistedAt: Map<string, number>;
   private readonly now: () => Date;
   private readonly waitMs: number;
@@ -136,7 +137,7 @@ export class FeedCache {
     return this.inflight.size;
   }
 
-  async get(id: FeedModuleId): Promise<Served> {
+  async get(id: ModuleId): Promise<Served> {
     const nowMs = this.now().getTime();
     const current = this.current.get(id);
     if (current && nowMs < current.freshUntilMs) {
@@ -163,7 +164,7 @@ export class FeedCache {
   }
 
   /** Several modules at once, in the order asked; one failing never takes the others down. */
-  async getMany(ids: readonly FeedModuleId[]): Promise<ModuleSnapshot[]> {
+  async getMany(ids: readonly ModuleId[]): Promise<ModuleSnapshot[]> {
     const settled = await Promise.allSettled(ids.map((id) => this.get(id)));
     return settled.map((result, index) => {
       if (result.status === 'fulfilled') return result.value.snapshot;
@@ -173,7 +174,7 @@ export class FeedCache {
     });
   }
 
-  private refresh(id: FeedModuleId): Promise<Current> {
+  private refresh(id: ModuleId): Promise<Current> {
     const running = this.inflight.get(id);
     if (running) return running;
     const task = this.load(moduleSpec(id)).finally(() => this.inflight.delete(id));
@@ -181,7 +182,7 @@ export class FeedCache {
     return task;
   }
 
-  private remember(id: FeedModuleId, snapshot: ModuleSnapshot, seconds: number, nowMs: number): Current {
+  private remember(id: ModuleId, snapshot: ModuleSnapshot, seconds: number, nowMs: number): Current {
     const entry: Current = { snapshot, ttl: seconds, body: JSON.stringify(snapshot), freshUntilMs: nowMs + seconds * 1000 };
     this.current.set(id, entry);
     return entry;
@@ -192,7 +193,8 @@ export class FeedCache {
     const nowMs = now.getTime();
     try {
       const fresh = await spec.fetcher(this.options.context(spec));
-      // A composite module may be stale when one of its sources is.
+      // A composite module is stale when one of its sources is; the twin's module
+      // is not (R-TE5): its status is the twin's, its source's silence its own.
       const partial = spec.degradeOnSources !== false && Object.values(fresh.sources ?? {}).some((source) => source.status !== 'live');
       let snapshot: ModuleSnapshot = { ...fresh, status: partial ? 'stale' : 'live', ...(partial ? { staleSince: now.toISOString() } : {}) };
       if (partial) snapshot = recoverPartialSources(snapshot, await this.readLastGood(spec.id), nowMs, spec.maxStale);
@@ -216,6 +218,7 @@ export class FeedCache {
   }
 
   private async persist(spec: ModuleSpec, snapshot: ModuleSnapshot, body: string, nowMs: number): Promise<void> {
+    if (spec.twin) return;
     const previous = this.persistedAt.get(spec.id);
     if (previous !== undefined && nowMs - previous < Math.max(spec.ttl, PERSIST_INTERVAL_SECONDS) * 1000) return;
     const fetchedAtMs = Date.parse(snapshot.fetchedAt);
@@ -227,10 +230,10 @@ export class FeedCache {
     }
   }
 
-  private async readLastGood(id: FeedModuleId): Promise<ModuleSnapshot | null> {
+  private async readLastGood(id: ModuleId): Promise<ModuleSnapshot | null> {
     const remembered = this.lastGood.get(id);
     if (remembered) return remembered;
-    if (!this.persistedAt.has(id)) return null;
+    if (MODULES[id]?.twin || !this.persistedAt.has(id)) return null;
     try {
       const body = await this.options.store.read(id);
       if (!body) return null;

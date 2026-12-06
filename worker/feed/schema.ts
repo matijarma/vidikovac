@@ -5,6 +5,7 @@ import type { CollectorHealth } from '../../shared/collector-health';
 // shape. Nothing in this file knows about any particular source.
 
 import type { VehicleMotion } from '../../shared/motion/wire';
+import type { FeedPayload } from './payload';
 import type { ZetService } from '../../shared/city/service-wire';
 
 export type ModuleId =
@@ -28,9 +29,6 @@ export type ModuleId =
   | 'dhmz-waves';
 
 /** open: republished under /open/. session: shown in the app, not republished. */
-/** Modules with an upstream fetcher in FeedDO. ZET realtime is published by TwinDO. */
-export type FeedModuleId = Exclude<ModuleId, 'zet-rt'>;
-
 export type Tier = 'open' | 'session';
 
 export type ItemKind =
@@ -138,11 +136,14 @@ export interface FetchContext {
   /** Fetch with the project's User-Agent and a 6 s timeout already applied. */
   fetch: (url: string, init?: RequestInit) => Promise<Response>;
   now: () => Date;
-
+  /** The twin's current payload, injected by the cache layer for a module
+   *  the twin feeds (`ModuleSpec.twin`, R-TE2/R-TE8); absent in a fixture
+   *  context, where the module fetches its source directly. */
+  twin?: () => Promise<FeedPayload>;
 }
 
 export interface ModuleSpec {
-  id: FeedModuleId;
+  id: ModuleId;
   tier: Tier;
   /** Seconds a live snapshot is served from cache before refetching. */
   ttl: number;
@@ -151,9 +152,13 @@ export interface ModuleSpec {
   attribution: Attribution;
   /** Fetch and normalise. Must throw on any upstream failure. */
   fetcher: (ctx: FetchContext) => Promise<Omit<ModuleSnapshot, 'status' | 'staleSince'>>;
+  /** The module is served by the twin Durable Object, which the cache layer
+   *  offers through `FetchContext.twin` (R-TE8). */
+  twin?: boolean;
   /** Whether a non-live entry in `sources` makes the whole snapshot stale
    *  (the default for composite modules whose sub-sources fail one at a
-   *  time). */
+   *  time). False for the twin's module: its snapshot `status` is the twin's
+   *  health, and ZET's own silence is told by `sources.zet` (R-TE5). */
   degradeOnSources?: boolean;
 }
 

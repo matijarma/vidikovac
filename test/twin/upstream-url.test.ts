@@ -1,7 +1,7 @@
 // The twin's feed address (worker/twin/poll.ts upstreamUrl): ZET's live feed everywhere, except a test Worker with
 // ZET_RT_URL set, which polls the local replay server (scripts/replay-server.mjs) and never live ZET.
 import { describe, expect, it } from 'vitest';
-import { ZET_RT_URL } from '../../worker/twin/zet-rt';
+import { ZET_RT_URL } from '../../worker/feed/modules/zet-rt';
 import { upstreamUrl } from '../../worker/twin/poll';
 
 const REPLAY = 'http://127.0.0.1:18726/gtfs-rt-protobuf';

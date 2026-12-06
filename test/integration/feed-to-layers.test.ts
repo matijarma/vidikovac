@@ -1,4 +1,3 @@
-import { zetRtFixture } from '../feed/zet-rt-fixture';
 // @vitest-environment happy-dom
 // The seam the unit tests could not see: real upstream samples go through the
 // real module parsers, and the layers render from
@@ -29,7 +28,7 @@ const i18n = createDefaultI18n('hr');
 const UNAVAILABLE = i18n.t('common.unavailable'); // "Nedostupno"
 const DASH = '–';
 
-const snapshots: Partial<Record<ModuleId, ModuleSnapshot>> = { 'zet-rt': zetRtFixture() };
+const snapshots: Partial<Record<ModuleId, ModuleSnapshot>> = {};
 await Promise.all(
   MODULE_IDS.map(async (id) => {
     const produced = await MODULES[id].fetcher(FIXTURE_CONTEXTS[id]);

@@ -5,7 +5,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { FetchContext, FeedModuleId } from '../../worker/feed/schema';
+import type { FetchContext, ModuleId } from '../../worker/feed/schema';
 
 export const FIXTURE_NOW = new Date('2026-09-11T12:00:00.000Z');
 /** The instant of the U3 fixtures (test/fixtures/README-u3.md, saved 29 Sep 2026 between 15:42 and 15:47 UTC); the modules of
@@ -62,7 +62,8 @@ function dogadanjaFixtureContext(): FetchContext {
   return fixtureContext(routes);
 }
 
-export const FIXTURE_CONTEXTS: Record<FeedModuleId, FetchContext> = {
+export const FIXTURE_CONTEXTS: Record<ModuleId, FetchContext> = {
+  'zet-rt': fixtureContext([['gtfs-rt-protobuf', () => bytes('zet-rt.pb')]]),
   prometnice: fixtureContext([['data.json', () => text('prometnice.json')]]),
   'dhmz-now': fixtureContext([['hrvatska1_n.xml', () => text('hrvatska1_n.xml')]]),
   'dhmz-forecast': fixtureContext([['prognoza_danas.xml', () => text('prognoza_danas.xml')], ['prognoza_sutra.xml', () => text('prognoza_sutra.xml')]]),

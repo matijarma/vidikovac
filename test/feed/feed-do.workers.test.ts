@@ -5,12 +5,16 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../../worker/env';
 import type { FeedDO } from '../../worker/do/feed-do';
-import type { FeedModuleId, ModuleSnapshot } from '../../worker/feed/schema';
+import { TwinDO, twinStub } from '../../worker/do/twin-do';
+import type { ModuleId, ModuleSnapshot } from '../../worker/feed/schema';
 import { MODULES, clearFetcherOverrides, setFetcherForTest } from '../../worker/feed/registry';
 import { R2_BODY_BYTES, r2LastGoodKey } from '../../worker/feed/cache';
 import { FEED_ORIGIN, TTL_HEADER } from '../../worker/feed/feed-stub';
+import { FEED_TICK_MS, TICK_CUSHION_MS } from '../../worker/twin/clock';
+import { setTwinIndexSourceForTest, setTwinUpstreamForTest } from '../../worker/twin/seams';
 import { CALIBRATION, resetRadarMemo } from '../../worker/feed/modules/dhmz-radar';
 import { decodePng, encodePng } from '../../worker/feed/png';
+import { frame, v } from '../twin/frames';
 
 const testEnv = env as unknown as Env;
 const NOW = Date.parse('2026-09-11T10:00:00.000Z');
@@ -29,7 +33,7 @@ async function feed(nowMs = NOW) {
   };
 }
 
-function good(id: FeedModuleId, fetchedAt: string, items = 1): Omit<ModuleSnapshot, 'status' | 'staleSince'> {
+function good(id: ModuleId, fetchedAt: string, items = 1): Omit<ModuleSnapshot, 'status' | 'staleSince'> {
   const spec = MODULES[id];
   return {
     module: id, tier: spec.tier, fetchedAt, sourceUpdatedAt: fetchedAt, attribution: spec.attribution,
@@ -38,7 +42,7 @@ function good(id: FeedModuleId, fetchedAt: string, items = 1): Omit<ModuleSnapsh
 }
 
 /** A fetcher that hangs until released, counting its calls. */
-function hanging(id: FeedModuleId) {
+function hanging(id: ModuleId) {
   const state = { calls: 0, release: () => {} };
   setFetcherForTest(id, (ctx) => {
     state.calls += 1;
@@ -261,13 +265,37 @@ describe('source_fetch counters', () => {
   });
 });
 
-describe('ZET realtime belongs to TwinDO', () => {
-  it('cannot reach an upstream or write a snapshot through FeedDO', async () => {
-    const f = await feed(Date.now());
+// A4 (R-TE4, R-TE5): zet-rt is the twin's. FeedDO keeps it until the twin's next
+// tick and never writes it to its table.
+describe('the twin-fed zet-rt module', () => {
+  // A day ahead of the real clock, so the alarms the twin arms never fire on their own.
+  const T = Math.floor(Date.now() / 1000) + 86_400;
+  afterEach(() => {
+    setTwinUpstreamForTest(null);
+    setTwinIndexSourceForTest(null);
+  });
+
+  it('serves the twin payload until the next tick, live, and never persists it', async () => {
+    const nowMs = T * 1000 + 2_000;
+    setTwinIndexSourceForTest(async () => null);
+    setTwinUpstreamForTest(async () => new Response(frame(T, [v('a', T - 5, 15.97, 45.81, 't6', '6')]), { status: 200, headers: { etag: 'W/"feed-do"' } }));
+    await runInDurableObject(twinStub(testEnv), (instance: TwinDO) => {
+      instance.forgetForTest();
+      vi.spyOn(instance, 'now').mockReturnValue(nowMs);
+    });
+    const f = await feed(nowMs);
     const response = await f.get('/api/data/zet-rt');
-    expect(response.status).toBe(404);
-    expect(await response.json()).toEqual({ error: 'not-found' });
-    expect(await f.inside((_instance, state) => state.storage.sql.exec('SELECT module FROM snapshot').toArray())).toEqual([]);
+    const snapshot = (await response.json()) as ModuleSnapshot;
+    expect(snapshot.status).toBe('live');
+    expect(snapshot.sources?.zet.status).toBe('live');
+    expect(snapshot.items.some((item) => item.id === 'vehicle:a')).toBe(true);
+    // Until the twin's own next wake on its phased poll grid (worker/twin/poll.ts), never past one tick and its cushion.
+    const ttl = Number(response.headers.get(TTL_HEADER));
+    expect(ttl).toBe(Math.ceil((Date.parse(snapshot.validUntil!) - nowMs) / 1000));
+    expect(ttl).toBeGreaterThanOrEqual(1);
+    expect(ttl).toBeLessThanOrEqual(Math.ceil((FEED_TICK_MS + TICK_CUSHION_MS) / 1000));
+    const rows = await f.inside((_instance, state) => state.storage.sql.exec('SELECT module FROM snapshot').toArray());
+    expect(rows).toEqual([]);
   });
 });
 

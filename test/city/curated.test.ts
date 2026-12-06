@@ -129,7 +129,8 @@ describe('the wall’s curated city points', () => {
   });
 
   it('merges no place into a geographic cluster on any surface', () => {
-    expect(Object.values(MAP_PRESENTATIONS).map((p) => p.placeClusters)).toEqual([false, false, false]);
+    // L12/F4: the public-display profile went with the screens; handheld and desktop remain.
+    expect(Object.values(MAP_PRESENTATIONS).map((p) => p.placeClusters)).toEqual([false, false]);
     const points = curatedCityPoints(CITY, EVENTS, NOW, { venues: 'week', air: true });
     const crowded = [...points, ...points.map((p) => ({ ...p, id: `${p.id}-twin` }))];
     expect(clusterPlaces(crowded, 12)).toEqual(crowded);

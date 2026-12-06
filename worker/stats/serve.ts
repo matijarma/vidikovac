@@ -281,7 +281,7 @@ async function systemReport(request: Request, env: Env, url: URL, deps: ServeDep
         null,
       ),
     ]);
-    const body = buildPublicStats({ days, since, today, now, systemTotals: totals, tickDaily, live, modules: ['zet-rt', ...MODULE_IDS] });
+    const body = buildPublicStats({ days, since, today, now, systemTotals: totals, tickDaily, live, modules: MODULE_IDS });
     body.system.tramForecastAccuracy = forecasts?.mode === 'tram' ? { ...forecasts, mode: 'tram' } : null;
     return json(body, 200, { 'cache-control': cacheControl(STATISTIKA_TTL_SECONDS), [EDGE_TTL_HEADER]: String(STATISTIKA_TTL_SECONDS), ...CORS });
   } catch (error) {

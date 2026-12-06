@@ -1,6 +1,5 @@
-import { ZET_RT_ATTRIBUTION } from '../../worker/twin/zet-rt';
 import { describe, expect, it } from 'vitest';
-import type { FeedModuleId } from '../../worker/feed/schema';
+import type { ModuleId } from '../../worker/feed/schema';
 import { FIXTURE_CONTEXTS } from './fixture-contexts';
 import * as registry from '../../worker/feed/registry';
 import { ATTRIBUTION, MODULES, MODULE_IDS, OPEN_LICENCE, OPEN_MODULES, isModuleId } from '../../worker/feed/registry';
@@ -18,8 +17,7 @@ describe('module registry', () => {
   // Rework, December 2026: the HAK road-state relay and the planned-outage relays (prekidi) went, and with them
   // the wall's teaser selection.
   it('has the fifteen modules of the rework: no hak, no prekidi, no teaser selection', () => {
-    // L12: TwinDO owns the ZET snapshot; FeedDO has 14 modules after the split.
-    expect(MODULE_IDS).toHaveLength(14);
+    expect(MODULE_IDS).toHaveLength(15);
     expect(MODULE_IDS).not.toContain('hak');
     expect(MODULE_IDS).not.toContain('prekidi');
     expect(isModuleId('hak')).toBe(false);
@@ -27,9 +25,10 @@ describe('module registry', () => {
     for (const gone of ['TEASER_MODULES', 'teaserSubset', 'inTeaserBox', 'WARM_MODULES']) expect(registry).not.toHaveProperty(gone);
   });
 
-  it('carries all fourteen modules with the refresh windows the plan fixes', () => {
-    expect(MODULE_IDS).toHaveLength(14);
-    const windows: Record<FeedModuleId, [number, number]> = {
+  it('carries all fifteen modules with the refresh windows the plan fixes', () => {
+    expect(MODULE_IDS).toHaveLength(15);
+    const windows: Record<ModuleId, [number, number]> = {
+      'zet-rt': [10, 300], // R-TE4: the twin's tick; the Cache API entry actually lasts until validUntil
       prometnice: [180, 1800],
       emsc: [60, 3600],
       'dhmz-cap': [300, 7200],
@@ -47,7 +46,7 @@ describe('module registry', () => {
       'dhmz-bio': [3600, 86400],
       'dhmz-waves': [3600, 86400],
     };
-    for (const [id, [ttl, maxStale]] of Object.entries(windows) as [FeedModuleId, [number, number]][]) {
+    for (const [id, [ttl, maxStale]] of Object.entries(windows) as [ModuleId, [number, number]][]) {
       expect(MODULES[id].ttl, `ttl of ${id}`).toBe(ttl);
       expect(MODULES[id].maxStale, `maxStale of ${id}`).toBe(maxStale);
       expect(MODULES[id].id).toBe(id);
@@ -57,17 +56,17 @@ describe('module registry', () => {
   it('puts the safety tier in the open tier and everything else behind a session', () => {
     expect([...OPEN_MODULES].sort()).toEqual(['ckan-geo', 'dhmz-bio', 'dhmz-cap', 'dhmz-radar', 'dhmz-waves', 'emsc', 'prometnice']);
     expect(MODULE_IDS.filter((id) => MODULES[id].tier === 'session').sort()).toEqual(
-      ['dhmz-forecast', 'dhmz-hourly', 'dhmz-now', 'dogadanja', 'glasnik', 'kultura-zg', 'programi'].sort(),
+      ['dhmz-forecast', 'dhmz-hourly', 'dhmz-now', 'dogadanja', 'glasnik', 'kultura-zg', 'programi', 'zet-rt'].sort(),
     );
-    expect(isModuleId('zet-rt')).toBe(false);
+    expect(isModuleId('zet-rt')).toBe(true);
     expect(isModuleId('nepostojeci')).toBe(false);
   });
 
   it('uses the attribution strings ruling R-08 fixes, braces and all', () => {
-    expect(ZET_RT_ATTRIBUTION.text).toBe(
+    expect(ATTRIBUTION['zet-rt'].text).toBe(
       'Public dataset by ZET provided under Open license, dataset source http://www.zet.hr/odredbe/datoteke-u-gtfs-formatu/669',
     );
-    expect(ZET_RT_ATTRIBUTION.url).toBe('http://www.zet.hr/odredbe/datoteke-u-gtfs-formatu/669');
+    expect(ATTRIBUTION['zet-rt'].url).toBe('http://www.zet.hr/odredbe/datoteke-u-gtfs-formatu/669');
     expect(ATTRIBUTION.prometnice.text).toBe(
       "Sadrži informacije Grada Zagreba (data.zagreb.hr) u skladu s Otvorenom dozvolom; skup 'Zatvaranje prometnica na području Grada Zagreba'",
     );
@@ -76,7 +75,7 @@ describe('module registry', () => {
       "Sadrži informacije Grada Zagreba (data.zagreb.hr) u skladu s Otvorenom dozvolom; skup '{naziv}', posljednja izmjena {datum}",
     );
     expect(ATTRIBUTION['ckan-geo'].url).toBe('https://data.zagreb.hr/');
-    for (const id of ['dhmz-cap', 'dhmz-now', 'dhmz-forecast'] as FeedModuleId[]) {
+    for (const id of ['dhmz-cap', 'dhmz-now', 'dhmz-forecast'] as ModuleId[]) {
       expect(ATTRIBUTION[id].text).toBe('Izvor: DHMZ, Otvorena dozvola, {vrijeme}');
       expect(ATTRIBUTION[id].url).toBe('https://meteo.hr/proizvodi.php?section=podaci&param=xml_korisnici');
       expect(ATTRIBUTION[id].licence).toBe('Otvorena dozvola (NN 67/17)');
@@ -88,8 +87,7 @@ describe('module registry', () => {
     });
     expect(ATTRIBUTION.glasnik.text).toBe('Izvor: Službeni glasnik Grada Zagreba, {broj}/{godina}, akt {id}');
     expect(ATTRIBUTION.glasnik.url).toBe('https://www1.zagreb.hr/sluzbeni-glasnik/');
-    expect(ZET_RT_ATTRIBUTION.licence).toBe(OPEN_LICENCE);
-    for (const id of ['prometnice', 'ckan-geo', 'glasnik'] as const) {
+    for (const id of ['prometnice', 'ckan-geo', 'glasnik', 'zet-rt'] as ModuleId[]) {
       expect(ATTRIBUTION[id].licence).toBe('Otvorena dozvola (NN 67/17)');
     }
     for (const id of MODULE_IDS) expect(MODULES[id].attribution).toEqual(ATTRIBUTION[id]);

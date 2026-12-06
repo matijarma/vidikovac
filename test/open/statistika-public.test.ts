@@ -77,7 +77,7 @@ describe('the system report (GET /api/statistika)', () => {
       // hak and prekidi went in December 2026: their old counters are modules it does not know, by name.
       'zet-rt', 'dhmz-now', 'dogadanja', 'kultura-zg', 'programi', 'dhmz-hourly', 'hak', 'hrt-news', 'prekidi',
     ]);
-    expect(SOURCE_ORDER).toEqual(['zet-rt', ...MODULE_IDS]);
+    expect(SOURCE_ORDER).toEqual(MODULE_IDS);
   });
 
   it('drops the fetch history of a module that no longer exists when the route names the ones that do; without the list every row stays', () => {

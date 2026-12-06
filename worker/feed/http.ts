@@ -145,12 +145,14 @@ export async function upstreamFetchConditional(url: string, etag: string | null,
 }
 
 /** The only FetchContext modules ever see: identified, time-boxed, injectable
- *  clock. */
+ *  clock, and, for the module the twin feeds, the twin's payload (R-TE8). */
 export function makeFetchContext(
   now: () => Date = () => new Date(),
+  twin?: FetchContext['twin'],
 ): FetchContext {
   return {
     fetch: (url, init) => upstreamFetch(url, init),
     now,
+    ...(twin ? { twin } : {}),
   };
 }
