@@ -185,7 +185,7 @@ class Installer(unittest.TestCase):
         # What the frozen copy (no site.json beside it) reads from that file is complete and is the new deployment.
         frozen = tm.load_config(self.state)
         self.assertEqual((frozen['app'], frozen['bucket'], frozen['checkName'], frozen['accountId']),
-                         ('https://kajima.matijar.info', 'kajima-maps', 'Workers Builds: kajima', ACCOUNT))
+                         ('https://kajima.924732.xyz', 'kajima-maps', 'Workers Builds: kajima', ACCOUNT))
         # Re-running with the same runner is idempotent, and never rewrites an operator's own config.json.
         config.write_text(json.dumps({**CONFIG, 'acceptanceCommand': ['npm', 'run', 'accept:own'], 'accountId': ACCOUNT}))
         self.calls.clear()

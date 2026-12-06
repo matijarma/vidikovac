@@ -1,6 +1,6 @@
 # Arhitektura na jednoj stranici
 
-Kaj ima? je jedan Cloudflare Worker (`worker/index.ts`) na besplatnom planu Workers Free, sa statičkim datotekama (`app/dist`), šest Durable Object klasa sa SQLite pohranom i dva R2 spremnika. Worker je tanki usmjerivač s predmemorijom na rubu (`worker/router.ts`); sav rad obavljaju Durable Objecti. Worker se zove `kajima`, adresa je `https://kajima.matijar.info`, a repozitorij je i dalje `matijarma/vidikovac`. Aplikacija je javna i ne traži prijavu. Cloudflare Access štiti samo operaterske rute `/api/admin/*` i `/stats`. Javni izvještaj o brojačima je `/statistika/`, a javna snimka štrajka ZET-a od 28. do 30. rujna 2026. je `/snimka/`. Kod je AGPL-3.0-or-later; izvorne licence podataka ostaju očuvane.
+Kaj ima? je jedan Cloudflare Worker (`worker/index.ts`) na besplatnom planu Workers Free, sa statičkim datotekama (`app/dist`), šest Durable Object klasa sa SQLite pohranom i dva R2 spremnika. Worker je tanki usmjerivač s predmemorijom na rubu (`worker/router.ts`); sav rad obavljaju Durable Objecti. Worker se zove `kajima`, adresa je `https://kajima.924732.xyz`, a repozitorij je i dalje `matijarma/vidikovac`. Aplikacija je javna i ne traži prijavu. Cloudflare Access štiti samo operaterske rute `/api/admin/*` i `/stats`. Javni izvještaj o brojačima je `/statistika/`, a javna snimka štrajka ZET-a od 28. do 30. rujna 2026. je `/snimka/`. Kod je AGPL-3.0-or-later; izvorne licence podataka ostaju očuvane.
 
 ## Sastav
 

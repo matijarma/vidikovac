@@ -19,7 +19,7 @@ Its runner pushes timetable releases to `main` four times a day, and its seal re
 - Optionally, message the recovery session (ListAgents / SendMessage). If it objects to a second ZET poller, T0 moves to after it closes.
 
 **Steps:**
-1. `git push origin rework/2026-12`. The new account's Workers Builds deploys `kajima` to `kajima.matijar.info`. Verify that the build check is green and that `/api/health` reports the pushed head.
+1. `git push origin rework/2026-12`. The new account's Workers Builds deploys `kajima` to `kajima.924732.xyz`. Verify that the build check is green and that `/api/health` reports the pushed head.
 2. `node scripts/migrate-r2.mjs --from-account <old> --to-account <new> --prefix <p>` for `zagreb-v1.pmtiles`, `archive/strike-2026-09/public/`, `city/v1/` and `transit/`. LIST and GET only on the old account; the script refuses anything else. Every write carries `CF_NEW_API_TOKEN` from `rework-private/new-account.env` (a token scoped to the new account), and `<new>` must be its `CF_NEW_ACCOUNT_ID`; the old side reads with `cf`'s own login, or `--old-env` with `CF_OLD_API_TOKEN`.
    - 2a. First the same command with `--dry-run` (LIST only, writes nothing): record the counts and bytes per prefix in `RUN.md` (W4 task 4, moved here by OD3).
    - Then the real run. It verifies every copy by SHA-256 read-back. A key the new bucket already holds with other bytes is reported as `differs` and kept (exit 1); only `--overwrite` replaces it.
@@ -72,7 +72,7 @@ Its runner pushes timetable releases to `main` four times a day, and its seal re
    - then `--enable --publish`. Each publish keeps the twin's checkpoint receipt in `runs/<id>/checkpoint.json`.
 8. **Owner:**
    - remove the `zagreb.aningfilm.hr` custom domain from the old Worker;
-   - add a single redirect rule on the `aningfilm.hr` zone: `zagreb.aningfilm.hr/*` → `https://kajima.matijar.info/${1}`, 301, path and query kept.
+   - add a single redirect rule on the `aningfilm.hr` zone: `zagreb.aningfilm.hr/*` → `https://kajima.924732.xyz/${1}`, 301, path and query kept.
    
    Then check that `/d/#layer=kultura` lands on `/#layer=kultura`, `/hitno` on `/`, and `/statistika/` on `/statistika/`.
 9. **Follow-up commit** (`LEGACY_ORIGIN` is already cleared in step 5):

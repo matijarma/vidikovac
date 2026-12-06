@@ -113,7 +113,7 @@ describe('README.md after the rework (2026-12)', () => {
     expect(history).toContain('4 December 2026');
     expect(history).toContain('118th');
     expect(history).toContain('](docs/prijava/odluka-2026-12-04.pdf)');
-    expect(history).toMatch(/\]\(https:\/\/kajima\.matijar\.info\/prijava\/\)/);
+    expect(history).toMatch(/\]\(https:\/\/kajima\.924732\.xyz\/prijava\/\)/);
     expect(history).toContain('](docs/rework-2026-12.md)');
   });
   it('names Matija Radeljak as the copyright holder and no company', () => {

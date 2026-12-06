@@ -15,7 +15,7 @@ describe('Area D through the Worker', () => {
     const assets = { fetch: async (request: Request) => (seen.push(`${request.method} ${new URL(request.url).pathname}`), new Response('asset', { status: 404 })) };
     for (const [path, method] of [['/hitno', 'GET'], ['/hitno/', 'GET'], ['/hitno', 'POST']] as const) {
       const ctx = createExecutionContext();
-      const response = await worker.fetch(new Request(`https://kajima.matijar.info${path}`, { method }), { ...testEnv, ASSETS: assets as unknown as Fetcher }, ctx);
+      const response = await worker.fetch(new Request(`https://kajima.924732.xyz${path}`, { method }), { ...testEnv, ASSETS: assets as unknown as Fetcher }, ctx);
       await waitOnExecutionContext(ctx);
       expect(response.status, `${method} ${path}`).toBe(404);
       expect(await response.text()).toBe('asset');

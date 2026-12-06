@@ -1832,20 +1832,20 @@ class Configuration(Run):
         (self.state / 'config.json').write_text(json.dumps({'acceptanceCommand': ['npm', 'run', 'accept'], 'accountId': ACCOUNT, **doc}))
 
     def test_the_configured_app_bucket_and_check_name_are_what_the_runner_uses(self):
-        self.configure(app='https://kajima.matijar.info', bucket='kajima-maps', checkName='Workers Builds: kajima')
+        self.configure(app='https://kajima.924732.xyz', bucket='kajima-maps', checkName='Workers Builds: kajima')
         config = tm.load_config(self.state)
         t = tm.Target(config)
-        self.assertEqual((t.app, t.bucket, t.check_name), ('https://kajima.matijar.info', 'kajima-maps', 'Workers Builds: kajima'))
+        self.assertEqual((t.app, t.bucket, t.check_name), ('https://kajima.924732.xyz', 'kajima-maps', 'Workers Builds: kajima'))
         self.assertEqual(t.r2_get_argv('k', 'f'), ['cf', 'r2', 'objects', 'get', 'k', '--bucket-name', 'kajima-maps'])
         self.assertEqual(t.r2_put_argv('k', 'f')[:7], ['cf', 'r2', 'objects', 'put', 'k', '--bucket-name', 'kajima-maps'])
         w = self.world
-        w.app, w.bucket_name, w.check_name = 'https://kajima.matijar.info', 'kajima-maps', 'Workers Builds: kajima'
+        w.app, w.bucket_name, w.check_name = 'https://kajima.924732.xyz', 'kajima-maps', 'Workers Builds: kajima'
         code, result = self.main('--publish')
         self.assertEqual((code, result['outcome']), (0, 'published'), result['status']['errors'])
         urls = {h[1] for h in w.http_calls}
-        self.assertTrue(all(u.startswith('https://kajima.matijar.info/') or u == tm.SOURCE_URL for u in urls), urls)
+        self.assertTrue(all(u.startswith('https://kajima.924732.xyz/') or u == tm.SOURCE_URL for u in urls), urls)
         for path in ('/data/transit-release.json', '/api/city/manifest', tm.READINESS_PATH, '/api/admin/twin/checkpoint'):
-            self.assertIn('https://kajima.matijar.info' + path, urls)
+            self.assertIn('https://kajima.924732.xyz' + path, urls)
         self.assertTrue(all(c[c.index('--bucket-name') + 1] == 'kajima-maps' for c in w.calls if c[0] == 'cf'))
 
     def test_another_configuration_moves_every_target(self):
@@ -1885,8 +1885,8 @@ class Configuration(Run):
             self.assertEqual(tm.load_config(self.state)['app'], APP)
 
     def test_a_malformed_config_is_refused_before_anything_runs(self):
-        for doc in ({'app': 'http://kajima.matijar.info'}, {'app': 'https://kajima.matijar.info/'}, {'app': 'https://kajima.matijar.info/x'},
-                    {'app': 'https://user@kajima.matijar.info'}, {'app': 7}, {'bucket': 'Kajima_Maps'}, {'bucket': ''},
+        for doc in ({'app': 'http://kajima.924732.xyz'}, {'app': 'https://kajima.924732.xyz/'}, {'app': 'https://kajima.924732.xyz/x'},
+                    {'app': 'https://user@kajima.924732.xyz'}, {'app': 7}, {'bucket': 'Kajima_Maps'}, {'bucket': ''},
                     {'checkName': ''}, {'checkName': 'x\ny'}, {'userAgent': 'a\r\nX-Injected: 1'}, {'userAgent': ''},
                     {'accountId': 'not-an-account'}, {'accountId': 'A' * 32}, {'bukcet': 'kajima-maps'}):
             with self.subTest(doc=doc):

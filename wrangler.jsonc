@@ -1,6 +1,6 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
-  "name": "kajima", // the app at https://kajima.matijar.info (shared/site.json host)
+  "name": "kajima", // the app at https://kajima.924732.xyz (shared/site.json host)
   "workers_dev": false,
   "preview_urls": false,
   // Runtime values (secrets such as ENGAGEMENT_SECRET, the Access team and audience) live in the Cloudflare
@@ -14,7 +14,7 @@
   "compatibility_date": "2026-07-01",
   "compatibility_flags": ["nodejs_compat"],
   // The pattern equals SITE.host in shared/site.json (test/open/site-route.test.ts).
-  "routes": [{ "pattern": "kajima.matijar.info", "custom_domain": true }],
+  "routes": [{ "pattern": "kajima.924732.xyz", "custom_domain": true }],
   "assets": {
     "directory": "app/dist",
     "binding": "ASSETS",

@@ -299,9 +299,9 @@
     setText('live-note', 'Iste pločice, isti izvori i ista stanja kao u aplikaciji. Vrijednosti su osvježene pri otvaranju dokumenta s otvorenih izvora; snimka u priloženoj datoteci nosi datum izrade.');
   }
   // The tiles refresh only on the app's own host. scripts/build-prijava.mjs writes that host from shared/site.json
-  // in place of kajima.matijar.info; anywhere else (a saved copy, a preview) the snapshot stays.
+  // in place of kajima.924732.xyz; anywhere else (a saved copy, a preview) the snapshot stays.
   function refreshLive() {
-    if (!window.fetch || location.protocol !== 'https:' || location.hostname !== 'kajima.matijar.info') return;
+    if (!window.fetch || location.protocol !== 'https:' || location.hostname !== 'kajima.924732.xyz') return;
     fetch('/api/teaser', { headers: { accept: 'application/json' }, credentials: 'omit' })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (t) { if (t) applyTeaser(t); })

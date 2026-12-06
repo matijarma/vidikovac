@@ -2,9 +2,9 @@
 
 Kaj ima? is a free, open web app for Zagreb. It brings the city's open data into one place: tram and bus departures, every vehicle live on the map, the weather and conditions in the city, and what is happening in it.
 
-It is offered by Matija Radeljak personally, at [kajima.matijar.info](https://kajima.matijar.info). There is no account, no tracking, no advertising and no push notifications. It opens at once, for anyone, on a phone or a computer, and can be installed to the home screen.
+It is offered by Matija Radeljak personally, at [kajima.924732.xyz](https://kajima.924732.xyz). There is no account, no tracking, no advertising and no push notifications. It opens at once, for anyone, on a phone or a computer, and can be installed to the home screen.
 
-[Open the app](https://kajima.matijar.info) · [About](https://kajima.matijar.info/o-aplikaciji/) · [Under the hood](#under-the-hood) · [Run locally](#run-locally) · [History](#history) · [Documents](#documents)
+[Open the app](https://kajima.924732.xyz) · [About](https://kajima.924732.xyz/o-aplikaciji/) · [Under the hood](#under-the-hood) · [Run locally](#run-locally) · [History](#history) · [Documents](#documents)
 
 ## What it does
 
@@ -20,13 +20,13 @@ Around the app stand a few public pages, in Croatian:
 
 | Page | What |
 |---|---|
-| [`/o-aplikaciji/`](https://kajima.matijar.info/o-aplikaciji/) | About the app: who makes it, how it started, privacy, source code and contact |
-| [`/statistika/`](https://kajima.matijar.info/statistika/) | How long people wait at a stop, measured from ZET's vehicle data, with its method and limits |
-| [`/izvori/`](https://kajima.matijar.info/izvori/) | Every data source with its licence and attribution |
-| [`/open/`](https://kajima.matijar.info/open/) | The derived datasets the app may republish, with a DCAT catalogue |
-| [`/snimka/`](https://kajima.matijar.info/snimka/) | "Tri dana bez tramvaja": the ZET strike of 28 to 30 September 2026 replayed minute by minute |
-| [`/privatnost/`](https://kajima.matijar.info/privatnost/), [`/pristupacnost/`](https://kajima.matijar.info/pristupacnost/) | Privacy and accessibility |
-| [`/prijava/`](https://kajima.matijar.info/prijava/) | The funding application as filed, with the City's decision (see [History](#history)) |
+| [`/o-aplikaciji/`](https://kajima.924732.xyz/o-aplikaciji/) | About the app: who makes it, how it started, privacy, source code and contact |
+| [`/statistika/`](https://kajima.924732.xyz/statistika/) | How long people wait at a stop, measured from ZET's vehicle data, with its method and limits |
+| [`/izvori/`](https://kajima.924732.xyz/izvori/) | Every data source with its licence and attribution |
+| [`/open/`](https://kajima.924732.xyz/open/) | The derived datasets the app may republish, with a DCAT catalogue |
+| [`/snimka/`](https://kajima.924732.xyz/snimka/) | "Tri dana bez tramvaja": the ZET strike of 28 to 30 September 2026 replayed minute by minute |
+| [`/privatnost/`](https://kajima.924732.xyz/privatnost/), [`/pristupacnost/`](https://kajima.924732.xyz/pristupacnost/) | Privacy and accessibility |
+| [`/prijava/`](https://kajima.924732.xyz/prijava/) | The funding application as filed, with the City's decision (see [History](#history)) |
 
 ## What is in it
 
@@ -94,7 +94,7 @@ The free plan is limited by storage writes, not by visitors, so every computatio
 
 ### Private by construction
 
-Saved lines, stops and places, the theme and the other preferences stay in the browser and are never sent. Requests carry no identifier from the app. The only counting of people is two optional, identifier-free page events (visible for 10 seconds, then engaged), skipped under Do Not Track or Global Privacy Control. The public report at [`/statistika/`](https://kajima.matijar.info/statistika/) shows them as daily sums rounded to 5, with no number under 10; source fetches and the tram model's own measurements, which involve no one, are exact. The details are on [`/privatnost/`](https://kajima.matijar.info/privatnost/).
+Saved lines, stops and places, the theme and the other preferences stay in the browser and are never sent. Requests carry no identifier from the app. The only counting of people is two optional, identifier-free page events (visible for 10 seconds, then engaged), skipped under Do Not Track or Global Privacy Control. The public report at [`/statistika/`](https://kajima.924732.xyz/statistika/) shows them as daily sums rounded to 5, with no number under 10; source fetches and the tram model's own measurements, which involve no one, are exact. The details are on [`/privatnost/`](https://kajima.924732.xyz/privatnost/).
 
 ### Designed to remain accessible
 
@@ -183,7 +183,7 @@ Kaj ima? was built in September 2026 for the City of Zagreb's 2026 call for proj
 
 On 4 December 2026 the City declined it: the project ranked 118th on the final list and received no funding ([the official letter](docs/prijava/odluka-2026-12-04.pdf)). The app stays, because its author uses it every day, and was rebuilt as what it already was for him: a free, open web app without screens, codes or sessions, offered personally and running on Cloudflare's free plan ([the rework](docs/rework-2026-12.md)).
 
-The application stays as filed at [`/prijava/`](https://kajima.matijar.info/prijava/), with the decision shown above it and dated [development notes since submission](docs/prijava/razvojne-biljeske.md) as an optional layer. Its masters are in [`docs/prijava/`](docs/prijava/prijedlog-projekta.md). Executed plans and dated records of the September to November work are in the [development history](docs/history/README.md).
+The application stays as filed at [`/prijava/`](https://kajima.924732.xyz/prijava/), with the decision shown above it and dated [development notes since submission](docs/prijava/razvojne-biljeske.md) as an optional layer. Its masters are in [`docs/prijava/`](docs/prijava/prijedlog-projekta.md). Executed plans and dated records of the September to November work are in the [development history](docs/history/README.md).
 
 ## Documents
 
@@ -208,7 +208,7 @@ Made by **Matija Radeljak, Zagreb**.
 
 Code: **AGPL-3.0-or-later**; see [LICENSE](LICENSE). The same code is also offered to the City of Zagreb under EUPL-1.2.
 
-Selected derivatives are available through [`/open/`](https://kajima.matijar.info/open/), which also lists one archive dataset, `snimka-2026-09`: the derived series of the strike replay (per minute, per line, per bike station; CSV, JSON and GeoJSON) at stable addresses under `/api/snimka/v2/exports/latest/`. Eligible datasets use Croatia's Open Licence; EMSC keeps its own terms. Upstream data is not blanket-relicensed. Basemap data credits OpenStreetMap contributors; see the [source register](docs/izvori.md) and [map attribution](app/public/maps/README.md).
+Selected derivatives are available through [`/open/`](https://kajima.924732.xyz/open/), which also lists one archive dataset, `snimka-2026-09`: the derived series of the strike replay (per minute, per line, per bike station; CSV, JSON and GeoJSON) at stable addresses under `/api/snimka/v2/exports/latest/`. Eligible datasets use Croatia's Open Licence; EMSC keeps its own terms. Upstream data is not blanket-relicensed. Basemap data credits OpenStreetMap contributors; see the [source register](docs/izvori.md) and [map attribution](app/public/maps/README.md).
 
 ZET attribution: "Public dataset by ZET provided under Open license, dataset source http://www.zet.hr/odredbe/datoteke-u-gtfs-formatu/669".
 
