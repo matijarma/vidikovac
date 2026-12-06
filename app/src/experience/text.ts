@@ -12,7 +12,10 @@ export function intlLocale(i18n: I18n): string {
 }
 
 export function numberText(i18n: I18n, value: number, digits = 0): string {
-  return new Intl.NumberFormat(intlLocale(i18n), { maximumFractionDigits: digits, minimumFractionDigits: 0 }).format(value);
+  // signDisplay 'negative' (ES2023 Intl, in every supported browser; TypeScript's ES2022 lib lacks the value):
+  // −0.3 °C rounded to a whole degree reads 0°, never −0°.
+  const options = { maximumFractionDigits: digits, minimumFractionDigits: 0, signDisplay: 'negative' as Intl.NumberFormatOptions['signDisplay'] };
+  return new Intl.NumberFormat(intlLocale(i18n), options).format(value);
 }
 
 /** Whole days between two Zagreb day keys ('YYYY-MM-DD'). */

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { FeedItem } from '../../worker/feed/schema';
 import { createDefaultI18n } from '../../app/src/i18n/create-default-i18n';
-import { bearingDeg, compassWord, conditionText, coversDay, dayLabel, dayOffset, distanceKm, eventWhen, relativeTime, windBearing, ZAGREB_LON_LAT } from '../../app/src/experience/text';
+import { bearingDeg, compassWord, conditionText, coversDay, dayLabel, dayOffset, distanceKm, eventWhen, numberText, relativeTime, windBearing, ZAGREB_LON_LAT } from '../../app/src/experience/text';
 
 const NOW = Date.parse('2026-09-11T12:32:00Z'); // Friday 14:32 in Zagreb
 const hr = createDefaultI18n('hr');
@@ -68,5 +68,15 @@ describe('distance and bearing', () => {
     const bearing = bearingDeg(ZAGREB_LON_LAT[0], ZAGREB_LON_LAT[1], 16.44, 43.51);
     expect(bearing).toBeGreaterThan(160);
     expect(bearing).toBeLessThan(180);
+  });
+});
+
+describe('numberText', () => {
+  it('never prints a negative zero: −0.3 °C to a whole degree is 0, −0.6 is −1', () => {
+    expect(numberText(hr, -0.3)).toBe('0');
+    expect(numberText(hr, -0.04, 1)).toBe('0');
+    expect(numberText(hr, -0.6)).toBe('−1');
+    expect(numberText(hr, -1.8, 1)).toBe('−1,8');
+    expect(numberText(en, -0.3)).toBe('0');
   });
 });
