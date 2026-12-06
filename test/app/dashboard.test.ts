@@ -1062,11 +1062,12 @@ describe('Sada\'s sentence (WP4 step 12)', () => {
   });
 
   // Round 1 desktop F1: the rotation started before ZET's snapshot landed, the sunset took the card, and its dwell held
-  // it for 24 s after a silent snapshot arrived. The card waits for ZET's answer; the state's fact is the first sentence.
+  // it for 24 s after a silent snapshot arrived. The card waits for ZET's answer. F6 (L14's defect 6): the state is then
+  // said once, by the note above the departures; the card takes the next fact of its rotation.
   it.each([
-    ['silent', { status: 'live' as const, service: true }, 'ZET: u pokretu 2 vozila, po voznom redu oko 460.'],
-    ['down', { status: 'down' as const, service: false }, hr.city.sentence.outage],
-  ])('opens cold on a %s fleet with the fleet\'s fact as the first sentence, the card held until ZET answers', async (_state, o, first) => {
+    ['silent', { status: 'live' as const, service: true }, 'ZET: u pokretu 2 vozila, po voznom redu oko 460. Polasci su iz voznog reda, bez potvrde vozila.', 'u pokretu 2 vozila'],
+    ['down', { status: 'down' as const, service: false }, hr.city.nearby.outageNote, 'ne šalje položaje vozila'],
+  ])('opens cold on a %s fleet, the card held until ZET answers, then says the state once: in the note, not the card', async (_state, o, note, said) => {
     const fresh = new Date(NOW - 10_000).toISOString();
     const zet: ModuleSnapshot = {
       ...base('zet-rt', []), tier: 'session', status: o.status, sourceUpdatedAt: fresh,
@@ -1091,8 +1092,11 @@ describe('Sada\'s sentence (WP4 step 12)', () => {
     answer();
     await flush();
     await flush();
-    expect(card()?.dataset.kicker).toBe('promet');
-    expect(text(card()!.querySelector('.sada-sentence-text'))).toBe(first);
+    expect(card()?.getAttribute('aria-busy')).toBeNull();
+    expect(text(card()!.querySelector('.sada-sentence-text')).length).toBeGreaterThan(0);
+    expect(text(card()!.querySelector('.sada-sentence-text'))).not.toContain(said);
+    expect([...root.querySelectorAll('[data-testid=sada-note]')].map(text)).toEqual([note]);
+    expect(text(root.querySelector('#layer-grad-sada')).split(said)).toHaveLength(2);
     handle.destroy();
   });
 });

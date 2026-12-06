@@ -208,9 +208,13 @@ describe('public usage: page openings', () => {
     expect(window).toEqual({ days: 7, fromDay: '2026-11-20', throughDay: '2026-11-26', timeZone: 'Europe/Zagreb', completedDaysOnly: true });
     const cells = foldUsage([
       row('2026-11-20', 9, 'page_visible', 'statistika', 'public', 12),
+      row('2026-11-20', 9, 'page_engaged', 'statistika', 'public', 10),
       row('2026-11-20', 10, 'page_visible', 'sources', 'public', 3),
-      row('2026-11-21', 9, 'page_visible', 'sources', 'public', 7),
+      row('2026-11-21', 9, 'page_visible', 'sources', 'public', 14),
       row('2026-11-21', 9, 'page_engaged', 'sources', 'public', 11),
+      // Enough openings, too few interactions: the page's day folds as a pair (F6).
+      row('2026-11-21', 9, 'page_visible', 'privacy', 'public', 12),
+      row('2026-11-21', 9, 'page_engaged', 'privacy', 'public', 2),
       // Rows of the retired session cohorts and the retired landing surface: never published.
       row('2026-11-22', 18, 'page_visible', 'dashboard', 'session-venue', 30),
       row('2026-11-22', 18, 'page_visible', 'dashboard', 'session-evaluation', 4),
@@ -223,15 +227,19 @@ describe('public usage: page openings', () => {
     expect(report.days).toHaveLength(7);
     expect(report.cohorts.map((c) => c.cohort)).toEqual(['public']);
     const [pub] = report.cohorts;
-    expect(pub!.qualified.daily.slice(0, 3)).toEqual([10, null, null]);
-    expect(pub!.qualified.total).toBe(10);
-    expect(pub!.interacted.daily.slice(0, 3)).toEqual([null, 10, null]);
+    // 20th: statistika 12 -> 10, sources' 3 cannot be protected. 21st: sources 14 -> 15, privacy's 12 openings in ostalo -> 10.
+    expect(pub!.qualified.daily.slice(0, 3)).toEqual([10, 25, null]);
+    expect(pub!.qualified.total).toBe(35);
+    expect(pub!.interacted.daily.slice(0, 3)).toEqual([10, 10, null]);
     // Nothing on the 22nd passed: no publishable count, never zero.
     expect(pub!.qualified.daily[2]).toBeNull();
     const statistika = report.surfaces.find((r) => r.surface === 'statistika')!;
     expect(statistika.qualified.daily.slice(0, 3)).toEqual([10, null, null]);
-    // The sources' small days folded into ostalo, and the 21st's engaged 11 stayed with its own surface.
     expect(report.surfaces.find((r) => r.surface === 'sources')!.interacted.daily.slice(0, 3)).toEqual([null, 10, null]);
+    const privacy = report.surfaces.find((r) => r.surface === 'privacy')!;
+    expect([privacy.qualified.total, privacy.interacted.total]).toEqual([null, null]);
+    const ostalo = report.surfaces.find((r) => r.surface === 'ostalo')!;
+    expect([ostalo.qualified.daily[1], ostalo.interacted.daily[1]]).toEqual([10, null]);
     expect(JSON.stringify(report)).not.toMatch(/"total":0|nonce/);
   });
 

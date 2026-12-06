@@ -210,6 +210,7 @@ describe('MetricsDO', () => {
         state.storage.sql.exec(`INSERT INTO metrics_hourly (day, hour, event, dim1, dim2, count) VALUES (?, ?, ?, ?, ?, ?)`, day, hour, event, dim1, dim2, count);
       put('2026-03-01', 10, 'page_visible', 'statistika', 'public', 13);
       put('2026-03-01', 11, 'page_visible', 'statistika', 'public', 9);
+      put('2026-03-01', 11, 'page_engaged', 'statistika', 'public', 12);
       put('2026-03-01', 12, 'page_visible', 'about', 'public', 4);
       put('2026-03-01', 12, 'page_visible', 'dashboard', 'session-venue', 400);
       put('2026-03-01', 12, 'twin_tick', 'ok', 'warm', 360);
@@ -217,7 +218,10 @@ describe('MetricsDO', () => {
     });
     const usage = await s.usageCells('2026-03-01');
     const march = usage.cells.filter((c) => c.day === '2026-03-01');
-    expect(march).toEqual([{ month: '2026-03', day: '2026-03-01', hour: '', event: 'page_visible', dim1: 'statistika', dim2: '', count: 20 }]);
+    expect(march).toEqual([
+      { month: '2026-03', day: '2026-03-01', hour: '', event: 'page_engaged', dim1: 'statistika', dim2: '', count: 10 },
+      { month: '2026-03', day: '2026-03-01', hour: '', event: 'page_visible', dim1: 'statistika', dim2: '', count: 20 },
+    ]);
     expect(usage.pausedDay).toBe('2026-03-01');
   });
 
