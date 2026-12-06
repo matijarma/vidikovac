@@ -3,7 +3,7 @@ import type { Env } from '../../worker/env';
 import { LAYERS } from '../../shared/layers';
 import { EXPORT_KINDS, SERVER_EVENTS, TWIN_TICK_DIMS } from '../../shared/metric-events';
 import * as metrics from '../../worker/metrics';
-import { METRIC_EVENTS, RETIRED_EVENTS, isMetricEvent, isReadableEvent, recordMetric, zagrebDayHour } from '../../worker/metrics';
+import { METRIC_EVENTS, RETIRED_EVENTS, isMetricEvent, recordMetric, zagrebDayHour } from '../../worker/metrics';
 import { brokenMetrics, delayedMetrics, holdingContext, settlesSoon } from './metrics-fake';
 
 /** The console.error lines recordMetric wrote for a failed write. */
@@ -23,9 +23,8 @@ describe('metric vocabulary', () => {
     expect(isMetricEvent('page_view')).toBe(false);
     expect(isMetricEvent(42)).toBe(false);
   });
-  it('keeps every vocabulary word readable, so rows stored before an event retired can still be read', () => {
-    for (const e of SERVER_EVENTS) expect(isReadableEvent(e), e).toBe(true);
-    for (const gone of ['panel_open', 'export', 'page_view', 42]) expect(isReadableEvent(gone), String(gone)).toBe(false);
+  it('has no reader-only vocabulary any more: no report reads a retired event (rework L9)', () => {
+    expect('isReadableEvent' in metrics).toBe(false);
   });
   it("names every dim the twin writes under twin_tick, the tick outcomes and the one fault that is not one", () => {
     // I3: `overrides_unreadable` says the owner's stop-dwell-overrides.json
@@ -171,6 +170,18 @@ describe('recordMetric with a Worker handler\'s lifetime', () => {
     expect(recordMetric({ METRICS_DO: binding } as Env, 'static_watch', 'current')).toBeUndefined();
     expect(writes.map(({ event, dim1, dim2 }) => [event, dim1, dim2])).toEqual([['static_watch', 'current', '']]);
     writes[0]!.land();
+  });
+
+  it('sends a one-row batch stamped with the current Zagreb day and hour (MetricsDO.recordBatch)', () => {
+    vi.useFakeTimers({ now: new Date('2026-12-05T22:59:30Z'), toFake: ['Date'] });
+    try {
+      const { binding, writes } = delayedMetrics();
+      recordMetric({ METRICS_DO: binding } as Env, 'static_watch', 'newer');
+      expect(writes.map(({ day, hour }) => [day, hour])).toEqual([['2026-12-05', 23]]);
+      writes[0]!.land();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

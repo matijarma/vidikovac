@@ -16,12 +16,10 @@ import type {
   TransitDayClass,
 } from '../../../shared/statistika-v2';
 import type { PublicTransitToday, TodayCrossing, TodaySecondsBounds } from '../../../shared/statistika-v2-today';
-import type { PublicStats, PeopleEvent } from '../../../shared/statistika';
 import type { TransitMode } from '../../../shared/transit-observations';
 import { fillWith, h, table, uid, type Child } from './v2-dom';
 import {
   BAND_NAME,
-  COHORT_LABEL,
   DAY_CLASS_LABEL,
   DAYS_LABEL,
   FORMS,
@@ -30,6 +28,7 @@ import {
   NONE,
   NO_PUBLISHED,
   PROXY_LABEL,
+  SURFACE_LABEL,
   TERMINAL_LABEL,
   count,
   dayLong,
@@ -976,15 +975,8 @@ export function renderNowCompact(slot: HTMLElement, ctx: NowContext): void {
 
 // ---- usage disclosure -------------------------------------------------------------
 
-function published(ev: PeopleEvent): boolean {
-  return ev.daily.some((v) => v !== null);
-}
-
 export interface UsageContext {
-  /** The legacy v1 report: sessions on screens and Sigurnost requests. */
-  stats: PublicStats | null;
-  statsError: LoadError | null;
-  /** The v2 usage report: page openings per cohort. */
+  /** The v2 usage report: public page openings per surface. */
   engagement: PublicUsageReport | null;
   engagementError: LoadError | null;
   loading: boolean;
@@ -992,52 +984,54 @@ export interface UsageContext {
 
 const unpublished = (): HTMLElement => h('span', { class: 'sv-unpublished' }, NO_PUBLISHED);
 
-/** A part of the disclosure that did not load; `error` undefined when the answer itself says why. */
+/** The disclosure did not load; `error` undefined when the answer itself says why. */
 function usageDown(text: string, error: LoadError | null | undefined): HTMLElement {
   return h('div', { class: 'state', 'data-kind': 'down' }, h('p', null, error === undefined ? text : `${text} ${errorText(error)}`), h('div', { class: 'state-actions' }, retryButton('retry-usage')));
 }
 
-function sessionsTable(stats: PublicStats): HTMLElement {
-  const cell = (ev: PeopleEvent): Child => (published(ev) ? num(ev.total) : unpublished());
-  return table({
-    caption: `Zbrojevi korištenja, zadnjih ${stats.window.days} dana (do ${dayLong(stats.window.today)})`,
-    note: `Svaki broj je zbroj ćelija koje su prošle pravilo praga: nijedna manja od ${stats.rules.minCell}, sve zaokružene na ${stats.rules.roundTo}. Gdje nijedna nije prošla, piše „${NO_PUBLISHED}”, a ne nula.`,
-    columns: [{ label: 'Što se broji' }, { label: 'Broj', numeric: true }, { label: 'Napomena' }],
-    rows: [
-      ['Sesije na zaslonima u prostorima', cell(stats.venue.session_start), 'ulaze u skup za Grad'],
-      ['Sesije na privremenim zaslonima', cell(stats.evaluation.session_start), 'prikazane odvojeno od prostora'],
-      ['Zahtjevi za stranicu Sigurnost', cell(stats.hitno), 'nije broj posjetitelja'],
-    ],
-    rowAttrs: [{ 'data-usage': 'venue' }, { 'data-usage': 'evaluation' }, { 'data-usage': 'hitno' }],
-    className: 'sv-table-usage',
-  });
+function nextDay(day: string): string {
+  return new Date(Date.parse(`${day}T12:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+}
+
+/** The day the engagement cap stopped counting, said in words: today, or a day of the window that is incomplete. */
+function pausedLine(report: PublicUsageReport): HTMLElement | null {
+  const day = report.pausedDay;
+  if (day === null) return null;
+  const text = day === nextDay(report.window.throughDay)
+    ? 'Brojanje je danas zaustavljeno jer je dosegnuta dnevna granica zapisa. Nastavlja se u ponoć, a današnji broj bit će nepotpun.'
+    : `Brojanje je ${dayLong(day)} zaustavljeno jer je dosegnuta dnevna granica zapisa, pa je taj dan nepotpun.`;
+  return h('p', { class: 'sv-note', 'data-usage-paused': '' }, text);
 }
 
 function engagementTable(report: PublicUsageReport): HTMLElement {
   const cell = (m: PublicUsageMeasure): Child => (m.total === null ? unpublished() : num(m.total));
   const w = report.window;
+  const all = report.cohorts[0];
+  const rows: Child[][] = report.surfaces.map((s) => [SURFACE_LABEL[s.surface] ?? s.surface, cell(s.qualified), cell(s.interacted)]);
+  const attrs: Record<string, string>[] = report.surfaces.map((s) => ({ 'data-usage': `surface-${s.surface}` }));
+  if (all) {
+    rows.push(['Sve stranice ukupno', cell(all.qualified), cell(all.interacted)]);
+    attrs.push({ 'data-usage': 'all' });
+  }
   return table({
     caption: `Otvaranja stranica, ${count(w.days, ['završeni dan', 'završena dana', 'završenih dana'])} (${daySpan(w.fromDay, w.throughDay)})`,
-    note: `Otvaranje se broji kad je stranica ukupno 10 sekundi bila na zaslonu, a otvaranje s interakcijom kad je na njoj nešto kliknuto, dodirnuto ili je pritisnuta tipka; svako najviše jednom po otvaranju. To nisu posjetitelji: ista osoba može stranicu otvoriti više puta. Tri skupine broje se odvojeno i nikad se ne zbrajaju, ni međusobno ni sa zahtjevima. Isto pravilo praga: nijedna ćelija manja od ${report.rules.minCell}, sve zaokružene na ${report.rules.roundTo}; „${NO_PUBLISHED}” nije nula.`,
-    columns: [{ label: 'Gdje' }, { label: 'Otvaranja', numeric: true }, { label: 'S interakcijom', numeric: true }],
-    rows: report.cohorts.map((c) => [COHORT_LABEL[c.cohort], cell(c.qualified), cell(c.interacted)]),
-    rowAttrs: report.cohorts.map((c) => ({ 'data-usage': `engagement-${c.cohort}` })),
+    note: `Otvaranje se broji kad je stranica ukupno 10 sekundi bila vidljiva, a otvaranje s interakcijom kad je na njoj nešto kliknuto, dodirnuto ili je pritisnuta tipka; svako najviše jednom po otvaranju. To nisu posjetitelji: ista osoba može stranicu otvoriti više puta. Svaka stranica broji se po danu. Dan na kojem stranica ima manje od ${report.rules.minCell} otvaranja ulazi u redak „Ostalo”, a što ni tako ne dosegne ${report.rules.minCell}, ne objavljuje se. Mali brojevi svakog stupca spajaju se zasebno, pa u tom retku otvaranja s interakcijom mogu biti brojnija od otvaranja. Svi brojevi zaokruženi su na ${report.rules.roundTo}, a „${NO_PUBLISHED}” nije nula. Zadnji redak zbraja objavljene brojeve iznad sebe.`,
+    columns: [{ label: 'Stranica' }, { label: 'Otvaranja', numeric: true }, { label: 'S interakcijom', numeric: true }],
+    rows,
+    rowAttrs: attrs,
     className: 'sv-table-usage',
   });
 }
 
 export function renderUsage(root: HTMLElement, ctx: UsageContext): void {
-  const { stats, engagement, loading } = ctx;
-  if (loading && !stats && !engagement) {
+  const { engagement, loading } = ctx;
+  if (loading && !engagement) {
     root.setAttribute('aria-busy', 'true');
     fillWith(root, h('span', { class: 'skeleton' }));
     return;
   }
   root.removeAttribute('aria-busy');
-  const parts: Child[] = [];
-  parts.push(stats ? sessionsTable(stats) : loading ? h('span', { class: 'skeleton' }) : usageDown('Zbrojevi sesija trenutačno nisu dostupni.', ctx.statsError));
-  if (engagement && engagement.status === 'ready') parts.push(engagementTable(engagement));
-  else if (engagement) parts.push(usageDown(`Otvaranja stranica trenutačno nisu dostupna: ${engagement.reasons.map(reasonText).join('; ')}.`, undefined));
-  else parts.push(loading ? h('span', { class: 'skeleton' }) : usageDown('Otvaranja stranica trenutačno nisu dostupna.', ctx.engagementError));
-  fillWith(root, ...parts);
+  if (engagement && engagement.status === 'ready') fillWith(root, ...[pausedLine(engagement), engagementTable(engagement)].filter((p): p is HTMLElement => p !== null));
+  else if (engagement) fillWith(root, usageDown(`Otvaranja stranica trenutačno nisu dostupna: ${engagement.reasons.map(reasonText).join('; ')}.`, undefined));
+  else fillWith(root, usageDown('Otvaranja stranica trenutačno nisu dostupna.', ctx.engagementError));
 }

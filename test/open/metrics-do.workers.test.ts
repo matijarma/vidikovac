@@ -2,7 +2,8 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { Env } from '../../worker/env';
 import { metricsStub, recordMetric, zagrebDayHour } from '../../worker/metrics';
-import { EXPORT_PAGE_ROWS, METRICS_DO_NAME, MetricsDO, QUERY_MAX_ROWS, RETENTION_DAYS, retentionCutoff, type MetricsDailyRow, type MetricsRowKey } from '../../worker/metrics-do';
+import { BATCH_MAX_ROWS, EXPORT_PAGE_ROWS, METRICS_DO_NAME, MetricsDO, QUERY_MAX_ROWS, RETENTION_DAYS, retentionCutoff, type MetricsBatchRow, type MetricsDailyRow, type MetricsRowKey } from '../../worker/metrics-do';
+import { HourCounters } from '../../worker/twin/hour-counters';
 import { summarizeRows } from '../../worker/metrics-rows';
 import { waitForRows } from './metrics-helpers';
 
@@ -16,6 +17,12 @@ async function rows(): Promise<MetricsDailyRow[]> {
   return stub().query('2020-01-01');
 }
 
+/** One batch row of the current Zagreb hour. */
+function now(event: string, dim1 = '', dim2 = '', count = 1): MetricsBatchRow {
+  const { day, hour } = zagrebDayHour(new Date());
+  return { day, hour, event: event as MetricsBatchRow['event'], dim1, dim2, count };
+}
+
 function total(list: MetricsDailyRow[], event: string, dim1 = '', dim2 = ''): number {
   return list.filter((r) => r.event === event && r.dim1 === dim1 && r.dim2 === dim2).reduce((s, r) => s + r.count, 0);
 }
@@ -27,13 +34,12 @@ describe('MetricsDO', () => {
     expect(await s.query('2020-01-01')).toEqual([]);
   });
 
-  it('upserts (day, hour, event, dim1, dim2) and stores the Zagreb hour', async () => {
+  it('upserts (day, hour, event, dim1, dim2) at the Zagreb day and hour each row names', async () => {
     const s = stub();
-    await s.record('twin_acquisition', 'ok', 'warm');
-    await s.record('twin_acquisition', 'ok', 'warm');
-    await s.record('twin_acquisition', 'error');
+    expect(await s.recordBatch([now('twin_acquisition', 'ok', 'warm'), now('twin_acquisition', 'error')])).toEqual({ stored: 2, dropped: 0, repeated: 0 });
+    await s.recordBatch([now('twin_acquisition', 'ok', 'warm', 4)]);
     const list = await rows();
-    expect(total(list, 'twin_acquisition', 'ok', 'warm')).toBe(2);
+    expect(total(list, 'twin_acquisition', 'ok', 'warm')).toBe(5);
     expect(total(list, 'twin_acquisition', 'error')).toBe(1);
     const expected = zagrebDayHour(new Date());
     for (const row of list) {
@@ -42,18 +48,78 @@ describe('MetricsDO', () => {
     }
   });
 
-  it('drops events outside the closed vocabulary instead of throwing, and clamps long dimensions', async () => {
+  it("files the twin's finished hour where it happened, not in the hour it arrives (L5 HourCounters)", async () => {
     const s = stub();
-    await s.record('page_view');
-    await s.record('');
-    await s.record('session_start', 'kiosk');
-    await s.record('hitno_view', 'page');
-    await s.record('twin_tick', 'x'.repeat(200));
-    const list = await rows();
-    expect(list.filter((r) => r.event === 'page_view')).toHaveLength(0);
-    expect(list.filter((r) => r.event === '')).toHaveLength(0);
-    expect(list.filter((r) => r.event === 'session_start' || r.event === 'hitno_view')).toHaveLength(0);
-    expect(total(list, 'twin_tick', 'x'.repeat(64))).toBe(1);
+    const yesterday = new Date(Date.now() - 86_400_000);
+    const { day } = zagrebDayHour(yesterday);
+    // 10:59:30 and then 11:00:05 Zagreb time yesterday (whatever the offset): the first tick of 11 sends hour 10.
+    const at = (hh: number, mm: number, ss: number) => {
+      for (const offset of [1, 2]) {
+        const ms = Date.parse(`${day}T${String(hh - offset).padStart(2, '0')}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}Z`);
+        if (zagrebDayHour(new Date(ms)).hour === hh) return ms;
+      }
+      throw new Error('no offset');
+    };
+    const counters = new HourCounters();
+    await counters.flushIfHourChanged(at(10, 59, 30), async () => undefined);
+    counters.add('twin_tick', 'ok', 'warm', 6);
+    counters.add('twin_acquisition', 'http_success', '200', 6);
+    const sent: unknown[] = [];
+    await counters.flushIfHourChanged(at(11, 0, 5), async (batch) => {
+      sent.push(batch);
+      await s.recordBatch(batch);
+    });
+    expect(sent).toHaveLength(1);
+    const filed = (await rows()).filter((r) => r.day === day);
+    expect(filed.map((r) => [r.hour, r.event, r.count])).toEqual([
+      [10, 'twin_acquisition', 6],
+      [10, 'twin_tick', 6],
+    ]);
+  });
+
+  it('counts a named source\'s hour once: a repeat after a lost answer adds nothing, an unnamed caller counts every time', async () => {
+    const namespace = testEnv.METRICS_DO as DurableObjectNamespace<MetricsDO>;
+    const s = namespace.get(namespace.idFromName('batch-repeats'));
+    const yesterday = zagrebDayHour(new Date(Date.now() - 86_400_000)).day;
+    const row = (hour: number, count: number): MetricsBatchRow => ({ day: yesterday, hour, event: 'twin_tick', dim1: 'ok', dim2: 'warm', count });
+    expect(await s.recordBatch([row(10, 6)], 'twin')).toEqual({ stored: 1, dropped: 0, repeated: 0 });
+    // The twin did not hear the answer: hour 10 again, with hour 11 that failed meanwhile.
+    expect(await s.recordBatch([row(10, 6), row(11, 4)], 'twin')).toEqual({ stored: 1, dropped: 0, repeated: 1 });
+    // Another source's hour 10 is its own.
+    expect(await s.recordBatch([{ ...row(10, 2), event: 'source_fetch', dim1: 'zet-rt', dim2: 'ok' }], 'feed')).toEqual({ stored: 1, dropped: 0, repeated: 0 });
+    // No source: counted every time (recordMetric's one-row batches).
+    await s.recordBatch([row(12, 1)]);
+    await s.recordBatch([row(12, 1)]);
+    const list = (await s.query('2020-01-01')).filter((r) => r.event === 'twin_tick');
+    expect(list.map((r) => [r.hour, r.count])).toEqual([[10, 6], [11, 4], [12, 2]]);
+  });
+
+  it('drops what is not a producer row instead of throwing, and clamps long dimensions', async () => {
+    const namespace = testEnv.METRICS_DO as DurableObjectNamespace<MetricsDO>;
+    const s = namespace.get(namespace.idFromName('batch-drops'));
+    const today = zagrebDayHour(new Date());
+    const tomorrow = zagrebDayHour(new Date(Date.now() + 2 * 86_400_000)).day;
+    const result = await s.recordBatch([
+      now('page_view'),
+      now(''),
+      now('session_start', 'kiosk'),
+      now('hitno_view', 'page'),
+      // Engagement is written by recordEngagement alone: no producer can add a page view.
+      now('page_visible', 'statistika', 'public'),
+      { ...now('twin_tick', 'ok'), day: tomorrow },
+      { ...now('twin_tick', 'ok'), day: '2026-02-30' },
+      { ...now('twin_tick', 'ok'), hour: 24 },
+      { ...now('twin_tick', 'ok'), day: '2001-01-01' },
+      { ...now('twin_tick', 'ok'), count: 0 },
+      now('twin_tick', 'x'.repeat(200)),
+    ]);
+    expect(result).toEqual({ stored: 1, dropped: 10, repeated: 0 });
+    const list = await s.query('2020-01-01');
+    expect(list.filter((r) => r.event !== 'twin_tick')).toEqual([]);
+    expect(list.map((r) => [r.day, r.hour, r.dim1])).toEqual([[today.day, today.hour, 'x'.repeat(64)]]);
+    // A runaway batch stores BATCH_MAX_ROWS at most.
+    const flood = Array.from({ length: BATCH_MAX_ROWS + 5 }, (_, i) => now('source_fetch', `m${i}`, 'ok'));
+    expect(await s.recordBatch(flood)).toEqual({ stored: BATCH_MAX_ROWS, dropped: 5, repeated: 0 });
   });
 
   it('query validates the day shape and orders rows', async () => {
@@ -68,8 +134,7 @@ describe('MetricsDO', () => {
     await runInDurableObject(s, async (instance: MetricsDO) => {
       await expect(instance.query('yesterday')).rejects.toThrow(/invalid-since-day/);
     });
-    await s.record('twin_plan', 'floor');
-    await s.record('twin_order', 'hold');
+    await s.recordBatch([now('twin_plan', 'floor'), now('twin_order', 'hold')]);
     const list = await rows();
     const keys = list.map((r) => `${r.day}|${r.hour}|${r.event}|${r.dim1}|${r.dim2}`);
     expect(keys).toEqual([...keys].sort());
@@ -89,21 +154,6 @@ describe('MetricsDO', () => {
     const list = await waitForRows(stub(), (list) => total(list, 'static_watch', 'newer') > 0);
     expect(total(list, 'static_watch', 'newer')).toBe(1);
     expect(list.filter((r) => r.event === 'not_an_event')).toHaveLength(0);
-  });
-
-  it('queryEvents reads only the named events, ignores words outside the vocabulary, oldest first', async () => {
-    const s = stub();
-    await s.recordMany([
-      { event: 'twin_processing', dim1: 'ok', dim2: 'planned', count: 4 },
-      { event: 'twin_tick', dim1: 'ok', dim2: 'warm', count: 90 },
-      { event: 'twin_measurement', dim1: '30s', count: 2 },
-    ]);
-    const list = await s.queryEvents('2020-01-01', ['twin_processing', 'twin_measurement', 'session_start', 'no_such_event']);
-    expect(new Set(list.map((r) => r.event))).toEqual(new Set(['twin_processing', 'twin_measurement']));
-    expect(total(list, 'twin_processing', 'ok', 'planned')).toBe(4);
-    const keys = list.map((r) => `${r.day}|${r.hour}|${r.event}|${r.dim1}|${r.dim2}`);
-    expect(keys).toEqual([...keys].sort());
-    expect(await s.queryEvents('2020-01-01', ['no_such_event'])).toEqual([]);
   });
 
   it('totals sums the named events over hours, per day or over the window', async () => {
@@ -145,7 +195,7 @@ describe('MetricsDO', () => {
         state.storage.sql.exec(`INSERT INTO metrics_hourly (day, hour, event, dim1, dim2, count) VALUES (?, 0, 'twin_tick', 'ok', '', 1)`, day);
       }
     });
-    await s.record('twin_tick', 'ok');
+    await s.recordBatch([now('twin_tick', 'ok')]);
     const days = (await s.query('2000-01-01')).map((r) => r.day);
     expect(days).not.toContain(tooOld);
     expect(days).toContain(old);
@@ -153,21 +203,24 @@ describe('MetricsDO', () => {
     expect(retentionCutoff('2028-09-24')).toBe('2026-09-25');
   });
 
-  it('publicCells folds every hourly row of the window where it lives, city and evaluation apart', async () => {
+  it('usageCells folds the public openings per day and surface where they live, and names the paused day', async () => {
     const s = stub();
     await runInDurableObject(s, (_instance: MetricsDO, state) => {
       const put = (day: string, hour: number, event: string, dim1: string, dim2: string, count: number) =>
         state.storage.sql.exec(`INSERT INTO metrics_hourly (day, hour, event, dim1, dim2, count) VALUES (?, ?, ?, ?, ?, ?)`, day, hour, event, dim1, dim2, count);
-      put('2026-03-01', 10, 'session_start', 'knjiznica', 'trnje', 23);
-      put('2026-03-01', 11, 'session_start', 'kafic', 'trnje', 4);
-      put('2026-03-01', 12, 'evaluation', 'session_start', 'maksimir', 12);
+      put('2026-03-01', 10, 'page_visible', 'statistika', 'public', 13);
+      put('2026-03-01', 11, 'page_visible', 'statistika', 'public', 9);
+      put('2026-03-01', 12, 'page_visible', 'about', 'public', 4);
+      put('2026-03-01', 12, 'page_visible', 'dashboard', 'session-venue', 400);
       put('2026-03-01', 12, 'twin_tick', 'ok', 'warm', 360);
+      state.storage.sql.exec(`INSERT INTO meta (key, value) VALUES ('engagementPausedDay', '2026-03-01')`);
     });
-    const cells = await s.publicCells('2026-03-01');
-    const march = (list: { day: string }[]) => list.filter((c) => c.day === '2026-03-01');
-    expect(march(cells.city)).toEqual([{ month: '2026-03', day: '2026-03-01', hour: '10', event: 'session_start', dim1: 'knjiznica', dim2: 'trnje', count: 25 }]);
-    expect(march(cells.evaluation)).toEqual([{ month: '2026-03', day: '2026-03-01', hour: '12', event: 'session_start', dim1: 'privremeni', dim2: 'maksimir', count: 10 }]);
+    const usage = await s.usageCells('2026-03-01');
+    const march = usage.cells.filter((c) => c.day === '2026-03-01');
+    expect(march).toEqual([{ month: '2026-03', day: '2026-03-01', hour: '', event: 'page_visible', dim1: 'statistika', dim2: '', count: 20 }]);
+    expect(usage.pausedDay).toBe('2026-03-01');
   });
+
 });
 
 // More rows than QUERY_MAX_ROWS, in the real SQLite table, written in one
@@ -257,17 +310,6 @@ describe('MetricsDO over more rows than the old cap', () => {
     expect(await s.summary(BIG_SINCE, BIG_UNTIL)).toEqual(summarizeRows(all, BIG_SINCE, BIG_UNTIL));
     // A page asked for more than the bound still answers at most the bound.
     expect((await s.page(BIG_SINCE, BIG_UNTIL, null, 1_000_000)).rows).toHaveLength(EXPORT_PAGE_ROWS);
-  });
-
-  it('publicCells folds the oldest rows of a window the capped City read would have cut', async () => {
-    const s = stub();
-    await writeBigWindow(s, `'session_start'`);
-    // Every row is 1..97; the fold publishes the hour cells of 10 or more and folds the rest.
-    const capped = await s.queryEvents(BIG_SINCE, ['source_fetch']);
-    expect(capped.some((r) => r.day === BIG_SINCE)).toBe(false);
-    const cells = await s.publicCells(BIG_SINCE);
-    expect(cells.city.some((c) => c.day === BIG_SINCE)).toBe(true);
-    expect(new Set(cells.city.map((c) => c.day)).size).toBe(BIG_DAYS);
   });
 
   it('summary and page refuse a bad window or a cursor from outside it', async () => {

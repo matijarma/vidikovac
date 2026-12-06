@@ -19,7 +19,7 @@ import { HOUR_MS, passengerWaitCell, type DurationCell } from '../../shared/moti
 import type { EpisodeClass } from '../../shared/motion/episodes';
 import type { BoardingScope } from '../../shared/transit-observations';
 import type { MetricsDailyRow } from '../../worker/metrics-rows';
-import { buildPublicUsage, foldEngagement, publicUsageWindow, unavailablePublicUsage } from '../../worker/stats/engagement';
+import { buildPublicUsage, foldUsage, publicUsageWindow, unavailablePublicUsage } from '../../worker/stats/engagement';
 import { transitCatalogueEnvelope } from '../../worker/stats/transit-catalogue';
 import { emptyTransitReport, parseTransitQuery } from '../../worker/stats/transit-query';
 import { finishTransitRows, transitMethodId, type DraftDurationRow } from '../../worker/twin/transit-order';
@@ -203,10 +203,10 @@ describe('crossing order and places', () => {
 describe('public usage: page openings', () => {
   const row = (day: string, hour: number, event: string, dim1: string, dim2: string, count: number): MetricsDailyRow => ({ day, hour, event, dim1, dim2, count });
 
-  it('publishes the public cohort under the threshold and rounding, completed days only, null where nothing passed', () => {
+  it('publishes public openings under the threshold and rounding, completed days only, null where nothing passed', () => {
     const window = publicUsageWindow(new URL('https://stats.test/api/statistika/v2/usage?days=7'), new Date('2026-11-27T12:00:00Z'))!;
     expect(window).toEqual({ days: 7, fromDay: '2026-11-20', throughDay: '2026-11-26', timeZone: 'Europe/Zagreb', completedDaysOnly: true });
-    const cells = foldEngagement([
+    const cells = foldUsage([
       row('2026-11-20', 9, 'page_visible', 'statistika', 'public', 12),
       row('2026-11-20', 10, 'page_visible', 'sources', 'public', 3),
       row('2026-11-21', 9, 'page_visible', 'sources', 'public', 7),
@@ -218,7 +218,7 @@ describe('public usage: page openings', () => {
       // Today: never published.
       row('2026-11-27', 9, 'page_visible', 'statistika', 'public', 40),
     ]);
-    const report = buildPublicUsage(cells, window, 0);
+    const report = buildPublicUsage({ cells, pausedDay: null }, window, 0);
     expect(publicUsageReportProblems(report)).toEqual([]);
     expect(report.days).toHaveLength(7);
     expect(report.cohorts.map((c) => c.cohort)).toEqual(['public']);
@@ -228,6 +228,10 @@ describe('public usage: page openings', () => {
     expect(pub!.interacted.daily.slice(0, 3)).toEqual([null, 10, null]);
     // Nothing on the 22nd passed: no publishable count, never zero.
     expect(pub!.qualified.daily[2]).toBeNull();
+    const statistika = report.surfaces.find((r) => r.surface === 'statistika')!;
+    expect(statistika.qualified.daily.slice(0, 3)).toEqual([10, null, null]);
+    // The sources' small days folded into ostalo, and the 21st's engaged 11 stayed with its own surface.
+    expect(report.surfaces.find((r) => r.surface === 'sources')!.interacted.daily.slice(0, 3)).toEqual([null, 10, null]);
     expect(JSON.stringify(report)).not.toMatch(/"total":0|nonce/);
   });
 
@@ -237,7 +241,7 @@ describe('public usage: page openings', () => {
     expect(at('?days=90')?.fromDay).toBe('2026-08-29');
     for (const q of ['?days=14', '?days=365', '?dani=30', '?days=7&days=30', '?days=7&cohort=public']) expect(at(q), q).toBeNull();
     const down = unavailablePublicUsage(at('')!, 0);
-    expect(down).toMatchObject({ status: 'unavailable', reasons: ['usage-unavailable'], cohorts: [] });
+    expect(down).toMatchObject({ status: 'unavailable', reasons: ['usage-unavailable'], cohorts: [], surfaces: [], pausedDay: null });
     expect(publicUsageReportProblems(down)).toEqual([]);
   });
 });

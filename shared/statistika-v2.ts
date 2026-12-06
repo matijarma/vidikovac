@@ -3,7 +3,7 @@
 // may be copied from ArrivalEvidenceEnvelope into public report/arrival JSON.
 // Changes stay additive: new fields and appended codes, never a renamed,
 // removed or reused one. v2 stays v2.
-import { ENGAGEMENT_COHORTS, type EngagementCohort } from './engagement';
+import { ENGAGEMENT_COHORTS, ENGAGEMENT_SURFACES, type EngagementCohort, type EngagementSurface } from './engagement';
 import type { PassengerWaitSummary, PublicationDecision, PublicationReason } from './passenger-wait';
 import type { BoardingProxyKind, BoardingScope, EpisodeCounts, OperationOutcome, TimeWindow, TransitDirection, TransitMode } from './transit-observations';
 
@@ -500,17 +500,25 @@ export interface PublicArrivals {
 // ---- public usage: anonymous page-engagement aggregates ---------------------
 // GET /api/statistika/v2/usage?days=7|30|90. Openings, not people: a qualified
 // opening is ten foreground seconds and an interacted opening a trusted
-// activation, each at most once per document. One cohort (public pages; the two
-// session cohorts left with the screens in December 2026), folded under the City's publication rule (every published cell at least minCell,
-// rounded to roundTo; what cannot be protected is dropped), never summed with
-// one another or with request traffic. A day or a window with no published cell
-// has no publishable count: null, never 0.
+// activation, each at most once per document. Since December 2026 there is one
+// cohort, the public, counted per surface (the page that was opened). Every
+// surface's day is a cell under the publication rule (every published cell at
+// least minCell, rounded to roundTo); a surface's day under the threshold folds
+// into that day's `ostalo` row, and what still cannot be protected is dropped.
+// The one cohort is every page together: the published cells summed, so no
+// dropped cell can be recovered by subtracting the rows from it. A day or a
+// window with no published cell has no publishable count: null, never 0.
 
 export const PUBLIC_USAGE_DAYS = [7, 30, 90] as const;
 export type PublicUsageDays = (typeof PUBLIC_USAGE_DAYS)[number];
 export const PUBLIC_USAGE_DEFAULT_DAYS: PublicUsageDays = 90;
 /** The cohorts in wire order: public pages alone. */
 export const PUBLIC_USAGE_COHORTS: readonly EngagementCohort[] = ENGAGEMENT_COHORTS;
+/** The surfaces' day cells that fell under the threshold, folded together. */
+export const PUBLIC_USAGE_FOLDED = 'ostalo' as const;
+export type PublicUsageRowKey = EngagementSurface | typeof PUBLIC_USAGE_FOLDED;
+/** PublicUsageReport.surfaces in wire order: every surface, then the folded rest. */
+export const PUBLIC_USAGE_ROWS: readonly PublicUsageRowKey[] = [...ENGAGEMENT_SURFACES, PUBLIC_USAGE_FOLDED];
 
 export interface PublicUsageMeasure {
   /** The window's published cells summed; null when none passed the rule. */
@@ -523,6 +531,11 @@ export interface PublicUsageCohort {
   /** page_visible: openings with ten foreground seconds. */
   qualified: PublicUsageMeasure;
   /** page_engaged: openings with a trusted activation. */
+  interacted: PublicUsageMeasure;
+}
+export interface PublicUsageSurface {
+  surface: PublicUsageRowKey;
+  qualified: PublicUsageMeasure;
   interacted: PublicUsageMeasure;
 }
 export interface PublicUsageWindow {
@@ -542,8 +555,14 @@ export interface PublicUsageReport {
   /** Every civil day of the window, oldest first. */
   days: readonly string[];
   rules: { minCell: number; roundTo: number };
-  /** Exactly PUBLIC_USAGE_COHORTS, in that order; empty only when unavailable. */
+  /** Exactly PUBLIC_USAGE_COHORTS, in that order; empty only when unavailable. The one cohort is every page
+   *  together: the published surface cells (the folded rest included) summed per day. */
   cohorts: readonly PublicUsageCohort[];
+  /** Exactly PUBLIC_USAGE_ROWS, in that order; empty only when unavailable. */
+  surfaces: readonly PublicUsageSurface[];
+  /** The latest Zagreb day on which the daily engagement cap stopped counting, when it is today or a day of the
+   *  window; else null. Such a day inside the window is incomplete. */
+  pausedDay: string | null;
 }
 
 // ---- runtime checks of the closed vocabularies and the X3a fields -----------
@@ -641,7 +660,12 @@ export function publicArrivalsProblems(value: unknown): string[] {
   return out;
 }
 
-/** Problems with a usage report: codes, window, cohort order, and that every count is a publishable one. */
+function nextDay(day: string): string {
+  return new Date(Date.parse(`${day}T12:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+}
+
+/** Problems with a usage report: codes, window, row order, that every count is a publishable one, that every page
+ *  together is the surfaces summed, and the paused day. */
 export function publicUsageReportProblems(value: unknown): string[] {
   if (!isBag(value) || value.version !== STATISTIKA_V2) return ['usage: not a v2 object'];
   const out = reasonProblems('usage', value.reasons, PUBLIC_USAGE_REASONS);
@@ -655,18 +679,35 @@ export function publicUsageReportProblems(value: unknown): string[] {
   const cohorts = value.cohorts;
   if (!Array.isArray(cohorts)) return [...out, 'usage: cohorts must be an array'];
   if (value.status === 'ready' && cohorts.map((c) => (isBag(c) ? c.cohort : null)).join() !== PUBLIC_USAGE_COHORTS.join()) out.push('usage: cohorts must be exactly PUBLIC_USAGE_COHORTS, in order');
+  const surfaces = value.surfaces;
+  if (!Array.isArray(surfaces)) return [...out, 'usage: surfaces must be an array'];
+  if (value.status === 'ready' && surfaces.map((c) => (isBag(c) ? c.surface : null)).join() !== PUBLIC_USAGE_ROWS.join()) out.push('usage: surfaces must be exactly PUBLIC_USAGE_ROWS, in order');
+  if (value.status === 'unavailable' && (cohorts.length > 0 || surfaces.length > 0)) out.push('usage: an unavailable report carries no rows');
+  const paused = value.pausedDay;
+  const today = isBag(w) && typeof w.throughDay === 'string' ? nextDay(w.throughDay) : null;
+  if (paused !== null && !(typeof paused === 'string' && ((Array.isArray(days) && days.includes(paused)) || paused === today))) out.push('usage: pausedDay must be null, today or a day of the window');
   const published = (n: unknown): boolean => isCount(n) && n >= (rules.minCell as number) && n % (rules.roundTo as number) === 0;
-  cohorts.forEach((c: unknown, i: number) => {
-    for (const key of ['qualified', 'interacted'] as const) {
-      const m = isBag(c) ? c[key] : null;
-      const at = `cohorts[${i}].${key}`;
-      if (!isBag(m) || !Array.isArray(m.daily) || !Array.isArray(days) || m.daily.length !== days.length) { out.push(`${at}: daily must align with days`); continue; }
-      const daily = m.daily as unknown[];
-      if (daily.some((d) => d !== null && !published(d))) out.push(`${at}: a daily count is not publishable`);
-      const sum = daily.reduce<number>((a, d) => a + (typeof d === 'number' ? d : 0), 0);
-      const expected = daily.some((d) => d !== null) ? sum : null;
-      if (m.total !== expected) out.push(`${at}: total must be the published days summed, or null`);
-    }
-  });
+  const measure = (m: unknown, at: string): (number | null)[] | null => {
+    if (!isBag(m) || !Array.isArray(m.daily) || !Array.isArray(days) || m.daily.length !== days.length) { out.push(`${at}: daily must align with days`); return null; }
+    const daily = m.daily as unknown[];
+    if (daily.some((d) => d !== null && !published(d))) out.push(`${at}: a daily count is not publishable`);
+    const sum = daily.reduce<number>((a, d) => a + (typeof d === 'number' ? d : 0), 0);
+    const expected = daily.some((d) => d !== null) ? sum : null;
+    if (m.total !== expected) out.push(`${at}: total must be the published days summed, or null`);
+    return daily.map((d) => (typeof d === 'number' ? d : null));
+  };
+  for (const key of ['qualified', 'interacted'] as const) {
+    const rows = surfaces.map((c: unknown, i: number) => measure(isBag(c) ? c[key] : null, `surfaces[${i}].${key}`));
+    cohorts.forEach((c: unknown, i: number) => {
+      const daily = measure(isBag(c) ? c[key] : null, `cohorts[${i}].${key}`);
+      if (daily === null || value.status !== 'ready' || rows.some((r) => r === null)) return;
+      // Every page together is exactly the published surface cells summed, never a figure of its own.
+      const summed = daily.map((_, d) => {
+        const cells = rows.map((r) => r![d]).filter((v): v is number => v !== null);
+        return cells.length ? cells.reduce((a, b) => a + b, 0) : null;
+      });
+      if (summed.join() !== daily.join()) out.push(`cohorts[${i}].${key}: must be the surfaces' published cells summed`);
+    });
+  }
   return out;
 }

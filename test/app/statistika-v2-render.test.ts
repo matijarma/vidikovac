@@ -47,7 +47,6 @@ import {
   reportFixture,
   todayFixture,
   type TodayShape,
-  usageFixture,
   usageV2Fixture,
 } from '../../e2e/statistika-v2-fixtures';
 import { BLOCKAGE_MIN, REASON_TEXT, bandHours, bandLabel, dayLong, daySpan, durationText, hours, instant, percent, reasonText, share, signedWaitText, waitText } from '../../app/src/statistika/v2-format';
@@ -518,26 +517,26 @@ describe('drawing', () => {
     expect(text(root)).not.toMatch(/za \d+ min/);
     expect(text(root)).toContain('procjena je istekla');
   });
-  it('the usage disclosure shows suppressed counts as "nema objavljivog broja", never 0, and the public openings alone', () => {
+  it('the usage disclosure shows suppressed counts as "nema objavljivog broja", never 0, and public openings per page alone', () => {
     const usage = document.createElement('div');
-    const draw = (stats: ReturnType<typeof usageFixture> | null, engagement: ReturnType<typeof usageV2Fixture> | null) =>
-      renderUsage(usage, { stats, statsError: null, engagement, engagementError: null, loading: false });
-    draw(usageFixture('empty'), usageV2Fixture('empty'));
+    const draw = (engagement: ReturnType<typeof usageV2Fixture> | null) => renderUsage(usage, { engagement, engagementError: null, loading: false });
+    draw(usageV2Fixture('empty'));
     const cells = [...usage.querySelectorAll('tbody tr')].map((tr) => [...tr.querySelectorAll('td.sv-num')].map((td) => text(td)));
-    expect(cells.flat()).toEqual(Array(5).fill('nema objavljivog broja'));
-    draw(usageFixture('busy'), usageV2Fixture('sparse'));
-    expect(text(usage.querySelector('tr[data-usage="evaluation"] td'))).toMatch(/^\d/);
+    // Eight pages, the folded rest and every page together, two measures each.
+    expect(cells.flat()).toEqual(Array(20).fill('nema objavljivog broja'));
     const sparse = usageV2Fixture('sparse');
-    expect(text(usage.querySelector('tr[data-usage="engagement-public"] td'))).toBe(String(sparse.cohorts[0]!.qualified.total));
-    expect(usage.querySelector('tr[data-usage^="engagement-session-"]')).toBeNull();
+    draw(sparse);
+    expect(text(usage.querySelector('tr[data-usage="surface-statistika"] td'))).toMatch(/^\d/);
+    expect(text(usage.querySelector('tr[data-usage="all"] td'))).toBe(String(sparse.cohorts[0]!.qualified.total));
+    expect(usage.querySelector('tr[data-usage^="engagement-"]')).toBeNull();
     expect(text(usage)).toContain('Otvaranja stranica, 90 završenih dana (29. 8. – 26. 11. 2026.)');
-    expect(text(usage)).toContain('nikad se ne zbrajaju');
-    // One part failing never hides the other.
-    renderUsage(usage, { stats: usageFixture('busy'), statsError: null, engagement: null, engagementError: null, loading: false });
-    expect(usage.querySelector('tr[data-usage="venue"]')).not.toBeNull();
+    expect(text(usage)).toContain('Zadnji redak zbraja objavljene brojeve iznad sebe.');
+    // A failed read says so, with a way to try again.
+    renderUsage(usage, { engagement: null, engagementError: null, loading: false });
     expect(text(usage)).toContain('Otvaranja stranica trenutačno nisu dostupna.');
     expect(usage.querySelector('[data-sv-action="retry-usage"]')).not.toBeNull();
   });
+
 });
 
 describe('measured days', () => {
@@ -771,7 +770,6 @@ function fixtureAnswer(shape: 'ready' | 'insufficient' | 'collecting' = 'ready',
       return reportFixture(shape, { days: Number(p.get('days')) as FixtureQuery['days'], day: p.get('day') as 'all', band: p.get('band') as 'day', platform: p.get('platform')!, route: p.get('route')!, direction: Number(p.get('direction')) as 0 | 1, proxy: p.get('proxy') as 'arrival' });
     }
     if (u.pathname === '/api/city/arrivals') return arrivalsFixture('ready', Date.now());
-    if (u.pathname === '/api/statistika') return usageFixture('sparse');
     if (u.pathname === '/api/statistika/v2/usage') return usageV2Fixture('sparse');
     return { error: 'not-found' };
   };

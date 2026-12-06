@@ -43,7 +43,8 @@ import { decodeTripIndex, type TripIndex } from '../../shared/motion/trips';
 import { decodeExpectIndex, type ExpectIndex } from '../../shared/motion/expect';
 import type { ObservationTimetable } from '../../shared/motion/observation-timetable';
 import type { ZetRoutes } from '../../worker/feed/modules/zet-routes';
-import type { MetricsEntry } from '../../worker/metrics-do';
+/** One entry of the legacy recordMany fallback (MetricsDO before lane L9 removed it). */
+interface MetricsEntry { event: string; dim1?: string; dim2?: string; count?: number }
 import type { HistoryBatch } from '../../worker/twin/history-batch';
 import type { HistoryDelivery } from '../../worker/twin/history-delivery';
 import type { HourCounterRow } from '../../worker/twin/hour-counters';

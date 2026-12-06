@@ -65,9 +65,9 @@ export const SERVER_EVENTS = [
   // The optional page-engagement collector (shared/engagement.ts ENGAGEMENT_EVENTS;
   // dim1 the surface, dim2 the cohort, `public` since December 2026).
   // Written ONLY by MetricsDO.recordEngagement, once per signed one-document
-  // token, in the token's opening Zagreb hour; recordMany drops them. Server
-  // events, never CLIENT_EVENTS: a room socket cannot write them. Outside the
-  // City's set (worker/stats/export.ts CITY_EXCLUDED_EVENTS) and publicCells.
+  // token, in the token's opening Zagreb hour; recordBatch drops them. Server
+  // events, never CLIENT_EVENTS: a room socket cannot write them. Published
+  // only folded, per surface, by GET /api/statistika/v2/usage.
   'page_visible',
   'page_engaged',
 ] as const;

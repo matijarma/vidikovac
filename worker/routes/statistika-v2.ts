@@ -6,17 +6,14 @@ import { historyStub } from '../do/history-do';
 import { EDGE_TTL_HEADER, reportResponse, STATISTIKA_CORS, transitReportResponse, transitTodayResponse } from '../twin/history-reader';
 import { json } from '../http';
 import { logError } from '../log';
-import { metricsStub } from '../metrics';
 import { edgeCached, openRateLimited } from '../open/http';
 import { DATA_SECURITY_HEADERS, withSecurityHeaders } from '../security-headers';
-import { buildPublicUsage, publicUsageWindow, unavailablePublicUsage, type EngagementCells } from '../stats/engagement';
 import { loadTransitCatalogue, transitCatalogueEnvelope } from '../stats/transit-catalogue';
 import { emptyTransitReport, parseTransitQuery, TransitQueryError } from '../stats/transit-query';
 import { buildTransitToday, parseTransitToday, transitTodayCivilWindow } from '../stats/transit-today';
 
 export const STATISTIKA_V2_API = '/api/statistika/v2';
 const CATALOGUE_API = STATISTIKA_V2_API + '/catalogue';
-export const STATISTIKA_V2_USAGE_API = STATISTIKA_V2_API + '/usage';
 export { TRANSIT_REPORT_TTL_SECONDS } from '../twin/history-reader';
 /** Edge cache namespace of the report's shape: a deployment that adds report
  * fields never serves a body cached by the previous one. */
@@ -29,8 +26,6 @@ export interface StatistikaV2Deps {
   history?: (env: Env, query: TransitReportQuery) => Promise<TransitReportEnvelope>;
   today?: (env: Env, selection: BoardingScope, nowMs: number) => Promise<PublicTransitToday>;
   catalogue?: (env: Env) => Promise<Catalogue>;
-  /** The engagement cells folded per cohort on or after sinceDay (MetricsDO.engagementCells). */
-  usage?: (env: Env, sinceDay: string) => Promise<EngagementCells>;
 }
 
 function unavailableCatalogue(nowMs: number): TransitCatalogueEnvelope {
@@ -50,7 +45,7 @@ function finish(request: Request, response: Response): Response {
 
 export async function handleStatistikaV2(request: Request, env: Env, ctx: ExecutionContext, url: URL,
   deps: StatistikaV2Deps = {}): Promise<Response | null> {
-  if (url.pathname !== STATISTIKA_V2_API && url.pathname !== CATALOGUE_API && url.pathname !== STATISTIKA_V2_USAGE_API
+  if (url.pathname !== STATISTIKA_V2_API && url.pathname !== CATALOGUE_API
     && url.pathname !== STATISTIKA_V2_TODAY_PATH) return null;
   const respond = (response: Response) => {
     // The router contract's edge TTL header never reaches the browser.
@@ -80,7 +75,6 @@ export async function handleStatistikaV2(request: Request, env: Env, ctx: Execut
     });
     return respond(response);
   }
-  if (url.pathname === STATISTIKA_V2_USAGE_API) return respond(await usageResponse(env, ctx, url, now, deps));
   if (url.pathname === STATISTIKA_V2_TODAY_PATH) return respond(await todayResponse(env, ctx, url, now.getTime(), deps));
 
   let parsed: ReturnType<typeof parseTransitQuery>;
@@ -131,19 +125,3 @@ async function todayResponse(env: Env, ctx: ExecutionContext, url: URL, nowMs: n
   return response;
 }
 
-async function usageResponse(env: Env, ctx: ExecutionContext, url: URL, now: Date, deps: StatistikaV2Deps): Promise<Response> {
-  const window = publicUsageWindow(url, now);
-  if (window === null) return json({ error: 'invalid-usage-query' }, 400, CORS);
-  // The key rotates at Zagreb midnight with the window itself.
-  const key = new Request(`${url.origin}${STATISTIKA_V2_USAGE_API}?through=${window.throughDay}&days=${window.days}`);
-  const { response } = await edgeCached(ctx, key, async () => {
-    try {
-      const cells = await (deps.usage ?? ((e, since) => metricsStub(e).engagementCells(since)))(env, window.fromDay);
-      return await reportResponse(buildPublicUsage(cells, window, now.getTime()));
-    } catch (error) {
-      logError('statistika-v2-usage-failed', error);
-      return reportResponse(unavailablePublicUsage(window, now.getTime()));
-    }
-  });
-  return response;
-}

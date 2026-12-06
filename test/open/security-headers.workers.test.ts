@@ -4,8 +4,6 @@ import type { Env } from '../../worker/env';
 import type { ModuleSnapshot } from '../../worker/feed/schema';
 import { clearFetcherOverrides, setFetcherForTest } from '../../worker/feed/registry';
 import worker from '../../worker/index';
-import { summarizeRows } from '../../worker/metrics-rows';
-import { handleStats } from '../../worker/routes/stats';
 import { DATA_SECURITY_HEADERS, PAGE_SECURITY_HEADERS, STATS_SECURITY_HEADERS } from '../../worker/security-headers';
 
 const testEnv = { ...(env as unknown as Env), RL_OPEN: { limit: async () => ({ success: true }) } } as Env;
@@ -55,20 +53,21 @@ describe('security headers on Worker responses', () => {
     expectHeaders(response, DATA_SECURITY_HEADERS);
   });
 
-  it('/stats carries the stats set on the fail-closed 404 and on the page', async () => {
-    const denied = new Request('https://zagreb.aningfilm.hr/stats');
-    const r404 = await handleStats(denied, testEnv, createExecutionContext(), new URL(denied.url), { verify: async () => false });
-    expect(r404!.status).toBe(404);
-    expectHeaders(r404!, STATS_SECURITY_HEADERS);
-
-    const allowed = new Request('https://zagreb.aningfilm.hr/stats?days=7');
-    const r200 = await handleStats(allowed, testEnv, createExecutionContext(), new URL(allowed.url), {
-      verify: async () => true,
-      loadSummary: async (_env, since, until) => summarizeRows([], since, until),
-      loadTwin: async () => null,
-    });
-    expect(r200!.status).toBe(200);
-    expectHeaders(r200!, STATS_SECURITY_HEADERS);
-    expect(r200!.headers.get('set-cookie')).toBeNull();
+  it('/stats carries the stats set on the fail-closed 404 and on the page, through the whole Worker', async () => {
+    const call = async (headers: Record<string, string>) => {
+      const ctx = createExecutionContext();
+      const response = await worker.fetch(new Request('https://zagreb.aningfilm.hr/stats?days=7', { headers }), testEnv, ctx);
+      await waitOnExecutionContext(ctx);
+      return response;
+    };
+    const r404 = await call({});
+    expect(r404.status).toBe(404);
+    expectHeaders(r404, STATS_SECURITY_HEADERS);
+    // The router lets the test bypass through (APP_ENV=test) and MetricsDO.fetch renders the page.
+    const r200 = await call({ 'x-e2e-admin-bypass': String(testEnv.E2E_ADMIN_BYPASS) });
+    expect(r200.status).toBe(200);
+    expectHeaders(r200, STATS_SECURITY_HEADERS);
+    expect(r200.headers.get('set-cookie')).toBeNull();
   });
+
 });

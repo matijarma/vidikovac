@@ -10,14 +10,12 @@
 // reason is a code of the contract's closed lists. Deterministic: a small LCG,
 // no Math.random, no clock.
 import {
-  PUBLIC_USAGE_COHORTS,
   TRANSIT_BAND_HOURS,
   TRANSIT_DURATION_BOUNDARIES_SEC,
   type DurationHistogram,
   type PublicArrivalRow,
   type PublicArrivals,
   type PublicTransitReport,
-  type PublicUsageMeasure,
   type PublicUsageReport,
   type TransitCatalogueEnvelope,
   type TransitDayClass,
@@ -38,8 +36,9 @@ import {
   type WaitExposureSlice,
 } from '../shared/passenger-wait';
 import type { BoardingProxy, BoardingProxyKind, BoardingScope, ObservationEpoch, TimeWindow, TransitDirection } from '../shared/transit-observations';
-import type { PublicStats } from '../shared/statistika';
-import { statistikaFixture } from './statistika-fixtures';
+import { ENGAGEMENT_SURFACES } from '../shared/engagement';
+import type { MetricsDailyRow } from '../worker/metrics-rows';
+import { buildPublicUsage, foldUsage } from '../worker/stats/engagement';
 
 /** The fixtures' "today" in Zagreb: reports cover completed days up to the day before. */
 export const FIXTURE_TODAY = '2026-11-27';
@@ -545,40 +544,41 @@ export function arrivalsFixture(shape: ArrivalsShape, now = FIXTURE_NOW, q: Pick
   };
 }
 
-// ---- usage (v1 report, through its real builder) -------------------------------------------------
-
-export function usageFixture(shape: 'sparse' | 'empty' | 'busy' = 'sparse'): PublicStats {
-  return statistikaFixture(shape, 90);
-}
-
 // ---- page openings (v2 usage report) ---------------------------------------------------------------
 
 /**
- * Ninety completed days of openings per cohort, every count a publishable one
- * (at least 10, a multiple of 5) or null. `sparse`: public pages publish on some
- * days, the session cohorts never; `busy`: every cohort publishes; `empty`:
+ * Ninety completed days of public page openings, built by the real fold and
+ * builder (worker/stats/engagement.ts) from synthetic hourly rows, so a fixture
+ * can never hold a number the publication rule would not publish. `sparse`: the
+ * app and /statistika/ publish on some days, the quieter pages fold into
+ * "ostalo" or are dropped; `busy`: most pages publish every day; `empty`:
  * nothing passed the rule anywhere.
  */
 export function usageV2Fixture(shape: 'sparse' | 'empty' | 'busy' = 'sparse'): PublicUsageReport {
   const throughDay = addDays(FIXTURE_TODAY, -1);
   const fromDay = addDays(FIXTURE_TODAY, -90);
-  const days = Array.from({ length: 90 }, (_, i) => addDays(fromDay, i));
   const next = rng(shape === 'busy' ? 51 : 52);
-  const measure = (publishes: (i: number) => boolean, scale: number): PublicUsageMeasure => {
-    const daily = days.map((_, i) => (publishes(i) ? 10 + 5 * Math.floor(next() * scale) : null));
-    const published = daily.filter((d): d is number => d !== null);
-    return { total: published.length ? published.reduce((a, b) => a + b, 0) : null, daily };
+  // Openings per day per surface, in the order of ENGAGEMENT_SURFACES.
+  const scale: Record<typeof shape, readonly number[]> = {
+    busy: [140, 30, 60, 25, 12, 14, 6, 4],
+    sparse: [12, 2, 8, 1, 2, 1, 0, 0],
+    empty: [1, 0, 1, 0, 0, 0, 0, 0],
   };
-  const cohortOn = (cohort: string): ((i: number) => boolean) =>
-    shape === 'empty' ? () => false : shape === 'busy' ? () => true : cohort === 'public' ? (i) => i % 3 === 0 : () => false;
-  return {
-    version: 2, status: 'ready', reasons: [], generatedAtMs: FIXTURE_NOW - 60_000,
-    window: { days: 90, fromDay, throughDay, timeZone: 'Europe/Zagreb', completedDaysOnly: true },
-    days, rules: { minCell: 10, roundTo: 5 },
-    cohorts: PUBLIC_USAGE_COHORTS.map((cohort) => ({
-      cohort,
-      qualified: measure(cohortOn(cohort), shape === 'busy' ? 40 : 4),
-      interacted: measure((i) => cohortOn(cohort)(i) && (shape === 'busy' || i % 2 === 0), shape === 'busy' ? 20 : 2),
-    })),
-  };
+  const rows: MetricsDailyRow[] = [];
+  for (let d = 0; d < 90; d++) {
+    const day = addDays(fromDay, d);
+    ENGAGEMENT_SURFACES.forEach((surface, i) => {
+      const daily = Math.floor(scale[shape][i]! * (0.4 + 1.2 * next()) * (shape === 'sparse' && d % 3 !== 0 ? 0.3 : 1));
+      if (daily === 0) return;
+      // Spread over the afternoon hours, as the fold sums them back into the day.
+      const engaged = Math.floor(daily * (0.3 + 0.4 * next()));
+      rows.push({ day, hour: 13 + (d % 5), event: 'page_visible', dim1: surface, dim2: 'public', count: daily });
+      if (engaged > 0) rows.push({ day, hour: 14 + (d % 5), event: 'page_engaged', dim1: surface, dim2: 'public', count: engaged });
+    });
+  }
+  return buildPublicUsage(
+    { cells: foldUsage(rows), pausedDay: null },
+    { days: 90, fromDay, throughDay, timeZone: 'Europe/Zagreb', completedDaysOnly: true },
+    FIXTURE_NOW - 60_000,
+  );
 }

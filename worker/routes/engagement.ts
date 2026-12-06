@@ -6,8 +6,9 @@
 //          no body for a request that is not counted (automation, DNT/GPC, an
 //          explicit DEV/test/monitor marker, an operator). Every surface is
 //          counted under the one `public` cohort; no credential is read.
-//   event  {token, milestone} -> 204 once stored, a duplicate included: the
-//          answer says nothing about counts.
+//   event  {token, milestone} -> 204 once stored, a duplicate included, and
+//          also once the day's engagement cap has stopped counting (MetricsDO
+//          `paused`, nothing stored): the answer says nothing about counts.
 //
 // Both: POST only, exactly this origin in Origin (a missing one is refused),
 // Fetch Metadata of an ordinary same-origin fetch when present, a JSON body of at
@@ -121,6 +122,7 @@ async function start(request: Request, env: Env, url: URL, deps: EngagementDeps)
 const WRITE_ANSWER: Record<EngagementWriteResult, () => Response> = {
   recorded: noContent,
   duplicate: noContent,
+  paused: noContent,
   'too-early': () => refuse(425, 'too-early'),
   expired: () => refuse(410, 'expired'),
   invalid: () => refuse(400, 'bad-request'),

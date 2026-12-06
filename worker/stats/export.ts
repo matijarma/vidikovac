@@ -1,60 +1,34 @@
-// Two CSV shapes over the same counter rows.
+// The counter rows as files, and the publication rule.
 //
-//   export.csv  raw rows for the operator: (day, hour, event, dim1, dim2, count).
-//               Streamed page by page from MetricsDO.page (streamRawCsv), as is
-//               /stats/data.json (streamRawJson): every row of the window, with
-//               no row cap and never the whole window in memory at once.
-//   grad.csv    the City variant from design section 3: (month, day, hour,
-//               event, dim1, dim2, count), counts rounded to 5, cells under 10
-//               folded into "ostalo", over_cap excluded (design: overflow is not
-//               part of the City dataset), source_fetch excluded (it is an
-//               operations signal reported separately in the reliability report),
-//               and the engine's own measurements (twin_*, static_watch) excluded:
-//               the City's set is about demand, and no person is in them. They
-//               are shown exactly on the public page (worker/stats/public.ts).
+//   /stats/export.csv  raw rows for the operator: (day, hour, event, dim1, dim2, count).
+//                      Streamed page by page from MetricsDO.page (streamRawCsv), as is
+//                      /stats/data.json (streamRawJson): every row of the window, with
+//                      no row cap and never the whole window in memory at once.
 //
-// Folding is done in three passes so that no cell under CITY_MIN_CELL can ever
-// appear: (1) sub-threshold cells lose their dimensions and merge into the
-// hour's "ostalo" cell; (2) an "ostalo" cell still under threshold merges into
-// the day's "ostalo" cell (hour left empty); (3) whatever is still under
-// threshold is dropped. Days are never merged with each other. The public
-// report (/statistika/) folds with the very same foldCells, so every number it
-// shows about people is a sum of cells this file would publish. The route
-// writes grad.csv from the cells MetricsDO.publicCells already folded (its
-// `city` part) with cityCsvFromCells, which never folds again: a second fold
-// over rounded cells would round and threshold twice.
+// The publication rule (foldCells) is what every public number about people
+// passes: the page openings of GET /api/statistika/v2/usage
+// (worker/stats/engagement.ts). Folding is done in three passes so that no cell
+// under PUBLISH_MIN_CELL can ever appear: (1) sub-threshold cells lose their
+// dimensions and merge into the hour's "ostalo" cell; (2) an "ostalo" cell still
+// under threshold merges into the day's "ostalo" cell (hour left empty); (3)
+// whatever is still under threshold is dropped. Days are never merged with each
+// other, and every published count is rounded to PUBLISH_ROUND_TO.
 import { LEGACY_FORECAST_METHOD } from '../../shared/forecast-measurement';
 import { compareMetricText, type MetricsCoverage, type MetricsDailyRow, type MetricsRowKey, type MetricsRowPage } from '../metrics-rows';
 
 export const RAW_COLUMNS = ['day', 'hour', 'event', 'dim1', 'dim2', 'count'] as const;
-export const CITY_COLUMNS = ['month', 'day', 'hour', 'event', 'dim1', 'dim2', 'count'] as const;
 
-export const CITY_EXCLUDED_EVENTS: ReadonlySet<string> = new Set([
-  'over_cap',
-  'source_fetch',
-  'evaluation',
-  'twin_tick', 'twin_acquisition', 'twin_processing', 'twin_measurement',
-  'twin_hindsight',
-  'twin_hindsight_sign',
-  'twin_order',
-  'twin_plan',
-  'twin_history_dropped',
-  'twin_history_refused',
-  'twin_poll_backoff',
-  'static_watch',
-  // Page engagement (worker/engagement.ts) is not the City's demand set: it is
-  // read only, folded per cohort, through MetricsDO.engagementCells.
-  'page_visible',
-  'page_engaged',
-]);
-export const CITY_MIN_CELL = 10;
-export const CITY_ROUND_TO = 5;
+/** No published cell is smaller than this. */
+export const PUBLISH_MIN_CELL = 10;
+/** Every published count is a multiple of this. */
+export const PUBLISH_ROUND_TO = 5;
 export const OSTALO = 'ostalo';
 
-export interface CityRow {
+/** A cell after the fold. */
+export interface FoldedRow {
   month: string;
   day: string;
-  /** '0'..'23', or '' for a cell folded to the whole day. */
+  /** '0'..'23', or '' for a cell of the whole day. */
   hour: string;
   event: string;
   dim1: string;
@@ -108,37 +82,37 @@ function hourSortKey(hour: string): number {
 
 /** One counter cell before the fold: a row with the hour as text, the shape
  *  foldCells works in. */
-export type FoldCell = Omit<CityRow, 'month'>;
+export type FoldCell = Omit<FoldedRow, 'month'>;
 
 /**
  * The three folding passes over already-aggregated cells: sub-threshold cells
  * lose their dimensions into the hour's "ostalo", what is still under the
  * threshold folds into the day's "ostalo" (hour ''), and what even that cannot
- * protect is dropped; the rest is rounded to CITY_ROUND_TO. An event keeps its
+ * protect is dropped; the rest is rounded to PUBLISH_ROUND_TO. An event keeps its
  * name through every pass, and days never merge.
  */
-export function foldCells(input: Iterable<FoldCell>): CityRow[] {
+export function foldCells(input: Iterable<FoldCell>): FoldedRow[] {
   const cells = new Map<CellKey, Cell>();
   for (const c of input) add(cells, c);
 
   // Pass 1: sub-threshold cells fold into the hour's ostalo cell.
   const pass1 = new Map<CellKey, Cell>();
   for (const c of cells.values()) {
-    if (c.count >= CITY_MIN_CELL) add(pass1, c);
+    if (c.count >= PUBLISH_MIN_CELL) add(pass1, c);
     else add(pass1, { ...c, dim1: OSTALO, dim2: OSTALO });
   }
 
   // Pass 2: still under threshold -> the day's ostalo cell (hour '').
   const pass2 = new Map<CellKey, Cell>();
   for (const c of pass1.values()) {
-    if (c.count >= CITY_MIN_CELL) add(pass2, c);
+    if (c.count >= PUBLISH_MIN_CELL) add(pass2, c);
     else add(pass2, { ...c, hour: '', dim1: OSTALO, dim2: OSTALO });
   }
 
   // Pass 3: drop what could not be protected, round the rest.
-  const out: CityRow[] = [];
+  const out: FoldedRow[] = [];
   for (const c of pass2.values()) {
-    if (c.count < CITY_MIN_CELL) continue;
+    if (c.count < PUBLISH_MIN_CELL) continue;
     out.push({
       month: c.day.slice(0, 7),
       day: c.day,
@@ -146,7 +120,7 @@ export function foldCells(input: Iterable<FoldCell>): CityRow[] {
       event: c.event,
       dim1: c.dim1,
       dim2: c.dim2,
-      count: Math.round(c.count / CITY_ROUND_TO) * CITY_ROUND_TO,
+      count: Math.round(c.count / PUBLISH_ROUND_TO) * PUBLISH_ROUND_TO,
     });
   }
   out.sort(
@@ -158,53 +132,6 @@ export function foldCells(input: Iterable<FoldCell>): CityRow[] {
       a.dim2.localeCompare(b.dim2),
   );
   return out;
-}
-
-/** True for a row the City dataset may carry at all (before folding). */
-export function isCityEligible(r: MetricsDailyRow): boolean {
-  if (CITY_EXCLUDED_EVENTS.has(r.event)) return false;
-  // Without a resolved screen, a failed scan cannot be attributed to a venue.
-  return !(r.event === 'scan_fail' && r.dim2 === 'unattributed');
-}
-
-export function cityRows(rows: readonly MetricsDailyRow[]): CityRow[] {
-  const cells: FoldCell[] = [];
-  for (const r of rows) {
-    if (!isCityEligible(r)) continue;
-    cells.push({ day: r.day, hour: String(r.hour), event: r.event, dim1: r.dim1, dim2: r.dim2, count: r.count });
-  }
-  return foldCells(cells);
-}
-
-/** True for a cell foldCells could have published: an eligible event, at
- *  least CITY_MIN_CELL, a multiple of CITY_ROUND_TO. */
-function isPublishedCell(c: CityRow): boolean {
-  return (
-    !CITY_EXCLUDED_EVENTS.has(c.event) &&
-    !(c.event === 'scan_fail' && c.dim2 === 'unattributed') &&
-    Number.isInteger(c.count) &&
-    c.count >= CITY_MIN_CELL &&
-    c.count % CITY_ROUND_TO === 0
-  );
-}
-
-/**
- * grad.csv from cells that are ALREADY folded (MetricsDO.publicCells' `city`,
- * which is cityRows over every row of the window). Writes them as they are and
- * never folds again; a cell no fold could have produced is refused with a
- * throw rather than published, so a wrong caller fails closed.
- */
-export function cityCsvFromCells(cells: readonly CityRow[]): string {
-  for (const c of cells) if (!isPublishedCell(c)) throw new Error('city-cell-not-folded');
-  return toCsv(
-    CITY_COLUMNS,
-    cells.map((r) => [r.month, r.day, r.hour, r.event, r.dim1, r.dim2, r.count]),
-  );
-}
-
-/** grad.csv from raw rows: the fold, then {@link cityCsvFromCells}. */
-export function cityCsv(rows: readonly MetricsDailyRow[]): string {
-  return cityCsvFromCells(cityRows(rows));
 }
 
 // ---- the paged raw exports ---------------------------------------------------------

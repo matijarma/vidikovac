@@ -46,7 +46,7 @@ const PROFILE = [0.1, 0.05, 0.05, 0.05, 0.1, 0.3, 0.8, 1.5, 1.7, 1.3, 1.2, 1.4, 
 
 type HourKind = 'healthy' | 'legacy' | 'throttled' | 'none';
 
-/** Counter rows for one window: use (sessions, /hitno, engagement, sources) and the engine's own counters. */
+/** Counter rows for one window: use (public page openings, sources) and the engine's own counters. */
 function rows(state: OpsState): MetricsDailyRow[] {
   const r = rng(state.length * 7919);
   const out: MetricsDailyRow[] = [];
@@ -59,23 +59,16 @@ function rows(state: OpsState): MetricsDailyRow[] {
       const p = PROFILE[hour]!;
       // Use, from the first of November.
       if (day >= '2026-11-01') {
-        push(day, hour, 'session_start', 'kafic', 'donji-grad', p * 3 * r());
-        push(day, hour, 'session_start', 'knjiznica', 'tresnjevka-sjever', p * 2 * r());
-        push(day, hour, 'session_end', 'expired', '10m', p * 3 * r());
-        push(day, hour, 'scan_fail', 'code-expired', 'donji-grad', p * r() * 0.6);
-        push(day, hour, 'panel_open', 'u-pokretu', 'kiosk', p * 4 * r());
-        push(day, hour, 'hitno_view', 'page', day < '2026-11-20' ? '' : 'filtered-v2', p * 6 * r());
-        push(day, hour, 'kiosk_online', 'donji-grad', '', hour === 6 ? 2 : 0);
         push(day, hour, 'source_fetch', 'zet-rt', 'ok', 110 + 10 * r());
         push(day, hour, 'source_fetch', 'dhmz-now', 'ok', 12);
         push(day, hour, 'source_fetch', 'dhmz-now', 'stale', r() < 0.1 ? 1 : 0);
       }
       if (day >= '2026-11-24') {
         push(day, hour, 'page_visible', 'statistika', 'public', p * 5 * r());
-        push(day, hour, 'page_visible', 'landing', 'public', p * 9 * r());
-        push(day, hour, 'page_visible', 'dashboard', 'session-venue', p * 2 * r());
+        push(day, hour, 'page_visible', 'dashboard', 'public', p * 9 * r());
+        push(day, hour, 'page_visible', 'about', 'public', p * 2 * r());
         push(day, hour, 'page_engaged', 'statistika', 'public', p * 2 * r());
-        push(day, hour, 'page_engaged', 'landing', 'public', p * 3 * r());
+        push(day, hour, 'page_engaged', 'dashboard', 'public', p * 3 * r());
       }
       // The engine.
       const kind = engineHour(state, day, hour);
@@ -205,6 +198,7 @@ export function opsView(state: OpsState): StatsView {
     hour: HOUR,
     summary: summarizeRows(all, SINCE, TODAY),
     twin: null,
+    engagementMeter: { day: TODAY, rows: 3_412, pausedDay: null },
     ops: {
       nowMs: OPS_NOW,
       health: parseTransitHealth({ status: state === 'converging' ? 503 : 200, body: health(state) }),

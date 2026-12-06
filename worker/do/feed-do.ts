@@ -32,7 +32,7 @@ import { openDataResponse } from '../open/route';
 import { json } from '../http';
 import { logError } from '../log';
 import { metricsStub } from '../metrics';
-import { HourCounters, type HourCountersSnapshot } from '../twin/hour-counters';
+import { HourCounters, type HourCounterRow, type HourCountersSnapshot } from '../twin/hour-counters';
 import { TWIN_DO_NAME } from '../twin/twin-name';
 
 const R2_MARK = 'r2:';
@@ -271,8 +271,10 @@ export class FeedDO extends DurableObject<Env> {
     }));
   }
 
-  private async sendCounters(rows: { event: string; dim1: string; dim2: string; count: number }[]): Promise<void> {
-    await metricsStub(this.env).recordMany(rows.map(({ event, dim1, dim2, count }) => ({ event, dim1, dim2, count })));
+  /** The finished hour's rows, each filed at its own Zagreb day and hour (MetricsDO.recordBatch, lane L9). */
+  private async sendCounters(rows: HourCounterRow[]): Promise<void> {
+    // Named, so an hour sent again after a lost answer is not counted twice.
+    await metricsStub(this.env).recordBatch(rows, 'feed');
   }
 
   /** Test seam: the hour's counters so far. */

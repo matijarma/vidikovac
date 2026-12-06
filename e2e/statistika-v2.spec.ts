@@ -27,7 +27,6 @@ import {
   catalogueFixture,
   reportFixture,
   todayFixture,
-  usageFixture,
   usageV2Fixture,
   type ArrivalsShape,
   type CatalogueShape,
@@ -48,6 +47,8 @@ interface Serve {
   /** Default: the observation start that matches the report shape. */
   todayOptions?: Omit<TodayOptions, 'now' | 'q'>;
   usage?: 'sparse' | 'empty' | 'busy';
+  /** The day the engagement cap stopped counting: the fixtures' today, or a day of the window. */
+  usagePausedDay?: string;
 }
 
 /** The first observation each report fixture implies, so today's view and the report tell one story. */
@@ -111,12 +112,13 @@ async function serve(page: Page, opts: Serve = {}): Promise<Served> {
     return json(route, arrivalsFixture(shape, now));
   });
   await page.route((u) => u.pathname === '/api/statistika', async (route) => {
-    calls.push('usage');
-    return json(route, usageFixture(opts.usage ?? 'sparse'));
+    // The page no longer reads the system report; a request here is a regression.
+    calls.push('usage-v1');
+    return json(route, { error: 'not-found' }, 404);
   });
   await page.route((u) => u.pathname === '/api/statistika/v2/usage', async (route) => {
     calls.push('usage-v2');
-    return json(route, usageV2Fixture(opts.usage ?? 'sparse'));
+    return json(route, { ...usageV2Fixture(opts.usage ?? 'sparse'), pausedDay: opts.usagePausedDay ?? null });
   });
   return { calls };
 }
@@ -155,13 +157,24 @@ test.describe('/statistika/ v2', () => {
     // The timetable fallback is not needed while a measured answer stands.
     await expect(page.locator('[data-sv="now-compact"]')).toHaveCount(0);
     expect(served.calls.filter((c) => c === 'arrivals')).toHaveLength(0);
-    // The usage disclosure loads when it comes near: openings per cohort, suppression as words.
+    // The usage disclosure loads when it comes near: public openings per page, suppression as words, nothing else.
     await page.locator('#koristenje').scrollIntoViewIfNeeded();
-    await expect(page.locator('tr[data-usage="engagement-public"] td').first()).toHaveText(String(usageV2Fixture('sparse').cohorts[0]!.qualified.total));
-    await expect(page.locator('tr[data-usage="engagement-session-venue"] td').first()).toHaveText('nema objavljivog broja');
+    await expect(page.locator('tr[data-usage="all"] td').first()).toHaveText(String(usageV2Fixture('sparse').cohorts[0]!.qualified.total));
+    await expect(page.locator('tr[data-usage="surface-accessibility"] td').first()).toHaveText('nema objavljivog broja');
+    await expect(page.locator('#koristenje')).not.toContainText(/sesij|zaslon|Grad Zagreb/i);
+    await expect(page.locator('[data-usage-paused]')).toHaveCount(0);
     expect(served.calls).toContain('usage-v2');
+    expect(served.calls).not.toContain('usage-v1');
     // The published dwell and crossing value says which statistic it is.
     await expect(page.locator('.sv-table-crossings thead')).toContainText('Medijan');
+  });
+
+  test('usage: when the daily cap stopped counting today, one plain line says so above the table', async ({ page }) => {
+    await serve(page, { report: 'ready', usagePausedDay: FIXTURE_TODAY });
+    await page.goto('/statistika/');
+    await page.locator('#koristenje').scrollIntoViewIfNeeded();
+    await expect(page.locator('[data-usage-paused]')).toHaveText(/^Brojanje je danas zaustavljeno/);
+    await expect(page.locator('tr[data-usage="all"]')).toBeVisible();
   });
 
   test('collecting: one status card says since when, how many days are measured, when an estimate can come, and the timetable meanwhile', async ({ page }) => {
@@ -480,7 +493,7 @@ test.describe('/statistika/ v2', () => {
         await page.goto('/statistika/');
         await expect(page.locator('tr[data-kind="crossing-wait"]').first()).toBeVisible();
         await page.locator('#koristenje').scrollIntoViewIfNeeded();
-        await expect(page.locator('tr[data-usage="engagement-public"]')).toBeVisible();
+        await expect(page.locator('tr[data-usage="all"]')).toBeVisible();
         const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
         const blocking = results.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical');
         expect(blocking.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`)).toEqual([]);
@@ -569,8 +582,8 @@ test('end to end: the Worker serves the page frameable by its own origin, and ev
   await expect(page.locator('[data-sv="selection"]')).not.toHaveText(/Učitavam|nije dostupan/);
   await expect(page.locator('[data-sv="answer"] .sv-figure')).toBeVisible();
   await page.locator('#koristenje').scrollIntoViewIfNeeded();
-  await expect(page.locator('tr[data-usage="engagement-public"]')).toBeVisible();
-  await expect(page.locator('tr[data-usage="venue"]')).toBeVisible();
+  await expect(page.locator('tr[data-usage="all"]')).toBeVisible();
+  await expect(page.locator('tr[data-usage="surface-statistika"]')).toBeVisible();
   // Another period and band, submitted: the page's names and values pass the Worker's validation.
   await page.locator('label.sv-radio', { hasText: '30 dana' }).click();
   await page.locator('select[name="band"]').selectOption('night');
@@ -589,7 +602,7 @@ test('end to end: the Worker serves the page frameable by its own origin, and ev
   const report = seen.filter((r) => r.url.startsWith('/api/statistika/v2?'));
   expect(report.length).toBeGreaterThanOrEqual(2);
   for (const r of seen) if (!r.url.startsWith('/api/engagement/')) expect([200, 304], r.url).toContain(r.status);
-  expect(seen.map((r) => r.url.split('?')[0])).toEqual(expect.arrayContaining(['/api/statistika/v2/catalogue', '/api/statistika/v2', '/api/statistika/v2/today', '/api/statistika', '/api/statistika/v2/usage']));
+  expect(seen.map((r) => r.url.split('?')[0])).toEqual(expect.arrayContaining(['/api/statistika/v2/catalogue', '/api/statistika/v2', '/api/statistika/v2/today', '/api/statistika/v2/usage']));
 });
 
 test('Sada against the local Worker: the launch selection by default, the real route\'s rows or state, no countdown before promotion', async ({ page }) => {
@@ -633,7 +646,7 @@ test.describe('local Worker screenshots', () => {
             if (await page.locator('[data-sv="map"]').count()) await expect(page.locator('[data-sv="map"] .sv-map-platform')).toBeVisible();
           }
           await page.locator('#koristenje').scrollIntoViewIfNeeded();
-          await expect(page.locator('tr[data-usage="engagement-public"]')).toBeVisible();
+          await expect(page.locator('tr[data-usage="all"]')).toBeVisible();
           await page.evaluate(() => window.scrollTo(0, 0));
           await page.waitForTimeout(300);
           await page.screenshot({ path: join(LOCAL_SCREENS!, `${view.name}-${size}-${scheme}.png`) });
@@ -676,7 +689,7 @@ test.describe('review screenshots', () => {
             await expect(page.locator('[data-sv="map"] .sv-map-platform')).toBeVisible();
           }
           await page.locator('#koristenje').scrollIntoViewIfNeeded();
-          await expect(page.locator('tr[data-usage="engagement-public"]')).toBeVisible();
+          await expect(page.locator('tr[data-usage="all"]')).toBeVisible();
           await page.evaluate(() => window.scrollTo(0, 0));
           await page.screenshot({ path: join(SCREENS!, `${state.name}-${size}-${scheme}.png`) });
           await page.screenshot({ path: join(SCREENS!, `${state.name}-${size}-${scheme}-full.png`), fullPage: true });
@@ -717,7 +730,7 @@ test.describe('today review screenshots', () => {
             if (await page.locator('[data-sv="map"]').count()) await expect(page.locator('[data-sv="map"] .sv-map-platform')).toBeVisible();
           }
           await page.locator('#koristenje').scrollIntoViewIfNeeded();
-          await expect(page.locator('tr[data-usage="engagement-public"]')).toBeVisible();
+          await expect(page.locator('tr[data-usage="all"]')).toBeVisible();
           await page.evaluate(() => window.scrollTo(0, 0));
           await page.waitForTimeout(200);
           await page.screenshot({ path: join(TODAY_SCREENS!, `${state.name}-${size}-${scheme}.png`) });
@@ -729,6 +742,41 @@ test.describe('today review screenshots', () => {
           expect(await horizontalOverflow(page)).toBe(0);
           expect(errors).toEqual([]);
         });
+      }
+    }
+  }
+});
+
+// ---- usage review screenshots (only with SV_USAGE_SCREENS_DIR) -------------------------------------------
+// Rework L9: the usage section, loaded, at the four review widths, light and dark, ?DEV off and on, in both
+// views; the fixtures' busy openings, with the cap reached today so the paused line shows. One shot of the
+// section and one of the page, named <surface>-<width>-<light|dark>-<dev|nodev>.png.
+const USAGE_SCREENS = process.env.SV_USAGE_SCREENS_DIR;
+test.describe('usage review screenshots', () => {
+  test.skip(!USAGE_SCREENS, 'set SV_USAGE_SCREENS_DIR to write the usage review screenshots');
+  const views = [{ name: 'razdoblje', path: '/statistika/' }, { name: 'sada', path: '/statistika/?prikaz=sada' }] as const;
+  for (const view of views) {
+    for (const width of [360, 390, 430, 1440] as const) {
+      for (const scheme of ['light', 'dark'] as const) {
+        for (const dev of [false, true]) {
+          test(`usage ${view.name} ${width} ${scheme} ${dev ? 'dev' : 'nodev'}`, async ({ page }) => {
+            mkdirSync(USAGE_SCREENS!, { recursive: true });
+            await page.setViewportSize({ width, height: width === 1440 ? 900 : 844 });
+            await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
+            await serve(page, { report: 'ready', usage: 'busy', usagePausedDay: FIXTURE_TODAY });
+            await page.goto(`${view.path}${dev ? (view.path.includes('?') ? '&DEV' : '?DEV') : ''}`);
+            // Everything above the section first, so nothing shifts it between measuring and capturing.
+            await expect(page.locator('[data-sv="answer"] .sv-figure, [data-sv="answer"] .sv-arrival').first()).toBeVisible();
+            await page.waitForLoadState('networkidle');
+            await page.locator('#koristenje').scrollIntoViewIfNeeded();
+            await expect(page.locator('tr[data-usage="all"]')).toBeVisible();
+            await expect(page.locator('[data-usage-paused]')).toBeVisible();
+            expect(await horizontalOverflow(page)).toBe(0);
+            const name = `statistika-${view.name}-usage-${width}-${scheme}-${dev ? 'dev' : 'nodev'}`;
+            await page.locator('#koristenje').screenshot({ path: join(USAGE_SCREENS!, `${name}.png`) });
+            await page.screenshot({ path: join(USAGE_SCREENS!, `${name}-page.png`), fullPage: true });
+          });
+        }
       }
     }
   }

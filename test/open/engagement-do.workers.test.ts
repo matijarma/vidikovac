@@ -1,14 +1,14 @@
 // MetricsDO's engagement store on real SQLite: one count per token and
 // milestone whatever arrives twice, at once or out of order; the opening hour
 // as the bucket; nothing half written; the nonce table cleaned by the alarm
-// alone; and the folded read kept apart from the City's.
+// alone; the daily cap's meter; and the folded per-surface read.
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { ENGAGEMENT_TOKEN_TTL_MS, ENGAGEMENT_VISIBLE_MS, type EngagementClaims, type EngagementCohort, type EngagementSurface } from '../../shared/engagement';
 import { issueEngagementClaims, signEngagementToken } from '../../worker/engagement';
 import type { Env } from '../../worker/env';
 import { ENGAGEMENT_NONCE_COLUMNS, METRICS_SNAPSHOT_EXCLUDED_TABLES, MetricsDO, type MetricsDailyRow } from '../../worker/metrics-do';
-import { cityCsvFromCells } from '../../worker/stats/export';
+import { zagrebDayHour } from '../../worker/metrics';
 
 const testEnv = env as unknown as Env;
 
@@ -178,13 +178,44 @@ describe('MetricsDO.recordEngagement', () => {
     expect(count(rows, 'page_engaged', 'privacy', 'public')).toBe(1);
   });
 
-  it('is the only way in: recordMany and record drop the engagement events', async () => {
+  it('is the only way in: recordBatch drops the engagement events', async () => {
     const stub = fresh();
-    await stub.recordMany([{ event: 'page_visible', dim1: 'statistika', dim2: 'public', count: 50 }]);
-    await stub.record('page_engaged', 'statistika', 'public');
-    await stub.record('static_watch', 'current');
+    const { day, hour } = zagrebDayHour(new Date());
+    const result = await stub.recordBatch([
+      { day, hour, event: 'page_visible', dim1: 'statistika', dim2: 'public', count: 50 },
+      { day, hour, event: 'page_engaged', dim1: 'statistika', dim2: 'public', count: 1 },
+      { day, hour, event: 'static_watch', dim1: 'current', dim2: '', count: 1 },
+    ]);
+    expect(result).toEqual({ stored: 1, dropped: 2, repeated: 0 });
     const rows = await stub.query('2000-01-01');
     expect(rows.map((r) => r.event)).toEqual(['static_watch']);
+  });
+
+  it('a failed transaction costs the meter nothing; a recorded one costs what it wrote', async () => {
+    const stub = fresh();
+    const t = await token(T0, 'about');
+    await pinClock(stub, T0 + 11_000);
+    await runInDurableObject(stub, async (instance: MetricsDO, state) => {
+      state.storage.sql.exec(
+        `CREATE TRIGGER fail_page_counter BEFORE INSERT ON metrics_hourly WHEN NEW.event = 'page_visible'
+         BEGIN SELECT RAISE(ABORT, 'injected'); END`,
+      );
+      await expect(instance.recordEngagement(t.token, 'visible')).rejects.toThrow();
+      state.storage.sql.exec('DROP TRIGGER fail_page_counter');
+    });
+    expect((await stub.engagementMeter()).rows).toBe(0);
+    expect(await stub.recordEngagement(t.token, 'visible')).toBe('recorded');
+    const meter = await stub.engagementMeter();
+    // A nonce row (and its expiry index entry), a counter cell and the meter row itself.
+    expect(meter.rows).toBeGreaterThanOrEqual(3);
+    expect(meter.rows).toBeLessThanOrEqual(5);
+    expect(meter.day).toBe(zagrebDayHour(new Date(T0 + 11_000)).day);
+    // The meter survives an eviction: a fresh instance reads it from meta.
+    const stored = await runInDurableObject(stub, (_i: MetricsDO, state) =>
+      JSON.parse(state.storage.sql.exec<{ value: string }>(`SELECT value FROM meta WHERE key = 'engagementMeter'`).one().value) as { day: string; rows: number },
+    );
+    expect(stored.day).toBe(meter.day);
+    expect(stored.rows).toBe(meter.rows);
   });
 });
 
@@ -338,8 +369,8 @@ describe('MetricsDO engagement: the W0 inert seam and the one queue', () => {
   });
 });
 
-describe('MetricsDO.engagementCells', () => {
-  it('folds the public cohort alone, ignores rows of the retired session cohorts, and never reaches publicCells or grad.csv', async () => {
+describe('MetricsDO.usageCells', () => {
+  it('folds the public openings per day and surface, ignores rows of the retired session cohorts, and holds no nonce', async () => {
     const stub = fresh();
     await runInDurableObject(stub, (_i: MetricsDO, state) => {
       const put = (event: string, dim1: string, dim2: string, n: number) =>
@@ -350,19 +381,14 @@ describe('MetricsDO.engagementCells', () => {
       put('page_visible', 'dashboard', 'session-evaluation', 3);
       put('session_start', 'kiosk', 'donji-grad', 30);
     });
-    const cells = await stub.engagementCells('2030-01-01');
-    expect(cells.public.map((c) => [c.event, c.dim1, c.count])).toEqual([
-      ['page_engaged', 'statistika', 15],
-      ['page_visible', 'statistika', 40],
+    const usage = await stub.usageCells('2030-01-01');
+    expect(usage.cells.map((c) => [c.event, c.dim1, c.hour, c.count])).toEqual([
+      ['page_engaged', 'statistika', '', 15],
+      ['page_visible', 'statistika', '', 40],
     ]);
-    expect(Object.keys(cells)).toEqual(['public']);
-    expect(JSON.stringify(cells)).not.toContain('session-');
-    expect(JSON.stringify(cells)).not.toMatch(/nonce|[0-9a-f]{64}/);
-
-    const pub = await stub.publicCells('2030-01-01');
-    expect([...pub.city, ...pub.evaluation].some((c) => c.event.startsWith('page_'))).toBe(false);
-    expect(pub.city.map((c) => c.event)).toEqual(['session_start']);
-    expect(cityCsvFromCells(pub.city)).not.toMatch(/page_/);
-    await expect(runInDurableObject(stub, (instance: MetricsDO) => instance.engagementCells('bad'))).rejects.toThrow();
+    expect(usage.pausedDay).toBeNull();
+    expect(JSON.stringify(usage)).not.toContain('session');
+    expect(JSON.stringify(usage)).not.toMatch(/nonce|[0-9a-f]{64}/);
+    await expect(runInDurableObject(stub, (instance: MetricsDO) => instance.usageCells('bad'))).rejects.toThrow();
   });
 });

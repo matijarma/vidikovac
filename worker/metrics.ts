@@ -2,22 +2,12 @@
 // Pure apart from recordMetric, so the unit project can load it;
 // metrics-do.ts imports from here (never the other way at runtime).
 //
-// Contract note (B4, then B6b — see task-B4-report.md and task-B6b-report.md
-// "Rulings"): rulings.md R-14/R-17/R-20/R-24/R-29/R-31/R-42/R-44 pin a
-// single-event `record(event, dim1?, dim2?)` alongside a batch `recordMany`,
-// `MetricsDailyRow`/`METRICS_DO_NAME` importable from worker/metrics-do.ts, a
-// void `recordMetric` that never throws (sync or async) — a Worker handler
-// hands it its ExecutionContext so the write outlives the response — and
-// `EXPORT_KINDS`/`ExportKind` living only in shared/metric-events.ts — never a
-// second list here. Area D's task D3 (already merged) imports
-// `MetricsDailyRow`/`METRICS_DO_NAME` from `../metrics-do` and calls
-// `stub.query(sinceDay)` directly. `METRICS_DO_NAME` itself now lives in the
-// dependency-free `worker/metrics-do-name.ts` (fix round 1, R-42 finding):
-// metrics-do.ts imports 'cloudflare:workers', which the `unit` vitest
-// project's plain-node environment cannot resolve, so neither metrics.ts nor
-// metrics-do.ts can own the constant via a re-export of the other without
-// breaking one side's project — a third, importless module resolves that
-// without either file being a value re-export of the other.
+// The write path since December 2026 (rework L9): producers send batches of
+// rows that name their own Zagreb day and hour (MetricsDO.recordBatch);
+// recordMetric is the one-row batch for rare counters and never throws, sync
+// or async. METRICS_DO_NAME lives in the dependency-free
+// worker/metrics-do-name.ts, because metrics-do.ts imports 'cloudflare:workers',
+// which the `unit` vitest project cannot resolve.
 import type { Env } from './env';
 import type { MetricsDO } from './metrics-do';
 import { logError } from './log';
@@ -28,8 +18,8 @@ export { METRICS_DO_NAME };
 
 /**
  * The events that left with the screens, codes and sessions (December 2026), and with /hitno: nothing writes them any
- * more, and MetricsDO refuses them. The vocabulary in shared/metric-events.ts still names them, for the record and for
- * the stats code that reads old rows.
+ * more, MetricsDO refuses them, and no report reads them (the new deployment's store never held one). The vocabulary in
+ * shared/metric-events.ts still names them, for the record.
  */
 export const RETIRED_EVENTS = [
   'session_start',
@@ -53,14 +43,6 @@ const EVENT_SET: ReadonlySet<string> = new Set(METRIC_EVENTS);
 /** Whether MetricsDO accepts a write of this event. */
 export function isMetricEvent(name: unknown): name is MetricEvent {
   return typeof name === 'string' && EVENT_SET.has(name);
-}
-
-const READABLE_SET: ReadonlySet<string> = new Set(SERVER_EVENTS);
-
-/** Whether a reader may ask for this event: the whole vocabulary, retired events included, so rows stored before they
- *  retired stay readable until their readers go. Only writes are narrowed (isMetricEvent). */
-export function isReadableEvent(name: unknown): name is ServerEvent {
-  return typeof name === 'string' && READABLE_SET.has(name);
 }
 
 const ZAGREB = new Intl.DateTimeFormat('en-CA', {
@@ -87,12 +69,28 @@ export function metricsStub(env: Env): DurableObjectStub<MetricsDO> {
   return namespace.get(namespace.idFromName(METRICS_DO_NAME));
 }
 
+/** The router's edge TTL for a Durable Object answer, in seconds (worker/router.ts, L7); never sent to a browser. */
+export const EDGE_TTL_HEADER = 'x-kajima-ttl';
+
+/**
+ * Forwards a request to the MetricsDO singleton (its fetch: /stats*, /api/statistika, /api/statistika/v2/usage,
+ * /api/admin/metrics/import) and drops the router-only TTL header from the answer. The caller has done the gates.
+ */
+export async function forwardToMetrics(env: Env, request: Request): Promise<Response> {
+  const response = await metricsStub(env).fetch(request);
+  if (!response.headers.has(EDGE_TTL_HEADER)) return response;
+  const out = new Response(response.body, response);
+  out.headers.delete(EDGE_TTL_HEADER);
+  return out;
+}
+
 /** What a Worker invocation lends a counter write so it is not cut off when
  *  the handler returns: the `fetch` or `scheduled` handler's own context. */
 export type MetricLifetime = Pick<ExecutionContext, 'waitUntil'>;
 
 /**
- * Sends one counter increment to MetricsDO (R-29/R-42). Returns void and never
+ * Sends one counter increment to MetricsDO as a one-row batch of the current Zagreb hour (MetricsDO.recordBatch), for
+ * producers that count rarely (the hourly timetable check, a failed history export). Returns void and never
  * throws, synchronously or asynchronously; an event outside the closed
  * vocabulary is dropped silently.
  *
@@ -121,8 +119,9 @@ export function recordMetric(
   if (!isMetricEvent(event)) return;
   let write: Promise<void>;
   try {
+    const { day, hour } = zagrebDayHour(new Date());
     write = metricsStub(env)
-      .record(event, dim1, dim2)
+      .recordBatch([{ day, hour, event, dim1, dim2, count: 1 }])
       .then(
         () => undefined,
         (error: unknown) => {
