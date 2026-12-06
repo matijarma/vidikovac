@@ -26,6 +26,7 @@ import { runInDurableObject } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DAILY_CEILING, FREE_LIMITS, HEADROOM } from '../../shared/free-plan-budget';
 import type { TwinDO } from '../../worker/do/twin-do';
+import type { Env } from '../../worker/env';
 import { HISTORY_DELIVERY_MS } from '../../worker/twin/history-delivery';
 import {
   TICK_MS, alarmBehaviour, clearSeams, clock, emptySinks, fixtureFrames, goldenTwin, installSeams, pinSalts, replaySpan, replayTicks,
@@ -192,5 +193,55 @@ describe('the twin on the free plan', () => {
     await replayTicks(stub, frames, { fromMs: resumed, throughMs: resumed });
     const after = await runInDurableObject(stub, (instance: TwinDO) => (instance as unknown as { payload: { sources: { zet: { status: string } } } }).payload);
     expect(after.sources.zet.status).toBe('live');
+  });
+
+  it('at ZET_POLL_INTERVAL_MS=15000 (the S1/S2 valve): one alarm and one fetch per 15 s on the grid, 5,760 alarms a day', { timeout: 1_200_000 }, async () => {
+    const INTERVAL = 15_000;
+    const frames = fixtureFrames('2026-09-21-1715-1744');
+    const sinks = emptySinks();
+    const upstream = installSeams(frames, sinks);
+    const { stub, alarms } = await goldenTwin(sinks, (instance, state) => {
+      pinSalts(state);
+      const twin = instance as unknown as { env: Env };
+      twin.env = { ...twin.env, ZET_POLL_INTERVAL_MS: String(INTERVAL) };
+    });
+    const span = replaySpan(frames);
+    // The harness's phase: the replay's own tick grid (golden-harness installSeams), under 10 000.
+    const phase = span.fromMs % TICK_MS;
+    const onGrid = (t: number) => ((t - phase) % INTERVAL + INTERVAL) % INTERVAL === 0;
+
+    // The first alarm of a life, then every alarm where the twin itself armed it.
+    const fired: number[] = [];
+    const validUntil: number[] = [];
+    clock.ms = span.fromMs;
+    while (clock.ms <= span.throughMs) {
+      alarms.armed = null;
+      validUntil.push(await runInDurableObject(stub, async (instance: TwinDO) => {
+        await instance.alarm();
+        return Date.parse((instance as unknown as { payload: { validUntil: string } }).payload.validUntil);
+      }));
+      fired.push(clock.ms);
+      expect(alarms.armed, `armed after ${clock.ms}`).not.toBeNull();
+      clock.ms = alarms.armed!;
+    }
+
+    // Exactly one setAlarm per alarm, each on the 15 s grid, 15 s apart.
+    expect(fired.length).toBeGreaterThan(100);
+    expect(alarms.set.length).toBe(fired.length);
+    expect(alarms.set.every((a) => onGrid(a.alarmMs))).toBe(true);
+    for (let i = 1; i < alarms.set.length; i += 1) expect(alarms.set[i].alarmMs - alarms.set[i - 1].alarmMs).toBe(INTERVAL);
+    // Every alarm fetched once, and the payload is valid until the next one.
+    expect(upstream.calls()).toBe(fired.length);
+    for (let i = 0; i < fired.length - 1; i += 1) expect(validUntil[i]).toBe(fired[i + 1]);
+    // The twin kept publishing vehicles at the slower cadence.
+    const live = await runInDurableObject(stub, (instance: TwinDO) => (instance as unknown as { payload: { items: { id: string }[]; sources: { zet: { status: string } } } }).payload);
+    expect(live.items.filter((i) => i.id.startsWith('vehicle:')).length).toBeGreaterThan(20);
+    expect(live.sources.zet.status).toBe('live');
+
+    // The day, extrapolated from the alarms per second of the span: 8,640 at 10 s becomes 5,760.
+    const spanMs = fired[fired.length - 1] - fired[1];
+    const perDay = ((alarms.set.length - 2) * DAY_MS) / spanMs;
+    expect(perDay).toBe(5_760);
+    console.log('twin at 15 s, a day:', JSON.stringify({ alarms: perDay, fired: fired.length }));
   });
 });

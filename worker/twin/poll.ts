@@ -6,16 +6,27 @@
 // with a small nonnegative jitter; a server's Retry-After always wins when it
 // is later, even past the local 15 min cap.
 
+/** The default poll interval, and the shortest the twin ever uses: ZET's own
+ *  republish period. ZET_POLL_INTERVAL_MS (pollIntervalMs) may lengthen it. */
 export const MIN_FETCH_INTERVAL_MS = 10_000;
-export const AGE_INTERVAL_MS = 10_000;
+/** The default ageing interval; the twin ages on the poll interval in force. */
+export const AGE_INTERVAL_MS = MIN_FETCH_INTERVAL_MS;
 export const BACKOFF_BASE_MS = 30_000;
 export const BACKOFF_MAX_MS = 900_000;
 export const BACKOFF_JITTER_SHARE = 0.1;
 /** The default phase of the poll on the 10-second grid (rework L5, cutover
  *  step 6): every fetch and every ageing alarm falls on epoch % 10 000 ===
  *  phase, 5 s after the old collector's, so two collectors polling ZET in
- *  parallel never ask in the same second. */
+ *  parallel never ask in the same second. With a longer interval the grid is
+ *  epoch % interval === phase % interval; at an odd multiple of 5 s (15 s,
+ *  25 s) every other slot of phase 5 000 lands on the old collector's second,
+ *  so a twin polling beside it at those intervals sets ZET_POLL_PHASE_MS=2500
+ *  (docs/free-plan-budget.md, the valves). */
 export const DEFAULT_POLL_PHASE_MS = 5_000;
+/** The longest poll interval ZET_POLL_INTERVAL_MS may set, and its step: the
+ *  fallback valve of spikes S1 and S2 (docs/free-plan-budget.md). */
+export const MAX_POLL_INTERVAL_MS = 30_000;
+export const POLL_INTERVAL_STEP_MS = 5_000;
 
 /** ZET_POLL_PHASE_MS as the twin uses it: an integer in [0, 10 000), else the default. */
 export function pollPhaseMs(raw: unknown): number {
@@ -23,26 +34,41 @@ export function pollPhaseMs(raw: unknown): number {
   return Number.isInteger(value) && value >= 0 && value < MIN_FETCH_INTERVAL_MS ? value : DEFAULT_POLL_PHASE_MS;
 }
 
-/** The latest instant on the phased grid at or before `atMs`. */
-export function phaseSlotStart(atMs: number, phaseMs: number): number {
-  const offset = (((atMs - phaseMs) % MIN_FETCH_INTERVAL_MS) + MIN_FETCH_INTERVAL_MS) % MIN_FETCH_INTERVAL_MS;
+/**
+ * ZET_POLL_INTERVAL_MS as the twin uses it: 10 000 to 30 000 in steps of
+ * 5 000, unset meaning 10 000. Anything else is clamped to 10 000 and comes
+ * back `rejected` (the twin logs that once), so a typo never slows the poll
+ * nor speeds it past ZET's own period.
+ */
+export function pollIntervalMs(raw: unknown): { intervalMs: number; rejected: boolean } {
+  if (raw === undefined || raw === null || (typeof raw === 'string' && raw.trim() === '')) {
+    return { intervalMs: MIN_FETCH_INTERVAL_MS, rejected: false };
+  }
+  const value = typeof raw === 'string' ? Number(raw) : typeof raw === 'number' ? raw : Number.NaN;
+  const ok = Number.isInteger(value) && value >= MIN_FETCH_INTERVAL_MS && value <= MAX_POLL_INTERVAL_MS && value % POLL_INTERVAL_STEP_MS === 0;
+  return ok ? { intervalMs: value, rejected: false } : { intervalMs: MIN_FETCH_INTERVAL_MS, rejected: true };
+}
+
+/** The latest instant on the phased grid (epoch % interval === phase % interval) at or before `atMs`. */
+export function phaseSlotStart(atMs: number, phaseMs: number, intervalMs = MIN_FETCH_INTERVAL_MS): number {
+  const offset = (((atMs - phaseMs) % intervalMs) + intervalMs) % intervalMs;
   return atMs - offset;
 }
 
 /** The earliest instant on the phased grid at or after `atMs`. */
-export function phaseAlignUp(atMs: number, phaseMs: number): number {
-  const start = phaseSlotStart(atMs, phaseMs);
-  return start === atMs ? atMs : start + MIN_FETCH_INTERVAL_MS;
+export function phaseAlignUp(atMs: number, phaseMs: number, intervalMs = MIN_FETCH_INTERVAL_MS): number {
+  const start = phaseSlotStart(atMs, phaseMs, intervalMs);
+  return start === atMs ? atMs : start + intervalMs;
 }
 
-/** The fetch floor: 10 s after the request start, or with a phase, the next slot after the request's own. */
-function floorAfter(startedAtMs: number, phaseMs?: number): number {
-  return phaseMs === undefined ? startedAtMs + MIN_FETCH_INTERVAL_MS : phaseSlotStart(startedAtMs, phaseMs) + MIN_FETCH_INTERVAL_MS;
+/** The fetch floor: one interval after the request start, or with a phase, the next slot after the request's own. */
+function floorAfter(startedAtMs: number, phaseMs: number | undefined, intervalMs: number): number {
+  return phaseMs === undefined ? startedAtMs + intervalMs : phaseSlotStart(startedAtMs, phaseMs, intervalMs) + intervalMs;
 }
 
 /** A deadline as the collector keeps it: as is, or with a phase, on the grid (never earlier). */
-function onGrid(atMs: number, phaseMs?: number): number {
-  return phaseMs === undefined ? atMs : phaseAlignUp(atMs, phaseMs);
+function onGrid(atMs: number, phaseMs: number | undefined, intervalMs: number): number {
+  return phaseMs === undefined ? atMs : phaseAlignUp(atMs, phaseMs, intervalMs);
 }
 
 export type PollOutcome =
@@ -129,7 +155,7 @@ export function parsePollState(value: unknown): PollState | null {
   if (!stamp(v.backoffUntilMs) || !stamp(v.retryAfterAtMs) || !httpStatus(v.lastHttpStatus)) return null;
   if (typeof v.lastOutcome !== 'string' || !OUTCOMES.includes(v.lastOutcome as PollOutcome)) return null;
   // With a phase the floor is the next slot after the attempt's own, so the
-  // next fetch may be under 10 s after it; never at or before it.
+  // next fetch may be under one interval after it; never at or before it.
   if (typeof v.lastAttemptAtMs === 'number' && v.nextFetchAtMs <= v.lastAttemptAtMs) return null;
   return {
     version: 1,
@@ -151,14 +177,14 @@ export function pollDue(state: PollState, nowMs: number): boolean {
 }
 
 /** Claims the next fetch. Persist the result synchronously, then fetch with no await in between. */
-export function beginPoll(state: PollState, nowMs: number, phaseMs?: number): PollState {
+export function beginPoll(state: PollState, nowMs: number, phaseMs?: number, intervalMs = MIN_FETCH_INTERVAL_MS): PollState {
   if (!pollDue(state, nowMs)) throw new Error('poll-not-due');
   return {
     ...state,
     sequence: state.sequence + 1,
     lastAttemptAtMs: nowMs,
     lastOutcome: 'in_flight',
-    nextFetchAtMs: Math.max(state.nextFetchAtMs, floorAfter(nowMs, phaseMs)),
+    nextFetchAtMs: Math.max(state.nextFetchAtMs, floorAfter(nowMs, phaseMs, intervalMs)),
   };
 }
 
@@ -167,8 +193,14 @@ function attemptStart(state: PollState): number {
   return state.lastAttemptAtMs;
 }
 
-/** A 2xx or 304 answer: clears failures and backoff; next fetch stays 10 s after request start. */
-export function pollSucceeded(state: PollState, status: number, receivedAtMs: number, phaseMs?: number): PollState {
+/** A 2xx or 304 answer: clears failures and backoff; next fetch stays one interval after request start. */
+export function pollSucceeded(
+  state: PollState,
+  status: number,
+  receivedAtMs: number,
+  phaseMs?: number,
+  intervalMs = MIN_FETCH_INTERVAL_MS,
+): PollState {
   if (!(Number.isInteger(status) && ((status >= 200 && status <= 299) || status === 304))) {
     throw new Error('poll-status-not-success');
   }
@@ -180,7 +212,7 @@ export function pollSucceeded(state: PollState, status: number, receivedAtMs: nu
     lastHttpStatus: status,
     lastOutcome: status === 304 ? 'not_modified' : 'http_success',
     consecutiveFailures: 0,
-    nextFetchAtMs: Math.max(floorAfter(startedAtMs, phaseMs), onGrid(receivedAtMs, phaseMs)),
+    nextFetchAtMs: Math.max(floorAfter(startedAtMs, phaseMs, intervalMs), onGrid(receivedAtMs, phaseMs, intervalMs)),
     backoffUntilMs: null,
     retryAfterAtMs: null,
   };
@@ -206,6 +238,7 @@ export function pollFailed(
   retryAfterAtMs: number | null,
   jitterUnit: number,
   phaseMs?: number,
+  intervalMs = MIN_FETCH_INTERVAL_MS,
 ): PollState {
   if (!FAILURES.includes(outcome)) throw new Error('poll-outcome-not-failure');
   const answered = outcome === 'rate_limited' || outcome === 'http_error';
@@ -220,20 +253,22 @@ export function pollFailed(
     lastHttpStatus: answered ? status : state.lastHttpStatus,
     lastOutcome: outcome,
     consecutiveFailures: failures,
-    nextFetchAtMs: onGrid(Math.max(floorAfter(startedAtMs, phaseMs), backoffUntilMs, retryAt ?? 0), phaseMs),
+    nextFetchAtMs: onGrid(Math.max(floorAfter(startedAtMs, phaseMs, intervalMs), backoffUntilMs, retryAt ?? 0), phaseMs, intervalMs),
     backoffUntilMs,
     retryAfterAtMs: retryAt,
   };
 }
 
 /**
- * When the collector's alarm should next fire: every AGE_INTERVAL_MS for
- * state ageing, earlier only for a fetch deadline strictly inside that
- * window. An already-due fetch is handled inline by the current tick, so it
- * does not pull the alarm to `now` (no busy alarms).
+ * When the collector's alarm should next fire: every poll interval
+ * (AGE_INTERVAL_MS by default) for state ageing, earlier only for a fetch
+ * deadline strictly inside that window. An already-due fetch is handled
+ * inline by the current tick, so it does not pull the alarm to `now` (no busy
+ * alarms). This is also the published validUntil (worker/twin/tick.ts), so a
+ * longer interval lengthens the payload's life and its edge TTL with it.
  */
-export function nextCollectorWakeAt(state: PollState, nowMs: number, phaseMs?: number): number {
-  const ageAt = phaseMs === undefined ? nowMs + AGE_INTERVAL_MS : phaseSlotStart(nowMs, phaseMs) + AGE_INTERVAL_MS;
+export function nextCollectorWakeAt(state: PollState, nowMs: number, phaseMs?: number, intervalMs = AGE_INTERVAL_MS): number {
+  const ageAt = phaseMs === undefined ? nowMs + intervalMs : phaseSlotStart(nowMs, phaseMs, intervalMs) + intervalMs;
   const fetchAt = state.nextFetchAtMs;
   if (fetchAt > nowMs && fetchAt < ageAt) return Math.max(fetchAt, nowMs + 1);
   return ageAt;

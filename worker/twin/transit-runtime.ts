@@ -51,6 +51,9 @@ export function createTransitObservationRuntime(
         );
         const rawEligible = (feed?.vehicles ?? []).filter((r) => state.tracks[r.vehicleId]?.kind === 'tram');
         const joined = rawEligible.length > 0 && frames.length === new Set(rawEligible.map((r) => r.vehicleId)).size;
+        // Coverage is fresh within 60 s of a source clock and of the previous
+        // receipt: two intervals even at the slowest ZET_POLL_INTERVAL_MS
+        // (30 s), so it stays fixed and a day's coverage reads the same at any cadence.
         const sources = frames
           .flatMap((f) => f.reports.map((r) => r.sourceAtMs))
           .filter((at) => at <= nowMs && nowMs - at <= 60_000);

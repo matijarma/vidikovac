@@ -1,6 +1,7 @@
 // TwinDO: the one observer of ZET's realtime feed and the one place the
 // motion engine runs. A singleton that wakes on its own alarm every 10 s in
-// step with the feed's republish, fetches the frame once with a conditional
+// step with the feed's republish (or every ZET_POLL_INTERVAL_MS, the free-plan
+// valve of spikes S1 and S2: worker/twin/poll.ts pollIntervalMs), fetches the frame once with a conditional
 // GET, hands it to the engine's tick (worker/twin/tick.ts: match, speed,
 // plan, laws, hindsight), measures its own forecasts, extracts episodes for
 // /statistika, and publishes one payload the feed pipeline serves from its
@@ -60,7 +61,7 @@ import { RECORDING_PUT_TIMEOUT_MS, RecordingBatch } from '../twin/recording-batc
 import { UpstreamError, makeFetchContext, parseRetryAfter } from '../feed/http';
 import { moduleSpec } from '../feed/registry';
 import type { ModuleSnapshot } from '../feed/schema';
-import { AGE_INTERVAL_MS, beginPoll, nextCollectorWakeAt, pollDue, pollFailed, pollPhaseMs, pollSucceeded } from '../twin/poll';
+import { beginPoll, nextCollectorWakeAt, pollDue, pollFailed, pollIntervalMs, pollPhaseMs, pollSucceeded } from '../twin/poll';
 import { collectorHealth, emptyCollectorState, parseCollectorState, type CollectorState, type ProcessingOutcome } from '../twin/collector-state';
 import type { CollectorHealth } from '../../shared/collector-health';
 import { FEED_VERSION } from '../../app/src/motion/network-meta';
@@ -366,9 +367,23 @@ export class TwinDO extends DurableObject<Env> {
     });
   }
 
-  /** Where on ZET's 10-second grid this twin polls (ZET_POLL_PHASE_MS, default 5000). */
+  /** Where on its poll grid this twin polls (ZET_POLL_PHASE_MS, default 5000): epoch % intervalMs === phaseMs % intervalMs. */
   private get phaseMs(): number {
     return pollPhaseMs(this.env.ZET_POLL_PHASE_MS);
+  }
+
+  /** Whether this object already logged a rejected ZET_POLL_INTERVAL_MS. */
+  private intervalRejectionLogged = false;
+
+  /** How often this twin polls ZET and wakes (ZET_POLL_INTERVAL_MS, default 10 000): every alarm, fetch, ageing
+   *  and validUntil follows it. A value outside 10 000 to 30 000 in steps of 5 000 runs at 10 000, logged once. */
+  private get intervalMs(): number {
+    const { intervalMs, rejected } = pollIntervalMs(this.env.ZET_POLL_INTERVAL_MS);
+    if (rejected && !this.intervalRejectionLogged) {
+      this.intervalRejectionLogged = true;
+      logInfo('twin_poll_interval_rejected', { raw: String(this.env.ZET_POLL_INTERVAL_MS).slice(0, 32), intervalMs });
+    }
+    return intervalMs;
   }
 
   /** Wall clock; a method so tests can pin it with vi.spyOn. */
@@ -676,7 +691,7 @@ export class TwinDO extends DurableObject<Env> {
   async publish(): Promise<FeedPayload> {
     await this.ensureRunning();
     if (!this.payload) await this.tick();
-    else if (!this.storageFailure && this.now() - (this.collector.lastPublishedAtMs ?? 0) >= AGE_INTERVAL_MS) await this.ageSafely();
+    else if (!this.storageFailure && this.now() - (this.collector.lastPublishedAtMs ?? 0) >= this.intervalMs) await this.ageSafely();
     if (!this.payload) this.emptyPayload();
     return this.decoratePayload(this.payload!);
   }
@@ -688,7 +703,7 @@ export class TwinDO extends DurableObject<Env> {
   async publishBytes(): Promise<{ body: Uint8Array; validUntilMs: number }> {
     const fresh = await moduleSpec('zet-rt').fetcher(makeFetchContext(() => new Date(this.now()), () => this.publish()));
     const snapshot: ModuleSnapshot = { ...fresh, status: 'live' };
-    const validUntilMs = Date.parse(snapshot.validUntil ?? '') || this.now() + AGE_INTERVAL_MS;
+    const validUntilMs = Date.parse(snapshot.validUntil ?? '') || this.now() + this.intervalMs;
     return { body: new TextEncoder().encode(JSON.stringify(snapshot)), validUntilMs };
   }
 
@@ -707,7 +722,7 @@ export class TwinDO extends DurableObject<Env> {
   /** Read-only: no source request, alarm write or model execution. */
   async health(): Promise<CollectorHealth> {
     await this.loadCheckpointOnce();
-    return collectorHealth(this.collector, this.now(), this.requestActive, this.env.CF_VERSION_METADATA?.id ?? null);
+    return collectorHealth(this.collector, this.now(), this.requestActive, this.env.CF_VERSION_METADATA?.id ?? null, this.intervalMs);
   }
 
   /** The twin's own durable writes: failing since when, and why. */
@@ -777,7 +792,7 @@ export class TwinDO extends DurableObject<Env> {
   }
 
   private decoratePayload(payload: FeedPayload): FeedPayload {
-    const health = collectorHealth(this.collector, this.now(), this.requestActive, this.env.CF_VERSION_METADATA?.id ?? null);
+    const health = collectorHealth(this.collector, this.now(), this.requestActive, this.env.CF_VERSION_METADATA?.id ?? null, this.intervalMs);
     const source = payload.sources?.zet;
     if (!source) return payload;
     const { fetchedAt: _oldTickClock, ...rest } = source;
@@ -789,20 +804,20 @@ export class TwinDO extends DurableObject<Env> {
   async ensureRunning(): Promise<void> {
     await this.loadCheckpointOnce();
     const now = this.now();
-    if (!this.storageFailure && now - this.lastAlarmAtMs < 3 * AGE_INTERVAL_MS) return;
+    if (!this.storageFailure && now - this.lastAlarmAtMs < 3 * this.intervalMs) return;
     try {
       if ((await this.ctx.storage.getAlarm()) !== null) return;
     } catch (error) {
       logError('twin_alarm_unreadable', error);
     }
-    await this.arm(nextCollectorWakeAt(this.collector.poll, now, this.phaseMs));
+    await this.arm(nextCollectorWakeAt(this.collector.poll, now, this.phaseMs, this.intervalMs));
   }
 
   async alarm(): Promise<void> {
     await this.loadCheckpointOnce();
     const entry = this.now();
     this.lastAlarmAtMs = entry;
-    const armedAt = nextCollectorWakeAt(this.collector.poll, entry, this.phaseMs);
+    const armedAt = nextCollectorWakeAt(this.collector.poll, entry, this.phaseMs, this.intervalMs);
     await this.arm(armedAt);
     try {
       await this.flushRecording(entry);
@@ -817,7 +832,7 @@ export class TwinDO extends DurableObject<Env> {
       logError('twin_tick_failed', error);
     }
     // Only a backoff deadline earlier than the armed alarm re-arms.
-    const wake = nextCollectorWakeAt(this.collector.poll, this.now(), this.phaseMs);
+    const wake = nextCollectorWakeAt(this.collector.poll, this.now(), this.phaseMs, this.intervalMs);
     if (this.armedAtMs !== null && wake < this.armedAtMs) await this.arm(wake);
     await this.persistBoundary(this.now());
   }
@@ -860,7 +875,7 @@ export class TwinDO extends DurableObject<Env> {
 
   private emptyPayload(): void {
     const now = this.now();
-    this.payload = { items: [], validUntil: new Date(nextCollectorWakeAt(this.collector.poll, now, this.phaseMs)).toISOString(),
+    this.payload = { items: [], validUntil: new Date(nextCollectorWakeAt(this.collector.poll, now, this.phaseMs, this.intervalMs)).toISOString(),
       ...(this.collector.lastAcceptedHeaderSec === null ? {} : { sourceUpdatedAt: new Date(this.collector.lastAcceptedHeaderSec * 1000).toISOString() }),
       sources: { zet: { status: 'down', itemCount: 0 } } };
     this.collector.lastPublishedAtMs = now;
@@ -920,7 +935,7 @@ export class TwinDO extends DurableObject<Env> {
     // Asset loading/model restore happens AFTER acquisition, so a broken engine cannot stop the archive.
     const etag = this.collector.forceUnconditional ? null : (this.state ?? this.savedState)?.etag ?? null;
     const attemptedAt = this.now();
-    this.collector.poll = beginPoll(this.collector.poll, attemptedAt, this.phaseMs);
+    this.collector.poll = beginPoll(this.collector.poll, attemptedAt, this.phaseMs, this.intervalMs);
     let response: Response;
     let bytes: Uint8Array | undefined;
     let responseAt: number | null = null;
@@ -941,7 +956,7 @@ export class TwinDO extends DurableObject<Env> {
         receivedAt = this.now();
         this.collector.lastReceivedAtMs = receivedAt;
       }
-      this.collector.poll = pollSucceeded(this.collector.poll, status, receivedAt ?? responseAt, this.phaseMs);
+      this.collector.poll = pollSucceeded(this.collector.poll, status, receivedAt ?? responseAt, this.phaseMs, this.intervalMs);
       this.requestActive = false;
     } catch (error) {
       this.requestActive = false;
@@ -950,7 +965,7 @@ export class TwinDO extends DurableObject<Env> {
       const outcome = failure?.kind === 'http' ? failure.status === 429 ? 'rate_limited' : 'http_error'
         : failure?.kind === 'timeout' || (error instanceof Error && error.name === 'TimeoutError') ? 'timeout' : 'network_error';
       const httpStatus = failure?.kind === 'http' ? failure.status : null;
-      this.collector.poll = pollFailed(this.collector.poll, outcome, at, httpStatus, failure?.retryAfterAtMs ?? null, Math.random(), this.phaseMs);
+      this.collector.poll = pollFailed(this.collector.poll, outcome, at, httpStatus, failure?.retryAfterAtMs ?? null, Math.random(), this.phaseMs, this.intervalMs);
       this.count('twin_acquisition', outcome, String(httpStatus ?? status ?? 'none'));
       // ZET asked for a pause: the next fetch waits it out (pollFailed), and it is counted.
       if ((httpStatus === 429 || httpStatus === 503) && failure?.retryAfterAtMs != null) this.count('twin_poll_backoff', String(httpStatus));
@@ -1073,7 +1088,7 @@ export class TwinDO extends DurableObject<Env> {
       }
       prev = { ...prev, tracks, published: {}, pendingLearned: { ...emptyAggregates(), stops: prev.pendingLearned.stops } };
     }
-    const result = runTick({ state: prev, feed, nowMs, joins, routes, engine: this.engine, validUntilMs: nextCollectorWakeAt(this.collector.poll, nowMs, this.phaseMs), expect: this.expect,
+    const result = runTick({ state: prev, feed, nowMs, joins, routes, engine: this.engine, validUntilMs: nextCollectorWakeAt(this.collector.poll, nowMs, this.phaseMs, this.intervalMs), expect: this.expect,
       releaseId: vehicleReleaseId(this.transitRelease, this.index, this.net) });
     // Reports stamped a day ahead (ZET's midnight defect) are a feed fault,
     // not a planner decision, so they stay out of `twin_plan` and its public

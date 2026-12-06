@@ -25,8 +25,11 @@ export interface Env {
   LEGACY_ORIGIN?: string;
   /** Unset means production. Test bypasses require exactly "test". */
   APP_ENV?: string;
-  /** The twin's phase on ZET's 10-second grid, ms (worker/twin/poll.ts pollPhaseMs); default 5000. */
+  /** The twin's phase on its poll grid (epoch % interval === phase), ms (worker/twin/poll.ts pollPhaseMs); default 5000. */
   ZET_POLL_PHASE_MS?: string;
+  /** The twin's poll and alarm interval, ms (worker/twin/poll.ts pollIntervalMs): 10000 to 30000 in steps of 5000,
+   *  default 10000; anything else is clamped to 10000 and logged once. The S1/S2 fallback valve (docs/free-plan-budget.md). */
+  ZET_POLL_INTERVAL_MS?: string;
   /** "off" pauses optional engagement ingestion; nonce cleanup remains active. */
   ENGAGEMENT_ENABLED?: string;
   /** Keys the page-engagement tokens (worker/engagement.ts); a secret, at least 16 characters. */
