@@ -154,7 +154,7 @@
   "events": {
     "agenda": "Najave",
     "search": "Pretraži događanja",
-    "searchPlaceholder": "Naziv, mjesto ili organizator",
+    "searchPlaceholder": "Što ili gdje",
     "allCategories": "Sve",
     "category": {
       "izvedba": "Izvedbe",

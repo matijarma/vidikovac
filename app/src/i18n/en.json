@@ -152,7 +152,7 @@
   "events": {
     "agenda": "Upcoming",
     "search": "Search events",
-    "searchPlaceholder": "Title, venue or organiser",
+    "searchPlaceholder": "Title, place",
     "allCategories": "All",
     "category": {
       "izvedba": "Performances",
