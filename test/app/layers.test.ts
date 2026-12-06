@@ -983,7 +983,9 @@ describe('Grad: the next session as a date, the gazette issue as a lockup with l
       id: `komunalne:${i + 1}`, module: 'dogadanja', kind: 'event', tier: 'session', title: `Radovi ${i + 1}`, summary: `zahvat ${i + 1}`,
       at: '2026-06-01T00:00:00Z', data: { source: 'komunalne', phase: i % 2 ? 'Radovi u tijeku' : 'Ugovaranje', status: 'U tijeku', amount: 1000 + i, precision: 'day' },
     })) as ModuleSnapshot['items']),
-    coverage: { shown: 20, total: 700, limited: true },
+    // The events feed's coverage counts every Događanja source; the register's own is its source entry (F6).
+    coverage: { shown: 91, limited: true },
+    sources: { komunalne: { status: 'live', itemCount: 20, totalItems: 700 } },
   };
 
   it('keeps the domain name for assistive technology only: the tab already says Grad', () => {
@@ -1082,7 +1084,8 @@ describe('Grad: the next session as a date, the gazette issue as a lockup with l
     expect(row.querySelector('.badge')).toBeNull();
     expect(text(row)).not.toContain('zahvat 1'); // the description is the detail's
     expect(text(works.querySelector('[data-action=filter][data-filter-key=works]'))).toBe('Prikaži još 8');
-    expect(text(works)).toContain('prikazano 20 od 700'); // dataset coverage, the honesty device
+    expect(text(works)).toContain('prikazano 20 od 700'); // the register's coverage, the honesty device
+    expect(text(works)).not.toContain('prikazano 91'); // never the whole events feed's
     expect(text(works)).not.toMatch(/\d+ ?%/);
     const figure = works.querySelector('.cv-phases')!;
     expect(figure.tagName).toBe('FIGURE');
@@ -1090,6 +1093,30 @@ describe('Grad: the next session as a date, the gazette issue as a lockup with l
     expect([...figure.querySelectorAll('.g-bar-label')].map(text)).toEqual(['Ugovaranje', 'Radovi u tijeku']);
     expect([...figure.querySelectorAll('.g-bar-value')].map(text)).toEqual(['10', '10']);
     expect(works.querySelector('.kicker')).toBeNull();
+  });
+
+  it('counts only its own list: no feed-wide "prikazano 91" and no lone "Sve faze (0)" when the register has no works (F6)', () => {
+    // L14's harness: the register unreachable, the events feed stale with 91 items of its other sources.
+    const stale: ModuleSnapshot = {
+      ...SNAPSHOTS.dogadanja!, status: 'stale', items: SNAPSHOTS.dogadanja!.items.filter((item) => item.data?.source !== 'komunalne'),
+      coverage: { shown: 91, limited: true },
+      sources: { kulturpunkt: { status: 'stale', itemCount: 40 }, skupstina: { status: 'stale', itemCount: 11 }, komunalne: { status: 'down', itemCount: 0 } },
+    };
+    const works = renderLayer('uprava-i-pravo', ctx({ snapshots: { ...SNAPSHOTS, dogadanja: stale } })).querySelector('#cv-works')!;
+    expect(text(works)).not.toMatch(/prikazano \d/);
+    expect(works.querySelector('select[data-filter-key=phase]')).toBeNull();
+    expect(text(works)).not.toContain('(0)');
+    expect(text(works)).toContain('Iznos je preuzet iz registra');
+    // A filter already set keeps its toolbar, so it can be cleared.
+    const filtered = renderLayer('uprava-i-pravo', ctx({ snapshots: { ...SNAPSHOTS, dogadanja: stale }, view: { layer: 'uprava-i-pravo', selection: null, filters: { wq: 'Ilica' } } }));
+    expect(filtered.querySelector('#cv-works input[data-filter-key=wq], #cv-works #works-search')).not.toBeNull();
+  });
+
+  it('says nothing about coverage when the register arrived whole or its total is unknown', () => {
+    const whole = { ...WORKS, sources: { komunalne: { status: 'live' as const, itemCount: 20, totalItems: 20 } } };
+    expect(text(renderLayer('uprava-i-pravo', ctx({ snapshots: { ...SNAPSHOTS, dogadanja: whole } })).querySelector('#cv-works'))).not.toMatch(/prikazano \d/);
+    const unknown = { ...WORKS, sources: { komunalne: { status: 'stale' as const, itemCount: 20 } } };
+    expect(text(renderLayer('uprava-i-pravo', ctx({ snapshots: { ...SNAPSHOTS, dogadanja: unknown } })).querySelector('#cv-works'))).not.toMatch(/prikazano \d/);
   });
 });
 

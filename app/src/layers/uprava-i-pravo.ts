@@ -9,7 +9,7 @@ import type { DogadanjaSourceId } from '../../../worker/feed/modules/dogadanja';
 import { SKUPSTINA_YOUTUBE_URL } from '../../../worker/feed/modules/dogadanja/skupstina';
 import { canExportCalendarItem } from '../export';
 import { actionButton, chip, externalLink, filterChips, findSelected, isSelected, itemActions, itemRow, listDetail, searchField, section, sectionHead } from '../experience/blocks';
-import { coverageText, listState, provenanceBlock, statusBadge } from '../experience/status';
+import { listState, provenanceBlock, statusBadge } from '../experience/status';
 import { eventWhen, intlLocale, numberText } from '../experience/text';
 import { ZAGREB_TZ, zagrebTime, zagrebWeekdayDate } from '../format';
 import type { I18n } from '../i18n/i18n';
@@ -144,6 +144,16 @@ export function matchesWork(item: FeedItem, query: string): boolean {
   return !q || [item.title, item.summary ?? '', dataText(item, 'phase')].some((v) => normalise(String(v)).includes(q));
 }
 
+/**
+ * The register's own coverage, never the events feed's: "prikazano 40 od 700" when the register holds more works than
+ * reached this list (the feed keeps at most DOGADANJA_SOURCE_CAP per source), else nothing. The feed's coverage counts
+ * every Događanja source together (L14: "prikazano 91" beside "Sve faze (0)").
+ */
+function worksCoverage(i18n: I18n, snapshot: ModuleSnapshot | undefined, shown: number): string {
+  const total = snapshot?.sources?.komunalne?.totalItems;
+  return shown > 0 && total !== undefined && total > shown ? i18n.t('status.coverage', { shown, total }) : '';
+}
+
 /** Komunalni radovi: chips, search, eight rows then more, the coverage line, and on a desk the phases counted as bars. */
 function worksSection(i18n: I18n, ctx: LayerContext): string {
   const dogadanja = ctx.snapshots.dogadanja;
@@ -161,8 +171,12 @@ function worksSection(i18n: I18n, ctx: LayerContext): string {
     : '';
   const emptyText = phase || query ? i18n.t('civic.worksEmptyFiltered') : cityWorkEmptyText(i18n, dogadanja);
   const state = listState(i18n, dogadanja, 'dogadanja', filtered.length, emptyText, ctx.errors?.dogadanja);
-  const coverage = coverageText(i18n, dogadanja);
-  const toolbar = `<div class="ws-toolbar">${searchField({ id: 'works-search', key: 'wq', label: i18n.t('civic.searchWorks'), placeholder: i18n.t('civic.searchWorksPlaceholder'), value: query })}${chips}</div>`;
+  const coverage = worksCoverage(i18n, dogadanja, works.length);
+  // With no works there is nothing to narrow: no lone "Sve faze (0)" beside the block's own state. A filter already
+  // set keeps its toolbar, so it can be cleared.
+  const toolbar = works.length || phase || query
+    ? `<div class="ws-toolbar">${searchField({ id: 'works-search', key: 'wq', label: i18n.t('civic.searchWorks'), placeholder: i18n.t('civic.searchWorksPlaceholder'), value: query })}${chips}</div>`
+    : '';
   const shownWorks = Math.min(filtered.length, Number(ctx.view?.filters.works) || WORKS_PAGE);
   const moreWorks = shownWorks < filtered.length
     ? actionButton('filter', i18n.t('common.showMore', { count: Math.min(WORKS_PAGE, filtered.length - shownWorks) }), { className: 'btn-ghost sf-more', extra: { 'filter-key': 'works', 'filter-value': shownWorks + WORKS_PAGE } })
