@@ -1,0 +1,99 @@
+# The free-plan budget
+
+Kaj ima? runs on Cloudflare Workers Free. This page says how much of each Free limit the app may use with nobody watching, how that is measured before and after a deployment, and what to do when live use climbs. The numbers live in [`shared/free-plan-budget.ts`](../shared/free-plan-budget.ts); the design behind them is in the [rework definition](rework-2026-12.md), sections "Constraints" and "Architecture".
+
+## The limits
+
+Per day unless noted, for the whole account:
+
+| Limit | Free |
+|---|---:|
+| Worker requests | 100,000 |
+| Worker CPU per request or cron | 10 ms |
+| Durable Object requests (alarms count) | 100,000 |
+| Durable Object duration | 13,000 GB-s |
+| SQLite rows read | 5,000,000 |
+| SQLite rows written (each `setAlarm` and each delete counts) | 100,000 |
+| Durable Object storage | 5 GB |
+| R2 class A operations | 1,000,000 a month |
+| R2 class B operations | 10,000,000 a month |
+| R2 storage | 10 GB |
+| KV writes | 1,000 |
+
+Passing a limit makes further operations of that kind fail until 00:00 UTC. R2 is counted per month, so a day is compared with a thirtieth of it.
+
+## The ceilings
+
+`DAILY_CEILING` gives each Durable Object class its daily share with nobody watching. `FeedDO` and `CityDO` work only when someone asks, so their baseline is 0.
+
+| Class | DO requests | Rows written | Rows read | GB-s | R2 class A | R2 class B |
+|---|---:|---:|---:|---:|---:|---:|
+| `TwinDO` | 8,800 | 9,500 | 2,000 | 2,500 | 1,500 | 10 |
+| `HistoryDO` (all months) | 350 | 13,000 | 30,000 | 60 | 5 | 5 |
+| `MetricsDO` | 80 | 2,500 | 3,000 | 5 | 0 | 0 |
+| `CatalogueDO` | 60 | 150 | 200 | 20 | 200 | 100 |
+
+Where the big ones come from:
+- **Twin, rows written:** one `setAlarm` per 10-second tick is 8,640 rows a day; the hourly flush of counters, learned partitions and forecast rollups adds the rest.
+- **Twin, R2 class A:** a recording batch and a checkpoint every 2 minutes is 1,440 puts; the transit runner's 4 runs a day add 2 checkpoint puts each.
+- **History, requests:** 96 deliveries, about 100 alarms, and the cron's hourly poke of the last 4 months (96).
+- **History, rows:** finalising waits, the nightly rollup, export and default report, and the prune at the retention edges.
+
+`HEADROOM` is 0.6: the ceilings summed over every class must stay under 60% of each Free limit, which leaves 40% for viewers. One viewer-hour costs about 450 Worker requests and, only when that viewer is alone in their Cloudflare location, about 420 Durable Object requests.
+
+## How it is measured
+
+**Before a deployment, per class (`npm test`).** The budget tests in `test/budget/` replay recorded data through each real Durable Object in the workers test pool, on a fake clock. They count rows with SQLite's own cursor counters (`rowsWritten`, `rowsRead`), add 1 row for each `setAlarm`, and count R2 operations on a counting bucket. Each class must stay within its ceiling; `test/shared/free-plan-budget.test.ts` checks that the summed ceilings leave `HEADROOM`.
+
+**Before a deployment, all classes on a real day (`scripts/budget-day.mjs`).**
+
+```sh
+node scripts/budget-day.mjs --corpus /data/projects/kajima/rework-private/corpus/2026-12-03 --hours 06-12
+node scripts/budget-day.mjs --corpus /data/projects/kajima/rework-private/corpus/2026-12-03
+```
+
+It copies the sealed day (its manifest, release and accepted frames) to `rework-private/budget/<day>/` and runs `test/budget/day.workers.test.ts` with the copy bound in. The twin reads the frames every 10 seconds; its deliveries go to the real `HistoryDO`; every producer's counters go to the real `MetricsDO`; the ten-minute cron pokes the twin, the catalogue and the last four history months; and every alarm fires when the clock reaches it. It prints a table per class against `DAILY_CEILING` and a table for the account against the Free limits, and exits 1 when a class is over its ceiling or the account is over `HEADROOM`.
+- `--hours 06-12` replays those Zagreb hours of the service date and compares them with the ceilings pro rata.
+- Without `--hours`, it replays 04:00 to 04:00 Zagreb, then the next morning until 11:00 with only the history months' own alarms, so that the day's rollup, export and default report are counted once. Their 15-minute alarms of those morning hours are counted twice, so the history figure errs high.
+- With `--hours`, the catalogue is compared with its whole day: it imports each reference source once a day, one per alarm, in one burst from the hour its object first ran.
+- GB-s is shown as a local proxy (wall time in workerd at 128 MB). It is not the platform's figure and is not gated: the platform bills the time an object is active, waits on ZET included.
+
+**Live (`scripts/free-plan-usage.mjs`).**
+
+```sh
+node scripts/free-plan-usage.mjs --account <account id> --since <YYYY-MM-DD> [--until <YYYY-MM-DD>]
+```
+
+It reads the account's GraphQL analytics (`workersInvocationsAdaptive`, `durableObjectsPeriodicGroups`, `durableObjectsInvocationsAdaptiveGroups`, `r2OperationsAdaptiveGroups`, `r2StorageAdaptiveGroups`) with the token in the private `new-account.env`. It prints each class's daily use as a share of the Free limit and of its ceiling, the account totals, and flags every limit above 60% and above 80%. It exits 1 when any account total is over `HEADROOM`. With `--fixture <file>` it summarises a recorded response instead and makes no request; `test/fixtures/free-plan-usage/` holds one in the shape of the old production account's 1 to 4 December 2026, and `test/scripts/free-plan-usage.test.ts` checks that the meter reproduces those days within 1%.
+
+## When live use climbs: the valves
+
+Read the meter daily while the new deployment runs beside the old one, and for the 72 hours after cutover. For each limit:
+- **Under 60%:** nothing to do.
+- **Above 60%:** apply the next valve that has not been applied yet, then read the meter again the next day.
+- **Above 80%:** act the same day: apply the next valve, and the one after it if one day's growth would cross 100%.
+
+The valves, in order:
+1. **Slower vehicle polling while the map is hidden.** The phone asks for vehicles less often when the map is not on screen. It cuts Worker and Durable Object requests per viewer-hour.
+2. **Vehicles served from an R2 object.** The twin writes the vehicle snapshot to R2 and viewers read it there, not from the Durable Object. It takes viewer reads off Durable Object requests and duration, at the cost of R2 class A puts by the twin.
+3. **Departures computed on the phone.** The phone computes departures from the static timetable instead of asking `CityDO`.
+4. **Longer cache times.** Longer edge cache times on public answers mean fewer Worker and Durable Object requests per viewer.
+
+The valves are about viewers. If the baseline itself climbs (the meter on a quiet night, or `budget-day.mjs` on a recorded day), the fault is in the code: find the class that moved and fix its writes.
+
+## Measured
+
+The sealed day 2026-12-03 (feed 000398), replayed on 6 December 2026 with `scripts/budget-day.mjs`, whole day:
+
+| Class | DO requests | Rows written | Rows read | R2 class A | R2 class B |
+|---|---:|---:|---:|---:|---:|
+| `TwinDO` | 8,784 | 9,127 | 351 | 1,438 | 1 |
+| `HistoryDO` | 313 | 714 | 4,854 | 3 | 1 |
+| `MetricsDO` | 29 | 1,007 | 324 | 0 | 0 |
+| `CatalogueDO` | 42 | 53 | 35 | 17 | 34 |
+| **Account** | **9,168 (9.2%)** | **10,901 (11%)** | **5,564 (0.1%)** | **1,458 (4.4%)** | **36 (0.0%)** |
+
+- The twin's requests are its 8,640 alarms and the cron's 144 pokes; its rows written are 8,641 `setAlarm` and 486 SQL rows.
+- The twin's class A does not include the transit runner's checkpoints (4 runs, 2 puts each).
+- Hours 06 to 12 Zagreb alone use the same shares.
+- GB-s cannot be measured locally: the replay's wall-time proxy is 185 GB-s a day, while the old production twin, polling ZET every 10 seconds, was active about 51,700 seconds a day (6,600 GB-s). Read GB-s from the live meter.

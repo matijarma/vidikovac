@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { baselineShare, HEADROOM } from '../../shared/free-plan-budget';
+import { baselineShare, DAILY_CEILING, HEADROOM } from '../../shared/free-plan-budget';
 
 // The no-viewer baseline of every Durable Object class, summed, against the
 // Workers Free limits: it must leave HEADROOM for viewers on every limit.
@@ -10,5 +10,12 @@ describe('free-plan budget', () => {
 
   it('sums rows written over the classes against 100,000 a day', () => {
     expect(Math.abs(baselineShare().rowsWritten - (9_500 + 13_000 + 2_500 + 150) / 100_000)).toBeLessThan(1e-9);
+  });
+
+  it('gives the twin 1,500 R2 class A a day: two puts every 2 minutes, plus 2 checkpoint puts for each of 4 runner runs', () => {
+    expect(DAILY_CEILING.twin.r2ClassA).toBe(1_500);
+    expect(DAILY_CEILING.twin.r2ClassA).toBeGreaterThanOrEqual(2 * (86_400_000 / 120_000) + 4 * 2);
+    // Summed over the classes against a thirtieth of the 1 million a month.
+    expect(Math.abs(baselineShare().r2ClassA - (1_500 + 5 + 0 + 200) / (1_000_000 / 30))).toBeLessThan(1e-9);
   });
 });
