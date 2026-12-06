@@ -1,70 +1,187 @@
 # Arhitektura na jednoj stranici
 
-Kaj ima? je jedan Cloudflare Worker (`worker/index.ts`) sa statičkim datotekama (`app/dist`), pet Durable Object klasa sa SQLite pohranom (posljednje dobre kopije izvora čuva `FeedDO`) i privatnim R2 spremnikom regionalne karte. Tehničko ime Workera i repozitorija ostaje `vidikovac`. Adresa je javna od 14. rujna 2026.; Cloudflare Access štiti samo operaterske rute `/api/admin/*` i `/stats`, odvojeno od sesije proizvoda. Javni izvještaj o brojačima je `/statistika/` (podaci na `/api/statistika`). Javna snimka triju dana od 28. do 30. rujna 2026. je `/snimka/` (podaci na `/api/snimka/v1/`, iz javnog prefiksa R2 spremnika snimaka, vidi niže). Kod je AGPL-3.0-or-later; izvorne licence podataka ostaju očuvane.
+Kaj ima? je jedan Cloudflare Worker (`worker/index.ts`) na besplatnom planu Workers Free, sa statičkim datotekama (`app/dist`), šest Durable Object klasa sa SQLite pohranom i dva R2 spremnika. Worker je tanki usmjerivač s predmemorijom na rubu (`worker/router.ts`); sav rad obavljaju Durable Objecti. Worker se zove `kajima`, adresa je `https://kajima.matijar.info`, a repozitorij je i dalje `matijarma/vidikovac`. Aplikacija je javna i ne traži prijavu. Cloudflare Access štiti samo operaterske rute `/api/admin/*` i `/stats`. Javni izvještaj o brojačima je `/statistika/`, a javna snimka štrajka ZET-a od 28. do 30. rujna 2026. je `/snimka/`. Kod je AGPL-3.0-or-later; izvorne licence podataka ostaju očuvane.
 
-## Važeće promjene za Kaj ima?
+## Sastav
 
-- **Uparivanje:** ista mreža dopuštena je. Nema mrežnog HMAC-a ni zadanog razvojnog ključa. `SESSION_SECRET` obvezan je; administrativni testni prolaz zahtijeva `APP_ENV=test`.
-- **Privremeni zasloni:** `POST /api/screens` stvara stvarni BeaconDO na 24 sata, s odabranim stajalištem. Kvota je pet postava po pseudonimnom ključu i trideset ukupno u pomičnom satu; ključ je Access identitet kad zahtjev nosi taj identitet, inače mreža s koje zahtjev dolazi (adresa ili prvih 64 bita IPv6 adrese, kroz HMAC tajnom sesije, pa retci kvote ne nose adresu). Ne pohranjuje se identitet ni adresa u izvornom obliku; retci kvote nose HMAC prefiksa i brišu se nakon sat vremena. Isti BeaconDO/RoomDO put koriste privremeni i trajni zasloni.
-- **Sesije:** deset minuta sa zaslona, pet minuta jednokratnog prosljeđivanja. Uklanjanje zaslona ne ukida izdanu sesiju. Rok sesije provjerava se i pri obradi poruke, ne samo alarmom.
-- **Prikazivanje:** `BeaconDO` upravlja javnim prikazom neovisno o osobnim sobama. `RoomDO` provjerava pravo izravnog skenera pa prosljeđuje verzionirani zahtjev. Novi sken ne preuzima prikaz; preuzimanje traži potvrdu revizije, a uspjeh potvrdu stvarnog iscrtavanja.
-- **Podaci:** `dateBasis`, pojedinačni `sources` i `coverage` čuvaju značenje datuma i neovisnu dostupnost. Djelomičan uspjeh ne briše posljednje valjane stavke drugog izvora. Njihova starost nije produljena novim dohvatom drugog izvora.
-- **Klijent:** zajednički feed/view ugovori, stvarni odabir sloja i javne stavke, stabilno stanje kroz osvježavanja. Pretrage i privatne koordinate ne šalju se na zajednički zaslon. Mrežni zahtjev ograničen je na 15 sekundi.
-- **Karta:** Protomaps v4 regionalni PMTiles arhiv u `vidikovac-maps`; dopuštene verzionirane putanje `/maps/zagreb-v1/{z}/{x}/{y}.mvt`. MapLibre 6.4.1, vlastiti glifovi i spriteovi, odvojena geometrija ZET mreže. Gibanje i dalje računa postojeći model.
-- **Mjerenje:** aktivnosti privremenih zaslona vode se kao `evaluation`, odvojeno od brojača lokacija i izvoza Gradu. Nepripisiva odbijanja koda ne tumače se kao neuspjeh pilot-lokacije.
-- **Postavljanje:** postojeći GitHub-povezani build; `workers_dev` i javni preview URL-ovi isključeni. Od 14. rujna 2026. adresa je javna, bez Cloudflare Accessa; `/api/admin/*` i `/stats` i dalje prihvaćaju samo zahtjev s valjanim Access JWT-om i svima ostalima odgovaraju 404. `/statistika/` je javna: brojeve o ljudima prikazuje samo kao zbrojeve ćelija koje bi nosio skup za Grad (`worker/stats/public.ts` preko `foldCells` iz `worker/stats/export.ts`), evaluacijski promet istim pravilom ali odvojeno, a dohvate izvora i mjerenja modela tramvaja točno; JSON se na rubu čuva pet minuta po razdoblju i ograničen je po IP-u kao ostale otvorene rute. To je jedina stranica koju smije uokviriti stranica istog izvora (dijalog na `/prijava/`).
-- **Operaterska stranica `/stats`:** vodi s odjeljkom **Stanje sustava**: deset provjera (`worker/stats/ops.ts`), svaka sa stanjem *U redu*, *Pozor*, *Kvar* ili *Nije dostupno* i s vremenom dokaza na kojem počiva, kvarovi prvi. Dokazi su samo za čitanje i svaki smije zakazati zasebno: odgovor `GET /api/admin/transit/health` koji ruta dobiva u istom procesu od admin rute (`collector`, `deployment`, a kad ih trake A i B dodaju i `schema`/`ready`/`components`/`capabilities` te `learning`), znak održavanja voznog reda iz R2 (`transit/maintenance/status.json`, kvar ako je stariji od 12 sati), `validUntil` jednog dijela ZET-ovih polazaka i satni brojači blizanca (`MetricsDO.observationHours`, `worker/stats/observation.ts`) koji razlikuju sat s prihvaćenim podacima, zabilježen sat bez ijednog novog okvira (izmjerena nula), sat bez ijednog zapisa i vrijeme prije prvog zapisa. Ispod su stvarni zahtjevi ZET-u odvojeni od ishoda predmemorije, promatranje po satu, pa tri vrste uporabe koje se nikad ne zbrajaju: zahtjevi (`/hitno`), anonimna otvaranja (`page_visible`/`page_engaged`) i prijavljene sesije. Polje koje izvor ne javlja prikazuje se kao *nije dostupno*, nikad kao *u redu*.
-- **Takt javnog zaslona:** `shared/kiosk/takt.ts` je čista funkcija koja na svaki takt rečenice odlučuje što popis pokazuje: prvu stranicu po statičnoj vrijednosti retka (osnovna vrijednost vrste pomnožena blizinom njegova trenutka), drugu stranicu kojoj prednost daje i svježina te najviše jedno otkrivanje po taktu. Ne čita sat ni DOM, pa isti ulaz uvijek daje isti rezultat; dnevnik taktova jednog dana čuva `test/app/takt.test.ts`.
+| Dio | Gdje | Posao |
+|---|---|---|
+| Statične datoteke | `app/dist`, vezanje `ASSETS` | Sve HTML stranice, skripte, fontovi, ikone i podaci izdanja (`/data/*`). Poslužuje ih sloj imovine bez Workera, sa zaglavljima iz `app/public/_headers`. Stare adrese `/d/`, `/s/`, `/kiosk/` i `/hitno` trajno preusmjeravaju na `/` (`app/public/_redirects`). |
+| Usmjerivač | `worker/router.ts` | Sve što stigne na `/api/*`, `/maps/*`, `/open*` i `/stats*` (`run_worker_first` u `wrangler.jsonc`). Opisan niže. |
+| Durable Objecti | `worker/do/*`, `worker/metrics-do.ts` | `TwinDO`, `HistoryDO` (jedan po mjesecu), `MetricsDO`, `FeedDO`, `CatalogueDO`, `CityDO`. Opisani niže. |
+| R2 `kajima-maps` | vezanje `MAPS` | Arhiv karte, katalog grada, velike posljednje dobre kopije izvora, znak održavanja voznog reda. |
+| R2 `kajima-recordings` | vezanje `RECORDINGS` | Serije ZET-ovih okvira, kontrolna točka blizanca, dnevni izvozi povijesti, javni skup snimke. |
+| Cron | `*/10 * * * *`, `scheduled` u `worker/index.ts` | Čuvar alarma blizanca svakih deset minuta; katalog i posljednja četiri mjeseca povijesti jednom na sat. |
+| Ograničivači | `RL_OPEN`, `RL_TILES` | 120 zahtjeva u minuti po IP adresi za javne rute, 600 za pločice karte; troše se samo kad odgovora nema na rubu. |
+| Identitet | `shared/site.json` | Adresa, operater, repozitorij, kontakt i `User-Agent`. |
+
+Worker nema KV ni Workers AI. Migracija u `wrangler.jsonc` počinje od `v1` na novom računu i u njoj je točno šest klasa, sve sa SQLite pohranom.
 
 ```mermaid
 flowchart LR
-  subgraph Uredaji
-    K[Prozor: javni zaslon<br/>/kiosk/]
-    P[Ruka: telefon<br/>/s -> /d]
-    S[Stol: radna povrsina<br/>/d]
+  subgraph Preglednik
+    A["Aplikacija na /<br/>service worker /sw.js"]
   end
-  subgraph Worker["Cloudflare Worker (zagreb.aningfilm.hr)"]
-    R[routes/*: feed, pairing, admin, open, stats]
-    F[feed/cache.ts<br/>Cache API + KV FEED]
-    T[tokens: HMAC dataToken<br/>bez stanja]
+  subgraph Rub["Cloudflare rub"]
+    S["Statične datoteke<br/>app/dist"]
+    C["Predmemorija ruba"]
+    R["Usmjerivač<br/>worker/router.ts"]
   end
-  subgraph DO["Durable Objects (SQLite, hibernacija)"]
-    B[BeaconDO<br/>1 po zaslonu<br/>paketi od 20 kodova]
-    RM[RoomDO<br/>1 po sesiji<br/>alarm isteka]
-    I[IndexDO<br/>singleton<br/>kod -> beacon ili room]
-    M[MetricsDO<br/>singleton<br/>brojaci bez identifikatora]
+  subgraph DO["Durable Objecti (SQLite)"]
+    T["TwinDO"]
+    H["HistoryDO<br/>jedan po mjesecu"]
+    M["MetricsDO"]
+    F["FeedDO"]
+    K["CatalogueDO"]
+    Y["CityDO"]
+  end
+  subgraph Spremnici["R2"]
+    RM["kajima-maps"]
+    RR["kajima-recordings"]
   end
   subgraph Izvori["Otvoreni izvori"]
-    Z[ZET GTFS-RT]
-    G[data.zagreb.hr / ArcGIS]
-    D[DHMZ XML + CAP]
-    E[EMSC]
-    SG[Sluzbeni glasnik API]
+    Z["ZET GTFS-RT"]
+    O["DHMZ, EMSC, Grad Zagreb i drugi"]
   end
-  K -- "wss /ws/beacon/:id" --> B
-  B -- "registriraj paket" --> I
-  P -- "POST /api/scan {code}" --> R
-  R -- "razrijesi kod" --> I
-  R -- "iskoristi kod" --> B
-  B -- "otvori sobu" --> RM
-  RM -- "odobren zahtjev za javni prikaz" --> B
-  B -- "prikaz, revizija, potvrda" --> K
-  P -- "wss /ws/room/:id" --> RM
-  S -- "wss /ws/room/:id" --> RM
-  P -- "GET /api/data/* Bearer dataToken" --> T
-  T --> F
-  F --> Z & G & D & E & SG
-  R -- "session_start, scan_fail, source_fetch" --> M
-  RM -- "session_end, panel_open, export" --> M
+  CRON["Cron svakih 10 min"]
+  A -- "HTML, skripte, /data/*" --> S
+  A -- "/api/*, /maps/*, /open*" --> R
+  R <--> C
+  R --> T & H & M & F & Y
+  R -- "pločice, dijelovi kataloga, snimka" --> RM & RR
+  T -- "svakih 10 s" --> Z
+  F -- "na zahtjev" --> O
+  T -- "isporuka svakih 15 min" --> H
+  T -- "brojači jednom na sat" --> M
+  F -- "brojači jednom na sat" --> M
+  T -- "serija i kontrolna točka svake 2 min" --> RR
+  H -- "dnevni izvoz" --> RR
+  K -- "katalog grada" --> RM
+  CRON --> T & K & H
 ```
+
+## Usmjerivač
+
+Worker ne parsira tijelo zahtjeva i ne računa ništa. Za svaki zahtjev koji dođe do njega radi najviše četiri koraka:
+
+1. traži odgovor u predmemoriji ruba pod normaliziranim ključem: put i samo parametri koje ruta dopušta, uvijek istim redom, pod umjetnim izvorom `https://edge.kajima.internal/k1`. Ni `Host`, ni redoslijed parametara, ni nepoznat parametar zato ne stvaraju drugu kopiju ni drugi poziv objekta. Vrijednost parametra dulja od 128 znakova skraćuje se prije nego uđe u ključ;
+2. samo kad odgovora nema, troši proračun `RL_OPEN` po IP adresi. Pogodak ga ne troši. Kad je proračun potrošen, odgovor je 429 s `Retry-After: 60`. Ograničivač koji ne odgovori propušta zahtjev, jer javni podaci ne smiju nestati zbog njega;
+3. jednim pozivom Durable Objecta ili jednim čitanjem iz R2 dobiva gotove bajtove. Objekt dobiva novi `GET` točno ključanog URL-a, bez ijednog zaglavlja klijenta, pa spremljeni odgovor ne ovisi o tome tko je pitao;
+4. sprema odgovor na rub s trajanjem rute ili, za rute s `ttl: 'header'`, s trajanjem koje objekt javi u zaglavlju `x-kajima-ttl`. Odgovor s `no-store` ili `private` ne sprema se, a što rub ne čuva, ne čuva ni preglednik.
+
+Jedan filtar (`sanitize`) prije svakog spremanja i na svakom izlazu briše zaglavlja `x-kajima-*` i `Set-Cookie`, a neočekivani odgovor 5xx zamjenjuje općim `{"error":"unavailable"}`. Rute `/stats*` i `/api/admin/*` najprije prolaze provjeru Cloudflare Accessa (`verifyAccess`): bez valjanog Access JWT-a odgovor je isti 404, a nijedan objekt se ne poziva. Te rute se nikad ne spremaju. Test `test/architecture/thin-worker.test.ts` gradi `worker/router.ts` kao što bi ga gradio wrangler i pada ako modul dohvati parser, modul izvora, vozni red ili graditelja izvještaja. Nepoznat put pod `/api/*` dobiva JSON 404.
+
+| Put | Odgovara | Na rubu |
+|---|---|---|
+| `/api/data/zet-rt` | `TwinDO.publishBytes()`, vozila iz memorije blizanca | do `validUntil`, od 2 do 60 s |
+| `/api/data/<modul>`, `/api/radar/zagreb.png`, `/api/city/live`, `/api/city/air`, `/open`, `/open/*` | `FeedDO` | koliko objekt javi |
+| `/api/city/manifest`, `/api/city/departures` | `CityDO` | 60 s |
+| `/api/city/arrivals` | `CityDO` | 5 s |
+| `/api/statistika/v2/catalogue` | `CityDO` | 300 s |
+| `/api/city/chunks/<sažetak>` | R2 `MAPS`, inače `ASSETS`, inače `CityDO` | godinu dana, `immutable` |
+| `/api/statistika/v2`, `/api/statistika/v2/today` | `HistoryDO` tekućeg zagrebačkog mjeseca | 300 s, 60 s |
+| `/api/statistika`, `/api/statistika/v2/usage` | `MetricsDO` | 300 s |
+| `/stats`, `/stats/*` | `MetricsDO`, iza Accessa | nikad |
+| `/api/admin/*` | `worker/routes/admin.ts`, iza Accessa | nikad |
+| `/api/engagement/start`, `/api/engagement/event` | Worker potpisuje token, `MetricsDO` broji | nikad |
+| `/maps/zagreb-v1/{z}/{x}/{y}.mvt` | R2 `MAPS`, čitanje raspona iz PMTiles arhiva | vlastita predmemorija, `RL_TILES` |
+| `/api/snimka/v1/*`, `/api/snimka/v2/*` | R2 `RECORDINGS`, samo javni prefiks | vlastita predmemorija |
+| `/api/health` | Worker sam | nikad |
+
+Dio kataloga čiji je sažetak poznat ne troši proračun: kućanstvo s nekoliko uređaja pri hladnom pokretanju učita njih osamdesetak. Proračun troši samo sažetak kojeg nema ni u R2 ni u imovini; tada ga do prelaska `CityDO` dohvaća s dosadašnje adrese (`LEGACY_ORIGIN`), prihvaća samo ako bajtovi daju njegov sažetak i sprema ga u `MAPS`.
+
+## Durable Objecti
+
+Svih šest klasa ima SQLite pohranu. Usmjerivač svaki objekt doseže kroz njegov imenski prostor i ime (`worker/do/names.ts`), bez uvoza same klase.
+
+| Objekt | Primjerci | Što čuva | Posao |
+|---|---|---|---|
+| `TwinDO` | jedan | U memoriji: vozni park, planove, ocjenu prognoza i epizode za statistiku. U SQLite-u samo `meta` (soli obrade, graf kojem pripada naučeno, prekidač dohvaćanja, potvrdu uvoza), naučene particije `learned` i dnevne zbirke prognoza `forecast_daily`. U R2 serije okvira i kontrolnu točku. | Čita ZET svakih 10 s i vrti motor kretanja (niže). Objavljuje vozila, ocjenjuje vlastite prognoze, izvlači epizode čekanja i isporučuje ih povijesti. |
+| `HistoryDO` | jedan po zagrebačkom mjesecu, `history:GGGG-MM` | Radne particije opažanja (14 dana), posjete i očekivane polaske (3 dana), dnevne zbirke `rollup` (91 dan), primljene isporuke `receipts` (3 dana), stanje izvoza i `meta`. | Prima isporuke blizanca, alarmom svakih 15 minuta dovršava vremena čekanja, zbraja i izvozi zatvorene dane te briše stare retke. Poslužuje `/api/statistika/v2` i "danas". |
+| `MetricsDO` | jedan | `metrics_hourly`, retke `(dan, sat, događaj, dim1, dim2) → broj` po zagrebačkom vremenu, 730 dana; `batch_hours`, koji je izvor već poslao koji sat; jednokratne oznake angažmana; `meta`. | Prima satne serije brojača (`recordBatch`, najviše 2.000 redaka) i otvaranja stranica (`recordEngagement`, najviše 20.000 redaka na zagrebački dan). Poslužuje `/stats`, `/api/statistika` i `/api/statistika/v2/usage`. |
+| `FeedDO` | jedan, `feed` | `snapshot`, posljednju dobru kopiju svakog modula (tijelo veće od 1,5 MB u R2 `feed/last-good/<id>.json`), i `meta` s brojačima dohvata tekućeg sata. | Na zahtjev dohvaća i parsira module izvora, s jednim osvježavanjem u tijeku po modulu. Poslužuje module, isječak radara, žive gradske podatke, kvalitetu zraka i `/open/`. Brojače šalje u `MetricsDO` jednom na sat. |
+| `CatalogueDO` | jedan | Vrijeme posljednjeg pokušaja po izvoru, umirovljene dijelove kataloga i sat praćenja statičnog voznog reda. Sam katalog je u R2 `MAPS` (`city/v1/manifest.json`, `city/v1/chunks/`). | Uvozi referentni katalog grada, svaki izvor jednom dnevno i jedan izvor po alarmu. Jednom na sat provjerava je li ZET objavio noviji statični GTFS. ZET-ov vozni red ovdje se ne osvježava: dolazi iz izdanja voznog reda (`app/public/data/transit-release.json`). |
+| `CityDO` | jedan, `city` | Ništa svoje; čita katalog iz `MAPS` i imovine. | Manifest, polasci, dolasci, katalog statistike i ugovor spremnosti (`/api/admin/transit/health`), u kojem svaki objekt kaže na kojoj je verziji koda i kojem izdanju voznog reda. |
+
+## Ritam
+
+**Blizanac.** Alarm ga budi svakih 10 s, na mreži `epoch % 10 000 = 5 000` (`ZET_POLL_PHASE_MS`), pet sekundi poslije starog sakupljača, pa dva sakupljača nikad ne pitaju ZET u istoj sekundi (`worker/twin/poll.ts`). Neuspjeli dohvat odmiče se eksponencijalno do 15 minuta, a ZET-ov `Retry-After` uvijek ima prednost. Običan otkucaj ne piše ništa osim svojeg alarma. Ostalo ide u serijama:
+
+- **svake 2 minute** jedan objekt sa svim dohvatima tog razdoblja i jedna kontrolna točka svega što blizanac drži u memoriji, oboje u R2;
+- **svakih 15 minuta** jedna isporuka povijesti (`worker/twin/delivery.ts`) objektu `HistoryDO` mjeseca kojem stavke pripadaju. Isporuka nosi izvor i redni broj prozora, pa je ponovljena isporuka iz vraćene kontrolne točke duplikat, a ne drugo brojanje;
+- **jednom na sat** jedna serija brojača u `MetricsDO` (svaki redak nosi dan i sat kojem pripada), naučene particije koje je taj sat dotaknuo i zbirke prognoza koje su se promijenile. Oznaka ispiranja ide u `meta` u istoj transakciji, pa kontrolna točka zapisana prije ispiranja ne vraća isti sat.
+
+Kad je dnevni limit pisanja potrošen, novi alarm se ne može postaviti. Blizanac tada zadržava što ima i objavljuje to označeno kao zastarjelo, umjesto da kartu isprazni starenjem.
+
+**Ostali objekti.** `HistoryDO` ima alarm svakih 15 minuta. `FeedDO` šalje brojače alarmom na početku idućeg sata. `CatalogueDO` se budi svojim alarmom dok ima izvora za uvoz.
+
+**Cron** (`*/10 * * * *`, `worker/index.ts`). Svakih deset minuta poziva `ensureRunning` blizanca. To je samo čuvar: lanac alarma blizanca sam se obnavlja, a cron ga ponovno pokreće kad ga je prekinuo reset izolata ili potrošen dnevni limit pisanja. Kad alarm postoji, poziv samo čita. U prvom pokretanju svakog sata cron uz to poziva `ensureRunning` objekta `CatalogueDO` i objekata `HistoryDO` za posljednja četiri zagrebačka mjeseca, jer dovršavanje, zbrajanje, izvozi i brisanje sežu toliko unatrag. To je 96 poziva povijesti dnevno; svakih deset minuta bilo bi ih 576.
+
+## R2
+
+**`kajima-recordings`** (vezanje `RECORDINGS`):
+
+- `zet-rt/v2/GGGG/MM/DD/HHMM-<prvi redni broj>.kjr.gz`: svi dohvati blizanca u dvije minute kao jedan gzip objekt (`worker/twin/recording-batch.ts`). Zapis nosi potvrdu dohvata, ishod obrade i sirovi protobuf; `scripts/unpack-recordings.mjs` vraća seriju u pojedinačne datoteke, bajt za bajt. Neuspio upis je zabilježen i prebrojen gubitak najviše jedne serije, nikad razlog neuspjelog otkucaja. Pravilo isteka postavljeno je na samom spremniku, a nijedna ruta ne čita sirove okvire.
+- `private/twin/checkpoint.json.gz`: kontrolna točka blizanca (`worker/twin/checkpoint.ts`), gzip JSON svega što drži u memoriji između dvaju satnih ispiranja, prepisan svake dvije minute. Novi primjerak objekta (nakon postavljanja ili izbacivanja) čita je i nastavlja. Iz kontrolne točke starije od 15 minuta blizanac ne nastavlja, jer vozni park koji opisuje više ne postoji, ali iz nje preuzima ono što duguje drugima: zatvorene isporuke povijesti, neposlane brojače, nezapisane naučene dokaze i zbirke prognoza. `POST /api/admin/twin/checkpoint` piše datiranu kopiju `private/twin/checkpoints/<iso>.json.gz` i vraća potvrdu s ključem i SHA-256. Blizanac te kopije nikad ne čita; runner održavanja voznog reda takvu kopiju sprema prije svake objave i čuva potvrdu.
+- `private/history/<dan>.jsonl.gz`: dnevni izvoz povijesti u obliku `history-jsonl-v1`, 120 dana; stariji dani ostaju na zrcalu na VM-u. Uz njih je `private/history/reports/default.json`, zadani izvještaj (90 dana), izračunat jednom dnevno nakon noćnog zbrajanja.
+- `archive/strike-2026-09/public/v1/` i `archive/strike-2026-09/public/v2/`: javni skup stranice `/snimka/`, izvan pravila isteka (vidi "Što se pohranjuje").
+
+**`kajima-maps`** (vezanje `MAPS`):
+
+- `zagreb-v1.pmtiles`: regionalni Protomaps v4 arhiv; ruta karte čita samo dopuštene putanje `/maps/zagreb-v1/{z}/{x}/{y}.mvt`.
+- `city/v1/manifest.json` i `city/v1/chunks/<sažetak>.json`: katalog grada, dijelovi imenovani po sažetku sadržaja.
+- `feed/last-good/<id>.json`: posljednje dobre kopije izvora veće od 1,5 MB.
+- `transit/maintenance/status.json`: znak održavanja voznog reda; `/stats` ga čita i javlja kvar kad je stariji od 12 sati.
+
+## `shared/site.json`
+
+Jedan izvor identiteta aplikacije: `origin`, `host`, operater, repozitorij, poveznica za kontakt (GitHub Issues) i `User-Agent` svakog odlaznog zahtjeva. TypeScript ga čita kroz `shared/site.ts`, a skripte `.mjs` i Python izravno. Uzorak rute u `wrangler.jsonc` mora biti jednak `host` (`test/open/site-route.test.ts`). Promjena domene je izmjena tog JSON-a i uzorka rute.
+
+## Besplatni plan
+
+Aplikacija radi na Workers Free. Ograničenja, dnevne gornje granice po klasi, mjerenje i ventili opisani su u [`docs/free-plan-budget.md`](free-plan-budget.md); brojevi su u `shared/free-plan-budget.ts`. Ukratko:
+
+- Svaka klasa ima dnevnu gornju granicu za rad bez ijednog gledatelja (`DAILY_CEILING`). `FeedDO` i `CityDO` rade samo kad netko pita, pa im je osnovica 0. Zbroj granica svih klasa mora ostati ispod 60 % svakog ograničenja (`HEADROOM`), a ostatak je za gledatelje.
+- Najveći je trošak blizanac: jedan `setAlarm` po otkucaju od 10 s je 8.640 zapisanih redaka dnevno, a serija i kontrolna točka svake dvije minute 1.440 R2 upisa.
+- Testovi u `test/budget/` provode snimljene podatke kroz prave objekte i padaju kad klasa prijeđe svoju granicu. `scripts/budget-day.mjs` vrti cijeli zapečaćeni dan kroz sve klase, a `scripts/free-plan-usage.mjs` čita stvarnu potrošnju računa.
+- Kad stvarna potrošnja prijeđe 60 % nekog ograničenja, ventili se primjenjuju ovim redom: sporije osvježavanje vozila dok karta nije vidljiva; vozila iz R2 objekta umjesto iz Durable Objecta; polasci izračunati na telefonu; dulja trajanja na rubu.
+- Za samog blizanca postoji ventil `ZET_POLL_INTERVAL_MS`: od 10.000 do 30.000 ms u koracima od 5.000, postavlja se kao varijabla Workera bez promjene koda.
+
+## Service worker (PWA)
+
+Gradnja izdaje `app/src/sw/sw.ts` kao `/sw.js`, s oznakom gradnje i popisom datoteka za predmemoriju; stranica ga registrira nakon učitavanja (`app/src/core/sw-client.ts`). Pravila su u `app/src/sw/routes.ts`. Odgovara samo na `GET` istog izvora:
+
+| Zahtjev | Pravilo |
+|---|---|
+| navigacija na `/` | mreža 3 s, zatim spremljena ljuska |
+| `/assets/*`, `/fonts/*`, `/icons/*`, ostale datoteke pod `/maps/`, favicon, manifest | prvo predmemorija |
+| `/api/data/*`, polasci, dolasci, `/api/city/live`, `/api/city/manifest` | mreža 4 s, zatim spremljena kopija označena kao zastarjela (`x-kajima-stale: 1`, uz vrijeme spremanja) |
+| `/api/city/chunks/*` | prvo predmemorija, po gradnji |
+| `/maps/zagreb-v1/*` | prvo predmemorija, najviše 1.500 pločica; prve izlaze one najdulje nekorištene |
+| `/data/*` | spremljena kopija odmah, osvježena u pozadini |
+| `/stats`, `/api/admin/*`, `/api/engagement/*` i sve ostalo | mreža, bez service workera |
+
+Ljuska i dijelovi kataloga vežu se uz gradnju i brišu kad nova gradnja preuzme; žive kopije, podaci i pločice traju dulje, jer svaka kopija nosi svoje vrijeme. Nova verzija instalira se uz staru i čeka dok čitatelj ne dodirne ikonu ažuriranja; tek tada stranica šalje `SKIP_WAITING`. Nema push obavijesti ni sinkronizacije u pozadini.
+
+## Što je uklonjeno
+
+Prerada iz prosinca 2026. uklonila je javne zaslone, uparivanje kodom, sesije i dijeljenje, s klasama `BeaconDO`, `RoomDO` i `IndexDO` i adresama `/kiosk/`, `/s/` i `/d/`, jer prijava za javne zaslone nije prihvaćena, a aplikacija se sada otvara odmah, bez koda. Uklonjeni su i `/hitno` sa slojem Sigurnost (brojevi za hitne slučajeve, ručno prepisan popis dežurnih ljekarni i zborna mjesta); upozorenja DHMZ-a i potresi EMSC-a ostaju pod Zrak i nebo. KV više nema, jer je stari Worker u njega pisao oko 1.800 puta dnevno, a besplatni plan dopušta 1.000 upisa. Rečenice koje je pisao model (Workers AI) zamijenio je predložak koji se uvijek bira po istom pravilu, kao i prije kad model nije bio dostupan. Uklonjeni su i HAK-ovo stanje cesta te najave prekida HEP ODS-a, VIO-a i Gradske plinare; svi ostali izvori ostaju.
+
+## Podaci i operaterske stranice
+
+- **Podaci:** `dateBasis`, pojedinačni `sources` i `coverage` čuvaju značenje datuma i neovisnu dostupnost. Djelomičan uspjeh ne briše posljednje valjane stavke drugog izvora. Njihova starost nije produljena novim dohvatom drugog izvora.
+- **Karta:** Protomaps v4 regionalni PMTiles arhiv u `kajima-maps`; dopuštene su samo verzionirane putanje `/maps/zagreb-v1/{z}/{x}/{y}.mvt`. MapLibre 6.4.1, vlastiti glifovi i spriteovi, odvojena geometrija ZET-ove mreže. Gibanje i dalje računa postojeći model.
+- **`/statistika/`** je javna. Brojeve o ljudima prikazuje samo po pravilu objave `foldCells` iz `worker/stats/export.ts` (`worker/stats/public.ts`), a dohvate izvora i mjerenja modela tramvaja točno. Usmjerivač JSON čuva na rubu pet minuta po razdoblju, a promašaj troši `RL_OPEN` kao i ostale javne rute. To je jedina stranica koju smije uokviriti stranica istog izvora (dijalog na `/prijava/`).
+- **Operaterska stranica `/stats`** počinje odjeljkom **Stanje sustava**: deset provjera (`worker/stats/ops.ts`), svaka sa stanjem *U redu*, *Pozor*, *Kvar* ili *Nije dostupno* i s vremenom dokaza na kojem počiva, kvarovi prvi. Dokazi su samo za čitanje i svaki smije zakazati zasebno: ugovor spremnosti `GET /api/admin/transit/health` iz `CityDO` (sakupljač, verzija koda svakog objekta, izdanje voznog reda, učenje), znak održavanja voznog reda iz R2 (`transit/maintenance/status.json`, kvar ako je stariji od 12 sati), `validUntil` jednog dijela ZET-ovih polazaka i satni brojači blizanca (`MetricsDO.observationHours`, `worker/stats/observation.ts`). Ti brojači razlikuju sat s prihvaćenim podacima, zabilježen sat bez ijednog novog okvira (izmjerena nula), sat bez ijednog zapisa i vrijeme prije prvog zapisa. Ispod su stvarni zahtjevi ZET-u odvojeni od ishoda predmemorije, promatranje po satu i anonimna otvaranja stranica (`page_visible`, `page_engaged`). Polje koje izvor ne javlja prikazuje se kao *nije dostupno*, nikad kao *u redu*.
+- **Vrijednost retka na vremenskoj traci:** `shared/kiosk/takt.ts` je čista funkcija koja retku daje vrijednost (osnovna vrijednost vrste pomnožena blizinom njegova trenutka); vremenska traka (`app/src/common/timeline.ts`) po njoj bira retke. Ne čita sat ni DOM, pa isti ulaz uvijek daje isti rezultat.
 
 ## Tok podataka (feed)
 
-Svaki izvor je modul (`worker/feed/modules/*.ts`) koji dohvaća, parsira i normalizira u `ModuleSnapshot` (`worker/feed/schema.ts`): `{ module, tier, status: live|stale|down, fetchedAt, sourceUpdatedAt, attribution, items[], sources?, coverage? }`. Module dohvaća i parsira `FeedDO` (`worker/do/feed-do.ts`) na zahtjev, s jednim osvježavanjem u tijeku po modulu; posljednje valjane podatke čuva do `maxStale` u memoriji i u svojoj SQLite tablici `snapshot` (tijelo veće od 1,5 MB u R2 `feed/last-good/<id>.json`). Neovisni izvori unutar modula imaju vlastita vremena i statuse; njihova uspješna prazna kolekcija nije isto što i nedostupan izvor. Klijent i `/hitno` razlikuju nepoznato stanje od potvrde da nema upozorenja. Ako osvježavanje traje dulje od 3 s, zahtjev dobiva posljednju dobru kopiju označenu kao zastarjelu. Tablica TTL-ova je u `docs/izvori.md`.
+Svaki izvor je modul (`worker/feed/modules/*.ts`) koji dohvaća, parsira i normalizira u `ModuleSnapshot` (`worker/feed/schema.ts`): `{ module, tier, status: live|stale|down, fetchedAt, sourceUpdatedAt, attribution, items[], sources?, coverage? }`. Module dohvaća i parsira `FeedDO` (`worker/do/feed-do.ts`) na zahtjev, s jednim osvježavanjem u tijeku po modulu; posljednje valjane podatke čuva do `maxStale` u memoriji i u svojoj SQLite tablici `snapshot`. Neovisni izvori unutar modula imaju vlastita vremena i statuse; njihova uspješna prazna kolekcija nije isto što i nedostupan izvor. Klijent razlikuje nepoznato stanje od potvrde da nema upozorenja. Ako osvježavanje traje dulje od 3 s, zahtjev dobiva posljednju dobru kopiju označenu kao zastarjelu. Odgovor nosi `x-kajima-ttl`, pa ga usmjerivač drži na rubu točno koliko modul vrijedi. Tablica TTL-ova je u `docs/izvori.md`.
 
-Modula je od prosinca 2026. petnaest. Uz devet iz rujna i tri iz nadogradnje (`kultura-zg`, `programi`, `dhmz-hourly`) to su DHMZ-ov radarski kompozit oko Zagreba (`dhmz-radar`: uvjetni zahtjev `If-Modified-Since`, broj piksela kiše u kvadratu od 30 km preko preslikavanja iz `worker/data/radar-calibration.json`, isječak na `GET /api/radar/zagreb.png`), biometeorološka prognoza (`dhmz-bio`) i upozorenja na toplinske i hladne valove (`dhmz-waves`), sva tri razine `open` i bez objave na `/open`. Prerada iz prosinca 2026. uklonila je module `hak` i `prekidi`.
+Modula je petnaest. Uz devet iz rujna i tri iz nadogradnje (`kultura-zg`, `programi`, `dhmz-hourly`) to su DHMZ-ov radarski kompozit oko Zagreba (`dhmz-radar`: uvjetni zahtjev `If-Modified-Since`, broj piksela kiše u kvadratu od 30 km preko preslikavanja iz `worker/data/radar-calibration.json`, isječak na `GET /api/radar/zagreb.png`), biometeorološka prognoza (`dhmz-bio`) i upozorenja na toplinske i hladne valove (`dhmz-waves`). Modul `zet-rt` vozila ne dohvaća sam: usmjerivač ih uzima izravno iz memorije blizanca (`TwinDO.publishBytes`), a parser modula ostaje za testove i ugrađene podatke.
 
-Dvije razine: `open` (sigurnosni sloj `/hitno`, teaser zaslona, `/open/*`) ne traži ništa; `session` traži `Authorization: Bearer <dataToken>`. Token je `base64url(roomId).expiresAt.base64url(HMAC-SHA256(SESSION_SECRET, roomId|expiresAt))` i provjerava se bez ijednog poziva u DO, pa anketiranje s telefona ne budi ništa.
+Razina modula (`tier`) više ne traži nikakvu prijavu: nijedan zahtjev za podatke ne nosi token. Razina odlučuje samo o ponovnoj objavi: `/open/` objavljuje skupove navedene u `worker/open/catalog.ts` (`dhmz-cap`, `emsc`, `prometnice`, `ckan-geo`), i to samo iz modula razine `open`.
 
 ## Model kretanja vozila (blizanac, planovi `twin-engine` i `promet-krug-f`, 19. rujna 2026)
 
@@ -88,13 +205,13 @@ Matija, 12. rujna: oslanjamo se na rijetke podatke u stvarnom vremenu i pretpost
 
 *Posluženi popis stajališta.* Uz geometrijske veze stajališta na bridove (40 m, koje od motora ne čita nitko: ostaju smještaču dijagrama u `shared/motion/schema.ts` i mjerilu fantomskih zapisa u ponavljanju) svaka staza sada nosi `served` -- perone na kojima **vlastiti uzorci te staze stvarno staju**, po luku -- a svako stajalište nosi `terminal`. Motor (matcher, planer, registar, učenje, procjena brzine, objava) čita isključivo `served` kroz `stopsOnPath` iz `shared/motion/graph.ts`, pa više ne knjiži zadržavanje na peronu suprotnog smjera tri metra dalje ni na peronu druge linije na istim tračnicama. Na snimljenom danu 17. rujna takvih je fantomskih zapisa bilo **6.410 od 10.599**; sada ih je **0 od 11.004** (3.302 poslužena).
 
-*`graphHash`.* Ime samog grafa: sažetak nad uređenim bridovima onako kako ih nosi žica. Indeks brida znači nešto samo unutar jednog grafa, pa blizanac pri podizanju uspoređuje hash s hashom zapisanim u SQLite-u i, kad se razlikuje, **izbacuje sve naučeno po bridu i po čvoru** -- a od popravka I1 i nezapisanu minutu koja još stoji u retku stanja i prsten objavljenih planova, koji nosi stare indekse staza. Prazan hash je artefakt prije kruga F i računa se kao drugi graf.
+*`graphHash`.* Ime samog grafa: sažetak nad uređenim bridovima onako kako ih nosi žica. Indeks brida znači nešto samo unutar jednog grafa, pa blizanac pri podizanju uspoređuje hash s hashom zapisanim u SQLite-u i, kad se razlikuje, **izbacuje sve naučeno po bridu i po čvoru** -- a od popravka I1 i naučeno koje još čeka satno ispiranje te prsten objavljenih planova, koji nosi stare indekse staza. Prazan hash je artefakt prije kruga F i računa se kao drugi graf.
 
 *Imenovane iznimke gradnje* stoje u `scripts/gtfs-shapes-overrides.json`, svaka s razlogom i mjerom: `unreachableStops`, `servedGaps` i `longLegs` na feedu 000396 su prazni; `stopPositions` drži dva tramvajska perona Kvaternikova trga na položajima iz feeda 000395, jer ih feed 000396 smješta izvan Hrvatske; a `connectors` dodaju petnaest okretišnih spojeva i skretanja koje nijedan oblik ne crta. Dva spoja zatvaraju okretišne petlje na Mihaljevcu (14,66 m) i u Dubravi (1,36 m). Odlukom 25 (23. rujna 2026.) na feedu 000395 dodani su i spoj na Glavnom kolodvoru za linije 6 i 9 (6,79 m), skretanje sa zapadnog kolosijeka Ilice na Ulicu Republike Austrije na Trgu dr. F. Tuđmana za liniju 1 (36 m), bez kojeg se sintetičke staze linije 1 nisu mogle provesti do Zapadnog kolodvora, i okretišni spojevi od kraja dolaznog oblika do početka odlaznog, ravni ili s jednom međutočkom i najviše 300 m dugi, ondje gdje oblici stanu prije okretišne petlje koju tramvaj stvarno vozi; mjera je snimljeno kretanje tramvaja 21. rujna 2026. Feed 000396 crta oblike za vožnje kojima su prva tri spoja trebala (Glavni kolodvor, Trg dr. F. Tuđmana, Kvaternikov trg), pa su ta tri unosa uklonjena, a preostalo je dvanaest okretišnih spojeva. U drugom krugu (24. rujna 2026.) dodan je spoj okretišne petlje na Zapruđu za liniju 14 (128 m): tramvaji prolaze peron, voze istočno do stajanja iza nacrtanih tračnica i vraćaju se zapadnim kolosijekom na početak odlazne staze, što nijedan oblik ne crta. Spoj u petlji dopušten je samo unutar 300 m od jednog od dvaju perona petlje, a sintetička staza čiji završni peron leži dalje od tračnica reže se, kao i petlja, 70 m iza završnog perona. Bez unosa gradnja **pada**: predugi obilazak je u pravilu nedostajući čvor, ne ruta.
 
 `app/public/data/zet-trips.json` (R-TE16) je indeks vožnji: obrasci s redoslijedom stajališta i medijanom rasporednih sekundi između susjednih stajališta po satu, vožnje kodirane sažeto, blokovi. Oba artefakta dekodira `shared/motion/` (bez DOM-a), pa ih čitaju i Worker i klijent.
 
-**Blizanac** (`worker/do/twin-do.ts`, jedan Durable Object). Budi se vlastitim alarmom u ritmu feeda (zaglavlje + 10 s + 1,5 s, pod 3 s, iznad 12 s, čisti otkucaj kad feed zastane 30 s; `worker/twin/clock.ts`), dohvaća okvir uvjetnim zahtjevom (`If-None-Match`; 304 ili isto zaglavlje = nema novog dokaza), i u jednom otkucaju (`worker/twin/tick.ts`): slaže očitanja u trag svakog vozila (najnovije po vozilu, nedatirano očitanje datirano zaglavljem, nova vožnja = novi trag, 180 s tišine = izbačeno; očitanje s vremenom više od 30 s iza zaglavlja odbija se i broji (ZET to čini u zagrebačkoj ponoći), zaglavlje starije od prethodnog ili 30 s ispred nije novi okvir, a ažuriranja vožnji starija od 180 s tijekom zamrzavanja ističu), spaja `tripId` s indeksom (smjer, odredište, oblik, blok), **spaja na graf** (`shared/motion/match.ts`: kandidati su bridovi do 60 m, prvo bridovi na stazi vožnje, s kaznom 60 m za brid protiv posljednjeg pomaka, kaznom za nedostižnost preko 22 m/s × dt + 50 m i kaznom 40 m za točku iza idućeg stajališta iz `TripUpdate`; izvan staze tek nakon dvaju očitanja preko 60 m, izvan grafa nakon dvaju preko 150 m; tramvaj se spaja samo na staze vlastite linije, prvo na stazu svoje vožnje, nikad na stazu druge linije ni na stazu uzorka čija usluga toga dana ne vozi, a kad nijedna tračnica vlastite linije ne pristaje, tramvaj ostaje bez staze i crta se po očitanjima dok tračnice opet ne pristanu; autobusi se spajaju na svoje polilinije uz 25 m histereze i nikad na prugu; staza koja prolazi uz samu sebe, kružne linije i okretišta, nudi više najbližih točaka, pa smješteno vozilo bira među preklopima u dosegu posljednjeg luka, a pomak protiv smjera pruge je krivi preklop, R-TE45; od kruga F dva uzastopna takva pomaka umjesto toga **preokreću smjer staze** -- tramvaj koji se okrenuo na okretištu dok ZET još piše staru vožnju), procjenjuje **brzinu** (`speed.ts`, R-TE26, R-TE50, R-TE51: medijan posljednja tri pokretna razmaka čija su oba kraja izvan zone stajališta od 40 m, stajalište unutar razmaka od 25 s ili duljeg tereti jedno stajanje po tablici zadržavanja, a kad čistog razmaka nema govori najbrži od posljednja tri pokretna tempa), gradi **plan** (`plan.ts`, niže), provodi **registar redoslijeda** jednom nad svim tramvajima (`order.ts`, niže), zatim **ocjenu unatrag** (`hindsight.ts`, R-TE31: svako svježe očitanje mjeri se protiv planova objavljenih 10, 30 i 60 s ranije, greška po luku u razrede do 25, 50, 100, 200 i preko 200 m, a od kruga F i **po predznaku** -- `ahead_ge50`, `within50`, `behind_ge50` -- jednim skupnim upisom `twin_hindsight` i `twin_hindsight_sign` po otkucaju), pamti stanje u tri retka SQLite-a (R-TE32) i sirovi okvir u R2 (`vidikovac-feed`, sedam dana; Worker taj spremnik čita samo kroz `/api/snimka/v1/` i samo pod javnim prefiksom ponavljanja `archive/strike-2026-09/public/v1/`, nikad sirove okvire), i **objavljuje** modul `zet-rt`: samo vozila sa svježim položajem, izvan spremišta Dubrava i Ljubljanica i bez vožnje na kojoj stoje dulje od 30 min (tramvaj) odnosno 46 min (autobus), a `sources.zet.itemCount` je njihov broj; položaj svakog vozila je plan u trenutku zaglavlja (R-TE13), `motion` nosi stazu i čvorove plana (decimetri, cijele sekunde), `data` nosi smjer, odredište, oblik, iduće stajalište, kašnjenje, vlastitu brzinu, pouzdanost, stajanje i -- od kruga F -- **`behind`**, id vozila iza kojega je ovo vozilo u registru (R-TE1, R-TE2). Isti okvir nosi i ZET-ov glas: upozorenja NO_SERVICE koja imenuju vožnju, bez stajališta, daju popis `sources.zet.noServiceTrips` (vožnje koje ZET ne vozi i koje nijedno praćeno vozilo ne nosi, najviše 400), a oznaka `CANCELED` samo se broji i piše kao `data.tripStatus`, jer je 21. i 24. rujna 114 od 143 tako označenih vožnji vozilo po redu; brojači idu u `service.operator` (`cancelledTrips`, `noServiceAlerts`, `noticesAt`). **Stanje usluge** (`worker/twin/service.ts`, `sources.zet.service`): datoteka `zet-expect.json` kaže za svakih pet minuta koliko vozila i vožnji po liniji vozni red ima u prometu (kalendar je razriješen, a niz vožnji jednog bloka prekida stanka dulja od 30 min za tramvaj ili 46 min za autobus), a blizanac to uspoređuje s vozilima koja objavljuje, prema najmanjem očekivanom broju iz idućih deset minuta. Objavljuje `normal`, `reduced`, `silent` ili `unknown` uz viđeni i očekivani broj, omjer, pouzdanost i trajanje: `reduced` kad je omjer ispod 0,5 pet minuta ili je jedan prijevoz ispod 0,4, `silent` kad je viđeno najviše 10 % očekivanog ili dva vozila, što god je veće, deset minuta, izlaz iz `silent` na 0,25 nakon tri minute, povratak na `normal` na 0,7 (svaki prijevoz na 0,6) nakon pet minuta; ispod 20 očekivanih vozila nema presude (`below-min`), a okvir stariji od 180 s zadržava stanje i briše mjerila vremena, pa zamrznut feed nikad ne izgleda kao prazan grad. Stanje stoji uz svježinu izvora i ne imenuje uzrok. Predmemorija modula vrijedi do idućeg otkucaja (`validUntil`, R-TE4); status snimke je zdravlje blizanca, ZET-ova tišina piše se u `sources.zet` (R-TE5). Vozni red daje dionicama vrijeme po satu (`times.ts`); nula stajanja u ZET-ovu redu znači "nepoznato", pa se zadano stajanje knjiži iz dionice (R-TE34). **Učenje** (`shared/motion/learn.ts`, R-TE39 do R-TE44): svaki otkucaj iz svježih očitanja tramvaja izvlači dokaze -- vožnju po bridu iz para čistih očitanja (oba izvan zone stajališta, bez perona između) i stajanje iz niza očitanja na stajalištu omeđenog čistima, kojemu se odbije putovanje ocijenjeno po naučenim bridovima ili po vlastitoj združenoj vožnji vozila (nikad po jednom kratkom paru) -- i broji ih u logaritamske histograme od 32 razreda (1 do 1800 s) po bridu, stajalištu odnosno čvoru, satu i vrsti dana; planer čita gdje je ćelija punija od deset uzoraka (tanka ćelija posuđuje od druge vrste dana, pa susjednih sati), inače vozni red; nakupljena minuta ide u SQLite (`edge_time`, `stop_dwell`, `node_wait`) jednom u minuti u jednoj transakciji, a do tada putuje u retku stanja, pa izbacivanje objekta ništa ne gubi.
+**Blizanac** (`worker/do/twin-do.ts`, jedan Durable Object). Budi se vlastitim alarmom svakih 10 s na mreži iz `worker/twin/poll.ts` (vidi "Ritam"), dohvaća okvir uvjetnim zahtjevom (`If-None-Match`; 304 ili isto zaglavlje = nema novog dokaza), i u jednom otkucaju (`worker/twin/tick.ts`): slaže očitanja u trag svakog vozila (najnovije po vozilu, nedatirano očitanje datirano zaglavljem, nova vožnja = novi trag, 180 s tišine = izbačeno; očitanje s vremenom više od 30 s iza zaglavlja odbija se i broji (ZET to čini u zagrebačkoj ponoći), zaglavlje starije od prethodnog ili 30 s ispred nije novi okvir, a ažuriranja vožnji starija od 180 s tijekom zamrzavanja ističu), spaja `tripId` s indeksom (smjer, odredište, oblik, blok), **spaja na graf** (`shared/motion/match.ts`: kandidati su bridovi do 60 m, prvo bridovi na stazi vožnje, s kaznom 60 m za brid protiv posljednjeg pomaka, kaznom za nedostižnost preko 22 m/s × dt + 50 m i kaznom 40 m za točku iza idućeg stajališta iz `TripUpdate`; izvan staze tek nakon dvaju očitanja preko 60 m, izvan grafa nakon dvaju preko 150 m; tramvaj se spaja samo na staze vlastite linije, prvo na stazu svoje vožnje, nikad na stazu druge linije ni na stazu uzorka čija usluga toga dana ne vozi, a kad nijedna tračnica vlastite linije ne pristaje, tramvaj ostaje bez staze i crta se po očitanjima dok tračnice opet ne pristanu; autobusi se spajaju na svoje polilinije uz 25 m histereze i nikad na prugu; staza koja prolazi uz samu sebe, kružne linije i okretišta, nudi više najbližih točaka, pa smješteno vozilo bira među preklopima u dosegu posljednjeg luka, a pomak protiv smjera pruge je krivi preklop, R-TE45; od kruga F dva uzastopna takva pomaka umjesto toga **preokreću smjer staze** -- tramvaj koji se okrenuo na okretištu dok ZET još piše staru vožnju), procjenjuje **brzinu** (`speed.ts`, R-TE26, R-TE50, R-TE51: medijan posljednja tri pokretna razmaka čija su oba kraja izvan zone stajališta od 40 m, stajalište unutar razmaka od 25 s ili duljeg tereti jedno stajanje po tablici zadržavanja, a kad čistog razmaka nema govori najbrži od posljednja tri pokretna tempa), gradi **plan** (`plan.ts`, niže), provodi **registar redoslijeda** jednom nad svim tramvajima (`order.ts`, niže), zatim **ocjenu unatrag** (`hindsight.ts`, R-TE31: svako svježe očitanje mjeri se protiv planova objavljenih 10, 30 i 60 s ranije, greška po luku u razrede do 25, 50, 100, 200 i preko 200 m, a od kruga F i **po predznaku** -- `ahead_ge50`, `within50`, `behind_ge50` -- jednim skupnim upisom `twin_hindsight` i `twin_hindsight_sign` po otkucaju), drži stanje u memoriji, a svake dvije minute zapisuje seriju sirovih okvira i kontrolnu točku u R2 `kajima-recordings` (vidi "R2"; nijedna ruta ne čita sirove okvire), i **objavljuje** modul `zet-rt`, koji usmjerivač čita kroz `publishBytes`: samo vozila sa svježim položajem, izvan spremišta Dubrava i Ljubljanica i bez vožnje na kojoj stoje dulje od 30 min (tramvaj) odnosno 46 min (autobus), a `sources.zet.itemCount` je njihov broj; položaj svakog vozila je plan u trenutku zaglavlja (R-TE13), `motion` nosi stazu i čvorove plana (decimetri, cijele sekunde), `data` nosi smjer, odredište, oblik, iduće stajalište, kašnjenje, vlastitu brzinu, pouzdanost, stajanje i -- od kruga F -- **`behind`**, id vozila iza kojega je ovo vozilo u registru (R-TE1, R-TE2). Isti okvir nosi i ZET-ov glas: upozorenja NO_SERVICE koja imenuju vožnju, bez stajališta, daju popis `sources.zet.noServiceTrips` (vožnje koje ZET ne vozi i koje nijedno praćeno vozilo ne nosi, najviše 400), a oznaka `CANCELED` samo se broji i piše kao `data.tripStatus`, jer je 21. i 24. rujna 114 od 143 tako označenih vožnji vozilo po redu; brojači idu u `service.operator` (`cancelledTrips`, `noServiceAlerts`, `noticesAt`). **Stanje usluge** (`worker/twin/service.ts`, `sources.zet.service`): datoteka `zet-expect.json` kaže za svakih pet minuta koliko vozila i vožnji po liniji vozni red ima u prometu (kalendar je razriješen, a niz vožnji jednog bloka prekida stanka dulja od 30 min za tramvaj ili 46 min za autobus), a blizanac to uspoređuje s vozilima koja objavljuje, prema najmanjem očekivanom broju iz idućih deset minuta. Objavljuje `normal`, `reduced`, `silent` ili `unknown` uz viđeni i očekivani broj, omjer, pouzdanost i trajanje: `reduced` kad je omjer ispod 0,5 pet minuta ili je jedan prijevoz ispod 0,4, `silent` kad je viđeno najviše 10 % očekivanog ili dva vozila, što god je veće, deset minuta, izlaz iz `silent` na 0,25 nakon tri minute, povratak na `normal` na 0,7 (svaki prijevoz na 0,6) nakon pet minuta; ispod 20 očekivanih vozila nema presude (`below-min`), a okvir stariji od 180 s zadržava stanje i briše mjerila vremena, pa zamrznut feed nikad ne izgleda kao prazan grad. Stanje stoji uz svježinu izvora i ne imenuje uzrok. Predmemorija modula vrijedi do idućeg otkucaja (`validUntil`, R-TE4); status snimke je zdravlje blizanca, ZET-ova tišina piše se u `sources.zet` (R-TE5). Vozni red daje dionicama vrijeme po satu (`times.ts`); nula stajanja u ZET-ovu redu znači "nepoznato", pa se zadano stajanje knjiži iz dionice (R-TE34). **Učenje** (`shared/motion/learn.ts`, R-TE39 do R-TE44): svaki otkucaj iz svježih očitanja tramvaja izvlači dokaze -- vožnju po bridu iz para čistih očitanja (oba izvan zone stajališta, bez perona između) i stajanje iz niza očitanja na stajalištu omeđenog čistima, kojemu se odbije putovanje ocijenjeno po naučenim bridovima ili po vlastitoj združenoj vožnji vozila (nikad po jednom kratkom paru) -- i broji ih u logaritamske histograme od 32 razreda (1 do 1800 s) po bridu, stajalištu odnosno čvoru, satu i vrsti dana; planer čita gdje je ćelija punija od deset uzoraka (tanka ćelija posuđuje od druge vrste dana, pa susjednih sati), inače vozni red; nakupljeni dokazi idu u SQLite jednom na sat, kao particije tablice `learned` (`edge`, `stop` i `node`, po vrsti dana i satnom pojasu; `worker/twin/learned-store.ts`), a do tada žive u memoriji i u kontrolnoj točki, pa izbacivanje objekta ništa ne gubi.
 
 **Planer** (`plan.ts`, R-TE27/R-TE29/R-TE46 do R-TE49, F11): čvorovi (t, s) monotoni u oboje, 20 s unatrag i 90 s unaprijed, sidro u posljednjem spoju; do idućeg stajališta po ZET-ovu vremenu ako je unutar [0,5×, 2×] kinematičke procjene, inače vlastitom brzinom prvih 15 s pa očekivanim vremenom dionice; stajanje po tablici zadržavanja; vozilo koje stoji izvan perona stoji još otprilike koliko je stajalo; stajanje koje je prešlo predviđeno završava otkucaj kasnije; vožnja čiji red polaska nije došao čeka; kraj staze je okretište na kojem se čeka promjena vožnje; kad vozilo u feedu šuti dulje od 30 s, plan zadržava vozilo na idućem stajalištu i ne vodi dalje (T8), a pouzdanost linearno pada do nule na 180 s, kad se vozilo izbacuje. Krug F mijenja pet stvari, sve u smjeru pravila "radije iza":
 
@@ -113,7 +230,7 @@ Matija, 12. rujna: oslanjamo se na rijetke podatke u stvarnom vremenu i pretpost
 - **Prestaje na tri načina**: dvoje izađu jedno drugome s tračnica; sljedbenikovo očitanje je ispred vođina više nego što ijedna zamjena može objasniti (`SWAP_LIMIT_M` = 300 m -- odnos koji je prestao značiti, jer je vođa pod istim brojem vozila počeo iduću vožnju); ili vođa **ustupi**, nakon `CONCESSION_FIXES` = 3 svježa sljedbenikova očitanja ispred vođe, uz vođu do `CONCESSION_NEAR_STOP_M` = 40 m od poslužena stajališta ili kraja staze -- nigdje drugdje tramvaj ne silazi s jednog kolosijeka. Sljedbenik čije je očitanje **izašlo s dijeljene dionice ispred** vođe je presudan odmah (decisive swap).
 - **Ponovno zavođenje**: sljedbenik kojemu se u međuvrijeme umetnuo bliži tramvaj ne preokreće odnos nego se prijavljuje iza tramvaja neposredno ispred sebe, čiji razmak doista veže.
 - **Provedba mete registar vođa-prvo**, jednom, i ne ovisi o redoslijedu kojim su tragovi stigli (korijeni se uzimaju po najstarijem očitanju, pa po id-u; prsten odnosa prekida se na najmlađem). **Zadržavanje** (hold) sljedbenika spušta na jednu duljinu tramvaja iza vođe, ali **nikad iza sljedbenikova vlastitog očitanja**. **Guranje** (push) podiže čvorove ustajalog vođe samo u trenucima **na ili poslije** sljedbenikova očitanja -- to očitanje je donja granica za vođu *od tada nadalje*, a ne ranije, pa se vođino sidro ne miče (D6). Guranja idu prva, najdublji sljedbenik naprijed, pa tek onda zadržavanja.
-- Svjedok para pada nakon `WITNESS_TTL_S` = 60 s; inače bi dan vrijedan svakog tramvaja koji je prošao pokraj svakog drugog jahao u retku stanja bez svrhe. Vozilo koje šuti dulje od `SILENT_AFTER_S` = 20 s nikoga ne sputava. Autobusi su izuzeti jer pretječu.
+- Svjedok para pada nakon `WITNESS_TTL_S` = 60 s; inače bi dan vrijedan svakog tramvaja koji je prošao pokraj svakog drugog jahao u stanju blizanca bez svrhe. Vozilo koje šuti dulje od `SILENT_AFTER_S` = 20 s nikoga ne sputava. Autobusi su izuzeti jer pretječu.
 
 Što je registar napravio u otkucaju ide na `/stats` pod `twin_order` (dim1 `established` | `dropped` | `hold` | `push` | `concession` | `swap`, dim2 vrsta). Stojeći broj odnosa je mjerilo, ne događaj, pa ostaje izvan tog zbroja.
 
@@ -127,13 +244,13 @@ Ručna tablica je **`app/public/data/stop-dwell-overrides.json`**, imovina koja 
 
 **Provjera mirovanja i pristranost preživjelih.** Uzorak zadržavanja se broji samo kad su barem dva očitanja u zoni perona i barem jedno od njih miruje. To odbija dvije različite stvari, a samo je jedna od njih bila greška: dokazan prolazak pokraj perona (dva ili više očitanja, sva u pokretu) doista nije zadržavanje, ali kandidat sa **samo jednim** očitanjem u zoni je dvosmislen -- a pri ZET-ovu osvježavanju dva od tri baš **kratko** zadržavanje najčešće ostavi jedno očitanje. Uzorci koji prežive zato naginju na dugu stranu, pa ih tablica čita još i na kvantilu 0,9: dvije pristranosti u istom smjeru. Na cijelom snimljenom danu to je 4.150 dvosmislenih od 62.608 kandidata (6,6 %); mjera stoji u `docs/history/kaj-verification.md`, a ispravak (procjenitelj koji zna da su podaci cenzurirani) je posao idućeg kruga.
 
-**Klijent** (`app/src/motion/integrator.ts`, R-TE35) ne procjenjuje: čita plan i geometriju (stazu iz artefakta, autobusnu poliliniju ili slobodnu ravninu) i svaku sliku konvergira iscrtani luk prema planu u tom trenutku, nikad skokom (τ 1,5 s naprijed; mrtva zona 1 m; smirivanje max(6, 1,5 × v) m/s pod 50 m razmaka, sustizanje max(8, 2 × v) iznad; jedna slika integrira najviše 1,0 s, koliko traje otkucaj petlje za smanjeno kretanje). Od kruga F **nema povratne τ**: meta iza oznake je **držanje** (`Drawn.holding`) dok plan ne sustigne oznaku, jer i najblaže vraćanje unatrag je vozilo nacrtano u krivom smjeru. Strop sljedbenika više ne dolazi iz planova ove slike nego **sa žice**: `behind` kaže koga je blizanac upisao ispred, pa oznaka ostaje jednu duljinu tramvaja iza vođe na **svim** stazama koje dijele tračnice, a ne samo na jednoj geometriji; strop se čita preslikavanjem luka koje zna za preklope (`mapArcNear`), pa staza koja istim bridom prolazi dvaput ne može zamrznuti sljedbenika krug iza. Vođa sa žice koji je više od `SWAP_LIMIT_M` iza sljedbenikova vlastitog plana ispušta se, a registar `behind` povlači isti otkucaj kad odnos prestane. Pouzdanost je blizančeva, oslabljena starošću plana; smjer je tangenta staze iznad 0,3; izbacivanje na 180 s. Klijent odbacuje položaj s vremenom više od 30 s nakon vremena izvora vlastite snimke (nikad ga ne uspoređuje sa satom uređaja), a popis na zaslonu izbacuje položaje istim pravilom od 180 s kao telefon. Glas po stanju čita `shared/city/service-state.ts` (`serviceStateOf`, `departureVoice`, `routeConfirmed`): u `loading`, `normal` i `unknown` sve je kao prije; u `down` i `unconfirmed` (izvor stariji od 180 s, držano 60 s) zaglavlje nema polazak ni prvi i zadnji tramvaj, a karta nosi napomenu; u `silent` isto, a rečenica o broju vozila ide prva; u `reduced` rečenicu o polasku smije imati samo polazak uživo ili linija koju stanje potvrđuje (udio vozila linije najmanje 0,5), a rečenica o broju vozila ide prva; vlakovi i BAJS idu naprijed. Retci se ne mijenjaju (siv sat, bez riječi), a redak uživo ostaje uživo u svakom stanju osim `down` i `unconfirmed`. Prije nego artefakt stigne crta se blizančev položaj i miruje. Oba iscrtavanja (MapLibre karta `app/src/map/*`, dvoplatna shema `app/src/motion/schematic*.ts`) i kartice čitaju isti `Drawn`; kartica piše "smjer {odredište}" i "sljedeće stajalište {ime}" iz spoja (R-TE38), a rečenica ispod sheme glasi: "Položaj je izračunat iz vlastitih očitanja svakog vozila, geometrije pruge i voznog reda; ZET ne objavljuje smjer ni brzinu." Anketiranje: promet svakih 10 s poravnato s `validUntil` (1,5 s poslije) ili s fazom feeda (+3,5 s), ostali moduli svojim ritmom od 30 s (R-TE4); klijent zadržava kretanje na snimci `stale`, miruje samo na `down` (R-TE5).
+**Klijent** (`app/src/motion/integrator.ts`, R-TE35) ne procjenjuje: čita plan i geometriju (stazu iz artefakta, autobusnu poliliniju ili slobodnu ravninu) i svaku sliku konvergira iscrtani luk prema planu u tom trenutku, nikad skokom (τ 1,5 s naprijed; mrtva zona 1 m; smirivanje max(6, 1,5 × v) m/s pod 50 m razmaka, sustizanje max(8, 2 × v) iznad; jedna slika integrira najviše 1,0 s, koliko traje otkucaj petlje za smanjeno kretanje). Od kruga F **nema povratne τ**: meta iza oznake je **držanje** (`Drawn.holding`) dok plan ne sustigne oznaku, jer i najblaže vraćanje unatrag je vozilo nacrtano u krivom smjeru. Strop sljedbenika više ne dolazi iz planova ove slike nego **sa žice**: `behind` kaže koga je blizanac upisao ispred, pa oznaka ostaje jednu duljinu tramvaja iza vođe na **svim** stazama koje dijele tračnice, a ne samo na jednoj geometriji; strop se čita preslikavanjem luka koje zna za preklope (`mapArcNear`), pa staza koja istim bridom prolazi dvaput ne može zamrznuti sljedbenika krug iza. Vođa sa žice koji je više od `SWAP_LIMIT_M` iza sljedbenikova vlastitog plana ispušta se, a registar `behind` povlači isti otkucaj kad odnos prestane. Pouzdanost je blizančeva, oslabljena starošću plana; smjer je tangenta staze iznad 0,3; izbacivanje na 180 s. Klijent odbacuje položaj s vremenom više od 30 s nakon vremena izvora vlastite snimke (nikad ga ne uspoređuje sa satom uređaja), a popis vozila izbacuje položaje istim pravilom od 180 s. Glas po stanju čita `shared/city/service-state.ts` (`serviceStateOf`, `departureVoice`, `routeConfirmed`): u `loading`, `normal` i `unknown` sve je kao prije; u `down` i `unconfirmed` (izvor stariji od 180 s, držano 60 s) zaglavlje nema polazak ni prvi i zadnji tramvaj, a karta nosi napomenu; u `silent` isto, a rečenica o broju vozila ide prva; u `reduced` rečenicu o polasku smije imati samo polazak uživo ili linija koju stanje potvrđuje (udio vozila linije najmanje 0,5), a rečenica o broju vozila ide prva; vlakovi i BAJS idu naprijed. Retci se ne mijenjaju (siv sat, bez riječi), a redak uživo ostaje uživo u svakom stanju osim `down` i `unconfirmed`. Prije nego artefakt stigne crta se blizančev položaj i miruje. Oba iscrtavanja (MapLibre karta `app/src/map/*`, dvoplatna shema `app/src/motion/schematic*.ts`) i kartice čitaju isti `Drawn`; kartica piše "smjer {odredište}" i "sljedeće stajalište {ime}" iz spoja (R-TE38), a rečenica ispod sheme glasi: "Položaj je izračunat iz vlastitih očitanja svakog vozila, geometrije pruge i voznog reda; ZET ne objavljuje smjer ni brzinu." Anketiranje: promet svakih 10 s poravnato s `validUntil` (1,5 s poslije) ili s fazom feeda (+3,5 s), ostali moduli svojim ritmom od 30 s (R-TE4); klijent zadržava kretanje na snimci `stale`, miruje samo na `down` (R-TE5).
 
 **Provjera.** Jedinični testovi na sintetičkom koridoru sa simulatorom (`test/motion/simulator.ts`): šest tramvaja, 20 minuta, šum 8 m, 2 od 3 osvježenja po otkucaju, kašnjenje 2 do 25 s -- 0 pretjecanja, 0 vožnji unatrag, smjer poznat nakon prvog očitanja, svaki prvi plan u pokretu, ocjena unatrag na 30 s p95 41 m (R-TE30; 32 m prije kruga E, jer simulator vozi točno po voznom redu pa nagrađuje red i kažnjava vlastitu brzinu, obrnuto od živog feeda). Mjera od zapisa za promjene motora je ponavljanje **snimljenog dana** kroz pravi `runTick` (R-TE53), ne simulator: krug F vodi svaki zahvat kroz istih 7.972 okvira 17. rujna i uspoređuje ishod s polaznom tablicom, a uz blizančeve brojke mjeri i ono što bi gledatelj vidio -- slike unatrag, vidljiva križanja, udio držanja -- vozeći pravi integrator nad upravo objavljenim teretima. Radni testovi voze cijele otkucaje blizanca kroz `runDurableObjectAlarm`, uključujući hladno podizanje registra i pad naučenog pri promjeni `graphHash`-a. `/stats` pokazuje otkucaje po ishodu (`twin_tick`), ocjenu unatrag po horizontu, razredu i predznaku (`twin_hindsight`, `twin_hindsight_sign`), rad registra (`twin_order`), zahvate planera (`twin_plan`), tablicu zadržavanja i čekanja na križanjima, te provjeru statičnog GTFS-a (`static_watch`, R-TE18). Mjerenja i pragovi kruga F stoje u `docs/history/kaj-verification.md`.
 
 | Konstanta | Vrijednost | Razlog |
 |---|---|---|
-| Otkucaj / jastuk / pod / strop / zastoj (`worker/twin/clock.ts`) | 10 / 1,5 / 3 / 12 / 30 s | ZET objavljuje svakih 10 s i datoteka se pojavi unutar sekunde od svog zaglavlja; pod čuva izvor od naleta ponovljenih alarma, strop od zaglavlja s krivim satom, zastoj vraća čisti ritam kad zaglavlje više ništa ne govori. |
+| Otkucaj / faza / prvi odmak / najdulji odmak (`worker/twin/poll.ts`) | 10 / 5 / 30 s / 15 min | ZET objavljuje svakih 10 s. Faza od 5 s drži blizanca pet sekundi iza starog sakupljača, pa nikad ne pitaju ZET u istoj sekundi. Neuspjeli dohvat odmiče se eksponencijalno od 30 s do 15 min, a ZET-ov `Retry-After` uvijek ima prednost. `ZET_POLL_INTERVAL_MS` smije produljiti otkucaj do 30 s, u koracima od 5 s. |
 | `SUPPORTED_VERSION` (`network.ts`) | 3 | Artefakt iz druge gradnje nikad se ne smije dekodirati kao artefakt podržane verzije; verzija 3 nosi posluženi popis, `terminal` i `graphHash`. Zastarjela predmemorirana kopija pada glasno (`NetworkVersionError`), ne tiho krivo pročitana. |
 | `SERVED_STOP_MAX_METRES` / `TERMINUS_STOP_MAX_METRES` / `TERMINUS_TRIM_STOPS` (`scripts/gtfs-shapes.mjs`) | 60 / 200 m / 2 | Geometrijskih 40 m odgovara na pitanje "pokraj kojih perona ovaj kolosijek prolazi" i mora ostati usko; posluženih 60 m odgovara na "gdje sjedi vlastiti peron ove linije", što je feed već razriješio (Olipska 251_2 je 42,8 m od tračnica svih četiriju linija koje ondje staju). Okretišni peron koji vozi samo ta linija u feedu nema vlastiti oblik (linija 1 na Zapadnom kolodvoru, 168 m iza zadnje nacrtane tračnice), pa prvo i zadnje stajalište smiju do 200 m; unutarnje stajalište tako daleko je greška podataka i ruši gradnju. Staza smije odbaciti najviše dva stajališta po kraju. |
 | `HOP_DETOUR_FACTOR` + `HOP_DETOUR_EXCESS_METRES` (`scripts/gtfs-shapes.mjs`) | 2× + 500 m | Nad 984 hopa feeda 000395 usmjereni lanac je najviše 1,78× zračne linije i najviše 189 m dulji; devet koji ispadnu 4,2 do 6,4× i 1,5 do 2,7 km dulji su sve jedno te isto -- graf nema čvor ondje gdje linija skreće. Preko oba praga gradnja traži imenovani unos s razlogom. |
@@ -157,7 +274,7 @@ Ručna tablica je **`app/public/data/stop-dwell-overrides.json`**, imovina koja 
 | `HEADWAY_M` / `SILENT_AFTER_S` (`order.ts`) | duljina tramvaja + 3 m = 35 m / 20 s | Jedan tramvaj plus odbojnici: `VEHICLE_LENGTH_M.tram` (32 m) i 3 m, koliko je Crotramov niskopodni dulji preko odbojnika. Vrijednost je ostala 35, pa ponavljanje ne zna za promjenu. Vozilo koje šuti dva otkucaja feeda ima ustajao dokaz i nikoga ne sputava. |
 | `ORDER_ESTABLISH_M` / `ORDER_WITNESSES` (`order.ts`, E3) | 60 m / 2 | ZET-ov GPS pada unutar tridesetak metara od tračnice na kojoj je, pa je 60 m dva rasipanja i šum ne može izmisliti redoslijed između dvaju tramvaja koji stoje nos uz rep. Jedno čitanje je čitanje, dva uzastopna su dokaz: pisanje iz jednog čitanja je upravo ono lepršanje koje je stari parni zakon proizvodio svaki put kad bi se dva plana križala (D5). |
 | `CONCESSION_FIXES` / `CONCESSION_NEAR_STOP_M` / `SWAP_LIMIT_M` (`order.ts`, R-TE52) | 3 / 40 m / 300 m | Tri proturječna svježa sljedbenikova očitanja uz posluženo stajalište ili kraj staze su stvarna zamjena: nigdje drugdje tramvaj ne silazi s jednog kolosijeka. Odnos u kojem je sljedbenikovo očitanje više od dva razmaka stajališta ispred vođina nije zamjena nego odnos koji je prestao značiti (vođa je pod istim brojem vozila počeo iduću vožnju na početku kruga), pa se odbacuje i uspostavlja iznova -- na živom feedu je sljedbenik šest kilometara dalje ovako bio zadržavan na luku nula minutama (16. rujna). |
-| `WITNESS_TTL_S` (`order.ts`) | 60 s | Svjedoci moraju biti **uzastopna** svježa očitanja, pa stariji ionako ne može ničemu doprinijeti; bez ovoga bi dan vrijedan svakog tramvaja koji je ikad prošao pokraj svakog drugog jahao u retku stanja bez svrhe. |
+| `WITNESS_TTL_S` (`order.ts`) | 60 s | Svjedoci moraju biti **uzastopna** svježa očitanja, pa stariji ionako ne može ničemu doprinijeti; bez ovoga bi dan vrijedan svakog tramvaja koji je ikad prošao pokraj svakog drugog jahao u stanju blizanca bez svrhe. |
 | Ocjena unatrag: prsten planova / horizonti / razredi / razredi po predznaku (`hindsight.ts`) | 7 / 10, 30, 60 s / <25, <50, <100, <200, ≥200 m / ±50 m | Sedam planova pokriva minutu; horizonti su jedan, tri i šest otkucaja; razredi su ono što oko na karti razlikuje. Pojas od 50 m za predznak je isti prag na kojem se "ispred" i "iza" prestaju čitati kao ista oznaka. |
 | Integrator: τ naprijed / mrtva zona / smirivanje / sustizanje / slika / razmak (`app/src/motion/integrator.ts`) | 1,5 s / 1 m / max(6, 1,5 v) / max(8, 2 v) / 1,0 s / 35 m | Naprijed je nastavak vožnje; **povratne konstante nema** -- meta iza oznake je držanje, jer je i najblaže vraćanje vozilo nacrtano u krivom smjeru. Ispod metra nema što ispravljati (meta klizi, pa mrtva zona čuva samo titraj zaokruživanja); oznaka mora sustizati metu koja se i sama giba, a iznad 50 m razmaka strop raste da se zaostatak zatvori u otprilike jednom anketnom razmaku. Slika dulja od sekunde je zaustavljena petlja (skrivena kartica, parkirana pozornica), a ne vrijeme koje treba nadoknaditi odjednom -- granica je otkucaj petlje za smanjeno kretanje i mora ostati baš to, inače bi taj put svakim otkucajem ostajao sve dalje iza plana. Sljedbenik ostaje jednu duljinu tramvaja iza vođe **sa žice** i na klijentu. |
 | Anketiranje: otkucaj / jastuk faze / jastuk `validUntil` / ostali moduli (`app/src/motion/loop.ts`, `dashboard.ts`) | 10 s / 3,5 s / 1,5 s / 30 s | Klijent slijeće poslije blizanca i ruba; jedini zahtjev koji nosi nove dokaze ubrzava, ostali ne (R-TE4). |
@@ -213,10 +330,7 @@ vozila su na odvojenim platnima; statika se ne crta ponovno za svaku sliku.
 fokusa između geografskog i novog koordinatnog sustava. Izbor na shemi
 otvara postojeći list prijevoza, ne dijalog. Nazivi koriste Manrope i postaju
 vidljivi od 1,4 CSS px po jedinici izvornika (oko 11px za izvornih 7,92).
-Javni zaslon s prikazom sheme pokazuje cijelu mrežu u jednom kadru, s
-nazivima iz nacrta od najmanje 28px, onoliko koliko ih stane bez
-preklapanja: najprije okretišta, zatim stajališta na kojima staje najviše
-linija. Telefon kadrira svoje stajalište na čitljivoj skali, s podom naziva
+Telefon kadrira svoje stajalište na čitljivoj skali, s podom naziva
 24px; bez prepoznatog stajališta pokazuje cijelu mrežu bez naziva. Početni kadar
 obuhvaća zadržanu geometriju, ne praznine uklonjenog zaglavlja i legende.
 Povlačenje, pinch, kotačić i dvostruki dodir rade kroz Pointer Events;
@@ -224,8 +338,7 @@ Povlačenje, pinch, kotačić i dvostruki dodir rade kroz Pointer Events;
 biraju vozila. Skala je ograničena na početni fit do 8× fit, bez inercije.
 
 Preferencija `kajima:map-mode:v1` vrijedi samo na uređaju (`map` ili `schema`,
-zadano `map`). Na zaslonu `?prikaz=shema|karta` ima prednost i preživljava
-čišćenje jednokratnog fragmenta. Promet mijenja map-slot, oslobađa stari
+zadano `map`). Promet mijenja map-slot, oslobađa stari
 renderer i pamti zadnju geografsku kameru. Shema i imovina sheme učitavaju
 se dinamički; lagano ih nikada ne dohvaća. Kad kretanje na žici nazove drugi
 graf (`graphHash`) od grafa na kojem se crta, karta i shema jednako postupaju:
@@ -233,19 +346,15 @@ brišu oznake, ponovno dohvaćaju mrežni artefakt mimo predmemorije i nove luko
 crtaju tek na novom grafu; neuspjeli dohvat ostaje prazan i ponavlja se sa
 sljedećom anketom. Kvart se otvara kao zasebni pogled,
 bez stalne druge karte uz radni prostor. `stale` nastavlja plan, samo `down` zaustavlja
-slike; pauza sesije i uništavanje čiste petlju, događaje i zakašnjele dohvate.
+slike; uništavanje pogleda čisti petlju, događaje i zakašnjele dohvate.
 
 ### Kako se vozila i nazivi crtaju (krug F)
 
 **Brojčane oznake i skupine.** Ispod zumiranja `PILL_ZOOM` = 12,5 vozilo je točkica u boji svoje vrste;
 od tog zumiranja svako vozilo nosi svoj broj, i **nikad ne ostaje bez broja**. Na karti je `icon-allow-overlap`
 uključen na svakom zumiranju, pa MapLibreov sudarni prolaz nijednu oznaku ne odbacuje, a nazivi se crtaju
-ispod oznaka vozila. Na telefonu i računalu uključen je i `icon-ignore-placement`, pa nijedna oznaka ne gura
-naziv stajališta s karte. Na javnom zaslonu (odluka 17) oznake vozila zadržavaju svoje mjesto: naziv
-stajališta ili mjesta najprije se premjesti na drugu stranu točke, a ako ni ondje nema mjesta, skloni se dok
-vozilo ne prođe. Naziv koji se vrati ostaje na karti najmanje dvije sekunde, osim ako vozilo prekrije taj naziv, a
-naziv koji se skloni ne vraća se prije isteka jedne sekunde (odluka 19). Naziv mjesta samog zaslona uvijek je
-na karti, ispod oznaka vozila, a ostali nazivi ustupaju mjesto tom nazivu. Broj u krugu stanice BAJS ostaje na svojem mjestu, a oznaka vozila koja prolazi preko
+ispod oznaka vozila. Uključen je i `icon-ignore-placement`, pa nijedna oznaka ne gura
+naziv stajališta s karte. Broj u krugu stanice BAJS ostaje na svojem mjestu, a oznaka vozila koja prolazi preko
 kruga na trenutak prekrije taj broj. Ono što gužvu drži čitljivom je **skupina**:
 prije nego što se izvor gurne u kartu, oznake čije se kutije na zaslonu preklapaju (`app/src/motion/pills.ts`,
 unija-nalaz uz `CLUSTER_PADDING_PX` = 2 px oko svake kutije) spajaju se u jedno obilježje s natpisom
@@ -257,15 +366,13 @@ broj skrivenih linija („+n”) ne piše nikad. Dulji natpis, kakav imaju velik
 redak na razdjelniku „·” i, po potrebi, u treći, tako da su svi retci podjednako široki, a kapsula je za svaki dodatni
 redak viša, s istim zaobljenim uglovima (odluka 23: `PILL_MAX_LINES` = 3, ukupno do 120 znakova). U tablici stajališta
 tri retka treba samo Črnomerec, s 23 autobusne linije (91 znak), i sve stanu. Tek natpis koji ne stane ni u tri retka
-zadržava cijele linije koje stanu, redom, a ostale izostavlja. Tramvaj nosi pločicu s jedva zaobljenim uglovima, a autobus kapsulu (pravilo značke iz signage.css:
-najprije na javnom zaslonu, D4, od rujna 2026. na svakoj karti i u čipovima legende nad kartom, `map.css`), a na
-javnom zaslonu kutije skupina računaju se na zaslonovoj skali oznaka, pa se ne spajaju na pola stvarne udaljenosti.
+zadržava cijele linije koje stanu, redom, a ostale izostavlja. Tramvaj nosi pločicu s jedva zaobljenim uglovima, a autobus kapsulu (pravilo značke, od rujna 2026. na svakoj karti i u čipovima legende nad kartom, `map.css`).
 Shema crta iste oznake u istoj tinti (`schema-map.ts` čita `PILL_INKS` iz istog modula i predaje tintu slikaru u `schema-paint.ts`), s istim
 pravilom skupina i s prstenom oko skupine.
 
 **Nos smjera** crta se samo u vlastitom pojasu, između `NOSE_MIN_ZOOM` = 14,5 i `NOSE_MAX_ZOOM` = 16,5:
 ispod toga oznake su pregusto da bi se smjer čitao, iznad toga svaki tramvaj sjedi na svojoj tračnici i
-smjer se vidi iz same pruge. Javni zaslon donju granicu uzima iz vlastitog zumiranja polja (R-KP2).
+smjer se vidi iz same pruge.
 Odabrano ili praćeno vozilo crta se na svakom zumiranju, ali i nos takvog vozila ostaje u istom pojasu.
 
 **Tijelo vozila.** Od zumiranja `BODY_ZOOM` = 16 svako vozilo pod svojom oznakom nosi tijelo: crtu široku
@@ -318,17 +425,12 @@ fokusu -- nazivi skrivene linije su šum. Linija u fokusu crta se u svojoj **ZET
 linije ostaje ista tramvajski plava pločica kao i drugdje, pa broj ostaje čitljiv. Svako drugo vozilo
 i dalje nosi svoj broj. Prekidač u listu prijevoza („Samo ova linija na karti”) vraća cijelu mrežu;
 naziv prekidača je stalan, a stanje nosi `aria-checked`. Odabir je preferencija uređaja
-(`kajima:line-focus:v1`, zadano uključeno) i nikad se ne prenosi u sobu; javni zaslon nema taj odabir.
+(`kajima:line-focus:v1`, zadano uključeno) i ne napušta uređaj.
 
 **Tablica boja.** `scripts/zet-schema.mjs` uz shemu emitira i `app/src/data/zet-line-colours.json`:
 jedna boja po liniji, izvučena iz ZET-ova kartografskog djela (19 linija, s istom oznakom `feedVersion`
 kao mreža i shema). Boja nije identifikator -- linije 5 i 9 dijele istu, a četiri noćne istu tamnoplavu --
 pa se koristi samo za crtanje (linija u fokusu, čipovi okretišta), nikad za prepoznavanje linije.
-
-**Javni zaslon.** Kiosk crta iste oznake i skupine i ne ispušta nijednu, ali **sudarni prolaz naziva
-vozi jednako kao svaka druga površina**, sa svojim stajalištem prvim u rangu: zaslon koji pokaže baš
-svaki naziv pokaže ih jedne preko drugih. Donja granica naziva od 24 CSS px vrijedi i dalje i ujedno
-je ono što površinu proglašava javnim zaslonom.
 
 ### Autobusi: predaja
 
@@ -340,63 +442,29 @@ indeksa vožnji i učenje na tim oblicima (R-TE44). Uspjeh se mjeri ponavljanjem
 snimljenih okvira, s mjerilom odvojenim po vrsti vozila (R-TE53).
 Vlasnik je autobusni krug odgodio; nije dio sheme ni ove isporuke.
 
-## Tok uparivanja
-
-1. Zaslon se spaja na `/ws/beacon/<beaconId>`; `BeaconDO` šalje nonce, zaslon odgovara `HMAC(secret, nonce)`. Nakon uspjeha `BeaconDO` kuje paket od 20 kodova po 30 s (Crockford base32, 8 znakova, 40 bita), registrira paket u `IndexDO` jednim pozivom i šalje zaslonu s `serverNow`. Zaslon mijenja kodove po satu usklađenom s poslužiteljem i traži novi paket kad ostanu tri.
-2. Telefon skenira `https://zagreb.aningfilm.hr/s/#ABCD-EFGH` i šalje `POST /api/scan {code}`. Kod iz fragmenta ne ide u URL mrežnog zahtjeva. Provjere vremenskog prozora, jednokratnosti, opoziva i učestalosti ostaju iste. `BeaconDO` otvara desetominutni `RoomDO` i na poslužitelju veže sobu uz zaslon. Zaslon s `presentationVersion: 1` dobiva samo potvrdu pristupa `{t:'paired'}`; sadržaj se ne mijenja. Ulaznice za stariji protokol ostaju radi kompatibilnosti.
-3. Telefon izravno ulazi u sobu i dobiva ulogu, rok, `resumeToken`, `dataToken` te stanje prikaza. **Zaslon** šalje `{t:'present', command}` s verzijom, ključem ponavljanja i očekivanom revizijom. Soba dopušta samo izravnom skeneru zahtjev prema svojem zaslonu. `BeaconDO` serijalizira promjene, traži izričito preuzimanje zauzetog zaslona i šalje javni cilj autentificiranoj vezi zaslona. Tek `{t:'presented'}` potvrđuje iscrtavanje. Pretraga, spremljeni popisi i koordinate uređaja nisu dio dopuštenog cilja.
-4. `share` i dalje izdaje zasebnu petominutnu sobu bez upravljanja zaslonom i bez daljnjeg dijeljenja. Alarm osobne sobe provodi `live → warned60 → warned20 → closed`, upozorenja na 60 i 20 sekundi i brisanje po isteku. `BeaconDO` zasebno provjerava rok prikaza, vraća javni pregled i čisti privremene veze i potvrde zahtjeva. Zamrznuti osobni pogled ostaje atributirana snimka s izvozom.
-
-### Ugovor prikazivanja
-
-`worker/presentation.ts` odvaja `PresentationTarget` od privatnog `ViewState`.
-Cilj sadrži poznato područje ili `kvart`, opcionalni javni izbor, poznatu
-gradsku četvrt i vremenski raspon. Nema HTML-a, slobodnog teksta ili kamere.
-Klijent šalje očekivanu reviziju i `requestId`; ponavljanje već prihvaćenog
-zahtjeva ne vraća nadjačani sadržaj. Statusi su `idle`, `pending`, `displayed`
-i `unavailable`. Osam sekundi bez potvrde nije uspjeh.
-
-Na novoj vezi zaslona revizija se poveća i traži se nova potvrda iscrtavanja;
-zakašnjela potvrda stare veze ne može potvrditi nov renderer. Token za podatke
-aktivnog prikaza šalje se samo autentificiranom zaslonu. Korisnici vide
-`self` ili `other`, ne identitet druge osobe. Nema nove javne HTTP rute ni
-novih Cloudflare resursa; dodane tablice nalaze se u postojećem `BeaconDO`.
-Potvrda prati stvarno iscrtani predmet i nakon prvog prikaza: uklonjena stavka
-postaje `unavailable`, a povratak izvora može vratiti `displayed` bez preuzimanja
-ili nove revizije. Neizmijenjene potvrde ne šalju se na svakom otkucaju.
-Nova postava zaslona u istom pregledniku dobiva vlastiti slijed revizija.
-
 ## Što se pohranjuje
 
-Registar zaslona čuva id, tajnu za postavljanje, vrstu, četvrt, oznaku i javno
-stajalište. Tajna ostaje u izvornom obliku jer se tom tajnom ključa HMAC izazova
-(`BEACON_AUTH` u `worker/protocol.ts`). Retci soba žive do deset minuta, kodovi
-do pet minuta nakon isteka. `BeaconDO` čuva aktivni javni cilj, reviziju cilja,
-stanje iscrtavanja, rok te privremenu vezu s ovlaštenom sobom. Veze soba i
-ključevi ponavljanja zahtjeva čiste se po isteku; prestankom prikaza uklanja se
-cilj i vlasnik, a ostaje revizija potrebna za odbijanje zakašnjelih zahtjeva.
+Nema računa, identifikatora osobe ili uređaja, povijesti privatnog pregledavanja, privatne pretrage, GPS-a telefona ni kolačića za praćenje. Spremljeno stajalište, adresa i postavke ostaju u pregledniku.
 
-Brojači `(dan, sat, dogadaj, dim1, dim2) → broj` koriste zatvorene rječnike.
-Adresa prolazi kroz ograničivače na rubu Cloudflarea i, kao HMAC prefiksa, kroz
-satnu kvotu samoposlužnih zaslona; retci kvote ne nose izvornu adresu i žive
-najviše sat vremena. Nema trajnog identifikatora osobe ili uređaja, povijesti
-privatnog pregledavanja, privatne pretrage, GPS-a telefona ili kolačića za praćenje.
+Brojači `(dan, sat, događaj, dim1, dim2) → broj` u `MetricsDO` koriste zatvorene rječnike, pa u retku nema mjesta za identifikator. Otvaranje stranice broji se tokenom koji Worker potpisuje tajnom `ENGAGEMENT_SECRET`; jednokratne oznake tokena brišu se, a dnevni broj redaka ograničen je na 20.000. Adresa prolazi samo kroz ograničivače na rubu Cloudflarea i ne zapisuje se.
 
-To nije tvrdnja da sustav ne čuva javne koordinate: predmemorija izvora, GTFS
-artefakti i model kretanja gore opisan čuvaju javnu geografiju i podatke vozila,
-ne lokaciju korisnika. Privici WebSocket veza čuvaju stanje autentifikacije,
-verziju protokola ili ulogu sudionika potrebnu za tu kratkotrajnu vezu.
+To nije tvrdnja da sustav ne čuva javne koordinate: posljednje dobre kopije izvora, GTFS artefakti, snimljeni okviri i model kretanja gore opisan čuvaju javnu geografiju i podatke vozila, ne lokaciju korisnika.
 
-Spremnik snimaka `vidikovac-feed` (vezanje `RECORDINGS`) ima dva dijela. Pod `zet-rt/GGGG/MM/DD/` blizanac piše sirove ZET-ove okvire, sedam dana, i nijedna ruta ih ne čita. Pod `archive/strike-2026-09/public/v1/`, izvan pravila isteka, leži izvedeni skup stranice `/snimka/` (položaji vozila izvedeni modelom kretanja za razdoblje od 27. rujna u 20:00 do 1. listopada 2026. u 08:00 i za četvrtak 24. rujna, serije po minuti, bicikli, zatvorene ulice, odabrani naslovi, snimke zaslona). Skup gradi izvan mreže `scripts/snimka/` iz privatnih snimki i prenosi ga u R2 prije objave, a `worker/routes/snimka.ts` ga poslužuje: samo `GET` i `HEAD` pod `/api/snimka/v1/`, strogo pravilo puta (mala slova, `.json` ili `.webp`, bez `..`), prefiks dodaje sama ruta pa ne može doseći ništa izvan njega, najprije predmemorija ruba (pogodak ne troši proračun po IP-u), tek onda `RL_OPEN`, 503 bez vezanja, 404 koji se nikad ne predmemorira. Svaki objekt osim `manifest.json` imenovan je po sažetku sadržaja i šalje se kao `immutable`; manifest vrijedi minutu u pregledniku i pet minuta na rubu. Odluka je vlasnikova od 1. listopada 2026., a atribucija je u `docs/izvori.md`.
+Pod `archive/strike-2026-09/public/v1/` i `archive/strike-2026-09/public/v2/` u `kajima-recordings`, izvan pravila isteka, leži izvedeni skup stranice `/snimka/` (položaji vozila izvedeni modelom kretanja, serije po minuti, bicikli, zatvorene ulice, odabrani naslovi, snimke zaslona). Skup gradi izvan mreže `scripts/snimka/` iz privatnih snimki i prenosi ga u R2 prije objave, a `worker/routes/snimka.ts` ga poslužuje: samo `GET` i `HEAD`, strogo pravilo puta (mala slova, `.json`, `.webp`, `.csv` ili `.geojson`, bez `..`), a prefiks dodaje sama ruta, pa ne može doseći ništa izvan njega. Najprije se čita predmemorija ruba (pogodak ne troši proračun po IP-u), tek onda `RL_OPEN`; nepostojeći objekt je 404 koji se nikad ne sprema. Svaki objekt osim `manifest.json` imenovan je po sažetku sadržaja i šalje se kao `immutable`; manifest vrijedi minutu u pregledniku i pet minuta na rubu. Odluka je vlasnikova od 1. listopada 2026., a atribucija je u `docs/izvori.md`.
 
 ## Granice i ograničenja
 
-`RL_SCAN` 10/60 s po IP-u, `RL_DATA` 240/60 s po tokenu, `RL_OPEN` 120/60 s po IP-u (`/api/snimka/v1/` troši taj proračun samo kad objekta nema u predmemoriji ruba; dijelovi kataloga `/api/city/chunks/<sažetak>.json` ne troše taj proračun kad je sažetak poznat: nepromjenjivi su, šalju se s `immutable` i iz predmemorije ruba, a proračun troši samo nepoznat sažetak; neuspio dio preglednik ponovno traži sam, nakon `Retry-After` ili nakon 15 s koje se udvostručuju do 10 min); `BeaconDO` usporava 60 s nakon 20 neuspjelih pokušaja; brojane sesije najviše 30 na sat i 200 na dan po zaslonu (višak se bilježi kao `over_cap` i ne ulazi u skup za Grad). Tijela zahtjeva su ograničena, `run_worker_first` drži statiku izvan Workera.
+- `RL_OPEN`: 120 zahtjeva u 60 s po IP adresi, po skupini ruta (`data`, `city`, `statistika`, `open`), samo kad odgovora nema na rubu. Dio kataloga s poznatim sažetkom ne troši ga; neuspio dio preglednik ponovno traži sam, nakon `Retry-After` ili nakon 15 s koje se udvostručuju do 10 min.
+- `RL_TILES`: 600 promašaja pločica u 60 s po IP adresi, nakon predmemorije pločica.
+- `recordBatch` prima najviše 2.000 redaka po pozivu; angažman najviše 20.000 redaka na zagrebački dan.
+- Usmjerivač ne čita tijelo zahtjeva; statiku poslužuje sloj imovine, izvan Workera.
 
 ## Kasnije
 
-- **Web push obavijesti nisu dio ovog plana.** List "Obavijesti" (`kajima:notify:v1`, lokalna pohrana) nudi četiri prekidača (kašnjenja na spremljenim linijama, radovi u kvartu, odvoz sutra, upozorenja DHMZ-a) koji danas samo ističu odgovarajuću pločicu na vremenskoj traci ovim istim uređajem, bez ičega poslanog ikamo ("Ništa se ne šalje..." u listu). Kad worker dobije rutu za Web Push (anonimna `subscriptions` KV po hashu push-krajnje točke, bez identiteta ili adrese), rečenica u listu se mijenja s te izjave na obećanje stvarne dostave, a svaki prekidač prije prve pretplate dobiva korak traženja dopuštenja preglednika (`Notification.requestPermission()`), s objašnjenjem što se događa kad je dopuštenje odbijeno ili već uskraćeno.
+- **Web push obavijesti nisu dio ovog plana.** List "Obavijesti" (`kajima:notify:v1`, lokalna pohrana) nudi četiri prekidača (kašnjenja na spremljenim linijama, radovi u kvartu, odvoz sutra, upozorenja DHMZ-a) koji danas samo ističu odgovarajuću pločicu na vremenskoj traci ovim istim uređajem, bez ičega poslanog ikamo (rečenica "Ništa se ne šalje: uključena obavijest samo ističe pločice u ovom pregledniku." u listu). Kad Worker dobije rutu za Web Push (anonimne pretplate po sažetku push-krajnje točke, bez identiteta ili adrese), rečenica u listu se mijenja s te izjave na obećanje stvarne dostave, a svaki prekidač prije prve pretplate dobiva korak traženja dopuštenja preglednika (`Notification.requestPermission()`), s objašnjenjem što se događa kad je dopuštenje odbijeno ili već uskraćeno.
 
 ## Postavljanje
 
-Deploy je `git push` (Workers Builds); `wrangler` služi samo za `secret put`, `kv namespace create` i `tail`. Runtime varijable žive u Cloudflareu (`keep_vars`): `SESSION_SECRET` (obvezna, bez ugrađene zamjene), `SESSION_MINUTES=10`, `PEER_MINUTES=5`, `CODE_ROTATE_SECONDS=30`, `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`. `SCAN_TURNSTILE` je deklariran za Turnstile iza zastavice (M1), a kod tu varijablu još ne čita; `NETWORK_CHECK` i `NET_KEY_SECRET` su umirovljeni: kod ih zanemaruje, a stara postava ih smije zadržati.
+Postavljanje je `git push` (Workers Builds, `npm run build`); `wrangler` služi samo za `secret put` i `tail`. `workers_dev` i javni preview URL-ovi su isključeni. Varijable žive u Cloudflareu (`keep_vars`): `ENGAGEMENT_SECRET` (tajna, najmanje 16 znakova), `ENGAGEMENT_ENABLED` (`off` zaustavlja brojanje otvaranja), `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`, te po potrebi `ZET_POLL_INTERVAL_MS` i `ZET_POLL_PHASE_MS`. `LEGACY_ORIGIN` je u `wrangler.jsonc` samo do prelaska na novi račun, a ukida ga zaseban commit. `APP_ENV=test` i `E2E_ADMIN_BYPASS` postoje samo za testove: zaobilazak Accessa vrijedi jedino uz `APP_ENV` točno `test`.
+
+Izdanje voznog reda (`app/public/data/transit-release.json` s mrežom, indeksom vožnji i dijelovima kataloga) gradi runner održavanja (`scripts/transit-maintenance.py`) svakih šest sati, na stroju vlasnika. Kad je ZET-ov arhiv nov, runner gradi izdanje, provodi testove i gradnju, prije objave sprema stanje blizanca (`POST /api/admin/twin/checkpoint`) i čuva potvrdu, prenosi objekte u R2, pa objavljuje commit na `main`. Objavu priznaje tek kad ugovor spremnosti i svi dijelovi kataloga pokažu novo izdanje; potvrđeni neuspjeh sam vraća.

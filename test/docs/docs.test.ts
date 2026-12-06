@@ -129,9 +129,22 @@ describe('README.md after the rework (2026-12)', () => {
 });
 
 describe('docs/arhitektura.md and README.md', () => {
-  it('names the four Durable Objects and the deploy convention', () => {
+  it('names the six Durable Objects, the thin router, no KV, and the deploy convention', () => {
+    // Rewritten after W3's G-INT (F7): the Worker is a cached router in front of six SQLite Durable Objects.
     const arh = read('docs/arhitektura.md');
-    for (const cls of ['BeaconDO', 'RoomDO', 'IndexDO', 'MetricsDO']) expect(arh).toContain(cls);
+    for (const cls of ['TwinDO', 'HistoryDO', 'MetricsDO', 'FeedDO', 'CatalogueDO', 'CityDO']) expect(arh).toContain(`\`${cls}\``);
+    expect(arh).toContain('šest Durable Object klasa');
+    expect(arh).toContain('`worker/router.ts`');
+    expect(arh).toContain('`history:GGGG-MM`');
+    expect(arh).toContain('[`docs/free-plan-budget.md`](free-plan-budget.md)');
+    expect(arh).toContain('`shared/site.json`');
+    expect(arh).toContain('`app/src/sw/sw.ts`');
+    // KV and Workers AI are gone: named only as removed, never as a binding, a command or a store.
+    expect(arh).toContain('Worker nema KV ni Workers AI.');
+    expect(arh).not.toMatch(/KV FEED|kv namespace|subscriptions` KV|Cache API \+ KV/);
+    // The screen-era classes appear only in the one paragraph that says they were removed.
+    for (const cls of ['BeaconDO', 'RoomDO', 'IndexDO']) expect(arh.split(cls).length - 1).toBe(1);
+    expect(arh).not.toMatch(/dataToken|SESSION_SECRET|vidikovac-feed/);
     const readme = read('README.md');
     expect(readme).toContain('git push');
     expect(readme).toContain('npm run e2e');
