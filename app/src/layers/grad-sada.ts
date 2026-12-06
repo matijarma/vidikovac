@@ -78,8 +78,9 @@ function nearbyBusy(ctx: LayerContext, rows: number): string {
  * Sada's one quiet note while the state lasts (RUN.md D-run-10; the wall's map note, kiosk/invitation.ts wallMapNote):
  * ZET sends no positions (down, unconfirmed: U0's outage note), its fleet is silent (the silent note with the two
  * numbers), or reduced (the two numbers alone, the paired blocks' status line: in reduced a live row stays live, so the
- * silent note's "departures are from the timetable" would not hold). Null otherwise. The header sentence says the
- * same once in its rotation; this stands at the head of the departures, never inside a row, and names no cause.
+ * silent note's "departures are from the timetable" would not hold). Null otherwise. While it stands, the sentence card
+ * above leaves that state to it and rotates through the other facts (city/nearby-markup.ts SADA_NOTE_FACTS); this stands
+ * at the head of the departures, never inside a row, and names no cause.
  */
 export function sadaStateNote(ctx: Pick<LayerContext, 'i18n' | 'snapshots'>, now: number): string | null {
   const zet = ctx.snapshots['zet-rt'];

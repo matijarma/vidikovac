@@ -11,15 +11,17 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ModuleSnapshot } from '../../worker/feed/schema';
 import { emptyCity, type DepartureBoard, type Place } from '../../shared/city/types';
 import type { WrittenSentence } from '../../shared/kiosk/sentence';
-import { loadSadaFeed, nearbyInput, NEARBY_DESK_ROWS, NEARBY_PHONE_ROWS } from '../../app/src/city/feed';
+import { feedPlace, loadSadaFeed, nearbyInput, NEARBY_DESK_ROWS, NEARBY_PHONE_ROWS } from '../../app/src/city/feed';
+import { sentenceFacts } from '../../app/src/city/sentence';
+import { createLocalSentences } from '../../app/src/city/sentence-api';
 import type { NearbyRow } from '../../app/src/city/nearby';
-import { nearbyRowDetail, nearbyRowMarkup, nearbyTitleKind } from '../../app/src/city/nearby-markup';
+import { nearbyRowDetail, nearbyRowMarkup, nearbyTitleKind, SADA_NOTE_FACTS } from '../../app/src/city/nearby-markup';
 import { publicItemKey, type ScreenContext, type ScreenStop } from '../../app/src/core/contracts';
 import { createDefaultI18n } from '../../app/src/i18n/create-default-i18n';
 import hr from '../../app/src/i18n/hr.json';
 import en from '../../app/src/i18n/en.json';
 import { renderGradSada } from '../../app/src/layers/grad-sada';
-import { resetServiceStateMemory } from '../../shared/city/service-state';
+import { positionsUnavailable, resetServiceStateMemory } from '../../shared/city/service-state';
 import type { ZetService } from '../../shared/city/service-wire';
 import { SADA_CREDITS } from '../../app/src/experience/status';
 import { LIVE_SOURCES, REFERENCE_SOURCES } from '../../worker/city/sources';
@@ -187,9 +189,9 @@ describe('the sentence card', () => {
   });
 });
 
-// RUN.md D-run-10 (round 1 desktop F2, phone F3): after its one turn in the header's rotation the fleet sentence stays
-// off for ten minutes, so Sada carries the wall's note while the state lasts: at the head of the departures, never
-// inside a row, one note, no cause.
+// RUN.md D-run-10 (round 1 desktop F2, phone F3): Sada carries the wall's note while the state lasts: at the head of the
+// departures, never inside a row, one note, no cause. Since F6 the note is the state's only voice on Sada: the sentence
+// card above it rotates through the other facts.
 describe('the state note', () => {
   const zetWith = (over: Partial<ModuleSnapshot>, service?: Partial<ZetService>): ModuleSnapshot => {
     const base = SNAPSHOTS['zet-rt']!;
@@ -218,6 +220,54 @@ describe('the state note', () => {
       expect(note.compareDocumentPosition(root.querySelector('[data-testid=day-departures]')!) & FOLLOWING).toBeTruthy();
       expect(note.closest('li, ol, ul')).toBeNull();
       expect(text(root.querySelector('[data-testid=nearby]'))).not.toContain(want);
+    }
+  });
+
+  // F6 (L14's defect 6): the note and the card said "ZET ne šalje položaje vozila" both. While the note stands, the card
+  // takes the next fact of its rotation; the rotation itself never offers the note's state.
+  const STATE_SENTENCE = /ne šalje položaje|^ZET: u pokretu|^ZET: nijedno vozilo/;
+  it.each([
+    ['down', zetWith({ status: 'down', items: [] })],
+    ['unconfirmed', zetWith({ sourceUpdatedAt: iso(NOW - 12 * 60_000) })],
+    ['silent', zetWith({}, { state: 'silent', seen: 2, expected: 460 })],
+    ['reduced', zetWith({}, { state: 'reduced', seen: 96, expected: 247 })],
+  ])('says the state once while ZET is %s: the card above the note takes the next fact of its rotation', async (_state, zet) => {
+    const feed = (await loadSadaFeed())!;
+    for (const screen of [PHONE, DESK]) {
+      const { root, notes: shown } = notes(zet, screen);
+      expect(shown).toHaveLength(1);
+      const card = text(root.querySelector('[data-testid=sada-sentence] .sada-sentence-text'));
+      expect(card).not.toBe('');
+      expect(card).not.toMatch(STATE_SENTENCE);
+      const c = ctx({ screen, snapshots: { ...SNAPSHOTS, 'zet-rt': zet } });
+      const input = nearbyInput(c, feedPlace(c));
+      const rows = feed.selectNearby(input);
+      const pool = feed.sadaSentences(input, rows);
+      expect(pool.length).toBeGreaterThan(0);
+      for (const sentence of pool) expect(sentence.text).not.toMatch(STATE_SENTENCE);
+      // The page's own rotation reads the same facts: no beat of it says the state either.
+      const write = createLocalSentences();
+      for (let beat = 0; beat < 12; beat++) {
+        const said = write(feed, { ...input, now: NOW + beat * 20_000 }, rows, c.i18n);
+        expect(said?.text ?? '').not.toMatch(STATE_SENTENCE);
+      }
+    }
+  });
+
+  it('leaves a ZET state fact out of the card only while the note says it', () => {
+    const states: ModuleSnapshot[] = [
+      zetWith({ status: 'down', items: [] }), zetWith({ sourceUpdatedAt: iso(NOW - 12 * 60_000) }),
+      zetWith({}, { state: 'silent', seen: 2, expected: 460 }), zetWith({}, { state: 'reduced', seen: 96, expected: 247 }),
+      zetWith({}, { state: 'normal', seen: 380, expected: 460 }), zetWith({}, { state: 'unknown' }), zetWith({}), SNAPSHOTS['zet-rt']!,
+    ];
+    for (const zet of states) {
+      const c = ctx({ snapshots: { ...SNAPSHOTS, 'zet-rt': zet } });
+      resetServiceStateMemory();
+      const input = nearbyInput(c, feedPlace(c));
+      const raw = sentenceFacts({ place: input.place, radiusM: input.radiusM, rows: [], snapshots: input.snapshots, city: input.city,
+        now: NOW, outage: positionsUnavailable(zet, NOW), locale: input.locale, i18n: input.i18n });
+      const stated = raw.some((fact) => SADA_NOTE_FACTS.has(fact.id));
+      expect(stated, zet.status).toBe(notes(zet).notes.length === 1);
     }
   });
 

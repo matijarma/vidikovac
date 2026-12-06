@@ -158,16 +158,26 @@ export function nearbySectionMarkup(i18n: I18n, rows: readonly NearbyRow[], radi
 }
 
 /**
+ * The facts Sada's own note says while their state lasts (layers/grad-sada.ts sadaStateNote): ZET sending no
+ * positions (`outage:zet`, down or unconfirmed) and its fleet off the timetable (`service:zet`, silent or reduced,
+ * with the two numbers). Both are judged from the same snapshot and clock as the note, so whenever one of them holds
+ * the note stands above the departures and says it.
+ */
+export const SADA_NOTE_FACTS: ReadonlySet<string> = new Set(['outage:zet', 'service:zet']);
+
+/**
  * The facts Sada's sentence is written from: the same ones the wall writes
  * from (city/sentence.ts sentenceFacts over the rows selectNearby chose), for
- * the page's request to fetchSentences (companion step 12) and for the
- * templates below.
+ * the templates below and the page's rotation (city/sentence-api.ts), less the
+ * state the note above the departures already says: the card takes the next
+ * fact of its rotation instead of saying it twice (F6; RUN.md D-run-10 had the
+ * header say it once in its rotation as well).
  */
 export function sadaSentenceFacts(input: NearbyInput, rows: readonly NearbyRow[]): SentenceFact[] {
   return sentenceFacts({
     place: input.place, radiusM: input.radiusM, rows, snapshots: input.snapshots, city: input.city,
     now: input.now, outage: positionsUnavailable(input.snapshots['zet-rt'], input.now), locale: input.locale, i18n: input.i18n,
-  });
+  }).filter((fact) => !SADA_NOTE_FACTS.has(fact.id));
 }
 
 /**
