@@ -173,11 +173,13 @@ export const SADA_NOTE_FACTS: ReadonlySet<string> = new Set(['outage:zet', 'serv
  * fact of its rotation instead of saying it twice (F6; RUN.md D-run-10 had the
  * header say it once in its rotation as well).
  */
-export function sadaSentenceFacts(input: NearbyInput, rows: readonly NearbyRow[]): SentenceFact[] {
-  return sentenceFacts({
+export function sadaSentenceFacts(input: NearbyInput, rows: readonly NearbyRow[], { noted = false }: { noted?: boolean } = {}): SentenceFact[] {
+  const facts = sentenceFacts({
     place: input.place, radiusM: input.radiusM, rows, snapshots: input.snapshots, city: input.city,
     now: input.now, outage: positionsUnavailable(input.snapshots['zet-rt'], input.now), locale: input.locale, i18n: input.i18n,
-  }).filter((fact) => !SADA_NOTE_FACTS.has(fact.id));
+  });
+  // `noted`: every fact, the note's included, for the card's last resort (sadaSentences, city/sentence-api.ts).
+  return noted ? facts : facts.filter((fact) => !SADA_NOTE_FACTS.has(fact.id));
 }
 
 /**
@@ -187,5 +189,7 @@ export function sadaSentenceFacts(input: NearbyInput, rows: readonly NearbyRow[]
  * without one Sada prints the first.
  */
 export function sadaSentences(input: NearbyInput, rows: readonly NearbyRow[], budget = PHONE_SENTENCE_BUDGET): WrittenSentence[] {
-  return templateSentences(sadaSentenceFacts(input, rows), input.i18n, budget, input.now);
+  const said = templateSentences(sadaSentenceFacts(input, rows), input.i18n, budget, input.now);
+  // The card never empties because the note took the ZET fact: with nothing else to say it says that fact after all.
+  return said.length ? said : templateSentences(sadaSentenceFacts(input, rows, { noted: true }), input.i18n, budget, input.now);
 }

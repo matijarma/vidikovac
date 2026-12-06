@@ -66,3 +66,39 @@ describe('createLocalSentences (rework 2026-12)', () => {
     expect(write({ ...feed!, sadaSentenceFacts: () => [] }, { now: NOW } as Parameters<typeof write>[1], [], i18n)).toBeNull();
   });
 });
+
+// F6-fix (G-INT W3, companion-phone "the sentence card keeps its kicker"): the note above the departures says ZET's
+// state, so its facts leave the card's pool; the card must never empty for that reason.
+describe('the card while the note says ZET\'s state', () => {
+  const H = 3_600_000;
+  const c1 = { id: 'closure:1', kind: 'radovi' as const, text: 'Ilica: zatvoreno za promet do 18:00.', validUntil: NOW + H };
+  const c2 = { id: 'closure:2', kind: 'radovi' as const, text: 'Vlaška: zatvoreno za promet do 18:30.', validUntil: NOW + H };
+  const zet = { id: 'outage:zet', kind: 'promet' as const, text: 'ZET ne šalje položaje vozila; polasci iz voznog reda, bez potvrde.', validUntil: NOW + H };
+  // The page's facts beat by beat: Ilica, then Vlaška alone, then Ilica again, shown 25 s ago: nothing fresh is left and
+  // the sentence on screen (Vlaška) has left the pool, so the rotation itself has nothing to say on the third beat.
+  const page = (withNote: boolean) => (input: { now: number }, _rows: unknown, o: { noted?: boolean } = {}) => {
+    const shown = input.now < NOW + 20_000 ? [c1] : input.now < NOW + 45_000 ? [c2] : [c1];
+    return withNote && o.noted ? [...shown, zet] : shown;
+  };
+  const beats = async (sadaSentenceFacts: ReturnType<typeof page> | (() => readonly unknown[])) => {
+    const feed = (await loadSadaFeed())!;
+    const write = createLocalSentences();
+    const module = { ...feed, sadaSentenceFacts } as unknown as Parameters<typeof write>[0];
+    return [NOW, NOW + 25_000, NOW + 50_000].map((now) => write(module, { now } as Parameters<typeof write>[1], [], i18n)?.text ?? null);
+  };
+
+  it('takes the writer\'s other sentence when the rotation runs out, never the note\'s state and never an empty card', async () => {
+    expect(await beats(page(true))).toEqual([c1.text, c2.text, c1.text]);
+  });
+
+  it('says the state after all only when nothing else is left to say', async () => {
+    const feed = (await loadSadaFeed())!;
+    const write = createLocalSentences();
+    const module = { ...feed, sadaSentenceFacts: (_i: unknown, _r: unknown, o: { noted?: boolean } = {}) => (o.noted ? [zet] : []) } as unknown as Parameters<typeof write>[0];
+    expect(write(module, { now: NOW } as Parameters<typeof write>[1], [], i18n)?.text).toBe(zet.text);
+  });
+
+  it('leaves the rotation\'s own null alone when no note took a fact (as before F6)', async () => {
+    expect(await beats(page(false))).toEqual([c1.text, c2.text, null]);
+  });
+});

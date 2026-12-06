@@ -19,6 +19,16 @@ export function createLocalSentences(): LocalSentences {
     const at = input.now;
     const facts = feed.sadaSentenceFacts(input, rows);
     sequence ??= feed.createSentenceSequence({ rhythmMs: feed.SENTENCE_HOLD_MS, noRepeatMs: feed.SENTENCE_NO_REPEAT_MS });
-    return sequence.read(feed.templateSentences(facts, i18n, feed.PHONE_SENTENCE_BUDGET, at), at);
+    const pool = feed.templateSentences(facts, i18n, feed.PHONE_SENTENCE_BUDGET, at);
+    const said = sequence.read(pool, at);
+    if (said) return said;
+    // F6: the note above the departures says ZET's state, so its facts left the card's pool (city/nearby-markup.ts
+    // SADA_NOTE_FACTS). Before, that fact was the fresh one the rotation fell back on; without it the rotation can run
+    // out of unshown sentences and the card would empty. It never empties for that reason: the writer's first other
+    // sentence stands (deterministic, the same draw after draw until the rotation has a fresh one), and only when there
+    // is none does the card say the state the note says. Without a note the rotation's null stands, as it always did.
+    const all = feed.sadaSentenceFacts(input, rows, { noted: true });
+    if (all.length === facts.length) return null;
+    return pool[0] ?? feed.templateSentences(all, i18n, feed.PHONE_SENTENCE_BUDGET, at)[0] ?? null;
   };
 }
