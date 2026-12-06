@@ -150,7 +150,7 @@ function stopServiceNote(i18n: LayerContext['i18n'], zet: Parameters<typeof serv
   const kind = serviceStateOf(zet, now).kind;
   const numbers = kind === 'reduced' || kind === 'silent' ? serviceNumbers(zet) : null;
   return numbers ? i18n.t('arrivals.noteReduced', {
-    seen: i18n.t('kiosk.sentence.vehicles', { count: numbers.seen }), expected: aboutExpected(numbers.expected),
+    seen: i18n.t('city.sentence.vehicles', { count: numbers.seen }), expected: aboutExpected(numbers.expected),
   }) : undefined;
 }
 

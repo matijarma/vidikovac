@@ -34,13 +34,13 @@ export function screenStopGeoJson(stop: ScreenStop | null): { type: 'FeatureColl
   return { type: 'FeatureCollection', features: [{ type: 'Feature', geometry: { type: 'Point', coordinates: [stop.lon, stop.lat] }, properties: { id: stop.id, name: vetExternal('name', stop.name, 'row') ?? '' } }] };
 }
 
-export function pointsToGeoJson(points: readonly MapPoint[], publicDisplay = true): PointFeatureCollection {
+export function pointsToGeoJson(points: readonly MapPoint[]): PointFeatureCollection {
   return {
     type: 'FeatureCollection',
     features: points
       .filter(p => p.at === undefined && Number.isFinite(p.lon) && Number.isFinite(p.lat))
       .flatMap(p => {
-        const title = p.title === '' ? '' : vetExternalMap('name', p.title, publicDisplay);
+        const title = p.title === '' ? '' : vetExternalMap('name', p.title, false);
         if (title === null) return [];
         // A city venue is named or not drawn (city-layers.ts names every venue at every zoom): a disc
         // whose name is empty or was refused would be a programme count nobody can place.
@@ -50,20 +50,20 @@ export function pointsToGeoJson(points: readonly MapPoint[], publicDisplay = tru
         for (const [key, value] of Object.entries(p.props ?? {})) {
           if (RESERVED_POINT_PROPS.has(key) || value === undefined) continue;
           properties[key] = typeof value === 'string' && ['name', 'address', 'badge', 'label'].includes(key)
-            ? vetExternalMap(key === 'address' ? 'address' : 'name', value, publicDisplay) ?? '' : value;
+            ? vetExternalMap(key === 'address' ? 'address' : 'name', value, false) ?? '' : value;
         }
         return [{ type: 'Feature' as const, geometry: { type: 'Point' as const, coordinates: [p.lon, p.lat] as [number, number] }, properties }];
       }),
   };
 }
 
-export function linesToGeoJson(lines: readonly MapLine[], publicDisplay = true): LineFeatureCollection {
+export function linesToGeoJson(lines: readonly MapLine[]): LineFeatureCollection {
   return {
     type: 'FeatureCollection',
     features: lines
       .filter(l => l.coordinates.length >= 2 && l.coordinates.every(([lon, lat]) => Number.isFinite(lon) && Number.isFinite(lat)))
       .flatMap(l => {
-        const title = l.title === '' ? '' : vetExternalMap('name', l.title, publicDisplay);
+        const title = l.title === '' ? '' : vetExternalMap('name', l.title, false);
         return title === null ? [] : [{ type: 'Feature' as const, geometry: { type: 'LineString' as const, coordinates: l.coordinates }, properties: { id: l.id, title } }];
       }),
   };

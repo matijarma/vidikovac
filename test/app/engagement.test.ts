@@ -665,7 +665,6 @@ describe('exclusions: nothing is asked at all', () => {
     ['Do Not Track on window', { windowExtra: { doNotTrack: '1' } }],
     ['Global Privacy Control', { navigator: { globalPrivacyControl: true } }],
     ['an automated browser', { navigator: { webdriver: true } }],
-    ['the production observer', { navigator: { userAgent: 'Mozilla/5.0 Chrome kajima-observer/1 (read-only)' } }],
   ])('%s', async (_name, options) => {
     const h = harness(options);
     const handle = h.start();

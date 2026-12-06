@@ -5,7 +5,7 @@
 import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Env } from '../../worker/env';
-import type { ModuleId, ModuleSnapshot } from '../../worker/feed/schema';
+import type { FeedModuleId, ModuleSnapshot } from '../../worker/feed/schema';
 import { MODULES, MODULE_IDS, clearFetcherOverrides, setFetcherForTest } from '../../worker/feed/registry';
 import worker from '../../worker/index';
 
@@ -18,7 +18,7 @@ async function dispatch(path: string, init: RequestInit = {}): Promise<Response>
   return response;
 }
 
-function snapshot(module: ModuleId, now: Date): ModuleSnapshot {
+function snapshot(module: FeedModuleId, now: Date): ModuleSnapshot {
   const spec = MODULES[module];
   return {
     module,
@@ -70,7 +70,7 @@ describe('the screen-era feed endpoints are gone', () => {
 
 describe('GET /api/data/:module through the Worker', () => {
   it('serves every FeedDO module to anyone, the tier kept in the body, x-kajima-ttl turned into the edge lifetime', async () => {
-    const feedModules = MODULE_IDS.filter((id) => !MODULES[id].twin);
+    const feedModules = MODULE_IDS;
     expect(feedModules).not.toContain('zet-rt');
     for (const id of feedModules) setFetcherForTest(id, async (ctx) => snapshot(id, ctx.now()));
     for (const id of feedModules) {

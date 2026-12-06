@@ -8,7 +8,7 @@
 // controller-owned seams (R-03, R-04); this module holds no HTTP plumbing of
 // its own.
 import { TTL_HEADER } from '../feed/feed-stub';
-import type { ModuleId, ModuleSnapshot } from '../feed/schema';
+import type { FeedModuleId, ModuleSnapshot } from '../feed/schema';
 import { json } from '../http';
 import { fillAttribution } from './attribution';
 import { CATALOG_TTL_SECONDS, buildCatalog, findOpenDataset } from './catalog';
@@ -36,9 +36,9 @@ function feedUnavailable(): Response {
 type SnapshotResult = { ok: true; snapshot: ModuleSnapshot } | { ok: false; response: Response };
 
 /** Snapshots by id, in the order asked: FeedDO's own cache, or a test's stand-in. */
-export type OpenLoad = (ids: ModuleId[]) => Promise<ModuleSnapshot[]>;
+export type OpenLoad = (ids: FeedModuleId[]) => Promise<ModuleSnapshot[]>;
 
-async function loadOpenSnapshot(load: OpenLoad, id: ModuleId): Promise<SnapshotResult> {
+async function loadOpenSnapshot(load: OpenLoad, id: FeedModuleId): Promise<SnapshotResult> {
   try {
     const [snapshot] = await load([id]);
     if (snapshot === undefined || snapshot.tier !== 'open') return { ok: false, response: notFound() };

@@ -1,12 +1,5 @@
-// What the wall showed, counted from an observation's rotation.jsonl (docs/reveal-2026-10.md §5.2 (g),
-// docs/reveal-2026-10-plan/R4.md §0.2 (a)). Plain JavaScript without a dependency: scripts/shown-facts.mjs prints it and
-// scripts/observe-production.mjs judges its `shown-facts` row with it, so the verdict and the script count the same way.
-//
-// What counts as transit: the rows of kind `departures` (the one line since R1) and `departure` (the three rows of a
-// recording made before R1). Everything else on the list is a non-transit row, and the number of DISTINCT non-transit
-// row ids the wall put in front of people in an hour is the KPI (`nonTransit`). Sentence facts are reported beside it and
-// never added to it, because a row and its sentence are usually the same fact (a rain row and `rainAt`). `city` is the
-// stricter column without promises about trams and trains and ZET's own notice (first, last, notice, rail): monitored only.
+// Counts what appeared on a public screen from a saved rotation.jsonl.
+// scripts/shown-facts.mjs prints the report for historical observation logs.
 
 /** Row kinds that are transit (brief §5.2 (g)); `departure` covers recordings made before R1. */
 export const TRANSIT_KINDS = Object.freeze(['departure', 'departures']);

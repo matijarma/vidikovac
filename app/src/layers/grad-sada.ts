@@ -45,15 +45,15 @@ const RAIL_TIMETABLE_CREDIT = Object.freeze({
 /** The camera each band map was last given, so a redraw moves it only when the place moves. */
 const cameras = new WeakMap<CityMapHandle, string>();
 
-/** The kicker's word, one literal key each, as the wall reads them (kiosk.sentence.kicker.*, seam S9). */
+/** The kicker's word, one literal key each, as the wall reads them (city.sentence.kicker.*, seam S9). */
 function kickerWord(ctx: LayerContext, kicker: SentenceKicker): string {
   switch (kicker) {
-    case 'promet': return ctx.i18n.t('kiosk.sentence.kicker.promet');
-    case 'kultura': return ctx.i18n.t('kiosk.sentence.kicker.kultura');
-    case 'vrijeme': return ctx.i18n.t('kiosk.sentence.kicker.vrijeme');
-    case 'bicikli': return ctx.i18n.t('kiosk.sentence.kicker.bicikli');
-    case 'nocas': return ctx.i18n.t('kiosk.sentence.kicker.nocas');
-    case 'radovi': return ctx.i18n.t('kiosk.sentence.kicker.radovi');
+    case 'promet': return ctx.i18n.t('city.sentence.kicker.promet');
+    case 'kultura': return ctx.i18n.t('city.sentence.kicker.kultura');
+    case 'vrijeme': return ctx.i18n.t('city.sentence.kicker.vrijeme');
+    case 'bicikli': return ctx.i18n.t('city.sentence.kicker.bicikli');
+    case 'nocas': return ctx.i18n.t('city.sentence.kicker.nocas');
+    case 'radovi': return ctx.i18n.t('city.sentence.kicker.radovi');
   }
 }
 
@@ -70,7 +70,7 @@ function sentenceMarkup(ctx: LayerContext, sentence: WrittenSentence | 'busy' | 
 /** The list's place while its chunk is on its way: the head's title and the rows it will fill, reserved (the
  *  same room the held list keeps, city/nearby-markup.ts RESERVED_NEARBY_ROW, written here so the chunk stays lazy). */
 function nearbyBusy(ctx: LayerContext, rows: number): string {
-  return `<section class="nearby" data-testid="nearby" data-key="nearby" aria-busy="true"><h3 class="nearby-head" data-testid="nearby-head"><span class="nearby-head-title">${e(ctx.i18n.t('kiosk.nearby.title'))}</span></h3>`
+  return `<section class="nearby" data-testid="nearby" data-key="nearby" aria-busy="true"><h3 class="nearby-head" data-testid="nearby-head"><span class="nearby-head-title">${e(ctx.i18n.t('city.nearby.title'))}</span></h3>`
     + `<ol class="nearby-rows" data-testid="nearby-rows">${'<li class="nearby-row-empty" aria-hidden="true"><span class="skeleton"></span></li>'.repeat(rows)}</ol></section>`;
 }
 
@@ -84,11 +84,11 @@ function nearbyBusy(ctx: LayerContext, rows: number): string {
 export function sadaStateNote(ctx: Pick<LayerContext, 'i18n' | 'snapshots'>, now: number): string | null {
   const zet = ctx.snapshots['zet-rt'];
   const kind = serviceStateOf(zet, now).kind;
-  if (kind === 'down' || kind === 'unconfirmed') return ctx.i18n.t('kiosk.nearby.outageNote');
+  if (kind === 'down' || kind === 'unconfirmed') return ctx.i18n.t('city.nearby.outageNote');
   const numbers = kind === 'silent' || kind === 'reduced' ? serviceNumbers(zet) : null;
   if (!numbers) return null;
-  const vars = { seen: ctx.i18n.t('kiosk.sentence.vehicles', { count: numbers.seen }), expected: aboutExpected(numbers.expected) };
-  return kind === 'silent' ? ctx.i18n.t('kiosk.nearby.silentNote', vars) : ctx.i18n.t('kiosk.paired.serviceLine', vars);
+  const vars = { seen: ctx.i18n.t('city.sentence.vehicles', { count: numbers.seen }), expected: aboutExpected(numbers.expected) };
+  return kind === 'silent' ? ctx.i18n.t('city.nearby.silentNote', vars) : ctx.i18n.t('city.transit.serviceLine', vars);
 }
 
 /**

@@ -1,4 +1,5 @@
-import type { Attribution, FetchContext, ModuleId, ModuleSpec, Tier } from './schema';
+import { OPEN_LICENCE } from './licence';
+import type { Attribution, FetchContext, FeedModuleId, ModuleSpec, Tier } from './schema';
 import type { FeedPayload } from './payload';
 import { fetchCkanGeo } from './modules/ckan-geo';
 import { fetchDhmzCap } from './modules/dhmz-cap';
@@ -13,24 +14,18 @@ import { fetchGlasnik } from './modules/glasnik';
 import { fetchKulturaZg } from './modules/kultura-zg';
 import { fetchProgrami } from './modules/programi';
 import { fetchPrometnice } from './modules/prometnice';
-import { fetchZetRt } from './modules/zet-rt';
 import { DOGADANJA_ATTRIBUTION, fetchDogadanja } from './modules/dogadanja';
 
 // The registry is the single source of truth for tier, refresh windows and
 // attribution. Module files know only how to parse their own source.
 
-export const OPEN_LICENCE = 'Otvorena dozvola (NN 67/17)';
+export { OPEN_LICENCE } from './licence';
 export const EMSC_LICENCE = 'EMSC terms';
 
 // Controller ruling R-08 fixes these strings. Braces are templates filled at
 // render time from the snapshot (sourceUpdatedAt, item title, act number); the
 // registry stores the template verbatim and never substitutes.
-export const ATTRIBUTION: Record<ModuleId, Attribution> = {
-  'zet-rt': {
-    text: 'Public dataset by ZET provided under Open license, dataset source http://www.zet.hr/odredbe/datoteke-u-gtfs-formatu/669',
-    url: 'http://www.zet.hr/odredbe/datoteke-u-gtfs-formatu/669',
-    licence: OPEN_LICENCE,
-  },
+export const ATTRIBUTION: Record<FeedModuleId, Attribution> = {
   prometnice: {
     text: "Sadrži informacije Grada Zagreba (data.zagreb.hr) u skladu s Otvorenom dozvolom; skup 'Zatvaranje prometnica na području Grada Zagreba'",
     url: 'https://data.zagreb.hr/dataset/prometnice',
@@ -105,14 +100,13 @@ export const ATTRIBUTION: Record<ModuleId, Attribution> = {
 };
 
 interface ModuleDefinition {
-  id: ModuleId;
+  id: FeedModuleId;
   tier: Tier;
   /** Seconds a live snapshot is served before FeedDO refetches it. */
   ttl: number;
   /** Seconds FeedDO's last-good copy may still be served as 'stale'. */
   maxStale: number;
   load: (ctx: FetchContext) => Promise<FeedPayload>;
-  twin?: boolean;
   degradeOnSources?: boolean;
 }
 
@@ -124,7 +118,6 @@ function defineModule(def: ModuleDefinition): ModuleSpec {
     ttl: def.ttl,
     maxStale: def.maxStale,
     attribution,
-    ...(def.twin ? { twin: true } : {}),
     ...(def.degradeOnSources === false ? { degradeOnSources: false } : {}),
     fetcher: async (ctx) => {
       const payload = await def.load(ctx);
@@ -143,12 +136,7 @@ function defineModule(def: ModuleDefinition): ModuleSpec {
   };
 }
 
-export const MODULES: Record<ModuleId, ModuleSpec> = {
-  // Served by the twin (R-TE8): ttl 10 matches ZET's own republish, and the
-  // snapshot actually lasts until the twin's validUntil (worker/feed/cache.ts).
-  // ZET going quiet is told by sources.zet, never by degrading the snapshot
-  // (R-TE5).
-  'zet-rt': defineModule({ id: 'zet-rt', tier: 'session', ttl: 10, maxStale: 300, load: fetchZetRt, twin: true, degradeOnSources: false }),
+export const MODULES: Record<FeedModuleId, ModuleSpec> = {
   prometnice: defineModule({ id: 'prometnice', tier: 'open', ttl: 180, maxStale: 1800, load: fetchPrometnice }),
   'dhmz-now': defineModule({ id: 'dhmz-now', tier: 'session', ttl: 600, maxStale: 7200, load: fetchDhmzNow }),
   'dhmz-forecast': defineModule({ id: 'dhmz-forecast', tier: 'session', ttl: 1800, maxStale: 86400, load: fetchDhmzForecast }),
@@ -179,19 +167,19 @@ export const MODULES: Record<ModuleId, ModuleSpec> = {
   'dhmz-waves': defineModule({ id: 'dhmz-waves', tier: 'open', ttl: 3600, maxStale: 86400, load: fetchDhmzWaves, degradeOnSources: false }),
 };
 
-export const MODULE_IDS = Object.keys(MODULES) as ModuleId[];
+export const MODULE_IDS = Object.keys(MODULES) as FeedModuleId[];
 
-export function isModuleId(value: string): value is ModuleId {
+export function isModuleId(value: string): value is FeedModuleId {
   return Object.prototype.hasOwnProperty.call(MODULES, value);
 }
 
 /** Republished under /open/ (worker/open/catalog.ts keeps its own selection of these). */
-export const OPEN_MODULES: ModuleId[] = MODULE_IDS.filter((id) => MODULES[id].tier === 'open');
+export const OPEN_MODULES: FeedModuleId[] = MODULE_IDS.filter((id) => MODULES[id].tier === 'open');
 
-const FETCHER_OVERRIDES = new Map<ModuleId, ModuleSpec['fetcher']>();
+const FETCHER_OVERRIDES = new Map<FeedModuleId, ModuleSpec['fetcher']>();
 
 /** Every read of a spec goes through here, so tests can stand in for an upstream. */
-export function moduleSpec(id: ModuleId): ModuleSpec {
+export function moduleSpec(id: FeedModuleId): ModuleSpec {
   const spec = MODULES[id];
   if (!spec) throw new Error(`unknown feed module: ${id}`);
   const override = FETCHER_OVERRIDES.get(id);
@@ -199,7 +187,7 @@ export function moduleSpec(id: ModuleId): ModuleSpec {
 }
 
 /** Test seam. Production code never calls this; `null` removes the override. */
-export function setFetcherForTest(id: ModuleId, fetcher: ModuleSpec['fetcher'] | null): void {
+export function setFetcherForTest(id: FeedModuleId, fetcher: ModuleSpec['fetcher'] | null): void {
   if (fetcher) FETCHER_OVERRIDES.set(id, fetcher);
   else FETCHER_OVERRIDES.delete(id);
 }

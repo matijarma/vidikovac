@@ -3,8 +3,7 @@
 // step with the feed's republish, fetches the frame once with a conditional
 // GET, hands it to the engine's tick (worker/twin/tick.ts: match, speed,
 // plan, laws, hindsight), measures its own forecasts, extracts episodes for
-// /statistika, and publishes one payload the feed pipeline serves from its
-// per-colo cache (worker/feed/modules/zet-rt.ts asks `publish()`). Owner
+// /statistika, and publishes the vehicle snapshot the router caches. Owner
 // decision D1: the engine lives here, on the server, so every viewer sees one
 // world and the first frame of a fresh page already moves.
 //
@@ -57,8 +56,8 @@ import { dropGraphPartitions, loadLearnedPartitions, touchedPartitions, writePar
 import { buildPayload, type TripJoin } from '../twin/publish';
 import { legacyFrameKey, processingFile, receiptFile, type AcquisitionReceipt } from '../twin/record';
 import { RECORDING_PUT_TIMEOUT_MS, RecordingBatch } from '../twin/recording-batch';
-import { UpstreamError, makeFetchContext, parseRetryAfter } from '../feed/http';
-import { moduleSpec } from '../feed/registry';
+import { UpstreamError, parseRetryAfter } from '../feed/http';
+import { ZET_RT_ATTRIBUTION } from '../twin/zet-rt';
 import type { ModuleSnapshot } from '../feed/schema';
 import { AGE_INTERVAL_MS, beginPoll, nextCollectorWakeAt, pollDue, pollFailed, pollPhaseMs, pollSucceeded } from '../twin/poll';
 import { collectorHealth, emptyCollectorState, parseCollectorState, type CollectorState, type ProcessingOutcome } from '../twin/collector-state';
@@ -681,13 +680,24 @@ export class TwinDO extends DurableObject<Env> {
     return this.decoratePayload(this.payload!);
   }
 
-  /** The published wire for /api/data/zet-rt, from memory: the zet-rt
-   *  module's snapshot exactly as the feed cache builds it around `publish()`
-   *  (never partial: the module does not degrade on its sources), and the
-   *  instant it stops being valid. */
+  /** The bytes the router caches until the twin's next tick. Source availability is
+   *  carried in sources.zet; the snapshot itself is live even while ZET is quiet. */
   async publishBytes(): Promise<{ body: Uint8Array; validUntilMs: number }> {
-    const fresh = await moduleSpec('zet-rt').fetcher(makeFetchContext(() => new Date(this.now()), () => this.publish()));
-    const snapshot: ModuleSnapshot = { ...fresh, status: 'live' };
+    const payload = await this.publish();
+    const module = 'zet-rt';
+    const tier = 'session';
+    const snapshot: ModuleSnapshot = {
+      module,
+      tier,
+      fetchedAt: new Date(this.now()).toISOString(),
+      ...(payload.sourceUpdatedAt ? { sourceUpdatedAt: payload.sourceUpdatedAt } : {}),
+      ...(payload.validUntil ? { validUntil: payload.validUntil } : {}),
+      ...(payload.sources ? { sources: payload.sources } : {}),
+      ...(payload.coverage ? { coverage: payload.coverage } : {}),
+      attribution: ZET_RT_ATTRIBUTION,
+      items: payload.items.map((item) => ({ ...item, module, tier })),
+      status: 'live',
+    };
     const validUntilMs = Date.parse(snapshot.validUntil ?? '') || this.now() + AGE_INTERVAL_MS;
     return { body: new TextEncoder().encode(JSON.stringify(snapshot)), validUntilMs };
   }

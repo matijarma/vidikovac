@@ -53,9 +53,9 @@ const HOURLY_WET_PROBABILITY = 60;
  */
 function hourGlyph(i18n: I18n, item: FeedItem): { icon: IconName; label: string } | null {
   switch (dataText(item, 'weather')) {
-    case 'slaba kiša': return { icon: 'cloud-drizzle', label: i18n.t('kiosk.nearby.rain.slaba') };
-    case 'kiša': return { icon: 'cloud-rain', label: i18n.t('kiosk.nearby.rain.kisa') };
-    case 'jaka kiša': return { icon: 'cloud-rain', label: i18n.t('kiosk.nearby.rain.jaka') };
+    case 'slaba kiša': return { icon: 'cloud-drizzle', label: i18n.t('city.nearby.rain.slaba') };
+    case 'kiša': return { icon: 'cloud-rain', label: i18n.t('city.nearby.rain.kisa') };
+    case 'jaka kiša': return { icon: 'cloud-rain', label: i18n.t('city.nearby.rain.jaka') };
     default: break;
   }
   const precip = dataNumber(item, 'precip');
@@ -83,7 +83,7 @@ export function hourCell(i18n: I18n, item: FeedItem, rainSlots = true): string {
   const icon = glyph ? iconMarkup(glyph.icon, glyph.label, 'icon wx-hour-icon') : rainSlots ? '<span class="wx-hour-icon" aria-hidden="true"></span>' : '';
   const rain = chance === null ? '' : `<span class="visually-hidden">${escapeHtml(i18n.t('weather.hourChance'))} </span>${chance} %`;
   return `<li class="wx-hour" data-key="${escapeAttribute(item.id)}"${chance === null ? '' : ' data-wet="1"'}><time datetime="${escapeAttribute(item.at!)}">${escapeHtml(zagrebTime(item.at!))}</time>${icon}`
-    + `<span class="wx-hour-temp">${escapeHtml(`${numberText(i18n, temp, 0)}°`)}</span>${rainSlots || rain ? `<span class="wx-hour-rain">${rain}</span>` : ''}</li>`;
+    + `<span class="wx-hour-temp">${escapeHtml(`${numberText(i18n, Math.round(temp) || 0, 0)}°`)}</span>${rainSlots || rain ? `<span class="wx-hour-rain">${rain}</span>` : ''}</li>`;
 }
 
 /** DHMZ's hourly steps for Grič (Maksimir where Grič has none), from the current hour, as a grid of cells (hourCell).
@@ -286,13 +286,13 @@ function bioSection(i18n: I18n, ctx: LayerContext): string {
 
 /**
  * R3: DHMZ's heat and cold waves for Zagreb, only while a fresh item has a level of 1 to 3 on a day from today: one line
- * per wave and day, in the header sentence's own words (kiosk.sentence.heatWave / coldWave), so the phone and the wall
+ * per wave and day, in the header sentence's own words (city.sentence.heatWave / coldWave), so the phone and the wall
  * say the same thing.
  */
 function wavesSection(i18n: I18n, ctx: LayerContext): string {
   const waves = ctx.snapshots['dhmz-waves'];
   const lines = waveDays(waves, ctx.now).map(day => {
-    const key = day.wave === 'heat' ? 'kiosk.sentence.heatWave' : 'kiosk.sentence.coldWave';
+    const key = day.wave === 'heat' ? 'city.sentence.heatWave' : 'city.sentence.coldWave';
     return `<li class="wx-wave" data-key="${escapeAttribute(day.id)}">${escapeHtml(i18n.t(key, { level: day.level, day: forecastDayWord(i18n, day.at, ctx.now) }))}</li>`;
   });
   if (lines.length === 0) return '';

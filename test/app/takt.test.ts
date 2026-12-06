@@ -274,10 +274,10 @@ describe('the gap: nothing starts within REVEAL_GAP_BEATS of the last reveal', (
 describe('freshness ranks page 2 only', () => {
   const B3 = B0 + 3;
   it('the repeat gate: a page-2 row seen in the last 10 min waits while page 2 holds one that was not, whatever the values', () => {
-    // A cut within two hours (70 × 0.8 × 1.2 = 67.2) fills page 1 beside the line and may move; page 2 holds two trains and an opening.
+    // A notice within two hours (90 × 0.8 × 1.2 = 86.4) fills page 1 beside the line and may move; page 2 holds two trains and an opening.
     const rows = [
       c('departures', 'departures', { at: NOW + 5 * MIN, reserved: true }),
-      c('cut:filler', 'cut', { at: NOW + 60 * MIN, until: NOW + 3 * 3_600_000 }),
+      c('notice:filler', 'notice', { at: NOW + 60 * MIN, until: NOW + 3 * 3_600_000 }),
       c('rail:soon', 'rail', { at: NOW + 20 * MIN }),
       c('rail:later', 'rail', { at: NOW + 50 * MIN }),
       c('opening:m', 'opening', { at: NOW + 3 * 3_600_000 }),
@@ -285,7 +285,7 @@ describe('freshness ranks page 2 only', () => {
     let history: TaktHistory = { beat: B3 - 1, shownAt: {}, lastReveal: null };
     const turn = (b: number): string[] => {
       const r = takt(rows, history, at(b), options({ capacity: 2 }));
-      expect(r.page1).toEqual(['departures', 'cut:filler']);
+      expect(r.page1).toEqual(['departures', 'notice:filler']);
       history = r.history;
       return [...(r.reveal?.ids ?? [])];
     };

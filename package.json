@@ -23,7 +23,6 @@
     "typecheck:tests": "node scripts/typecheck-tests.mjs",
     "replay:grade": "node scripts/grade-branches.mjs",
     "frames:sample": "node scripts/frames-sample.mjs",
-    "observe:production": "node scripts/observe-production.mjs",
     "e2e:a11y": "playwright test e2e/a11y.spec.ts",
     "a11y:lighthouse": "node scripts/lighthouse-a11y.mjs",
     "review:visual": "node scripts/review-experience.mjs",

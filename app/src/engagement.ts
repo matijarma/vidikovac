@@ -64,8 +64,6 @@ export const ENGAGEMENT_DEV_FLAG = 'DEV';
 export const ENGAGEMENT_DEV_STORAGE_KEY = 'kajima:dev';
 /** `?ugradeno=1`: an embedded copy of a page (the framed /statistika/ inside /prijava/), part of its host, never a count. */
 export const ENGAGEMENT_EMBED_PARAM = 'ugradeno';
-/** The production observer's user-agent mark (scripts/observe-production.mjs USER_AGENT_SUFFIX). */
-export const ENGAGEMENT_MONITOR_MARK = 'kajima-observer/';
 
 type Listener = (event: never) => void;
 interface ListenerTarget {
@@ -173,7 +171,6 @@ function excluded(options: EngagementOptions, env: EngagementEnv): boolean {
   if (embedded(win)) return true;
   const nav: EngagementNavigator = win.navigator ?? {};
   if (nav.webdriver === true) return true;
-  if (typeof nav.userAgent === 'string' && nav.userAgent.includes(ENGAGEMENT_MONITOR_MARK)) return true;
   if (nav.globalPrivacyControl === true) return true;
   if (isDoNotTrack(nav.doNotTrack) || isDoNotTrack(win.doNotTrack)) return true;
   return isDev(win, doc);

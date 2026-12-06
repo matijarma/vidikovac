@@ -78,7 +78,7 @@ export interface DecodedFeed {
 
 /** GTFS-RT Position.latitude/longitude are float32 on the wire; five
  *  decimals (~1.1 m at Zagreb's latitude) is the source's own precision
- *  ceiling, the same rounding worker/feed/modules/zet-rt.ts applies. */
+ *  ceiling. */
 const COORD_PRECISION = 1e5;
 
 function roundCoord(value: number): number {

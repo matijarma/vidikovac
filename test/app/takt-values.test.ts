@@ -1,5 +1,5 @@
 // The values of the wall's rows (shared/kiosk/takt.ts, brief §5.2(a)): the base values of brief §3, the imminence
-// bands, the rain and cut overrides, freshness, and determinism (R0's static order; R2's scheduler is takt.test.ts).
+// bands, the rain override, freshness, and determinism (R0's static order; R2's scheduler is takt.test.ts).
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   BASE_VALUE, candidateValue, EMPTY_HISTORY, imminence, type TaktCandidate, type TaktHistory,
@@ -15,8 +15,8 @@ describe('takt values (R0)', () => {
 
   it('holds the base values of brief §3', () => {
     expect(BASE_VALUE).toEqual({
-      departure: 100, departures: 100, 'next-departures': 100, notice: 90, last: 80, rain: 70, cut: 70,
-      closure: 60, event: 60, first: 60, rail: 50, road: 40, pharmacy: 40, open: 30, opening: 30, solar: 20, always: 10,
+      departure: 100, departures: 100, 'next-departures': 100, notice: 90, last: 80, rain: 70,
+      closure: 60, event: 60, first: 60, rail: 50, open: 30, opening: 30, solar: 20, always: 10,
     });
     expect(Object.isFrozen(BASE_VALUE)).toBe(true);
   });
@@ -51,12 +51,6 @@ describe('takt values (R0)', () => {
     expect(candidateValue(cand({ kind: 'rain', atMs: now + 90 * MIN }), now, null)).toBeCloseTo(70 * 0.8 * 1.2);
   });
 
-  it('counts a cut tomorrow 0.6 from 18:00', () => {
-    const cut = cand({ kind: 'cut', atMs: at('2026-10-02T08:00:00+02:00') });
-    expect(candidateValue(cut, at('2026-10-01T17:59:00+02:00'), null)).toBeCloseTo(70 * 0.1 * 1.2);
-    expect(candidateValue(cut, at('2026-10-01T18:00:00+02:00'), null)).toBeCloseTo(70 * 0.6 * 1.2);
-  });
-
   it('counts freshness ×1.2 unless shown in the last 10 minutes', () => {
     const now = at('2026-10-01T10:00:00+02:00');
     const c = cand({ kind: 'event', id: 'event:a', atMs: now + 10 * MIN });
@@ -71,7 +65,7 @@ describe('takt values (R0)', () => {
 
   it('is deterministic and never reads the clock', () => {
     const now = at('2026-10-01T17:45:00+02:00');
-    const cs = (['departure', 'closure', 'solar', 'cut', 'rain'] as const)
+    const cs = (['departure', 'closure', 'solar', 'opening', 'rain'] as const)
       .map((kind, i) => cand({ kind, id: `${kind}:${i}`, atMs: now + (i * 50) * MIN }));
     const first = cs.map((c) => candidateValue(c, now, null));
     expect(cs.map((c) => candidateValue(c, now, null))).toEqual(first);

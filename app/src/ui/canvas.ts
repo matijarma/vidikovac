@@ -86,12 +86,3 @@ export interface RefitOptions {
 /** How long a change to the wall's box must stand before it refits: a
  *  fullscreen toggle's burst of resize events is over well inside it. */
 export const REFIT_SETTLE_MS = 250;
-
-/** R-L3: one number in JS instead of container queries, so a 2016 browser
- *  lays the kiosk out exactly like a 2026 one. */
-export function applyScale(el: HTMLElement, designWidth: number): number {
-  const width = el.getBoundingClientRect?.().width || el.clientWidth || designWidth;
-  const scale = width / designWidth;
-  el.style.setProperty('--kiosk-scale', String(Math.round(scale * 1000) / 1000));
-  return scale;
-}

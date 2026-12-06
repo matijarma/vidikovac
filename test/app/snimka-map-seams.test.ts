@@ -16,7 +16,6 @@ import * as nameCensus from '../../app/src/map/name-census';
 import * as mapPointer from '../../app/src/map/map-pointer';
 import * as cityLayers from '../../app/src/map/city-layers';
 import * as externalFeatures from '../../app/src/map/external-features';
-import * as externalLabels from '../../app/src/map/external-labels';
 import * as vehicleFeatures from '../../app/src/map/vehicle-features';
 import { createCityMap, type CityMapDeps, type CityMapOptions, type MapControl, type StageLayerSpec } from '../../app/src/map/city-map';
 import { bindCityMapPointer, LINE_HIT_PX, type PointerHost, type PointerMap } from '../../app/src/map/map-pointer';
@@ -71,7 +70,7 @@ class FakeMap {
   remove(): void {}
 }
 class FakeControl { constructor(public readonly options: Record<string, unknown> = {}) {} }
-const lib = { ...basemap, ...overlays, ...cityLayers, ...nameCensus, ...externalLabels, ...externalFeatures, ...vehicleFeatures, ...mapPointer, Map: FakeMap, AttributionControl: FakeControl, NavigationControl: FakeControl, ScaleControl: FakeControl, GeolocateControl: FakeControl, LngLatBounds: class {} };
+const lib = { ...basemap, ...overlays, ...cityLayers, ...nameCensus, ...externalFeatures, ...vehicleFeatures, ...mapPointer, Map: FakeMap, AttributionControl: FakeControl, NavigationControl: FakeControl, ScaleControl: FakeControl, GeolocateControl: FakeControl, LngLatBounds: class {} };
 
 const flush = async (): Promise<void> => {
   await vi.dynamicImportSettled();

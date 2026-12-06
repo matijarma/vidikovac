@@ -57,7 +57,7 @@ import { project, projectionsWithin, tangent } from '../shared/motion/polyline';
 import { DEAD_ZONE_M, MAX_SPEED_MS, STOP_ZONE_M } from '../shared/motion/speed';
 import { lastFix, type PathKnot, type Track } from '../shared/motion/track';
 import type { TripIndex } from '../shared/motion/trips';
-import { inTeaserBox, TEASER_BOX_CENTRE, TEASER_BOX_HALF_M } from '../worker/feed/modules/zet-rt';
+import { inTeaserBox, TEASER_BOX_CENTRE, TEASER_BOX_HALF_M } from './lib/grade-area';
 import type { FeedPayload } from '../worker/feed/payload';
 import type { FeedItem, ModuleSnapshot } from '../worker/feed/schema';
 import { nextTickAt } from '../worker/twin/clock';
@@ -878,7 +878,7 @@ export function createBranchGrader(engine: Engine, options: BranchGraderOptions)
   const servicesSeen = new Map<string, number>();
   const tripsByPriorPath = new Map<string, Set<string>>();
   let windowSec = 0;
-  // The teaser box (worker/feed/modules/zet-rt.ts): what the live monitor saw.
+  // The central Zagreb grading area, kept for comparison with earlier reports.
   let boxSec = 0;
   let boxWindowSec = 0;
   let boxVehicleTicks = 0;

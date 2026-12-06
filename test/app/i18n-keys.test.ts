@@ -106,7 +106,7 @@ describe('the missing-key check', () => {
   it('names the two keys that reached the page raw before WP0', () => {
     expect(missingIn({
       'app/src/dashboard.ts': "i18n.t('kiosk.qrLabel', { code }); i18n.t('arrivals.now');",
-      'app/src/layers/grad-teaser.ts': "i18n.t('kiosk.teaserPublished', { time }); i18n.t('kiosk.say.today');",
+      'app/src/layers/grad-teaser.ts': "i18n.t('kiosk.teaserPublished', { time }); i18n.t('city.say.today');",
     })).toEqual([
       'en: kiosk.qrLabel (app/src/dashboard.ts:1)',
       'en: kiosk.teaserPublished (app/src/layers/grad-teaser.ts:1)',
@@ -120,9 +120,9 @@ describe('the missing-key check', () => {
       'app/src/a.ts': "i18n.t('time.minutesAgo', { count }); i18n.t('time.noSuchCount', { count });",
       'app/src/common/strings.ts': "forms('sentence', 'vehicles'); forms('lines', 'noSuchBase');",
     })).toEqual([
-      'en: kiosk.lines.noSuchBase_one, kiosk.lines.noSuchBase_other (app/src/common/strings.ts:1)',
+      'en: city.lines.noSuchBase_one, city.lines.noSuchBase_other (app/src/common/strings.ts:1)',
       'en: time.noSuchCount (app/src/a.ts:1)',
-      'hr: kiosk.lines.noSuchBase_few, kiosk.lines.noSuchBase_one, kiosk.lines.noSuchBase_other (app/src/common/strings.ts:1)',
+      'hr: city.lines.noSuchBase_few, city.lines.noSuchBase_one, city.lines.noSuchBase_other (app/src/common/strings.ts:1)',
       'hr: time.noSuchCount (app/src/a.ts:1)',
     ]);
   });

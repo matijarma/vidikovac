@@ -18,7 +18,7 @@ import { kindOfRoute } from '../common/exceptions';
 import { clock, dayKey, dayMonth, fmtNumber, sameZagrebDay } from '../common/format';
 import { activeWarnings, bioForecastToday, cleanCondition, forecastDayStart, forecastDayWord, isWetStep, nearestHourlySteps, radarNow, waveDays, weatherNow } from '../common/local';
 import { airIndexLabel } from './air';
-import { kioskStrings } from '../common/strings';
+import { cityStrings } from '../common/strings';
 import { dataNumber, dataText } from '../panels/panel';
 import { sunTimes } from '../ui/solar';
 import { dynamicPlaces } from './discovery';
@@ -37,7 +37,7 @@ const AIR_FRESH_MS = 6 * 3_600_000;
 export const SENTENCE_HOLD_MS = 20_000;
 /**
  * The header's fact list. Sixteen starved the night: the last and first rows carry seven lines each and
- * come after the departures and closures, so "Prvi tramvaj" and the pharmacy reached the header one slot
+ * come after the departures and closures, so "Prvi tramvaj" reached the header one slot
  * at a time as other facts expired, and the sequence held one sentence for minutes in between (D2 full
  * run, lastTrams2240 and the live block). Thirty-two holds a whole night list; the wire cap for the model
  * stays sixteen (shared/kiosk/sentence.ts stableSentenceFacts).
@@ -95,7 +95,7 @@ export function sentencePool(candidates: readonly WrittenSentence[], current: Wr
 }
 
 // WP1-D owns the catalogues. These defaults keep this pure seam usable before
-// that merge; an installed kiosk.sentence.* value always takes precedence.
+// that merge; an installed city.sentence.* value always takes precedence.
 // "smjer" preserves the source's destination name without guessing its case.
 export const SENTENCE_COPY_HR = {
   departureIn: 'Tramvaj {route}, smjer {to}, polazi za {n} min.',
@@ -117,7 +117,6 @@ export const SENTENCE_COPY_HR = {
   firstTram: 'Prvi tramvaj {route} polazi {time}.',
   event: '{time} počinje događanje „{title}” ({venue}).',
   opening: '{name}: rad počinje {time}.',
-  pharmacy: 'Dežurna ljekarna 24/7: {address}.',
   always: '{name}: {text}',
   outage: 'ZET ne šalje položaje vozila; polasci iz voznog reda, bez potvrde.',
   notice: 'ZET javlja: {notice}.',
@@ -126,9 +125,6 @@ export const SENTENCE_COPY_HR = {
   trainAt: '{station}: vlak, smjer {to}, polazi u {time}.',
   rainAt: 'Oko {time} {condition}; vjerojatnost {p}.',
   forecastTomorrow: 'Sutra {condition}, od {min} do {max} °C.',
-  supplyCutToday: '{street}: danas bez {what} od {from} do {until}.',
-  supplyCutTomorrow: '{street}: sutra bez {what} od {from} do {until}.',
-  roadUntil: '{street}: {what} do {until}.',
   openUntil: '{name}: otvoreno do {time}.',
   eventLastTram: 'Nakon „{title}” zadnji tramvaj {route} polazi {time}.',
   bikesEmpty: 'BAJS {station}: 0 bicikala; BAJS {other}: {bikes}.',
@@ -161,7 +157,6 @@ export const SENTENCE_COPY_EN: Record<keyof typeof SENTENCE_COPY_HR, string> = {
   firstTram: 'The first tram {route} leaves {time}.',
   event: '{title} starts {time}, {venue}.',
   opening: '{name} opens {time}.',
-  pharmacy: '24/7 duty pharmacy: {address}.',
   always: '{name}: {text}',
   outage: 'ZET is not sending vehicle positions; timetable departures, unconfirmed.',
   notice: 'ZET reports: {notice}.',
@@ -170,9 +165,6 @@ export const SENTENCE_COPY_EN: Record<keyof typeof SENTENCE_COPY_HR, string> = {
   trainAt: '{station}: train towards {to} leaves at {time}.',
   rainAt: 'Around {time} {condition}; chance {p}.',
   forecastTomorrow: 'Tomorrow {condition}, {min} to {max} °C.',
-  supplyCutToday: '{street}: no {what} today from {from} to {until}.',
-  supplyCutTomorrow: '{street}: no {what} tomorrow from {from} to {until}.',
-  roadUntil: '{street}: {what} until {until}.',
   openUntil: '{name}: open until {time}.',
   eventLastTram: 'After “{title}” the last tram {route} leaves {time}.',
   bikesEmpty: 'BAJS {station}: 0 bikes; BAJS {other}: {bikes}.',
@@ -187,7 +179,7 @@ export const SENTENCE_COPY_EN: Record<keyof typeof SENTENCE_COPY_HR, string> = {
 };
 
 function copy(i18n: I18n, key: keyof typeof SENTENCE_COPY_HR, vars: Record<string, string | number> = {}): string {
-  const strings = kioskStrings(i18n.getLocale()) as ReturnType<typeof kioskStrings> & {
+  const strings = cityStrings(i18n.getLocale()) as ReturnType<typeof cityStrings> & {
     sentence?: Partial<Record<keyof typeof SENTENCE_COPY_HR, string>>;
   };
   const source = strings.sentence?.[key] ?? (i18n.getLocale().startsWith('en') ? SENTENCE_COPY_EN : SENTENCE_COPY_HR)[key];
@@ -359,7 +351,7 @@ export function sentenceFacts(input: SentenceFactsInput): SentenceFact[] {
   add(solarRow?.id ?? `solar:${solarKind}:${dayKey(solarAt)}`, 'vrijeme',
     copy(i18n, solarKind, { time: clock(solarAt) }), solarAt, { wording: solarKind });
 
-  const observation = weatherNow(Object.values(input.snapshots), kioskStrings(locale), locale);
+  const observation = weatherNow(Object.values(input.snapshots), cityStrings(locale), locale);
   const weatherExpiry = observation.observedMs === null ? 0 : observation.observedMs + 3 * 3_600_000;
   if (observation.state !== 'down' && observation.temperature && observation.observedMs !== null
     && observation.observedMs <= now && weatherExpiry > now) {
@@ -438,7 +430,7 @@ export function sentenceFacts(input: SentenceFactsInput): SentenceFact[] {
   const hour = zagrebHour(now) ?? 12;
   const atNight = hour >= 20 || hour < 5;
   const tomorrow = dayKey(nextMidnight(now) + 12 * 3_600_000);
-  const words = kioskStrings(i18n.getLocale());
+  const words = cityStrings(i18n.getLocale());
   let departures = 0;
   for (const row of input.rows) {
     // ZET's own headline, said while its row stands (its window, not a day, and in every service state: it is ZET's
@@ -519,8 +511,6 @@ export function sentenceFacts(input: SentenceFactsInput): SentenceFact[] {
     } else if (row.kind === 'opening' && row.atMs !== null) {
       add(row.id, 'kultura', copy(i18n, 'opening', { name: row.title, time: timedLabel(row.atMs, input) }),
         Math.min(row.atMs, nextMidnight(now)), { wording: 'opening' });
-    } else if (row.kind === 'pharmacy' && atNight && row.sub) {
-      add(row.id, 'nocas', copy(i18n, 'pharmacy', { address: row.sub }), Math.min(solar.at, nightEnd(now)), { wording: 'pharmacy' });
     } else if (row.kind === 'always' && row.sub) {
       // Entire source sentence or nothing. No mid-word or mid-sentence trimming.
       add(row.id, 'kultura', copy(i18n, 'always', { name: row.title, text: row.sub }), (Math.floor(now / 1_200_000) + 1) * 1_200_000,
@@ -535,18 +525,6 @@ export function sentenceFacts(input: SentenceFactsInput): SentenceFact[] {
       add(row.id, 'vrijeme', copy(i18n, 'rainAt', {
         time: clock(row.atMs), condition: words.nearby.rain[row.detail.word], p: `${row.detail.percent} %`,
       }), Math.min(row.atMs, nextMidnight(now)), { wording: 'rainAt' });
-    } else if (row.kind === 'cut' && row.detail?.kind === 'cut' && !row.detail.allDay) {
-      // Hours only: a whole-day water notice has no hours to say (the row says it).
-      const { street, utility, fromMs, untilMs } = row.detail;
-      const family = sameZagrebDay(fromMs, now) ? 'supplyCutToday' : dayKey(fromMs) === tomorrow ? 'supplyCutTomorrow' : null;
-      if (family && dayKey(untilMs - 1) === dayKey(fromMs)) add(row.id, 'radovi', copy(i18n, family, {
-        street, what: words.sentence.utility[utility], from: clock(fromMs), until: clock(untilMs),
-      }), Math.min(untilMs, nextMidnight(now)), { wording: family });
-    } else if (row.kind === 'road' && row.atMs !== null && row.detail?.kind === 'road') {
-      add(row.id, 'radovi', copy(i18n, 'roadUntil', {
-        street: row.title, what: words.nearby.road[row.detail.state],
-        until: sameZagrebDay(row.atMs, now) ? clock(row.atMs) : dayMonth(row.atMs).replace(/\.$/, ''),
-      }), Math.min(row.atMs, nextMidnight(now)), { wording: 'roadUntil' });
     } else if (row.kind === 'open' && row.atMs !== null && row.detail?.kind === 'open') {
       // Only where a kicker fits (no new kicker, U3.md §0.5): noćas for any place at night, kultura for a cinema or a
       // library; a shop open in the afternoon is the list's, not the header's.
@@ -617,10 +595,10 @@ export function sentenceFacts(input: SentenceFactsInput): SentenceFact[] {
 
 /**
  * The {seen} and {expected} of every service string (the sentence, the wall's map note, the paired status line):
- * ZET's moving vehicles with their noun (kiosk.sentence.vehicles_*) and the timetable's count as "oko" says it.
+ * ZET's moving vehicles with their noun (city.sentence.vehicles_*) and the timetable's count as "oko" says it.
  */
 export function serviceVars(i18n: Pick<I18n, 't'>, numbers: { seen: number; expected: number }): { seen: string; expected: number } {
-  return { seen: i18n.t('kiosk.sentence.vehicles', { count: numbers.seen }), expected: aboutExpected(numbers.expected) };
+  return { seen: i18n.t('city.sentence.vehicles', { count: numbers.seen }), expected: aboutExpected(numbers.expected) };
 }
 
 /** Only stable facts go to AI; countdowns must never enter a twenty-minute cache, nor a beat-long reveal fact (R2). */

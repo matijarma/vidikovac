@@ -96,17 +96,6 @@ describe('FeedDO budget: one refresh of every module from the saved samples', ()
     const schema = await runInDurableObject(stub, (instance: FeedDO) => {
       instance.now = () => new Date(clock);
       instance.moduleContext = (spec: ModuleSpec): FetchContext => {
-        if (spec.id === 'zet-rt') {
-          return {
-            now: () => new Date(clock),
-            fetch: async () => { throw new Error('ZET is never fetched by FeedDO'); },
-            // The twin's payload: FeedDO keeps it until its validUntil and never writes it.
-            twin: async () => {
-              upstream.push('twin');
-              return { items: [], sources: { zet: { status: 'live', itemCount: 0 } }, validUntil: new Date(clock + 10_000).toISOString() };
-            },
-          };
-        }
         const [now, routes] = ROUTES[spec.id];
         return {
           now: () => now,
@@ -132,7 +121,7 @@ describe('FeedDO budget: one refresh of every module from the saved samples', ()
       const status = (JSON.parse(body) as { status: string }).status;
       expect(status, `${id} is live from its sample`).toBe('live');
     }
-    expect(MODULE_IDS).toHaveLength(15);
+    expect(MODULE_IDS).toHaveLength(14);
     const firstPass = upstream.length;
     expect(firstPass).toBeGreaterThanOrEqual(MODULE_IDS.length);
 
@@ -142,9 +131,9 @@ describe('FeedDO budget: one refresh of every module from the saved samples', ()
       rows: state.storage.sql.exec<{ module: string; body: string }>('SELECT module, body FROM snapshot').toArray(),
     }));
     expect(rowsWritten).toBeLessThanOrEqual(MODULE_IDS.length + 2);
-    // Every module but the twin's has its last-good row.
-    expect(rows.map((row) => row.module).sort()).toEqual(MODULE_IDS.filter((id) => id !== 'zet-rt').sort());
-    const large = [...bodies].filter(([id, body]) => id !== 'zet-rt' && new TextEncoder().encode(body).byteLength > R2_BODY_BYTES).map(([id]) => id);
+    // Every FeedDO module has a last-good row.
+    expect(rows.map((row) => row.module).sort()).toEqual([...MODULE_IDS].sort());
+    const large = [...bodies].filter(([, body]) => new TextEncoder().encode(body).byteLength > R2_BODY_BYTES).map(([id]) => id);
     expect(r2Puts).toBe(large.length);
     for (const row of rows) {
       expect(row.body.startsWith('r2:'), row.module).toBe(large.includes(row.module as ModuleId));

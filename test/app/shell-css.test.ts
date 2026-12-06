@@ -320,7 +320,6 @@ describe('every :hover lives under @media (hover: hover); :active gives instant 
     expect(layers).toContain('.ev-well .row-button:active { background-color: var(--tone-surface-3); transition: none; }');
     expect(layers).not.toMatch(/\.tl\b/);
     expect(layers).toContain('.dir-item:active');
-    expect(layers).toContain('.sf-number:active');
     expect(layers).toContain('.link-arrow:active');
     expect(layers).toContain('.link-ext:active');
   });

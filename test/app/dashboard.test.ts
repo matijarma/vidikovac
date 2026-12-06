@@ -1065,7 +1065,7 @@ describe('Sada\'s sentence (WP4 step 12)', () => {
   // it for 24 s after a silent snapshot arrived. The card waits for ZET's answer; the state's fact is the first sentence.
   it.each([
     ['silent', { status: 'live' as const, service: true }, 'ZET: u pokretu 2 vozila, po voznom redu oko 460.'],
-    ['down', { status: 'down' as const, service: false }, hr.kiosk.sentence.outage],
+    ['down', { status: 'down' as const, service: false }, hr.city.sentence.outage],
   ])('opens cold on a %s fleet with the fleet\'s fact as the first sentence, the card held until ZET answers', async (_state, o, first) => {
     const fresh = new Date(NOW - 10_000).toISOString();
     const zet: ModuleSnapshot = {

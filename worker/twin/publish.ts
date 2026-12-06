@@ -1,5 +1,5 @@
 // The twin's state as the feed pipeline's payload: the same items
-// worker/feed/modules/zet-rt.ts always published (one `vehicle:` pin per
+// the live app reads (one `vehicle:` pin per
 // vehicle seen now, one `route:` median-delay row per route with a pin; a
 // vehicle in a depot or parked stays in the state, off the wire), with
 // what only an engine that outlives a page can say: the pin sits where the
@@ -20,7 +20,7 @@ import type { VehicleMotion } from '../../shared/motion/wire';
 import type { FeedPayload, ItemInput } from '../feed/payload';
 import { compactData } from '../feed/payload';
 import type { SourceAvailability } from '../feed/schema';
-import { delayWords, routeLabel, routeShortName, routeType } from '../feed/modules/zet-rt';
+import { delayWords, routeLabel, routeShortName, routeType } from './zet-rt';
 import type { ZetRoutes } from '../feed/modules/zet-routes';
 import { FEED_TICK_MS } from './clock';
 import { noServiceTripIds, operatorSummary } from './operator';

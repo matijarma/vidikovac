@@ -18,12 +18,8 @@ export const STOP_LABEL_UNITS = 7.92;
 /** The source's larger terminal labels retain their hierarchy. */
 const TERMINAL_LABEL_UNITS = 9.4;
 /** A public screen is read across a room, not at phone distance (R-P1). */
-export const KIOSK_LABEL_MIN_PX = 24;
-export const KIOSK_LABEL_SCALE = KIOSK_LABEL_MIN_PX / STOP_LABEL_UNITS;
-/** A wall's whole-network schema names its stops at the wall's walk-up tier
- *  (28 px, kiosk.css --k-sub-size): as many as the collision pass has room
- *  for, terminals first, then the stops the most lines call at. */
-export const WALL_LABEL_MIN_PX = 28;
+export const PREVIEW_LABEL_MIN_PX = 24;
+export const PREVIEW_LABEL_SCALE = PREVIEW_LABEL_MIN_PX / STOP_LABEL_UNITS;
 /** The artwork groups successive label baselines about one em apart. */
 const LABEL_ROW_ADVANCE = 1.1;
 
@@ -339,9 +335,9 @@ const chipFont = (px: number): string => `700 ${px}px Manrope, sans-serif`;
  *  stays a word and capped so it never grows into the network. A public
  *  screen states its own floor and takes no cap -- its crop is chosen for
  *  the names in it, and it is read across a room (R-P1). */
-function labelPx(units: number, scale: number, density: number, capPx: number, kioskMinPx?: number): number {
+function labelPx(units: number, scale: number, density: number, capPx: number, labelFloorPx?: number): number {
   const raw = units * scale;
-  if (kioskMinPx !== undefined) return Math.max(raw, kioskMinPx * density);
+  if (labelFloorPx !== undefined) return Math.max(raw, labelFloorPx * density);
   return Math.min(Math.max(raw, LABEL_MIN_PX * density), capPx * density);
 }
 
@@ -378,8 +374,8 @@ function overlaps(a: LabelBox, b: LabelBox, gap: number): boolean {
  */
 function planNames(ctx: SchemaContext, layout: SchemaLayout, point: (p: XY) => XY, scale: number): NamePlan[] {
   const { schema, density } = layout;
-  const kioskMinPx = layout.labelMinPx;
-  const minPx = (kioskMinPx ?? LABEL_MIN_PX) * density;
+  const labelFloorPx = layout.labelMinPx;
+  const minPx = (labelFloorPx ?? LABEL_MIN_PX) * density;
   const halo = LABEL_HALO_PX * density;
   const gap = LABEL_GAP_PX * density;
   const calling = new Map<string, number>();
@@ -397,7 +393,7 @@ function planNames(ctx: SchemaContext, layout: SchemaLayout, point: (p: XY) => X
   for (const stop of ranked) {
     const terminal = stop.terminal;
     const px = labelPx(terminal ? TERMINAL_LABEL_UNITS : STOP_LABEL_UNITS, scale, density,
-      terminal ? LABEL_MAX_PX + TERMINAL_LABEL_EXTRA_PX : LABEL_MAX_PX, kioskMinPx);
+      terminal ? LABEL_MAX_PX + TERMINAL_LABEL_EXTRA_PX : LABEL_MAX_PX, labelFloorPx);
     // A terminal shouts in the source too; Croatian diacritics survive it.
     const rawRows = stop.label.text.split(/\r?\n/);
     if (rawRows.some(row => vetExternal('name', row, 'row') === null)

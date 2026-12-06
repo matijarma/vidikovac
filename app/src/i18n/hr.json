@@ -436,7 +436,30 @@
     "from": "od {time}",
     "ongoing": "u tijeku"
   },
-  "kiosk": {
+  "motion": {
+    "note": "Položaj je izračunat iz vlastitih očitanja svakog vozila, geometrije pruge i voznog reda; ZET ne objavljuje smjer ni brzinu.",
+    "direction": "smjer {towards}",
+    "directionUnknown": "smjer nepoznat",
+    "nextStop": "sljedeće stajalište {stop}",
+    "ahead": "dalje: {stops}",
+    "delay": "kašnjenje linije: {word}",
+    "delayUnknown": "kašnjenje linije nepoznato",
+    "lineUnknown": "linija nepoznata",
+    "canvasHint": "Strelicama biraj vozilo; Escape zatvara karticu.",
+    "vehicleList": "Vozila u kadru",
+    "listHint": "Strelicama biraj vozilo; Enter otvara karticu.",
+    "compass": {
+      "N": "sjever",
+      "NE": "sjeveroistok",
+      "E": "istok",
+      "SE": "jugoistok",
+      "S": "jug",
+      "SW": "jugozapad",
+      "W": "zapad",
+      "NW": "sjeverozapad"
+    }
+  },
+  "city": {
     "weather": {
       "humidity": "vlaga {value} %",
       "wind": "vjetar {dir} {speed} m/s",
@@ -449,8 +472,7 @@
     },
     "say": {
       "today": "danas",
-      "tomorrow": "sutra",
-      "allDay": "cijeli dan"
+      "tomorrow": "sutra"
     },
     "sentence": {
       "kicker": {
@@ -474,7 +496,6 @@
       "lastTram": "Zadnji tramvaj {route} polazi {time}.",
       "firstTram": "Prvi tramvaj {route} polazi {time}.",
       "event": "{time} počinje događanje „{title}” ({venue}).",
-      "pharmacy": "Dežurna ljekarna 24/7: {address}.",
       "always": "{name}: {text}",
       "outage": "ZET ne šalje položaje vozila; polasci iz voznog reda, bez potvrde.",
       "weatherTemperature": "Temperatura u Zagrebu je {temp}.",
@@ -492,19 +513,11 @@
       "trainAt": "{station}: vlak, smjer {to}, polazi u {time}.",
       "rainAt": "Oko {time} {condition}; vjerojatnost {p}.",
       "forecastTomorrow": "Sutra {condition}, od {min} do {max} °C.",
-      "supplyCutToday": "{street}: danas bez {what} od {from} do {until}.",
-      "supplyCutTomorrow": "{street}: sutra bez {what} od {from} do {until}.",
-      "roadUntil": "{street}: {what} do {until}.",
       "openUntil": "{name}: otvoreno do {time}.",
       "eventLastTram": "Nakon „{title}” zadnji tramvaj {route} polazi {time}.",
       "bikesEmpty": "BAJS {station}: 0 bicikala; BAJS {other}: {bikes}.",
       "airIndex": "Kvaliteta zraka: {word}, indeks {index}; postaja {station}.",
       "warningUntil": "DHMZ: {event} do {until}.",
-      "utility": {
-        "struja": "struje",
-        "voda": "vode",
-        "plin": "plina"
-      },
       "rainNow": "Radar DHMZ: kiša u blizini Zagreba.",
       "bioToday": "DHMZ: {text}",
       "heatWave": "Toplinski val: {level}. stupanj, {day}.",
@@ -548,42 +561,11 @@
         "benzinska": "benzinska",
         "ordinacija": "ordinacija"
       },
-      "road": {
-        "radovi": "radovi",
-        "regulacija": "privremena regulacija",
-        "zatvoreno": "zatvoreno za promet",
-        "zastoj": "zastoj"
-      },
       "rainRadar": "kiša u blizini"
     },
-    "paired": {
+    "transit": {
       "serviceLine": "ZET: u pokretu {seen}, po voznom redu oko {expected}"
-    }
-  },
-  "motion": {
-    "note": "Položaj je izračunat iz vlastitih očitanja svakog vozila, geometrije pruge i voznog reda; ZET ne objavljuje smjer ni brzinu.",
-    "direction": "smjer {towards}",
-    "directionUnknown": "smjer nepoznat",
-    "nextStop": "sljedeće stajalište {stop}",
-    "ahead": "dalje: {stops}",
-    "delay": "kašnjenje linije: {word}",
-    "delayUnknown": "kašnjenje linije nepoznato",
-    "lineUnknown": "linija nepoznata",
-    "canvasHint": "Strelicama biraj vozilo; Escape zatvara karticu.",
-    "vehicleList": "Vozila u kadru",
-    "listHint": "Strelicama biraj vozilo; Enter otvara karticu.",
-    "compass": {
-      "N": "sjever",
-      "NE": "sjeveroistok",
-      "E": "istok",
-      "SE": "jugoistok",
-      "S": "jug",
-      "SW": "jugozapad",
-      "W": "zapad",
-      "NW": "sjeverozapad"
-    }
-  },
-  "city": {
+    },
     "bikeCount_one": "{count} bicikl",
     "bikeCount_few": "{count} bicikla",
     "bikeCount_other": "{count} bicikala",

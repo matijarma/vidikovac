@@ -22,7 +22,7 @@
 // The facts-breadth rows (docs/history/upgrade-2026-10-plan/U3.md S2, S3) join the timed
 // rows: the next two HŽ trains from a station inside the circle (timetable only,
 // never live; before the departures when the response policy asks), the nearest
-// DHMZ station's next rain step, a power or water cut, a road state from HAK, and
+// DHMZ station's next rain step and
 // two places open now, one useful, one for leisure (OpenStreetMap hours); the events read
 // the City's programme and the libraries' beside dogadanja.
 // Never a fetch time, a disclaimer, a count without a name or a register
@@ -57,7 +57,7 @@ import { zagrebDayKey, zagrebHour, zagrebTime } from '../format';
 import type { I18n } from '../i18n/i18n';
 import { closuresByDistance, nearestHourlySteps, radarNow } from '../common/local';
 import { sortRouteIds } from '../common/stops';
-import { kioskStrings } from '../common/strings';
+import { cityStrings } from '../common/strings';
 import type { MapHighlight } from '../map/city-map';
 import { dataNumber, dataText } from '../panels/panel';
 import { sunTimes } from '../ui/solar';
@@ -65,8 +65,8 @@ import { cancelledTrips, railPlaceName, RAIL_SHORT_NAME } from './feed';
 export { railPlaceName };
 import { ct } from './strings';
 
-export type NearbyKind = 'departure' | 'notice' | 'closure' | 'event' | 'solar' | 'last' | 'first' | 'opening' | 'always' | 'pharmacy'
-  | 'rail' | 'rain' | 'cut' | 'road' | 'open';
+export type NearbyKind = 'departure' | 'notice' | 'closure' | 'event' | 'solar' | 'last' | 'first' | 'opening' | 'always'
+  | 'rail' | 'rain' | 'open';
 
 /** The facts-breadth modules the rows read by id (U3.md §0.2(d)): the schema that names them is U3-modules'. */
 export type U3ModuleId = 'kultura-zg' | 'programi' | 'dhmz-hourly';
@@ -76,16 +76,12 @@ export function u3Snapshot(snapshots: FeedSnapshots, id: U3ModuleId): ModuleSnap
   return (snapshots as Readonly<Record<string, ModuleSnapshot | undefined>>)[id];
 }
 
-/** The rain row's word (kiosk.nearby.rain.*), from the Croatian word the worker writes on a wet step. */
+/** The rain row's word (city.nearby.rain.*), from the Croatian word the worker writes on a wet step. */
 export type RainWord = 'slaba' | 'kisa' | 'jaka';
-/** A HAK road state (kiosk.nearby.road.*). */
-export type RoadState = 'radovi' | 'regulacija' | 'zatvoreno' | 'zastoj';
 /** What a rain, cut, road, open or exhibition row says, typed, so the header sentence (city/sentence.ts) and the wall's time
  *  column (common/timeline.ts) never read it back from the row's words. */
 export type NearbyDetail =
   | { kind: 'rain'; word: RainWord; percent: number | null }
-  | { kind: 'cut'; utility: 'struja' | 'voda' | 'plin'; street: string; fromMs: number; untilMs: number; allDay: boolean }
-  | { kind: 'road'; state: RoadState }
   | { kind: 'open'; openKind: OpenKind }
   | { kind: 'exhibit'; venue: string; openNow: boolean }
   /** DHMZ's radar composite shows rain near Zagreb (R3). */
@@ -282,17 +278,13 @@ const OPEN_BANDS: readonly { from: number; to: number; useful: readonly OpenKind
   { from: 17, to: 20, useful: ['ljekarna', 'knjiznica', 'trznica', 'trgovina'], leisure: ['restoran', 'kafic', 'bar'] },
   { from: 20, to: 26, useful: ['ljekarna', 'trgovina'], leisure: ['bar', 'kafic', 'restoran'] },
 ];
-/** A sub that ends in our own clock range ("bez struje 08:00–14:00"): the words before it are what a check reads, the
- *  range is the grammar's (the prose check reads two clock times as a phone number). */
-export const CLOCK_RANGE_TAIL = /\s(?:[01]\d|2[0-3]):[0-5]\d–(?:[01]\d|2[0-3]):[0-5]\d$/u;
-
 const HOUR_MS = 3_600_000;
 const MINUTE_MS = 60_000;
 const DAY_KEY = /^(\d{4})-(\d{2})-(\d{2})$/;
 /** Ties at one instant: departures, then the timed kinds in the order §11 lists them, then the timeless row. */
 const KIND_ORDER: Readonly<Record<NearbyKind, number>> = {
   departure: 0, notice: 1, closure: 2, rail: 2.5, event: 3, rain: 3.5, solar: 4, last: 5, first: 6, opening: 7,
-  cut: 7.1, road: 7.2, open: 7.3, always: 8, pharmacy: 9,
+  open: 7.3, always: 8,
 };
 
 /** The rows for a place, in time order with the departures first, within the bounds of §12. */
@@ -346,16 +338,16 @@ function byTime(a: NearbyRow, b: NearbyRow): number {
  * writes the decimal with a point.
  */
 export function nearbyHead(i18n: I18n, radiusM: number): string {
-  return `${i18n.t('kiosk.nearby.title')} · ${nearbyPill(i18n, radiusM)}`;
+  return `${i18n.t('city.nearby.title')} · ${nearbyPill(i18n, radiusM)}`;
 }
 
-/** The pill alone, "2,2 km · ~16 min", from kiosk.nearby.pill. */
+/** The pill alone, "2,2 km · ~16 min", from city.nearby.pill. */
 export function nearbyPill(i18n: I18n, radiusM: number): string {
   const text = pillText(radiusM);
   const m = /^(.+) km · ~(\d+) min$/.exec(text);
   if (!m) return text;
   const km = i18n.getLocale().startsWith('en') ? m[1]!.replace(',', '.') : m[1]!;
-  return i18n.t('kiosk.nearby.pill', { km, min: m[2]! });
+  return i18n.t('city.nearby.pill', { km, min: m[2]! });
 }
 
 /** The smallest and the largest timeline row. */
@@ -660,7 +652,7 @@ function closureRows(input: NearbyInput): NearbyRow[] {
       // The row says the street is closed: the brief, else the summary, else the words the wall's sentence uses
       // (round 1 F11: "do 21:45 Gundulićeva" with nothing under it left the amber dot as the only cue). One key for
       // both surfaces: the phone's row reads the same sub (city/nearby-markup.ts).
-      const closed = input.i18n.t('kiosk.nearby.closed');
+      const closed = input.i18n.t('city.nearby.closed');
       const sub = brief || (summaryOk ? summary : '') || closed;
       // The wall prints a closure's sub on one line or not at all (common/timeline.ts, decision 66): its shorter twin
       // is the shortest complete alternative, the wall's own words before the feed's summary, so the twin fits a line
@@ -736,7 +728,7 @@ function eventRows(input: NearbyInput): NearbyRow[] {
       always: false,
       title,
       ...(titleShort ? { titleShort } : {}),
-      sub: tram ? `${venueName} · ${input.i18n.t('kiosk.lines.tram')} ${tram}` : venueName,
+      sub: tram ? `${venueName} · ${input.i18n.t('city.lines.tram')} ${tram}` : venueName,
       // The venue alone: the tram to it is the part a crowded list can do without.
       ...(tram ? { subShort: venueName } : {}),
       live: false,
@@ -806,7 +798,7 @@ function solarRows(input: NearbyInput): NearbyRow[] {
     kind: 'solar',
     atMs: next.at,
     always: false,
-    title: next.kind === 'sunrise' ? i18n.t('kiosk.nearby.sunrise') : i18n.t('kiosk.nearby.sunset'),
+    title: next.kind === 'sunrise' ? i18n.t('city.nearby.sunrise') : i18n.t('city.nearby.sunset'),
     sub: '',
     live: false,
     source: 'solar',
@@ -841,7 +833,7 @@ function lastTramRows(input: NearbyInput): NearbyRow[] {
     kind: 'last',
     atMs: services[0]!.atMs,
     always: false,
-    title: i18n.t('kiosk.nearby.lastTrams'),
+    title: i18n.t('city.nearby.lastTrams'),
     sub: servicesLine(services),
     // The shorter complete label (timeline.ts): the next two lines, one line at every wall width.
     ...(services.length > 2 ? { subShort: servicesLine(services.slice(0, 2)) } : {}),
@@ -881,7 +873,7 @@ function firstTramRows(input: NearbyInput): NearbyRow[] {
     kind: 'first',
     atMs: services[0]!.atMs,
     always: false,
-    title: i18n.t('kiosk.nearby.firstTram'),
+    title: i18n.t('city.nearby.firstTram'),
     sub: servicesLine(services),
     // The shorter complete label (timeline.ts): the next two lines, one line at every wall width.
     ...(services.length > 2 ? { subShort: servicesLine(services.slice(0, 2)) } : {}),
@@ -1233,7 +1225,7 @@ function rainRows(input: NearbyInput): NearbyRow[] {
   // The station is chosen as the inset and the dry-spell fact choose it (common/local.ts nearestHourlySteps).
   const hourly = snapshot ? nearestHourlySteps(snapshot, place) : null;
   if (hourly) {
-    const words = kioskStrings(i18n.getLocale()).nearby.rain;
+    const words = cityStrings(i18n.getLocale()).nearby.rain;
     const steps = hourly.steps.filter(({ at, until }) => until > now && at <= now + RAIN_AHEAD_MS);
     for (const { item, at, until } of steps) {
       // A wet step carries its word; a step without one (dry, or too near freezing to call it rain) says nothing.
@@ -1243,7 +1235,7 @@ function rainRows(input: NearbyInput): NearbyRow[] {
       const percent = prob !== null && Math.round(prob) >= 1 && Math.round(prob) <= 100 ? Math.round(prob) : null;
       const condition = words[word];
       const title = condition.charAt(0).toLocaleUpperCase(i18n.getLocale()) + condition.slice(1);
-      const sub = percent === null ? '' : i18n.t('kiosk.nearby.rainChance', { p: percent });
+      const sub = percent === null ? '' : i18n.t('city.nearby.rainChance', { p: percent });
       if (!vetted(input, [['title', title], ['summary', sub]])) continue;
       return [{
         id: `rain:${item.id}`,
@@ -1265,7 +1257,7 @@ function rainRows(input: NearbyInput): NearbyRow[] {
   // chance); there is one rain row either way.
   const radar = radarNow(Object.values(input.snapshots).filter((s): s is ModuleSnapshot => s !== undefined), now);
   if (!radar?.rainNear) return [];
-  const radarWord = kioskStrings(i18n.getLocale()).nearby.rainRadar;
+  const radarWord = cityStrings(i18n.getLocale()).nearby.rainRadar;
   const title = radarWord.charAt(0).toLocaleUpperCase(i18n.getLocale()) + radarWord.slice(1);
   if (!vetted(input, [['title', title]])) return [];
   return [{
@@ -1297,7 +1289,7 @@ function openRows(input: NearbyInput): NearbyRow[] {
   const band = OPEN_BANDS.find((b) => (hour >= b.from && hour < b.to) || (hour + 24 >= b.from && hour + 24 < b.to));
   if (!band) return [];
   const { now, place, radiusM } = input;
-  const words = kioskStrings(input.i18n.getLocale()).nearby.openKind;
+  const words = cityStrings(input.i18n.getLocale()).nearby.openKind;
   const useful = band.useful;
   const out: NearbyRow[] = [];
   const taken = new Set<string>();
