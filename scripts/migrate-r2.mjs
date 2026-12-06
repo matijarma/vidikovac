@@ -10,12 +10,27 @@
 //
 // Writes are bound to the new account by credential, not by argument order:
 // every destination call carries CLOUDFLARE_API_TOKEN=CF_NEW_API_TOKEN from
-// --new-env (default /data/projects/kajima/rework-private/new-account.env, a
-// 0600 file of this user holding CF_NEW_ACCOUNT_ID and CF_NEW_API_TOKEN, a token
-// scoped to the new account only), and --to-account must be its CF_NEW_ACCOUNT_ID.
+// --new-env (a 0600 file of this user holding CF_NEW_ACCOUNT_ID and
+// CF_NEW_API_TOKEN), and --to-account must be its CF_NEW_ACCOUNT_ID. The new
+// account has no long-lived API token: rework-private/new-account.env holds ids
+// only, and the token is the cfa login's OAuth access token (about 1 h), which
+// tools/with-new-account refreshes and writes to a temp env file:
+//
+//   /data/projects/kajima/rework-private/tools/with-new-account bash -c \
+//     'node scripts/migrate-r2.mjs --from-account <old> --to-account <new> --prefix <p> --new-env "$CF_NEW_ENV_FILE"'
+//
+// (--new-env defaults to $CF_NEW_ENV_FILE when set, else new-account.env.)
+// Every call runs the native `cf` binary, never cfa: cfa would drop the token.
 // Source calls never carry that token (nor the caller's CLOUDFLARE_API_TOKEN):
-// they use CF_OLD_API_TOKEN from --old-env when given, else cf's own login, and
-// only list and get. A put without the new token is refused before cf runs.
+// they use CF_OLD_API_TOKEN from --old-env when given, else cf's own login (the
+// old account's), and only list and get. A put without the new token is refused
+// before cf runs.
+//
+// A copy that outlives the token stops: the first call any side's credential is
+// refused on (HTTP 401/403, cf's authentication errors) ends the run with exit 3
+// and "token expired, rerun through tools/with-new-account"; no further object is
+// started and the calls in flight finish first. Rerunning the same command is
+// safe: an object already copied is `same` (verified by SHA-256, never put again).
 // Only the prefixes of PREFIXES are accepted:
 //
 //   zagreb-v1.pmtiles                 vidikovac-maps -> kajima-maps        (one exact key; longer keys are excluded)
@@ -68,13 +83,14 @@
 // the destination holds with another size (copied only with --overwrite). `before` is null except for
 // private/history/. In a dry run `same` and `copied` stay zero; a listing
 // failure is one `failed` entry with key null.
-// Exit 0 ok, 1 any failure, 2 usage.
+// Exit 0 ok, 1 any failure, 2 usage, 3 a credential was refused (token expired: rerun through with-new-account).
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, constants, createReadStream, fstatSync, mkdtempSync, openSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isAuthFailure } from './cf-instance.mjs';
 
 export const ACCOUNT = /^[0-9a-f]{32}$/;
 export const HISTORY_KEY = /^private\/history\/(\d{4}-\d{2}-\d{2})\.jsonl\.gz$/;
@@ -83,6 +99,7 @@ export const PUT_LIMIT_BYTES = 300_000_000;
 export const PER_PAGE = 1000;
 export const DEFAULT_JOBS = 4;
 export const DEFAULT_NEW_ENV = '/data/projects/kajima/rework-private/new-account.env';
+export const WITH_NEW_ACCOUNT = '/data/projects/kajima/rework-private/tools/with-new-account';
 /** What a token may look like before it is handed to cf (no whitespace, no quoting games). */
 const TOKEN = /^[A-Za-z0-9_.-]{20,200}$/;
 
@@ -117,10 +134,10 @@ export function isDay(s) {
   return !Number.isNaN(ms) && new Date(ms).toISOString().slice(0, 10) === s;
 }
 
-/** @param {string[]} argv the arguments after the script name */
-export function parseArgs(argv) {
+/** @param {string[]} argv the arguments after the script name @param {Record<string, string | undefined>} env */
+export function parseArgs(argv, env = process.env) {
   /** @type {{ fromAccount: string | null, toAccount: string | null, prefixes: string[], before: string | null, dryRun: boolean, overwrite: boolean, jobs: number, newEnv: string, oldEnv: string | null }} */
-  const options = { fromAccount: null, toAccount: null, prefixes: [], before: null, dryRun: false, overwrite: false, jobs: DEFAULT_JOBS, newEnv: DEFAULT_NEW_ENV, oldEnv: null };
+  const options = { fromAccount: null, toAccount: null, prefixes: [], before: null, dryRun: false, overwrite: false, jobs: DEFAULT_JOBS, newEnv: env.CF_NEW_ENV_FILE || DEFAULT_NEW_ENV, oldEnv: null };
   for (let i = 0; i < argv.length; i++) {
     const name = argv[i];
     if (name === '--dry-run') { options.dryRun = true; continue; }
@@ -188,7 +205,7 @@ export function readEnvFile(path, keys) {
 export function loadCredentials(options) {
   const fresh = readEnvFile(options.newEnv, ['CF_NEW_ACCOUNT_ID', 'CF_NEW_API_TOKEN']);
   if (!ACCOUNT.test(fresh.CF_NEW_ACCOUNT_ID ?? '') || !TOKEN.test(fresh.CF_NEW_API_TOKEN ?? '')) {
-    throw new UsageError(`${options.newEnv} (new-account.env) needs CF_NEW_ACCOUNT_ID and CF_NEW_API_TOKEN`);
+    throw new UsageError(`${options.newEnv} needs CF_NEW_ACCOUNT_ID and CF_NEW_API_TOKEN (new-account.env holds ids only): run through ${WITH_NEW_ACCOUNT} bash -c '... --new-env "$CF_NEW_ENV_FILE"'`);
   }
   if (fresh.CF_NEW_ACCOUNT_ID !== options.toAccount) {
     throw new UsageError(`--to-account ${options.toAccount} is not CF_NEW_ACCOUNT_ID of ${options.newEnv} (new-account.env): refusing to write there`);
@@ -293,6 +310,23 @@ function spawnCf(bin, args, account, outFile, token = null) {
 
 export class PolicyError extends Error {}
 
+/** A credential refused by Cloudflare (HTTP 401/403): the whole run stops, on any side. */
+export class AuthError extends Error {
+  /** @param {'from' | 'to'} side @param {string} detail */
+  constructor(side, detail) {
+    super(`${side === 'to' ? 'the new account' : 'the old account'} refused the credential: ${detail}`);
+    this.side = side;
+  }
+}
+
+/** What to do about an AuthError, in one line. @param {AuthError} error */
+export function authAdvice(error) {
+  if (error.side === 'to') {
+    return `token expired (or revoked): the new account refused CF_NEW_API_TOKEN, whose OAuth access token lasts about 1 h. Stopped; nothing more is written. Rerun the same command through ${WITH_NEW_ACCOUNT} bash -c '... --new-env "$CF_NEW_ENV_FILE"'; completed keys are skipped on rerun (verified by SHA-256, not put again).`;
+  }
+  return `the old account refused the source credential (cf's own login, or CF_OLD_API_TOKEN of --old-env). Stopped; nothing more is written. Check \`cf auth whoami\`, then rerun; completed keys are skipped on rerun (verified by SHA-256, not put again).`;
+}
+
 /** The only way to call cf. Refuses any verb the side may not run (see POLICY and allowed()), and any put that
  * would not carry the new account's own token.
  * @param {{ accounts: { from: string, to: string }, credentials: { from: string | null, to: string | null }, dryRun: boolean, bin?: string }} options */
@@ -321,8 +355,10 @@ export function createCf({ accounts, credentials, dryRun, bin = 'cf' }) {
     }
     const result = await spawnCf(bin, args, account, verb === 'get' ? a.out : undefined, token);
     if (result.code !== 0) {
+      const what = `cf r2 objects ${verb} ${a.bucket}${a.key ? `/${a.key}` : ''} failed with exit ${result.code}`;
+      if (isAuthFailure(result.stderr)) throw new AuthError(side, `${what}: ${redact(result.stderr)}`);
       const missing = /\[10007\]/.test(result.stderr) ? ' (no such key)' : '';
-      throw new Error(`cf r2 objects ${verb} ${a.bucket}${a.key ? `/${a.key}` : ''} failed with exit ${result.code}${missing}: ${redact(result.stderr)}`);
+      throw new Error(`${what}${missing}: ${redact(result.stderr)}`);
     }
     return result.stdout.toString('utf8');
   };
@@ -362,16 +398,24 @@ export function sha256File(path) {
   });
 }
 
-/** Runs fn over items with at most `jobs` at a time, results in input order. */
+/** Runs fn over items with at most `jobs` at a time, results in input order. The first error stops the pool: no
+ * further item starts, the ones in flight finish, then it is thrown (nothing outlives the call). */
 export async function pool(items, jobs, fn) {
   const out = new Array(items.length);
   let next = 0;
+  /** @type {{ error: unknown } | null} */
+  let stop = null;
   await Promise.all(Array.from({ length: Math.min(jobs, items.length) }, async () => {
-    while (next < items.length) {
+    while (next < items.length && !stop) {
       const n = next++;
-      out[n] = await fn(items[n], n);
+      try {
+        out[n] = await fn(items[n], n);
+      } catch (error) {
+        stop ??= { error };
+      }
     }
   }));
+  if (stop) throw stop.error;
   return out;
 }
 
@@ -426,13 +470,15 @@ async function migrateObject(cf, entry, { src, dst }, tmp, n, overwrite = false)
     }
     return { state: 'copied', key: src.key, size: src.size };
   } catch (error) {
+    if (error instanceof AuthError) throw error;  // the credential, not this object: the run stops
     return { state: 'failed', key: src.key, reason: error instanceof Error ? error.message : String(error) };
   } finally {
     for (const path of Object.values(files)) rmSync(path, { force: true });
   }
 }
 
-/** Lists, plans and (unless dry) copies one prefix. Never throws for cf trouble: it lands in `failed`.
+/** Lists, plans and (unless dry) copies one prefix. Never throws for cf trouble, which lands in `failed`, except a
+ * refused credential (AuthError), which stops the run.
  * @param {{ cf: ReturnType<typeof createCf>, prefix: string, accounts: { from: string, to: string }, before: string | null,
  *   dryRun: boolean, jobs?: number, tmp?: string | null, perPage?: number, log?: (line: string) => void }} o */
 export async function migratePrefix({ cf, prefix, accounts, before, dryRun, overwrite = false, jobs = DEFAULT_JOBS, tmp = null, perPage = PER_PAGE, log = console.log }) {
@@ -459,6 +505,7 @@ export async function migratePrefix({ cf, prefix, accounts, before, dryRun, over
     result.otherSize = tally(plan.toCopy.filter((p) => p.dst).map((p) => p.src));
     result.overLimit = plan.toCopy.filter((p) => p.src.size > PUT_LIMIT_BYTES).map((p) => p.src.key);
   } catch (error) {
+    if (error instanceof AuthError) throw error;
     result.failed.push({ key: null, reason: error instanceof Error ? error.message : String(error) });
     log(`  failed to list: ${result.failed[0].reason}`);
     return result;
@@ -536,6 +583,11 @@ export async function main(argv) {
       if (result.failed.length || result.differs.length || result.conflicts.length || result.held.length) failed = true;
       console.log(JSON.stringify(result));
     }
+  } catch (error) {
+    if (!(error instanceof AuthError)) throw error;
+    console.error(`migrate-r2: ${error.message}`);
+    console.error(`migrate-r2: ${authAdvice(error)}`);
+    return 3;
   } finally {
     cleanup();
   }

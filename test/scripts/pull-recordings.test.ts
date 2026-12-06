@@ -34,6 +34,8 @@ beforeEach(() => {
   for (const dir of [cfRoot, bin]) mkdirSync(dir);
   copyFileSync(join(ROOT, 'test/fixtures/migrate-r2/fake-cf.mjs'), join(bin, 'cf'));
   chmodSync(join(bin, 'cf'), 0o755);
+  copyFileSync(join(ROOT, 'test/fixtures/migrate-r2/fake-cfa.mjs'), join(bin, 'cfa'));
+  chmodSync(join(bin, 'cfa'), 0o755);
 });
 afterEach(() => rmSync(work, { recursive: true, force: true }));
 
@@ -80,7 +82,7 @@ function seedBatches(day = DAY) {
   return keys;
 }
 
-type Call = { account: string; argv: string[] };
+type Call = { account: string; argv: string[]; via: string; token: string | null };
 function calls(): Call[] {
   const path = join(cfRoot, 'calls.ndjson');
   if (!existsSync(path)) return [];
@@ -271,6 +273,42 @@ describe('pull-recordings CLI', () => {
   it('without an account it exits 2 and calls nothing', () => {
     const result = run(['--root', root], { CLOUDFLARE_ACCOUNT_ID: undefined });
     expect(result.status).toBe(2);
+    expect(calls()).toEqual([]);
+  });
+
+  it('reads the new account through cfa, its own login: no CLOUDFLARE_* variable ever reaches it', () => {
+    const keys = seedBatches();
+    // The caller's environment carries an account and a token; the fake cfa refuses any call that gets one.
+    const env = { FAKE_CFA_ACCOUNT: ACCOUNT, CLOUDFLARE_ACCOUNT_ID: 'f'.repeat(32), CLOUDFLARE_API_TOKEN: 'caller-token-SECRET-0123456789' };
+    for (const [how, extra, flags] of [['--cf', {}, ['--cf', 'cfa']], ['KAJIMA_CF_BIN', { KAJIMA_CF_BIN: 'cfa' }, []]] as const) {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(join(cfRoot, 'calls.ndjson'), { force: true });
+      const result = run(args('--catch-up', '0', '--history-days', '1', ...flags), { ...env, ...extra });
+      expect(result.status, `${how}: ${result.stdout}${result.stderr}`).toBe(0);
+      expect(result.json).toMatchObject({ ok: true, days: [{ day: DAY, status: 'mirrored', batches: 2 }] });
+      expect(calls().length).toBeGreaterThan(0);
+      expect(calls().every((c) => c.via === 'cfa' && c.account === ACCOUNT && c.token === null)).toBe(true);
+      expect(calls().filter((c) => c.argv[2] === 'get').map((c) => c.argv[3]).sort()).toEqual([...keys].sort());
+    }
+    expect(() => parseArgs(['--cf', 'cfa --profile x'], { CLOUDFLARE_ACCOUNT_ID: ACCOUNT })).toThrow(UsageError);
+    expect(parseArgs([], { CLOUDFLARE_ACCOUNT_ID: ACCOUNT }).cf).toBe('cf');
+  });
+
+  it('names a refused login as such: the day fails with a pointer to auth whoami', () => {
+    seedBatches();
+    const result = run(args('--catch-up', '0', '--history-days', '1', '--cf', 'cfa'), { FAKE_CFA_ACCOUNT: undefined });
+    expect(result.status).toBe(1);
+    expect(result.json.days[0]).toMatchObject({ status: 'failed' });
+    expect(result.json.days[0].reason).toContain('credential refused: check `cfa auth whoami`');
+  });
+
+  it('--print-units with --cf cfa passes the account and the CLI on the command line, never as CLOUDFLARE_ACCOUNT_ID', () => {
+    const result = run(['--print-units', '--account', ACCOUNT, '--cf', 'cfa', '--root', root]);
+    expect(result.status).toBe(0);
+    expect(result.stdout).not.toContain('CLOUDFLARE_ACCOUNT_ID');
+    expect(result.stdout).toContain(`ExecStart=${process.execPath} ${SCRIPT} --account ${ACCOUNT} --cf cfa --root ${root}`);
+    expect(result.stdout).toContain(`Environment=PATH=${bin}:`);  // cfa and the cf it runs
+    expect(result.stdout).not.toContain('was not found on PATH');
     expect(calls()).toEqual([]);
   });
 

@@ -54,8 +54,13 @@ shell, with an allowlisted environment; Access credentials are read from
 headers to the fixed app origin.
 
 Where it publishes is configuration: DIR/config.json names the app origin,
-the R2 bucket, the Workers Builds check, the User-Agent and the Cloudflare
-account of the `cf` calls (load_config). scripts/install-transit-maintenance.py
+the R2 bucket, the Workers Builds check, the User-Agent, the Cloudflare
+account of the `cf` calls and the CLI that makes them (load_config). cfBinary
+is `cf` (default; the account is CLOUDFLARE_ACCOUNT_ID of each call) or an
+isolated instance such as `cfa`, the new account's own OAuth login, which
+refreshes itself on every call and so runs unattended: its calls get no
+CLOUDFLARE_* variable, the join gate reads through it too (KAJIMA_CF_BIN), and
+a publishing run first checks that `cfa auth whoami` sees exactly accountId. scripts/install-transit-maintenance.py
 writes every key from shared/site.json; a key it lacks defaults to
 shared/site.json beside this script (a checkout) and the constants below, and
 the frozen copy, which has no site.json beside it, refuses to run without them.
@@ -98,13 +103,15 @@ FAILED_CONCLUSIONS = ('failure', 'timed_out', 'startup_failure')  # anything els
 SITE_JSON = Path(__file__).resolve().parents[1] / 'shared' / 'site.json'  # app and User-Agent; absent beside the frozen copy
 BUCKET = 'kajima-maps'                  # wrangler.jsonc r2_buckets MAPS
 CHECK_NAME = 'Workers Builds: kajima'   # the Workers Builds check of the Worker wrangler.jsonc names
-CONFIG_KEYS = frozenset({'acceptanceCommand', 'app', 'bucket', 'checkName', 'userAgent', 'accountId'})
+CF_BINARY = 'cf'                        # the native cf CLI; config.json cfBinary names another (cfa)
+CONFIG_KEYS = frozenset({'acceptanceCommand', 'app', 'bucket', 'checkName', 'userAgent', 'accountId', 'cfBinary'})
 CONFIG_FORMS = {
     'app': re.compile(r'^https://[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$'),  # an origin, no path
     'bucket': re.compile(r'^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$'),
     'checkName': re.compile(r'^[\x20-\x7e]{1,100}$'),
     'userAgent': re.compile(r'^[\x20-\x7e]{1,200}$'),
     'accountId': re.compile(r'^[a-f0-9]{32}$'),  # CLOUDFLARE_ACCOUNT_ID of every command (cf has no account flag)
+    'cfBinary': re.compile(r'^(?:/[A-Za-z0-9._/-]+/)?[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'),  # a command name or an absolute path
 }
 BOT_NAME = 'Vidikovac transit maintenance'
 BOT_EMAIL = 'transit-maintenance@vidikovac.invalid'
@@ -277,7 +284,7 @@ def load_config(state: Path) -> dict:
 def resolve_config(doc) -> dict:
     if not isinstance(doc, dict) or set(doc) - CONFIG_KEYS:
         raise Abort('config-invalid', f'config.json: an object with keys among {", ".join(sorted(CONFIG_KEYS))}')
-    config = {'bucket': BUCKET, 'checkName': CHECK_NAME, **site_defaults(SITE_JSON), **doc}
+    config = {'bucket': BUCKET, 'checkName': CHECK_NAME, 'cfBinary': CF_BINARY, **site_defaults(SITE_JSON), **doc}
     for key, form in CONFIG_FORMS.items():
         value = config.get(key)
         if value is None and key == 'accountId':
@@ -300,6 +307,7 @@ class Target:
         self.rehearsal = False
         self.app, self.origin, self.source_url, self.bucket = config['app'], ORIGIN, SOURCE_URL, config['bucket']
         self.check_name, self.user_agent, self.account_id = config['checkName'], config['userAgent'], config.get('accountId')
+        self.cf_binary = config['cfBinary']
         self.git_config = list(GIT)
         self.gates = list(GATES)
         self.join = ['node', JOIN_VALIDATOR]
@@ -313,10 +321,15 @@ class Target:
             return ['gh', 'api', f'repos/{PROJECT}/commits/{sha}/check-runs?per_page=100']
         return fill(self.check_template, sha=sha)
 
+    @property
+    def cf_isolated(self) -> bool:
+        """An isolated cf instance (cfa): its own login and account, never CLOUDFLARE_ACCOUNT_ID (cf_isolated())."""
+        return cf_isolated(self.cf_binary)
+
     def r2_get_argv(self, key: str, file: str) -> list:
         """`cf r2 objects get` has no --file: it writes the body to stdout (r2_get_to_stdout)."""
         if self.r2_get_template is None:
-            return ['cf', 'r2', 'objects', 'get', key, '--bucket-name', self.bucket]
+            return [self.cf_binary, 'r2', 'objects', 'get', key, '--bucket-name', self.bucket]
         return fill(self.r2_get_template, bucket=self.bucket, key=key, file=file)
 
     @property
@@ -326,7 +339,7 @@ class Target:
 
     def r2_put_argv(self, key: str, file: str) -> list:
         if self.r2_put_template is None:
-            return ['cf', 'r2', 'objects', 'put', key, '--bucket-name', self.bucket, '--file', file, '--content-type', 'application/json']
+            return [self.cf_binary, 'r2', 'objects', 'put', key, '--bucket-name', self.bucket, '--file', file, '--content-type', 'application/json']
         return fill(self.r2_put_template, bucket=self.bucket, key=key, file=file)
 
 
@@ -369,7 +382,7 @@ def rehearsal_target(path: Path, config: dict | None = None) -> Target:
         raise Abort('rehearsal-config-invalid', 'buildCheck: never the GitHub CLI')
     for key in ('r2Get', 'r2Put'):
         argv = _argv(doc.get(key), key, needs=('--local', '{key}') if key == 'r2Get' else ('--local', '{key}', '{file}'))
-        if argv[0] == 'cf' or '--remote' in argv:
+        if os.path.basename(argv[0]) in ('cf', 'cfa') or argv[0] == t.cf_binary or '--remote' in argv:
             raise Abort('rehearsal-config-invalid', f'{key}: local R2 only')
         setattr(t, 'r2_get_template' if key == 'r2Get' else 'r2_put_template', argv)
     if 'gates' in doc:
@@ -513,15 +526,46 @@ def parse_iso(text) -> dt.datetime | None:
         return None
 
 
-def child_env(environ, account_id: str | None = None) -> dict:
+def cf_isolated(binary: str) -> bool:
+    """Whether a cfBinary is an isolated instance (cfa: its own config directory and OAuth login, which drops every
+    CLOUDFLARE_* variable itself) rather than the native cf, whose account is CLOUDFLARE_ACCOUNT_ID."""
+    return os.path.basename(binary) != 'cf'
+
+
+def child_env(environ, account_id: str | None = None, cf_binary: str = CF_BINARY) -> dict:
     """The only environment a command sees: no token, Access credential or other secret is forwarded. The `cf`
     calls (R2, and the join gate's recordings) act on the configured account only: CLOUDFLARE_ACCOUNT_ID is the
-    configured one or absent, never inherited from the caller."""
+    configured one or absent, never inherited from the caller. With an isolated instance (cfa) it is absent: the
+    account is that instance's login, checked against accountId before any R2 call (Maintenance.cf_account).
+    KAJIMA_CF_BIN tells the join gate which CLI reads the recordings."""
     env = {key: environ[key] for key in ENV_PASS if key in environ}
     env.update(ENV_FIXED)
-    if account_id is not None:
+    env['KAJIMA_CF_BIN'] = cf_binary
+    if account_id is not None and not cf_isolated(cf_binary):
         env['CLOUDFLARE_ACCOUNT_ID'] = account_id
     return env
+
+
+def whoami_problem(rc: int, out: bytes | str, account_id: str | None) -> str | None:
+    """What is wrong with an isolated instance's login, from `<cfBinary> auth whoami` (JSON: authenticated, accounts
+    [{id}]), or None. Its calls carry no account, so the login must see exactly one account, the configured one."""
+    if rc != 0:
+        return f'auth whoami exited {rc}: log in again (cfa auth login)'
+    text = out.decode('utf-8', 'replace') if isinstance(out, bytes) else out
+    try:
+        doc = json.loads(text[text.index('{'):text.rindex('}') + 1])
+    except ValueError:
+        return 'auth whoami printed no JSON'
+    if not isinstance(doc, dict) or doc.get('authenticated') is not True:
+        return 'not logged in (cfa auth login)'
+    accounts = doc.get('accounts')
+    ids = [a.get('id') for a in accounts if isinstance(a, dict)] if isinstance(accounts, list) else []
+    if account_id is None:
+        return None if len(ids) == 1 else f'the login sees {len(ids)} accounts, not exactly one: name accountId'
+    if ids != [account_id]:
+        return (f'the login sees {len(ids)} accounts' + (', not the configured accountId' if account_id not in ids else
+                ' (its calls carry no account, so exactly one is required)'))
+    return None
 
 
 def path_allowed(path: str) -> bool:
@@ -1065,6 +1109,7 @@ class Maintenance:
                        'active': None, 'candidate': None, 'reason': None, 'commit': None, 'inflight': None,
                        'outcome': None, 'errors': []}
         self.result = {'runId': self.run_id, 'phases': []}
+        self.cf_login = None  # an isolated instance's login: None unchecked, '' checked fine, else the problem
 
     # -- plumbing
     def now(self) -> dt.datetime:
@@ -1152,9 +1197,24 @@ class Maintenance:
         return dict(self.credentials())
 
     # -- R2 through the existing cf CLI
+    def cf_account(self):
+        """With an isolated cf instance (cfa), whose calls carry no account, its login must see exactly the configured
+        accountId before any R2 call; checked once per run, and a failed check refuses every later R2 call too (the
+        heartbeat on the way out included). The native cf needs nothing: CLOUDFLARE_ACCOUNT_ID names the account."""
+        if self.target.rehearsal or not self.target.cf_isolated:
+            return
+        if self.cf_login is None:
+            self.cf_login = 'unchecked'
+            rc, out, err = self.sh('cf-whoami', [self.target.cf_binary, 'auth', 'whoami'], ok=False, timeout=60, reserve=0,
+                                   stdout_is_data=True)
+            self.cf_login = whoami_problem(rc, out, self.target.account_id) or ''
+        if self.cf_login:
+            raise Abort('cf-account-mismatch', f'{self.target.cf_binary}: {self.cf_login}')
+
     def r2_get(self, key) -> bytes | None:
         """The object, or None only when the CLI says, unambiguously, that this key is absent. Anything else aborts.
         The body is read from stdout (cf) into the run's private destination, or from the file a template names."""
+        self.cf_account()
         dest = self.run_dir / 'r2-get.bin'
         dest.unlink(missing_ok=True)
         to_stdout = self.target.r2_get_to_stdout
@@ -1165,6 +1225,7 @@ class Maintenance:
         return result
 
     def r2_put(self, key, data: bytes, name='upload', timeout=300, reserve=None):
+        self.cf_account()
         src = self.run_dir / f'r2-{name}.json'
         write_private(src, data)
         self.sh('r2-put', self.target.r2_put_argv(key, str(src)), code='r2-put-failed', timeout=timeout, reserve=reserve)
@@ -1955,6 +2016,8 @@ class Maintenance:
         return self.pend(f'revert-{code}'[:64])
 
     def run(self) -> str:
+        if self.publish:
+            self.cf_account()  # before the first heartbeat, resume or build: a wrong login stops the run here
         self.phase('inflight')
         resumed = self.resume()
         if resumed is not None:
@@ -2069,7 +2132,7 @@ def main(argv=None, commands=None, http=None, clock=None, environ=None) -> int:
         previous_handler = signal.signal(signal.SIGTERM, _on_sigterm)
     try:
         try:
-            env = child_env(os.environ if environ is None else environ, target.account_id)
+            env = child_env(os.environ if environ is None else environ, target.account_id, target.cf_binary)
             m = Maintenance(args, commands or Commands(env), http or Http(), clock or Clock(), target)
         except Abort as error:
             print(f'transit-maintenance: {error}', file=sys.stderr)

@@ -2,11 +2,11 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import Gtfs from 'gtfs-realtime-bindings';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
-import { assessJoins, batchesInWindow, batchFrames, freshnessClock, gradeFrame, JOIN_EXIT, outcomeOf, run, sampleFrames } from '../../scripts/check-transit-joins.mjs';
+import { assessJoins, batchesInWindow, batchFrames, cf as cfAdapter, freshnessClock, gradeFrame, JOIN_EXIT, outcomeOf, run, sampleFrames } from '../../scripts/check-transit-joins.mjs';
 import { batchKey, encodeRecord } from '../../worker/twin/recording-format';
 
 const vehicle = (id: string, trip: string, route = '6', stamp = 1000) => ({ id, vehicle: { vehicle: { id }, trip: { tripId: trip, routeId: route }, timestamp: stamp, position: { longitude: 15.97, latitude: 45.81 } } });
@@ -176,6 +176,73 @@ describe('transit release join gate outcomes', () => {
     expect(otherFeed).toMatchObject({ code: 1, report: { outcome: 'candidate-inconsistent', reason: 'candidate-feed-version-mismatch' } });
     expect(await run(['--bogus', 'x'], { root: candidate(), cf: () => [] })).toMatchObject({ code: 2, report: { outcome: 'usage' } });
   });
+
+  // F8: the production adapter reads with the native cf on CLOUDFLARE_ACCOUNT_ID, or with an isolated instance (cfa,
+  // the new account's own OAuth login) that gets no CLOUDFLARE_* variable. Fakes only (test/fixtures/migrate-r2).
+  describe('the recordings CLI: cf on the configured account, or cfa on its own login', () => {
+    const ACCOUNT = 'c'.repeat(32);
+    const KEYS = ['FAKE_CF_ROOT', 'FAKE_CFA_ACCOUNT', 'CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_API_TOKEN', 'KAJIMA_CF_BIN'] as const;
+    const LIST = ['r2', 'objects', 'list', '--bucket-name', 'kajima-recordings', '--prefix', 'zet-rt/v2/', '--per-page', '1000'];
+
+    function fakes() {
+      const work = mkdtempSync(join(tmpdir(), 'join-cf-'));
+      roots.push(work);
+      const bin = join(work, 'bin');
+      const cfRoot = join(work, 'cf');
+      mkdirSync(bin);
+      mkdirSync(join(cfRoot, ACCOUNT, 'kajima-recordings', 'zet-rt', 'v2'), { recursive: true });
+      writeFileSync(join(cfRoot, ACCOUNT, 'kajima-recordings', 'zet-rt', 'v2', 'x.kjr.gz'), 'x');
+      for (const [from, to] of [['fake-cf.mjs', 'cf'], ['fake-cfa.mjs', 'cfa']]) {
+        copyFileSync(resolve(import.meta.dirname, '../fixtures/migrate-r2', from), join(bin, to));
+        chmodSync(join(bin, to), 0o755);
+      }
+      const calls = () => existsSync(join(cfRoot, 'calls.ndjson'))
+        ? readFileSync(join(cfRoot, 'calls.ndjson'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { account: string; via: string; token: string | null })
+        : [];
+      return { bin, cfRoot, calls };
+    }
+    function withEnv<T>(env: Partial<Record<(typeof KEYS)[number], string>>, fn: () => T): T {
+      const saved = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]));
+      for (const k of KEYS) delete process.env[k];
+      Object.assign(process.env, env);
+      try { return fn(); } finally {
+        for (const k of KEYS) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+      }
+    }
+
+    it('cfa reads its own login\'s account and never receives CLOUDFLARE_* (the caller\'s are dropped)', () => {
+      const { bin, cfRoot, calls } = fakes();
+      // The fake cfa exits 5 if any CLOUDFLARE_* variable reaches it.
+      const list = withEnv({ FAKE_CF_ROOT: cfRoot, FAKE_CFA_ACCOUNT: ACCOUNT, CLOUDFLARE_ACCOUNT_ID: 'f'.repeat(32), CLOUDFLARE_API_TOKEN: 'caller-token-SECRET' },
+        () => cfAdapter(LIST, false, join(bin, 'cfa')));
+      expect(list.map((i: { key: string }) => i.key)).toEqual(['zet-rt/v2/x.kjr.gz']);
+      expect(calls()).toMatchObject([{ account: ACCOUNT, via: 'cfa', token: null }]);
+      // Without a configured account it still runs: the account is cfa's login.
+      expect(withEnv({ FAKE_CF_ROOT: cfRoot, FAKE_CFA_ACCOUNT: ACCOUNT }, () => cfAdapter(LIST, false, join(bin, 'cfa')))).toHaveLength(1);
+    });
+
+    it('the native cf needs CLOUDFLARE_ACCOUNT_ID and reads that account', () => {
+      const { bin, cfRoot, calls } = fakes();
+      expect(() => withEnv({ FAKE_CF_ROOT: cfRoot }, () => cfAdapter(LIST, false, join(bin, 'cf')))).toThrow('no-cloudflare-account');
+      expect(withEnv({ FAKE_CF_ROOT: cfRoot, CLOUDFLARE_ACCOUNT_ID: ACCOUNT }, () => cfAdapter(LIST, false, join(bin, 'cf')))).toHaveLength(1);
+      expect(calls()).toMatchObject([{ account: ACCOUNT, via: 'cf' }]);
+    });
+
+    it('a refused login is unavailable evidence (exit 4) named as an auth failure', async () => {
+      const { bin, cfRoot } = fakes();
+      expect(() => withEnv({ FAKE_CF_ROOT: cfRoot }, () => cfAdapter(LIST, false, join(bin, 'cfa')))).toThrow('cloudflare-auth-failed:r2-objects-list');
+      quiet();
+      const result = await withEnv({ FAKE_CF_ROOT: cfRoot }, () => run([...now, '--report', 'r.json', '--cf', join(bin, 'cfa')], { root: candidate() }));
+      expect(result).toMatchObject({ code: 4, report: { outcome: 'unavailable', reason: 'cloudflare-auth-failed:r2-objects-list' } });
+      const viaEnv = await withEnv({ FAKE_CF_ROOT: cfRoot, KAJIMA_CF_BIN: join(bin, 'cfa') }, () => run([...now, '--report', 'r.json'], { root: candidate() }));
+      expect(viaEnv).toMatchObject({ code: 4, report: { reason: 'cloudflare-auth-failed:r2-objects-list' } });
+    });
+
+    it('a malformed --cf is a usage error', async () => {
+      quiet();
+      expect(await run([...now, '--report', 'r.json', '--cf', 'cfa --profile x'], { root: candidate(), cf: () => [] })).toMatchObject({ code: 2, report: { outcome: 'usage' } });
+    });
+  });
 });
 
 // Decision D11 (28 Nov 2026): a report whose trip the candidate's own source archive never published says nothing
@@ -311,3 +378,4 @@ describe('source-unscheduled reports and the deployed release (D11)', () => {
     expect(await run(args, { root })).toMatchObject({ code: 2, report: { outcome: 'usage', reason: 'source-archive-is-not-the-candidates' } });
   });
 });
+

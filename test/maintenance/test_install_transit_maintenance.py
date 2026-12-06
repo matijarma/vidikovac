@@ -21,12 +21,19 @@ tm = inst.load_runner_module()
 SITE = json.loads((SCRIPT.parents[1] / 'shared' / 'site.json').read_text())
 ACCOUNT = '0123456789abcdef0123456789abcdef'
 CONFIG = {'acceptanceCommand': ['node', 'scripts/check-artefacts.mjs', '--offline'], 'app': SITE['origin'], 'bucket': 'kajima-maps',
-          'checkName': 'Workers Builds: kajima', 'userAgent': SITE['userAgent']}
+          'checkName': 'Workers Builds: kajima', 'userAgent': SITE['userAgent'], 'cfBinary': 'cfa'}
 
 
 def which(tool):
     return {'node': '/opt/node/bin/node', 'npm': '/opt/node/bin/npm', 'git': '/usr/bin/git',
-            'cf': '/opt/node/bin/cf', 'gh': '/usr/bin/gh'}.get(tool)
+            'cf': '/opt/node/bin/cf', 'gh': '/usr/bin/gh', 'cfa': '/h/.local/bin/cfa'}.get(tool)
+
+
+def whoami(*ids, authenticated=True):
+    """`cfa auth whoami` as cf 1.0.0-beta.28 prints it (stdout and stderr together, as run_command returns them)."""
+    return json.dumps({'authenticated': authenticated, 'authSource': 'OAuth token from <cfa config>', 'tokenValid': authenticated,
+                       'email': 'x@example.org', 'accounts': [{'id': i, 'name': 'Account', 'type': 'standard'} for i in ids],
+                       'scopes': ['account:read']}, indent=2) + '\n'
 
 
 class Installer(unittest.TestCase):
@@ -43,6 +50,7 @@ class Installer(unittest.TestCase):
         self.state = self.home / '.local' / 'state' / inst.NAME
         self.frozen = self.state / 'lib' / DIGEST / 'transit-maintenance.py'
         self.seen_at_verify = None
+        self.whoami = (0, whoami(ACCOUNT))  # the cfa login: (rc, output)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -59,6 +67,9 @@ class Installer(unittest.TestCase):
                 return answer
             ok = answer in ('enabled', 'enabled-runtime', 'static', 'active', 'activating', 'reloading')
             return (0 if ok else 4 if answer == 'not-found' else 1 if argv[2] == 'is-enabled' else 3), answer + '\n'
+        if argv[1:] == ['auth', 'whoami']:
+            assert argv[0] in ('cfa', '/h/.local/bin/cfa'), argv  # read only; the native cf is never asked
+            return self.whoami
         if argv[0] == 'systemd-analyze':
             # What exists when the units are verified: the rendered files only, nothing installed yet.
             self.seen_at_verify = (self.files(), [Path(p).read_text() for p in argv[3:]])
@@ -116,7 +127,8 @@ class Installer(unittest.TestCase):
         code, out = self.install('--enable')
         self.assertEqual(code, 1)
         self.assertIn('Linger', out)
-        self.assertEqual([c[:3] for c in self.calls], [['loginctl', 'show-user', self.calls[0][2]]] + [['systemctl', '--user', q] for q in ('is-enabled', 'is-active')] * 2)
+        self.assertEqual([c[:3] for c in self.calls], [['loginctl', 'show-user', self.calls[0][2]]] + [['systemctl', '--user', q] for q in ('is-enabled', 'is-active')] * 2
+                         + [['cfa', 'auth', 'whoami']])
         self.assertFalse((self.home / '.config').exists())
         self.assertFalse((self.home / '.local').exists())  # preflight does not even create the state directory
 
@@ -174,7 +186,8 @@ class Installer(unittest.TestCase):
         self.assertEqual(self.state.stat().st_mode & 0o777, 0o700)
         self.assertEqual([c[:3] for c in self.calls], [['loginctl', 'show-user', self.calls[0][2]]]
                                                       + [['systemctl', '--user', q] for q in ('is-enabled', 'is-active')] * 2
-                                                      + [['systemd-analyze', '--user', 'verify'],
+                                                      + [['cfa', 'auth', 'whoami'],  # read only: the login of the runner's CLI
+                                                         ['systemd-analyze', '--user', 'verify'],
                                                        ['systemctl', '--user', 'daemon-reload'], ['systemctl', '--user', 'enable']])
         self.assertEqual(self.calls[-1][-1], f'{inst.NAME}.timer')
         # The reviewed acceptance command, which the runner reads and fails closed without, and the deployment it
@@ -298,6 +311,56 @@ class Installer(unittest.TestCase):
                 self.assertFalse(self.units.exists())
         config.write_text(json.dumps({**CONFIG, 'accountId': ACCOUNT}))
         self.assertEqual(self.install('--enable', '--publish', '--account-id', ACCOUNT)[0], 0)  # the repository's own name is fine
+
+    def test_cfa_is_the_default_cli_and_its_login_must_see_exactly_the_account(self):
+        # The default: cfBinary cfa in the written config, cfa's directory and cf's (which cfa runs) on the unit's PATH.
+        self.access_env()
+        code, out = self.install('--enable', '--publish', '--account-id', ACCOUNT)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(json.loads((self.state / 'config.json').read_text())['cfBinary'], 'cfa')
+        self.assertIn(['cfa', 'auth', 'whoami'], self.calls)
+        service = (self.units / f'{inst.NAME}.service').read_text()
+        self.assertIn('Environment=PATH=/opt/node/bin:/usr/bin:/h/.local/bin:/bin\n', service)
+        self.assertEqual(tm.Target(tm.resolve_config(json.loads((self.state / 'config.json').read_text()))).cf_binary, 'cfa')
+
+    def test_a_cfa_login_on_another_account_is_refused_and_nothing_is_written(self):
+        self.access_env()
+        for answer, problem in (((0, whoami('f' * 32)), 'not the configured accountId'),
+                                ((0, whoami(ACCOUNT, 'f' * 32)), 'exactly one'),
+                                ((0, whoami(authenticated=False)), 'not logged in'),
+                                ((1, 'Could not refresh your stored OAuth token.'), 'exited 1')):
+            with self.subTest(problem=problem):
+                self.whoami = answer
+                code, out = self.install('--enable', '--publish', '--account-id', ACCOUNT)
+                self.assertEqual(code, 1)
+                self.assertIn(problem, out)
+                self.assertFalse(self.units.exists())
+                self.assertFalse(any(c[0] == 'systemd-analyze' for c in self.calls))
+        # An existing config's accountId is the one checked when --account-id is not given.
+        self.whoami = (0, whoami('f' * 32))
+        self.state.mkdir(parents=True, mode=0o700)
+        (self.state / 'config.json').write_text(json.dumps({**CONFIG, 'accountId': ACCOUNT}))
+        code, out = self.install('--enable')
+        self.assertEqual(code, 1)
+        self.assertIn('not the configured accountId', out)
+
+    def test_cf_binary_cf_keeps_the_native_cli_without_a_login_check(self):
+        code, out = self.install('--enable', '--account-id', ACCOUNT, '--cf-binary', 'cf')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(json.loads((self.state / 'config.json').read_text())['cfBinary'], 'cf')
+        self.assertFalse(any(c[1:] == ['auth', 'whoami'] for c in self.calls))
+        # An existing config naming another CLI is never rewritten: refused until fixed.
+        code, out = self.install('--enable', '--account-id', ACCOUNT)
+        self.assertEqual(code, 1)
+        self.assertIn("cfBinary 'cf' differs from --cf-binary 'cfa'", out)
+        for bad in ('cfa --profile x', 'relative/cfa', ''):
+            self.assertEqual(self.install('--cf-binary', bad)[0], 2)
+
+    def test_a_missing_cfa_is_refused(self):
+        code, out = self.install('--enable', which_=lambda tool: None if tool == 'cfa' else which(tool))
+        self.assertEqual(code, 1)
+        self.assertIn('not on PATH: cfa', out)
+        self.assertFalse(any(c[1:] == ['auth', 'whoami'] for c in self.calls))
 
     def test_the_acceptance_command_is_one_the_runner_accepts(self):
         self.assertIn(inst.ACCEPTANCE_COMMAND[0], ('npm', 'node'))

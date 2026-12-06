@@ -148,6 +148,9 @@ class World:
         self.stale_dist = False            # the builder leaves a previous candidate's app/dist behind
         self.dist_seen_by_test = []        # whether app/dist existed each time `npm test` ran
         self.join_exits, self.join_calls, self.gate_exits = [], 0, {}  # scripted gate exit codes
+        # `cfa auth whoami` (an isolated cf instance's login): (rc, stdout); the configured account by default.
+        self.whoami = (0, json.dumps({'authenticated': True, 'authSource': 'OAuth token', 'email': 'x@example.org',
+                                      'accounts': [{'id': ACCOUNT, 'name': 'New'}], 'scopes': ['account:read']}).encode())
         self.red_test_files = None  # files a red `npm test` names in its JSON report (None: it writes no report)
         self.delay = None          # argv -> seconds the command takes
         self.kill_on = None        # argv -> True: SIGTERM arrives while this command runs
@@ -188,7 +191,10 @@ class World:
                     {'name': str(self.repo / f) if not f.startswith('/') else f, 'status': 'failed'} for f in self.red_test_files]
                     + [{'name': str(self.repo / 'test' / 'green.test.ts'), 'status': 'passed'}]}))
             return rc, b'', b'scripted' if name in self.gate_exits else b'red' if rc else b''
-        if tool == 'cf':
+        if tool in ('cf', 'cfa'):
+            if argv[1:3] == ['auth', 'whoami']:
+                rc, out = self.whoami
+                return rc, out, b'' if rc == 0 else b'Could not refresh your stored OAuth token.'
             return self.cf(argv)
         if tool == 'gh':
             return self.gh(argv)
@@ -1684,6 +1690,8 @@ class Rehearsal(Run):
         bad = [{'app': APP}, {'app': 'http://10.0.0.5:8851'}, {'sourceUrl': tm.SOURCE_URL}, {'origin': tm.ORIGIN},
                {'origin': 'relative/origin.git'}, {'buildCheck': ['gh', 'api', 'repos/{sha}']}, {'buildCheck': ['node', 'check.mjs']},
                {'r2Get': ['cf', 'r2', 'objects', 'get', '{key}', '--local', '--file', '{file}']},
+               {'r2Get': ['cfa', 'r2', 'objects', 'get', '{key}', '--local', '--file', '{file}']},
+               {'r2Put': ['/home/u/.local/bin/cfa', 'r2', 'objects', 'put', '{key}', '--local', '--file', '{file}']},
                {'r2Put': ['npx', 'wrangler', 'r2', 'object', 'put', '{key}', '--file', '{file}']},
                {'r2Put': ['npx', 'wrangler', 'r2', 'object', 'put', '{key}', '--local', '--remote', '--file', '{file}']},
                {'gates': [['test', ['sh', '-c', 'true']]]}, {'joinCommand': ['node', 'other.mjs']}, {'fault': 'crash-anywhere'},
@@ -1888,7 +1896,9 @@ class Configuration(Run):
         for doc in ({'app': 'http://kajima.924732.xyz'}, {'app': 'https://kajima.924732.xyz/'}, {'app': 'https://kajima.924732.xyz/x'},
                     {'app': 'https://user@kajima.924732.xyz'}, {'app': 7}, {'bucket': 'Kajima_Maps'}, {'bucket': ''},
                     {'checkName': ''}, {'checkName': 'x\ny'}, {'userAgent': 'a\r\nX-Injected: 1'}, {'userAgent': ''},
-                    {'accountId': 'not-an-account'}, {'accountId': 'A' * 32}, {'bukcet': 'kajima-maps'}):
+                    {'accountId': 'not-an-account'}, {'accountId': 'A' * 32}, {'bukcet': 'kajima-maps'},
+                    {'cfBinary': ''}, {'cfBinary': 'cfa --profile x'}, {'cfBinary': 'relative/cfa'}, {'cfBinary': '$HOME/cfa'},
+                    {'cfBinary': ['cfa']}):
             with self.subTest(doc=doc):
                 self.configure(**doc)
                 with self.assertRaises(tm.Abort) as caught:
@@ -1927,6 +1937,95 @@ class Configuration(Run):
         text = tm.__loader__.get_source(tm.__name__) if hasattr(tm.__loader__, 'get_source') else Path(tm.__file__).read_text()
         for old in ('aningfilm', 'vidikovac-maps', 'vidikovac-feed', 'Workers Builds: vidikovac', '/api/admin/recovery/'):
             self.assertNotIn(old, text)
+
+
+class IsolatedCfInstance(Run):
+    """config.json "cfBinary": "cfa": every R2 call runs cfa (the new account's own OAuth login, refreshed by cfa on each
+    call, so the timer needs no wrapper or token) with no CLOUDFLARE_* variable; the join gate reads through it
+    (KAJIMA_CF_BIN); a publishing run first checks that cfa's login sees exactly accountId, and touches nothing
+    remote otherwise."""
+
+    def configure(self, **doc):
+        (self.state / 'config.json').write_text(json.dumps({'acceptanceCommand': ['npm', 'run', 'accept'], 'accountId': ACCOUNT,
+                                                            'cfBinary': 'cfa', **doc}))
+
+    def test_the_default_stays_the_native_cf(self):
+        t = tm.Target(tm.load_config(self.state))
+        self.assertEqual((t.cf_binary, t.cf_isolated), ('cf', False))
+        env = tm.child_env({'PATH': '/usr/bin'}, ACCOUNT)
+        self.assertEqual((env['CLOUDFLARE_ACCOUNT_ID'], env['KAJIMA_CF_BIN']), (ACCOUNT, 'cf'))
+
+    def test_every_r2_call_runs_cfa_and_no_command_sees_an_account(self):
+        self.configure()
+        t = tm.Target(tm.load_config(self.state))
+        self.assertEqual((t.cf_binary, t.cf_isolated), ('cfa', True))
+        self.assertEqual(t.r2_get_argv('k', 'f'), ['cfa', 'r2', 'objects', 'get', 'k', '--bucket-name', tm.BUCKET])
+        self.assertEqual(t.r2_put_argv('k', 'f')[:4], ['cfa', 'r2', 'objects', 'put'])
+        environ = {'PATH': '/usr/bin', 'HOME': '/home/u', 'CLOUDFLARE_ACCOUNT_ID': 'f' * 32, 'CLOUDFLARE_API_TOKEN': OTHER_TOKEN}
+        env = tm.child_env(environ, ACCOUNT, 'cfa')
+        self.assertFalse([k for k in env if k.startswith('CLOUDFLARE_')])
+        self.assertEqual(env['KAJIMA_CF_BIN'], 'cfa')
+        self.assertTrue(tm.cf_isolated('/home/u/.local/bin/cfa'))
+        self.assertFalse(tm.cf_isolated('/opt/node/bin/cf'))
+
+        code, result = self.main('--publish')
+        self.assertEqual((code, result['outcome']), (0, 'published'), result['status']['errors'])
+        w = self.world
+        self.assertEqual(w.calls[0], ['cfa', 'auth', 'whoami'])  # before any heartbeat, resume or R2 call
+        self.assertEqual(sum(c[:3] == ['cfa', 'auth', 'whoami'] for c in w.calls), 1)  # once per run
+        r2 = [c for c in w.calls if c[1:3] == ['r2', 'objects']]
+        self.assertTrue(r2)
+        self.assertTrue(all(c[0] == 'cfa' for c in r2), r2)
+        self.assertFalse(any(c[0] == 'cf' for c in w.calls))
+
+        # The production environment main builds: no account, the binary for the join gate.
+        envs = []
+
+        class Recording:
+            def __init__(self, env):
+                envs.append(env)
+
+            def run(inner, argv, cwd, timeout):
+                return self.world.run(argv, cwd, timeout)
+        self.fresh()
+        self.configure()
+        with mock.patch.object(tm, 'Commands', Recording), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(tm.main(['--state-dir', str(self.state)], http=self.world, clock=self.clock, environ=environ), 0)
+        self.assertEqual(len(envs), 1)
+        self.assertFalse([k for k in envs[0] if k.startswith('CLOUDFLARE_')])
+        self.assertEqual(envs[0]['KAJIMA_CF_BIN'], 'cfa')
+
+    def test_a_check_only_run_never_asks_the_login(self):
+        self.configure()
+        code, result = self.main()
+        self.assertEqual(code, 0, result['status']['errors'])
+        self.assertFalse(any(c[:3] == ['cfa', 'auth', 'whoami'] for c in self.world.calls))
+
+    def test_a_login_on_another_or_on_several_accounts_touches_nothing(self):
+        other = {'authenticated': True, 'accounts': [{'id': 'f' * 32}]}
+        several = {'authenticated': True, 'accounts': [{'id': ACCOUNT}, {'id': 'f' * 32}]}
+        logged_out = {'authenticated': False, 'accounts': []}
+        for answer in ((0, json.dumps(other).encode()), (0, json.dumps(several).encode()), (0, json.dumps(logged_out).encode()),
+                       (1, b''), (0, b'not json')):
+            with self.subTest(answer=answer):
+                self.fresh()
+                self.configure()
+                self.world.whoami = answer
+                (self.state / 'inflight.json').write_text(json.dumps({'schema': 2, 'state': 'activating', 'commit': OURS}))
+                code, result = self.main('--publish')
+                self.assertNotEqual(code, 0)
+                self.assertEqual(result['status']['errors'], ['cf-account-mismatch'])
+                w = self.world
+                self.assertEqual(w.calls, [['cfa', 'auth', 'whoami']])  # no heartbeat, no resume, no R2 at all
+                self.assertEqual((w.http_calls, w.pushed), ([], []))
+
+    def test_whoami_problem_reads_the_cli_json(self):
+        ok = json.dumps({'authenticated': True, 'accounts': [{'id': ACCOUNT, 'name': 'New'}]})
+        self.assertIsNone(tm.whoami_problem(0, ok, ACCOUNT))
+        self.assertIsNone(tm.whoami_problem(0, ('\n' + ok + '\n').encode(), ACCOUNT))
+        self.assertIsNone(tm.whoami_problem(0, ok, None))
+        self.assertIn('not the configured', tm.whoami_problem(0, ok, 'f' * 32))
+        self.assertIn('exited 1', tm.whoami_problem(1, ok, ACCOUNT))
 
 
 class PublishNeedsAnAccount(Run):
