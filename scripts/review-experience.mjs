@@ -82,7 +82,13 @@ const SURFACES = [
 const only = arg('only', '') ? new Set(list(arg('only', ''))) : null;
 const surfaces = SURFACES.filter((s) => !only || only.has(s.name)).filter((s) => !s.localOnly || local);
 
-const settle = (page) => page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => undefined))));
+/** Wait for finite animations (a crossfade, a sheet) to end, at most 3 s; an infinite one (a pulse, a shimmer) never does. */
+const settle = (page) => page.evaluate(() => Promise.race([
+  Promise.all(document.getAnimations()
+    .filter((a) => Number.isFinite(a.effect?.getComputedTiming().endTime ?? Infinity))
+    .map((a) => a.finished.catch(() => undefined))),
+  new Promise((done) => setTimeout(done, 3_000)),
+]));
 const quiet = (page, ms = 15_000) => page.waitForFunction(() => document.querySelectorAll('[aria-busy=true]').length === 0, null, { timeout: ms }).catch(() => undefined);
 
 async function appReady(page) {
