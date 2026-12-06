@@ -3,10 +3,7 @@ import { OVERLAY_DARK, OVERLAY_LIGHT, basemapLayers, styleDiff } from '../../app
 import {
   BELOW_LABELS,
   BODY_ZOOM,
-  CITY_STOP_ZOOM,
   LAYERS,
-  NAME_ANCHORS,
-  NAME_ANCHOR_BASELINE_EM,
   NETWORK_OPACITY,
   NETWORK_OPACITY_DIMMED,
   NEVER,
@@ -28,7 +25,6 @@ import {
   WORKS_ONGOING_PHASE,
   firstSymbolLayer,
   kindFilter,
-  nameAnchorOffsets,
   NOSE_FALLBACK_PX,
   NOSE_OFFSET_MAX_PX,
   overlayImages,
@@ -39,7 +35,6 @@ import {
   stopFilter,
   vehicleFilter,
   vehicleKinds,
-  type ProzorOptions,
 } from '../../app/src/map/overlays';
 import { PILL_HEIGHT_PX, PILL_LINE_HEIGHT_PX, PILL_MAX_CHARS_CLUSTER, PILL_MAX_LINES, clusterLabel, noseCentrePx, pillChars, pillHeightPx, pillRows, pillWidthPx } from '../../app/src/motion/pills';
 import { SDF_PIXEL_RATIO, SDF_SPREAD_PX } from '../../app/src/map/sdf';
@@ -222,7 +217,7 @@ describe('the overlay layer list', () => {
     // One capsule stretches to every label: no image per label length.
     const images = overlayImages();
     expect([PILL_IMAGE, PLATE_IMAGE]).toEqual(['vehicle-pill', 'vehicle-plate']);
-    expect(images.map((i) => i.id)).toEqual(['vehicle-pill', 'vehicle-plate', 'vehicle-nose', 'selection-ring', 'place-square', 'place-square-ring', 'place-ring']);
+    expect(images.map((i) => i.id)).toEqual(['vehicle-pill', 'vehicle-plate', 'vehicle-nose', 'selection-ring', 'place-square', 'place-square-ring']);
     // Only the pill and the plate stretch; the fixed marks carry no options, are
     // drawn once at 1x and are sized by icon-size.
     for (const { id, options } of images.slice(2)) expect(options, id).toBeUndefined();
@@ -291,87 +286,31 @@ describe('the overlay layer list', () => {
 // 14.5 thresholds follow the field's own zoom. (Trams as plates and buses as
 // capsules began here and are now every surface's rule, pinned by the block
 // above.)
-describe('the kiosk overlay set (prozor)', () => {
-  const PROZOR: ProzorOptions = { networkKinds: ['tram'], stopRoutes: ['6', '11'], stopLabelMinRank: 4, stopRadius: false, overlapZoom: 14.6, labelPadding: 24 };
+// Decision 17: on the public screen the vehicle pills have priority. The
+// names sit under the vehicle marks on every surface; on the public screen
+// the marks keep their collision boxes and a name tries its other anchors,
+// then yields while the tram passes. The BAJS counts do not move.
+describe('the vehicle marks before the names', () => {
+  const NAMES = [LAYERS.stopLabels, LAYERS.placeWorks, LAYERS.placeEvents, LAYERS.placeSeat, LAYERS.placeQuakeLabels, LAYERS.screenStopLabel];
+  const MARKS = [LAYERS.vehicleNoses, LAYERS.vehicleTwoWayFore, LAYERS.vehicleTwoWayAft, LAYERS.vehicles, LAYERS.vehicleSelectedNose, LAYERS.vehicleSelected];
 
-  // Lane p-map: a wall fitted below the marks' own floor (a small browser
-  // window, kiosk/mapview.ts WALL_FIT_MIN_ZOOM) draws its plates, their
-  // two-way arrows and its stop marks from the fit's markZoom; the threshold
-  // is never raised, and without markZoom nothing changes.
-  it('draws the wall\u2019s plates, two-way arrows and stop marks from markZoom when the fit is below their floor', () => {
-    const minzoomOf = (prozor: ProzorOptions, id: string) => overlayLayers(OVERLAY_DARK, { prozor }).find((l) => l.id === id)!.minzoom;
-    for (const id of [LAYERS.vehicles, LAYERS.vehicleTwoWayFore, LAYERS.vehicleTwoWayAft]) {
-      expect(minzoomOf({ ...PROZOR, markZoom: 11.3 }, id), id).toBe(11.3);
-      expect(minzoomOf({ ...PROZOR, markZoom: 13.1 }, id), id).toBe(PILL_ZOOM);
-      expect(minzoomOf(PROZOR, id), id).toBe(PILL_ZOOM);
+  it('stacks every name under every vehicle mark and over the vehicle dots, on every surface, so MapLibre places the marks first', () => {
+    for (const options of [{}, { scale: 2 }]) {
+      const ids = overlayLayers(OVERLAY_LIGHT, options).map((l) => l.id);
+      const firstMark = Math.min(...MARKS.map((id) => ids.indexOf(id)));
+      for (const id of NAMES) {
+        expect(ids.indexOf(id), id).toBeGreaterThan(ids.indexOf(LAYERS.vehicleDots));
+        expect(ids.indexOf(id), id).toBeLessThan(firstMark);
+      }
+      // Among themselves the names keep their order: the screen's stop placed first of them.
+      expect(NAMES.map((id) => ids.indexOf(id))).toEqual([...NAMES.map((id) => ids.indexOf(id))].sort((a, b) => a - b));
+      expect(ids).toEqual(overlayLayers(OVERLAY_LIGHT).map((l) => l.id));
     }
-    expect(minzoomOf({ ...PROZOR, markZoom: 11.3 }, LAYERS.stops)).toBe(11.3);
-    expect(minzoomOf(PROZOR, LAYERS.stops)).toBe(STOP_ZOOM);
-    expect([pillZoomOf(null), pillZoomOf({}), pillZoomOf({ markZoom: 11.3 }), pillZoomOf({ markZoom: 14 })]).toEqual([PILL_ZOOM, PILL_ZOOM, 11.3, PILL_ZOOM]);
-    // Nothing else about the layers moves.
-    const strip = (prozor: ProzorOptions) => JSON.stringify(overlayLayers(OVERLAY_DARK, { prozor }).map(({ minzoom: _m, ...rest }) => rest));
-    expect(strip({ ...PROZOR, markZoom: 11.3 })).toBe(strip(PROZOR));
   });
 
-  // Owner, 24 Sep: the whole-city window draws the place's own ring and name
-  // (decision 19) and the pills; no stop bead and no other stop name. The
-  // stops stay on the map, unseen, so a finger on one still opens its board
-  // (map-pointer.ts reads the rendered stop layer, which opacity 0 keeps and
-  // `visibility: none` would not).
-  it('draws no stop bead and no stop name but the own place\u2019s when stopMarks is false, and keeps the stops touchable', () => {
-    const quiet = overlayLayers(OVERLAY_DARK, { prozor: { ...PROZOR, stopRadius: true, stopMarks: false }, screenStopId: '106_1' });
-    const by = (id: string) => quiet.find((l) => l.id === id)!;
-    expect(by(LAYERS.stops).paint!['circle-opacity']).toBe(0);
-    expect(by(LAYERS.stops).paint!['circle-stroke-opacity']).toBe(0);
-    const loud = overlayLayers(OVERLAY_DARK, { prozor: { ...PROZOR, stopRadius: true }, screenStopId: '106_1' });
-    expect(by(LAYERS.stops).filter).toEqual(loud.find((l) => l.id === LAYERS.stops)!.filter);
-    expect(by(LAYERS.stops).layout?.visibility).not.toBe('none');
-    expect(by(LAYERS.stopLabels).filter).toEqual(NEVER);
-    expect(by(LAYERS.stopLabelsHeld).filter).toEqual(NEVER);
-    // The own ring and its name are the screen-stop layers, untouched.
-    for (const id of [LAYERS.screenStop, LAYERS.screenStopLabel]) expect(by(id), id).toEqual(loud.find((l) => l.id === id));
-    // Owner, 5 Oct 2026: on the public screen the own-place marker (a paper disc in a blue ring) lies over the pills, so a tram
-    // standing at the stop never hides where "here" is; on a phone the own disc keeps its place under them. The
-    // pharmacy's ring stays under the marks with every other name (decision 17).
-    const order = (layers: typeof loud, id: string): number => layers.findIndex((l) => l.id === id);
-    expect(order(loud, LAYERS.screenStopOver)).toBeGreaterThan(order(loud, LAYERS.vehicles));
-    expect(order(loud, LAYERS.screenStop)).toBeLessThan(order(loud, LAYERS.vehicleBodies));
-    expect(order(loud, LAYERS.placePharmacy)).toBeLessThan(order(loud, LAYERS.vehicles));
-    expect(by(LAYERS.screenStopOver)!.paint).toMatchObject({ 'circle-radius': 8, 'circle-stroke-width': 2, 'circle-color': OVERLAY_DARK.hereFill, 'circle-stroke-color': OVERLAY_DARK.screenStop });
-    expect(OVERLAY_DARK.hereFill).toBe('#fbfcfe'); // a paper disc at night too: the dark face's halo read as a black circle, a blue disc on a blue pill as a hollow ring (owner, 5 Oct 2026)
-    expect(by(LAYERS.screenStopOver)!.filter).toBeUndefined();
-    expect(by(LAYERS.screenStop)!.filter).toEqual(['literal', false]);
-    const phone = overlayLayers(OVERLAY_DARK, { screenStopId: '106_1' });
-    expect(phone.find((l) => l.id === LAYERS.screenStop)!.paint).toMatchObject({ 'circle-radius': 7, 'circle-stroke-width': 2, 'circle-color': OVERLAY_DARK.hereFill, 'circle-stroke-color': OVERLAY_DARK.screenStop });
-    expect(phone.find((l) => l.id === LAYERS.screenStop)!.filter).toBeUndefined();
-    expect(phone.find((l) => l.id === LAYERS.screenStopOver)!.filter).toEqual(['literal', false]);
-    // Left out, the option changes nothing: every other surface keeps its beads and names.
-    expect(JSON.stringify(overlayLayers(OVERLAY_DARK, { prozor: { ...PROZOR, stopMarks: true } }))).toBe(JSON.stringify(overlayLayers(OVERLAY_DARK, { prozor: PROZOR })));
-    expect(loud.find((l) => l.id === LAYERS.stopLabels)!.filter).not.toEqual(NEVER);
-  });
+});
 
-  // Decision 58 (24 Sep): a placed wall draws the beads and names of the stops
-  // inside its frame alone (the ids city-map.ts reads off the stops source),
-  // and of those names the tram hubs only; the own place's ring and name are
-  // the screen-stop layers.
-  it('draws only the stops inside the frame, and names only its hubs, when the option set carries a frame', () => {
-    const frame = { lon: 15.977, lat: 45.813, radiusM: 2000 };
-    const framed = overlayLayers(OVERLAY_DARK, { prozor: { ...PROZOR, stopRoutes: null, stopLabelTramInterchanges: true, frame }, frameStopIds: ['a', 'b'], screenStopId: '106_1' });
-    const by = (id: string) => framed.find((l) => l.id === id)!;
-    const inside = ['in', ['get', 'id'], ['literal', ['a', 'b']]];
-    for (const id of [LAYERS.stops, LAYERS.stopLabels, LAYERS.stopLabelsHeld]) expect(JSON.stringify(by(id).filter), id).toContain(JSON.stringify(inside));
-    expect(JSON.stringify(by(LAYERS.stopLabels).filter)).toContain('["get","tramInterchange"]');
-    expect(JSON.stringify(by(LAYERS.stopLabels).filter)).not.toContain('"rank"');
-    // A frame whose stops are not loaded yet draws none of them, never all of them.
-    const empty = overlayLayers(OVERLAY_DARK, { prozor: { ...PROZOR, frame }, frameStopIds: null });
-    expect(JSON.stringify(empty.find((l) => l.id === LAYERS.stops)!.filter)).toContain(JSON.stringify(['in', ['get', 'id'], ['literal', []]]));
-    // Without a frame the ids change nothing.
-    expect(JSON.stringify(overlayLayers(OVERLAY_DARK, { prozor: PROZOR, frameStopIds: ['a'] }))).toBe(JSON.stringify(overlayLayers(OVERLAY_DARK, { prozor: PROZOR })));
-  });
-
-  // Round 4 kiosk lane, D-F4: the desk's Karta at the frame's zoom drew about a thousand beads over the whole
-  // centre. With frameStopIds and no public option set the beads and the ranked names are the frame's alone
-  // below DESK_FRAME_UNTIL_ZOOM, and every stop from it; the phone, which hands no ids, is untouched.
+describe('filters and the selection', () => {
   it('draws only the frame\u2019s stops on a plain map handed frame ids, until the person zooms to a street; a map without ids draws every stop', () => {
     const desk = overlayLayers(OVERLAY_DARK, { frameStopIds: ['a', 'b'] });
     const by = (id: string) => desk.find((l) => l.id === id)!;
@@ -394,269 +333,19 @@ describe('the kiosk overlay set (prozor)', () => {
 
   // Ruling 30: below THIN_NAMES_ZOOM the window asks for interchanges and the
   // rank stops being the question; from the line up nothing changed.
-  it('names interchanges and not ranks when the field holds the whole city', () => {
-    const far = overlayLayers(OVERLAY_LIGHT, { prozor: { ...PROZOR, stopLabelTramInterchanges: true } }).find((l) => l.id === LAYERS.stopLabels)!;
-    const json = JSON.stringify(far.filter);
-    expect(json).toContain('["get","tramInterchange"]');
-    expect(json).not.toContain('"rank"');
-    // Nearer in (a quarter, the wall's frame), the ranked reading with every interchange beside it:
-    // an interchange is always worth its name, whatever its route count.
-    const near = overlayLayers(OVERLAY_LIGHT, { prozor: PROZOR }).find((l) => l.id === LAYERS.stopLabels)!;
-    const nearJson = JSON.stringify(near.filter);
-    expect(nearJson).toContain('["any",["get","tramInterchange"],[">=",["get","rank"],4]]');
-    // Either way the one label per name and the screen's own stop rule hold.
-    for (const f of [json, nearJson]) expect(f).toContain('["get","label"]');
-  });
-
-  // Ruling 30's own follow-up: route count decided which names survived a
-  // crowded corner too, so below the line an interchange is placed before
-  // anything else and the rank is only the tiebreak among them.
-  it('places an interchange before a merely busy stop when the field holds the whole city', () => {
-    const key = (prozor: ProzorOptions) => JSON.stringify(overlayLayers(OVERLAY_LIGHT, { prozor }).find((l) => l.id === LAYERS.stopLabels)!.layout!['symbol-sort-key']);
-    expect(key({ ...PROZOR, stopLabelTramInterchanges: true })).toBe('["-",["case",["get","tramInterchange"],0,100],["get","rank"]]');
-    // Nearer in, the ranked reading the hub tier has always used.
-    expect(key(PROZOR)).toBe('["-",100,["get","rank"]]');
-  });
-
-  // Ruling 31. The square marks' titles are the artefact's own names --
-  // "Igralište Sava", "Zagrebački velesajam" -- at the same 22 px a stop name
-  // gets. On a whole-city window the square is the claim and the name is not
-  // something anyone acts on from three metres, so the names go and the marks
-  // stay; the quake keeps its own label, which is a different layer.
-  it('draws the square place marks without names while the field holds the whole city', () => {
-    const squares = [LAYERS.placeWorks, LAYERS.placeEvents, LAYERS.placeSeat, LAYERS.placeAssembly, LAYERS.placePharmacy];
-    const far = overlayLayers(OVERLAY_LIGHT, { prozor: { ...PROZOR, placeTitles: false } });
-    for (const id of squares) {
-      const layer = far.find((l) => l.id === id);
-      if (!layer) continue; // the seat is never lit under the kiosk's set
-      expect(layer.layout!['text-field'], id).toBeUndefined();
-      // The mark itself is untouched: an urgent state still shows where to go.
-      expect(layer.layout!['icon-image'], id).toBeDefined();
-    }
-    // The quake keeps its words at every zoom: it is the one thing a city window should say.
-    expect(far.find((l) => l.id === LAYERS.placeQuakeLabels)!.layout!['text-field']).toBeDefined();
-    // Nearer in, and everywhere off the kiosk's option set, the names are there.
-    const near = overlayLayers(OVERLAY_LIGHT, { prozor: PROZOR });
-    for (const id of squares) {
-      const layer = near.find((l) => l.id === id);
-      if (!layer) continue;
-      expect(layer.layout!['text-field'], id).toEqual(['get', 'title']);
-    }
-    expect(overlayLayers(OVERLAY_LIGHT).find((l) => l.id === LAYERS.placeAssembly)!.layout!['text-field']).toEqual(['get', 'title']);
-  });
-
-  it('never labels the screen’s own stop from the hub tier: its anchor label already names it (R-KP25)', () => {
-    const labels = overlayLayers(OVERLAY_LIGHT, { prozor: PROZOR, screenStopId: '106_1' }).find((l) => l.id === LAYERS.stopLabels)!;
-    expect(JSON.stringify(labels.filter)).toContain('["!=",["get","id"],"106_1"]');
-  });
-
-  it('draws the tram network as a thin neutral rail and hides the bus lines, stops only on the screen\u2019s routes as dots labelled from the hub rank at the field\u2019s zoom, the screen\u2019s stop as the largest mark, and no seat', () => {
-    for (const p of [OVERLAY_LIGHT, OVERLAY_DARK]) {
-      const layers = overlayLayers(p, { scale: 2, prozor: PROZOR });
-      const by = (id: string) => layers.find((l) => l.id === id)!;
-      expect(by(LAYERS.networkBus).layout!.visibility).toBe('none');
-      const tram = by(LAYERS.networkTram);
-      expect(tram.layout!.visibility).toBe('visible');
-      expect(tram.paint!['line-color']).toBe(p.rail);
-      expect(tram.paint!['line-opacity']).toBe(0.8);
-      expect(tram.paint!['line-width']).toEqual(['interpolate', ['linear'], ['zoom'], 12.5, 1.2, 14, 2, 16, 3]);
-      expect(tram.layout!['line-cap']).toBe('round');
-      expect(tram.layout!['line-join']).toBe('round');
-      // Stops: the screen's routes only, as filled dots in the figure colour.
-      const stops = by(LAYERS.stops);
-      const stopsFilter = JSON.stringify(stops.filter);
-      expect(stopsFilter).toContain(JSON.stringify(['in', '6', ['get', 'routes']]));
-      expect(stopsFilter).toContain(JSON.stringify(['in', '11', ['get', 'routes']]));
-      expect(stops.paint!['circle-radius']).toBe(6);
-      expect(stops.paint!['circle-color']).toBe(p.figure);
-      expect(stops.paint!['circle-stroke-width']).toBe(0);
-      // With stopRadius the same dots grow with the camera instead: 1.5 px at the whole-city
-      // window's own floor, 5 at street level, on a one-pixel stroke of the same ink, so a
-      // three-pixel bead on a city full of stops is still a mark and still tappable. Drawn
-      // pixels, never the surface's symbol scale: a stop says where it is, not what it says,
-      // and at the screen's scale 2 the street end outweighed the plates standing on it.
-      const ramped = overlayLayers(p, { scale: 2, prozor: { ...PROZOR, stopRadius: true } }).find((l) => l.id === LAYERS.stops)!;
-      expect(ramped.paint!['circle-radius']).toEqual(['interpolate', ['linear'], ['zoom'], CITY_STOP_ZOOM, 1.5, 15.5, 5]);
-      expect(CITY_STOP_ZOOM).toBe(12.7);
-      expect(ramped.paint!['circle-stroke-width']).toBe(1);
-      expect(ramped.paint!['circle-stroke-color']).toBe(p.figure);
-      expect(ramped.paint!['circle-stroke-opacity']).toBe(p.figureOpacity);
-      expect(ramped.minzoom).toBe(stops.minzoom);
-      // Their names: hubs only (rank 4 and up), from the field's zoom, never below it; the same routes filter as the dots.
-      const labels = by(LAYERS.stopLabels);
-      expect(labels.minzoom).toBe(14.6);
-      expect(JSON.stringify(labels.filter)).toContain(JSON.stringify(['>=', ['get', 'rank'], 4]));
-      expect(JSON.stringify(labels.filter)).toContain(JSON.stringify(['in', '6', ['get', 'routes']]));
-      expect(labels.layout!['text-size']).toBe(22);
-      // Vehicles: the same plate-or-pill mark as every surface; every mark places unconditionally and the noses draw from the field's zoom.
-      const pills = by(LAYERS.vehicles);
-      expect(pills.layout!['icon-image']).toEqual(['match', ['get', 'kind'], 'tram', PLATE_IMAGE, PILL_IMAGE]);
-      // At the screen's scale 2 the number is 24 px and the fit's padding doubles
-      // with it; icon-size stays 1, the nose (a fixed mark) takes the scale.
-      expect(pills.layout!['text-size']).toBe(24);
-      expect(pills.layout!['icon-size']).toBe(1);
-      expect(pills.layout!['icon-text-fit']).toBe('both');
-      expect(pills.layout!['icon-text-fit-padding']).toEqual([2 * PILL_FIT_PAD_Y, 2 * PILL_FIT_PAD_X, 2 * PILL_FIT_PAD_Y, 2 * PILL_FIT_PAD_X]);
-      expect(by(LAYERS.vehicleNoses).layout!['icon-size']).toBe(2);
-      expect(pills.layout!['icon-allow-overlap']).toBe(true);
-      expect(pills.layout!['text-allow-overlap']).toBe(true);
-      expect(by(LAYERS.vehicleNoses).minzoom).toBe(14.6); // the kiosk's own threshold stays its own
-      expect(by(LAYERS.vehicleNoses).maxzoom).toBe(NOSE_MAX_ZOOM);
-      // The selected vehicle's nose sits in the same band as every other nose, the field's zoom included.
-      expect(by(LAYERS.vehicleSelectedNose).minzoom).toBe(14.6);
-      expect(by(LAYERS.vehicleSelected).layout!['icon-image']).toEqual(pills.layout!['icon-image']);
-      // The screen's stop: the biggest ring and the biggest name on the map,
-      // always drawn under the pills (decision 19), and every other name
-      // yields to it.
-      // Since 5 Oct 2026 the wall's marker is the over-the-pills layer: an 8 x s paper disc in a 2 x s ring of the
-      // face's blue, the disc the same in both faces; the under one draws nothing there.
-      const screenStop = by(LAYERS.screenStopOver);
-      expect(screenStop.paint!['circle-radius']).toBe(16);
-      expect(screenStop.paint!['circle-stroke-width']).toBe(4);
-      expect(screenStop.paint!['circle-color']).toBe('#fbfcfe');
-      expect(screenStop.paint!['circle-stroke-color']).toBe(p.screenStop);
-      expect(by(LAYERS.screenStop).filter).toEqual(['literal', false]);
-      const screenStopLabel = by(LAYERS.screenStopLabel);
-      expect(screenStopLabel.layout!['text-size']).toBe(30);
-      expect(screenStopLabel.layout!['text-allow-overlap']).toBe(true);
-      expect(screenStopLabel.layout!['text-ignore-placement']).toBe(false);
-      expect(by(LAYERS.placeSeat).layout!.visibility).toBe('none');
-    }
-    // Every stop when the routes are unknown (today's drawing), none for an empty list.
-    const stopsOf = (prozor: ProzorOptions) => overlayLayers(OVERLAY_LIGHT, { prozor }).find((l) => l.id === LAYERS.stops)!;
-    expect(stopsOf({ ...PROZOR, stopRoutes: null }).filter).toEqual(stopFilter(null));
-    expect(stopsOf({ ...PROZOR, stopRoutes: [] }).filter).toEqual(NEVER);
-    // Both kinds asked for: both networks drawn, as without the options.
-    expect(overlayLayers(OVERLAY_LIGHT, { prozor: { ...PROZOR, networkKinds: ['tram', 'bus'] } }).find((l) => l.id === LAYERS.networkBus)!.layout!.visibility).toBe('visible');
-    // The two faces share the list and differ in paint alone, exactly as without the options.
-    const light = overlayLayers(OVERLAY_LIGHT, { prozor: PROZOR });
-    const dark = overlayLayers(OVERLAY_DARK, { prozor: PROZOR });
-    expect(dark.map((l) => l.id)).toEqual(light.map((l) => l.id));
-    expect(dark.map((l) => l.id)).toEqual(overlayLayers(OVERLAY_LIGHT).map((l) => l.id));
-    expect(styleDiff(light, dark).every((op) => op.kind === 'paint')).toBe(true);
-    // The figure's own literals live in the report's colour table; only the pinned tram blue is asserted here, because the plan forbids touching it.
-    expect(OVERLAY_LIGHT.routeTram).toBe('#0751bf');
-  });
-
-  it('a relayed route selection keeps the pinned tram blue: with no focus handed in, the lit line is the mode ink it has always been', () => {
+  it('a route selection keeps the pinned tram blue: with no focus handed in, the lit line is the mode ink it has always been', () => {
     // A paired screen mirrors the phone's route (kiosk/mapview.ts setView).
     // Round F's constraint is that its drawing does not move, and city-map.ts
     // gives a surface that never asked for line focus no `focus` at all -- so
     // this is the option set the kiosk actually builds, asserted whole.
-    const lit = overlayLayers(OVERLAY_LIGHT, { prozor: PROZOR, selection: { kind: 'route', id: '6' }, lineFocus: false, focus: null });
+    const lit = overlayLayers(OVERLAY_LIGHT, { selection: { kind: 'route', id: '6' }, lineFocus: false, focus: null });
     expect(lit.find((l) => l.id === LAYERS.networkSelected)!.paint!['line-color'])
       .toEqual(['match', ['get', 'kind'], 'tram', OVERLAY_LIGHT.routeTram, 'bus', OVERLAY_LIGHT.routeBus, OVERLAY_LIGHT.other]);
     expect(lit.find((l) => l.id === LAYERS.networkTram)!.layout!.visibility).toBe('visible');
     expect(lit.find((l) => l.id === LAYERS.networkTram)!.paint!['line-opacity']).toBe(NETWORK_OPACITY_DIMMED);
   });
-});
 
-// Decision 17: on the public screen the vehicle pills have priority. The
-// names sit under the vehicle marks on every surface; on the public screen
-// the marks keep their collision boxes and a name tries its other anchors,
-// then yields while the tram passes. The BAJS counts do not move.
-describe('decision 17: the vehicle marks before the names', () => {
-  const PROZOR: ProzorOptions = { networkKinds: ['tram', 'bus'], stopRoutes: null, stopLabelMinRank: 4, stopRadius: false, overlapZoom: 13, labelPadding: 30, placeTitles: true };
-  const NAMES = [LAYERS.stopLabels, LAYERS.stopLabelsHeld, LAYERS.placeWorks, LAYERS.placeEvents, LAYERS.placeSeat, LAYERS.placeAssembly, LAYERS.placePharmacy, LAYERS.placeQuakeLabels, LAYERS.screenStopLabel];
-  /** Every name but the screen's own (decision 19) and the held ones, which are cooperative (decision 19's hysteresis). */
-  const YIELDING = NAMES.filter((id) => id !== LAYERS.screenStopLabel && id !== LAYERS.stopLabelsHeld);
-  const MARKS = [LAYERS.vehicleNoses, LAYERS.vehicleTwoWayFore, LAYERS.vehicleTwoWayAft, LAYERS.vehicles, LAYERS.vehicleSelectedNose, LAYERS.vehicleSelected];
 
-  it('stacks every name under every vehicle mark and over the vehicle dots, on every surface, so MapLibre places the marks first', () => {
-    for (const options of [{}, { prozor: PROZOR, scale: 2 }]) {
-      const ids = overlayLayers(OVERLAY_LIGHT, options).map((l) => l.id);
-      const firstMark = Math.min(...MARKS.map((id) => ids.indexOf(id)));
-      for (const id of NAMES) {
-        expect(ids.indexOf(id), id).toBeGreaterThan(ids.indexOf(LAYERS.vehicleDots));
-        expect(ids.indexOf(id), id).toBeLessThan(firstMark);
-      }
-      // Among themselves the names keep their order: the screen's stop placed first of them.
-      expect(NAMES.map((id) => ids.indexOf(id))).toEqual([...NAMES.map((id) => ids.indexOf(id))].sort((a, b) => a - b));
-      // The layer list is one list whatever the options, so setProzor is one styleDiff.
-      expect(ids).toEqual(overlayLayers(OVERLAY_LIGHT).map((l) => l.id));
-    }
-  });
-
-  it('keeps every vehicle mark always drawn; on the public screen the marks also keep their boxes for the names, elsewhere they ignore placement', () => {
-    const wall = overlayLayers(OVERLAY_LIGHT, { prozor: PROZOR, scale: 2 });
-    const phone = overlayLayers(OVERLAY_LIGHT);
-    for (const id of MARKS) {
-      const w = wall.find((l) => l.id === id)!.layout!;
-      const ph = phone.find((l) => l.id === id)!.layout!;
-      expect(w['icon-allow-overlap'], id).toBe(true);
-      expect(w['icon-ignore-placement'], id).toBe(false);
-      expect(ph['icon-allow-overlap'], id).toBe(true);
-      expect(ph['icon-ignore-placement'], id).toBe(true);
-    }
-    for (const id of [LAYERS.vehicles, LAYERS.vehicleSelected]) {
-      expect(wall.find((l) => l.id === id)!.layout!['text-allow-overlap'], id).toBe(true);
-      expect(wall.find((l) => l.id === id)!.layout!['text-ignore-placement'], id).toBe(false);
-      expect(phone.find((l) => l.id === id)!.layout!['text-ignore-placement'], id).toBe(true);
-    }
-    // No other name on the public screen overlaps anything: each one yields.
-    for (const id of YIELDING) {
-      const layout = wall.find((l) => l.id === id)!.layout!;
-      expect(layout['text-allow-overlap'] ?? false, id).toBe(false);
-      expect(layout['icon-allow-overlap'] ?? false, id).toBe(false);
-      expect(layout['text-overlap'], id).toBeUndefined();
-    }
-    // Decision 19: the screen's own name is always drawn, in its one place, and blocks the others.
-    const own = wall.find((l) => l.id === LAYERS.screenStopLabel)!.layout!;
-    expect([own['text-allow-overlap'], own['text-ignore-placement'], own['text-anchor'], own['text-offset'], own['text-variable-anchor-offset']]).toEqual([true, false, 'top', [0, 0.9], undefined]);
-    // The pills stay ordered among themselves: a cluster over a tram over a bus.
-    expect(wall.find((l) => l.id === LAYERS.vehicles)!.layout!['symbol-sort-key']).toEqual(['get', 'sort']);
-  });
-
-  it('holds the stop names that just came back in their own cooperative twin, keyed by id, and fades a stop name by its `o` feature state (decision 19)', () => {
-    const wall = overlayLayers(OVERLAY_LIGHT, { prozor: PROZOR, scale: 2, heldNames: ['1_1', '2_2'] });
-    const ids = wall.map((l) => l.id);
-    const normal = wall.find((l) => l.id === LAYERS.stopLabels)!;
-    const twin = wall.find((l) => l.id === LAYERS.stopLabelsHeld)!;
-    // Right over the stop names, so MapLibre places the held ones first and the rest flow round them.
-    expect(ids.indexOf(LAYERS.stopLabelsHeld)).toBe(ids.indexOf(LAYERS.stopLabels) + 1);
-    expect(twin.source).toBe(normal.source);
-    expect(twin.minzoom).toBe(normal.minzoom);
-    const base = (normal.filter as unknown[])[1];
-    expect(normal.filter).toEqual(['all', base, ['!', ['in', ['get', 'id'], ['literal', ['1_1', '2_2']]]]]);
-    expect(twin.filter).toEqual(['all', base, ['in', ['get', 'id'], ['literal', ['1_1', '2_2']]]]);
-    // Over a pill's box, never over another name; otherwise the stop name's own layout and paint.
-    expect(twin.layout).toEqual({ ...normal.layout, 'text-overlap': 'cooperative' });
-    expect(twin.paint).toEqual(normal.paint);
-    expect(normal.paint!['text-opacity']).toEqual(['number', ['feature-state', 'o'], 0]);
-    // Nothing held: the same shape, an empty list. Off the public screen the twin draws nothing and the names keep their plain ink.
-    expect(overlayLayers(OVERLAY_LIGHT, { prozor: PROZOR }).find((l) => l.id === LAYERS.stopLabelsHeld)!.filter).toEqual(['all', base, ['in', ['get', 'id'], ['literal', []]]]);
-    const phone = overlayLayers(OVERLAY_LIGHT, { heldNames: ['1_1'] });
-    expect(phone.find((l) => l.id === LAYERS.stopLabelsHeld)!.filter).toEqual(NEVER);
-    expect(phone.find((l) => l.id === LAYERS.stopLabels)!.paint!['text-opacity']).toBeUndefined();
-    // A hold that starts or ends is two filters, applied by styleDiff.
-    expect(styleDiff(overlayLayers(OVERLAY_LIGHT, { prozor: PROZOR, scale: 2 }), wall).map((op) => `${op.id}:${op.kind}`).sort()).toEqual([`${LAYERS.stopLabels}:filter`, `${LAYERS.stopLabelsHeld}:filter`].sort());
-  });
-
-  it('lets a name on the public screen try its other anchors before it yields, starting exactly where the fixed anchor stood', () => {
-    expect([...NAME_ANCHORS]).toEqual(['top', 'bottom', 'left', 'right']);
-    expect(nameAnchorOffsets(0.7)).toEqual(['top', [0, 0.7 + 7 / 24], 'bottom', [0, -(0.7 + 7 / 24)], 'left', [0.7, 0], 'right', [-0.7, 0]]);
-    expect(NAME_ANCHOR_BASELINE_EM).toBe(7 / 24);
-    const wall = overlayLayers(OVERLAY_LIGHT, { prozor: PROZOR, scale: 2 });
-    const phone = overlayLayers(OVERLAY_LIGHT);
-    const offsets: Record<string, number> = { [LAYERS.stopLabels]: 0.7, [LAYERS.stopLabelsHeld]: 0.7, [LAYERS.placeQuakeLabels]: 0.9, [LAYERS.placeEvents]: 0.9, [LAYERS.placePharmacy]: 0.9 };
-    for (const [id, em] of Object.entries(offsets)) {
-      const w = wall.find((l) => l.id === id)!.layout!;
-      expect(w['text-variable-anchor-offset'], id).toEqual(nameAnchorOffsets(em));
-      expect(w['text-justify'], id).toBe('auto');
-      expect(w['text-anchor'], id).toBeUndefined();
-      expect(w['text-offset'], id).toBeUndefined();
-      // Everywhere else the one fixed place, as always.
-      const ph = phone.find((l) => l.id === id)!.layout!;
-      expect([ph['text-anchor'], ph['text-offset'], ph['text-variable-anchor-offset']], id).toEqual(['top', [0, em], undefined]);
-    }
-    expect(phone.find((l) => l.id === LAYERS.screenStopLabel)!.layout!['text-anchor']).toBe('top');
-    // setProzor on a live map: the anchors are layout, applied by styleDiff.
-    const ops = styleDiff(phone, wall).filter((op) => op.id === LAYERS.stopLabels && op.kind === 'layout').map((op) => op.key).sort();
-    expect(ops).toEqual(expect.arrayContaining(['text-anchor', 'text-justify', 'text-offset', 'text-variable-anchor-offset']));
-  });
-});
-
-describe('filters and the selection', () => {
   it('admits kinds by GTFS type: every kind when modes is null, no unknown kind otherwise, and hides the other mode\u2019s network', () => {
     expect(vehicleKinds(null)).toEqual(['tram', 'bus', 'other']);
     expect(vehicleKinds(new Set([ROUTE_TYPE_TRAM]))).toEqual(['tram']);
@@ -821,10 +510,6 @@ describe('the city on the map: the rules that keep each mark honest', () => {
     expect(matches(places.filter, { place: 'event' })).toBe(false);
     expect(drawnBy({ id: 'w1', title: 'Radovi' })).toEqual([]);
 
-    // 5. A pharmacy without its published address does not draw: the address
-    //    is the exact part, the coordinate is hand-entered.
-    expect(drawnBy({ place: 'pharmacy', address: 'Ilica 301' })).toEqual([LAYERS.placePharmacy]);
-    expect(drawnBy({ place: 'pharmacy' })).toEqual([]);
   });
 });
 import '../../shared/kiosk/external-text';

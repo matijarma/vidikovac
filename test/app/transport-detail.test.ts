@@ -156,7 +156,7 @@ describe('the stop sheet says what comes next, first', () => {
   });
 
   it('while ZET sends no positions (down, unconfirmed) claims no estimate and no vehicle, and says so once with the outage note (round 1 desktop F3, phone F2)', () => {
-    const outage = hr.kiosk.nearby.outageNote;
+    const outage = hr.city.nearby.outageNote;
     const count = (html: string, needle: string): number => html.split(needle).length - 1;
     const sheet = (arrivals: ArrivalRow[], counts: ReadonlyMap<string, number>) => stopDetailMarkup(i18n, {
       stop: STOP, routes: ROUTES, counts, delays: new Map(), arrivals, arrivalsStatus: 'live', now: NOW, positionsUnavailable: true,

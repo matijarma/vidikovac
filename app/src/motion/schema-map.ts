@@ -21,7 +21,7 @@ import { createSchemaChooser, type SchemaChoice } from './schema-chooser';
 import { describeVehicle } from './vehicle-card';
 import { mountSceneAccessibility, sceneMarkup, type Scene, type SceneAccessibility } from './schematic-view';
 import {
-  KIOSK_LABEL_SCALE, KIOSK_LABEL_MIN_PX, LABEL_MIN_PX_PER_UNIT, paintSchemaVehicles, paintSchema, WALL_LABEL_MIN_PX,
+  PREVIEW_LABEL_SCALE, PREVIEW_LABEL_MIN_PX, LABEL_MIN_PX_PER_UNIT, paintSchemaVehicles, paintSchema,
   schemaHitCandidates, schemaInFrame, schemaVehicleMarks,
   type SchemaVehicleMark, type SchemaLayout, type SchemaMarkViewport, type SchemaTones,
 } from './schema-paint';
@@ -63,9 +63,7 @@ async function loadArtwork(signal: AbortSignal): Promise<unknown> {
 export function createSchemaMap(options: CityMapOptions, deps: SchemaMapDeps = {}): CityMapHandle {
   const container = options.container, doc = deps.documentRef ?? container.ownerDocument;
   const now = deps.now ?? Date.now, interactive = options.interactive !== false;
-  const publicDisplay=!interactive||options.basemapProfile==='prozor';
-  /** A public display that is not a phone: a wall, whose schema is the whole network without zoom [O-72]. */
-  const wall = publicDisplay && options.presentationProfile !== 'handheld';
+
   const i18n = createDefaultI18n(options.locale ?? 'hr');
   const abort = new AbortController();
   const element = doc.createElement('div');
@@ -75,7 +73,7 @@ export function createSchemaMap(options: CityMapOptions, deps: SchemaMapDeps = {
   element.style.setProperty('--schema-bottom-pad', `${Math.max(0, options.fitPadding?.bottom ?? 0)}px`);
   // The position note is the phone's: a public display prints no caveat
   // (companion brief §12 "Never"), so its schema carries no note at all.
-  element.innerHTML = `${sceneMarkup(i18n, { prefix: 'schema', interactive, externalSelection: true })}${publicDisplay ? '' : `
+  element.innerHTML = `${sceneMarkup(i18n, { prefix: 'schema', interactive, externalSelection: true })}${!interactive ? '' : `
     <p class="schema-note" data-testid="schema-note">${escapeHtml(i18n.t('motion.note'))}</p>`}`;
   container.appendChild(element);
   container.setAttribute('aria-label', options.ariaLabel);
@@ -144,9 +142,8 @@ export function createSchemaMap(options: CityMapOptions, deps: SchemaMapDeps = {
   const screenStop = (): SchemaStop | null => stopForId(stop?.id);
   /** The name the collision pass never drops when there is no stop to crop round (CityMapOptions.priorityStopId). */
   let priorityStopId: string | null = options.priorityStopId ?? null;
-  // A phone names its stop's crop, and draws the clean network without one; a wall always names its
-  // network, as many names as the collision pass has room for at the walk-up tier (review W, P2).
-  const labels = (): boolean => wall || (publicDisplay ? screenStop() !== null : (pan?.snapshot().scale ?? 0) >= LABEL_MIN_PX_PER_UNIT);
+  // In the preview, name a stop-centred crop and leave the whole network clear.
+  const labels = (): boolean => !interactive ? screenStop() !== null : (pan?.snapshot().scale ?? 0) >= LABEL_MIN_PX_PER_UNIT;
   const tones = (): SchemaTones => ({
     ink: tone(container, '--tone-text-primary', 'CanvasText'),
     halo: tone(container, '--tone-surface-canvas', 'Canvas'),
@@ -200,7 +197,7 @@ export function createSchemaMap(options: CityMapOptions, deps: SchemaMapDeps = {
       trams: trams(), lineFocus, focusedRoute: lineFocus ? focusedRoute() : null,
       selectedRoute: selection?.kind === 'route' ? selection.id : null,
       selectedStop: selection?.kind === 'stop' ? stopForId(selection.id)?.name : null,
-      screenStop: screenStop()?.name, labelMinPx: wall ? WALL_LABEL_MIN_PX : publicDisplay ? KIOSK_LABEL_MIN_PX : undefined,
+      screenStop: screenStop()?.name, labelMinPx: !interactive ? PREVIEW_LABEL_MIN_PX : undefined,
       // The same stop the highlight ring marks, handed in a second time for
       // a second job: the name the collision pass may never drop. A surface
       // with no stop of its own hands in nothing and ranks by terminal as
@@ -366,15 +363,15 @@ export function createSchemaMap(options: CityMapOptions, deps: SchemaMapDeps = {
     return changed;
   }, { now, raf: deps.raf, cancel: deps.cancel, setTimer: options.setTimer, clearTimer: options.clearTimer, reducedMotion: options.reducedMotion });
 
-  function kioskFit(): void {
-    if (!pan || !publicDisplay) return;
+  function fitPreview(): void {
+    if (!pan || interactive) return;
     const at = screenStop();
-    if (at) centreOn(at, KIOSK_LABEL_SCALE);
+    if (at) centreOn(at, PREVIEW_LABEL_SCALE);
     else pan.fit();
   }
   function fit(target: 'city' | 'selection' | 'stop'): void {
     if (!pan) { pendingFit = target; return; }
-    if (!interactive) { kioskFit(); return; }
+    if (!interactive) { fitPreview(); return; }
     const selected = target === 'stop' ? screenStop()
       : selection?.kind === 'stop' ? stopForId(selection.id)
       : selection?.kind === 'vehicle' ? (() => { const v = lastDrawn.find(v => v.id === selection!.id); return v ? placeVehicle(v) : null; })()
@@ -433,7 +430,7 @@ export function createSchemaMap(options: CityMapOptions, deps: SchemaMapDeps = {
     for (const c of [routesCanvas, vehicleCanvas]) { c.width = Math.round(w * density); c.height = Math.round(h * density); }
     try { staticContext = routesCanvas.getContext('2d'); vehicleContext = vehicleCanvas.getContext('2d'); } catch { staticContext = vehicleContext = null; }
     pan?.resize(w, h);
-    kioskFit();
+    fitPreview();
     paintStatic();
     paintMarks();
   }
@@ -542,7 +539,7 @@ export function createSchemaMap(options: CityMapOptions, deps: SchemaMapDeps = {
     },
     setStop(next) {
       if (destroyed || JSON.stringify(stop) === JSON.stringify(next)) return;
-      stop = next; kioskFit(); paintStatic(); paintMarks();
+      stop = next; fitPreview(); paintStatic(); paintMarks();
     },
     setPriorityStop(id) {
       if (destroyed || id === priorityStopId) return;
@@ -553,7 +550,7 @@ export function createSchemaMap(options: CityMapOptions, deps: SchemaMapDeps = {
       if (destroyed) return;
       padding = next;
       element.style.setProperty('--schema-bottom-pad', `${Math.max(0, padding.bottom ?? 0)}px`);
-      pan?.setPadding(paddingWithMargin()); kioskFit();
+      pan?.setPadding(paddingWithMargin()); fitPreview();
     },
     camera: () => null,
     status: () => status,

@@ -11,7 +11,8 @@ import { catalogueLocale, createDefaultI18n, type SupportedLocale } from '../i18
 import hr from '../i18n/hr.json';
 import type { I18n } from '../i18n/i18n';
 
-type CityKey = keyof typeof hr.city;
+type CityCatalogue = typeof hr.city;
+type CityKey = { [K in keyof CityCatalogue]: CityCatalogue[K] extends string ? K : never }[keyof CityCatalogue];
 /** A word of `city.*`; the plural forms are read by their base (bikeCount), never one by one. */
 export type CityWord = Exclude<CityKey, `${string}_${'one' | 'few' | 'other'}`>;
 

@@ -16,7 +16,7 @@ import type { ArrivalRow } from '../../shared/city/arrivals';
 import { stopDetailMarkup } from '../../app/src/transport/view';
 import * as sentenceModule from '../../app/src/city/sentence';
 import { acceptSentence, SENTENCE_FAMILIES } from '../../shared/kiosk/sentence';
-import { fill, kioskStrings } from '../../app/src/common/strings';
+import { fill, cityStrings } from '../../app/src/common/strings';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const read = (rel: string): string => readFileSync(join(ROOT, rel), 'utf8');
@@ -330,20 +330,19 @@ describe('leaves', () => {
 
 // The wall of 22 September (WP1) owns three key groups; these rules are theirs.
 // The ellipsis ban holds for every leaf ("leaves" above).
-describe('the groups kiosk.nearby.* and kiosk.sentence.* (WP1)', () => {
+describe('the groups city.nearby.* and city.sentence.* (WP1)', () => {
   const GROUPS = ['nearby', 'sentence'] as const;
   const values = (catalogue: Catalogue): (readonly [string, string])[] =>
-    GROUPS.flatMap((group) => leafKeys((catalogue.kiosk as Catalogue)[group], `kiosk.${group}`).map((key) => [key, leaf(catalogue, key)!] as const));
+    GROUPS.flatMap((group) => leafKeys((catalogue.city as Catalogue)[group], `city.${group}`).map((key) => [key, leaf(catalogue, key)!] as const));
   const slots = (text: string): string[] => [...text.matchAll(/\{(\w+)\}/g)].map((m) => m[1]!).sort();
 
   it('carries the owner\'s strings byte-exact', () => {
-    expect(hr.kiosk.nearby.title).toBe('U blizini');
-    expect(hr.kiosk.nearby.pill).toBe('{km} km · ~{min} min');
-    expect(en.kiosk.nearby.pill).toBe('{km} km · ~{min} min');
-    expect(hr.kiosk.nearby.always).toBe('uvijek');
-    expect(hr.kiosk.nearby.outageNote).toBe('ZET trenutačno ne šalje položaje vozila; polasci su iz voznog reda, bez potvrde.');
-    expect(hr.kiosk.sentence.kicker).toEqual({ promet: 'Promet', kultura: 'Kultura', vrijeme: 'Vrijeme', bicikli: 'Bicikli', nocas: 'Noćas', radovi: 'Radovi' });
-    expect(hr.kiosk.sentence.pharmacy).toContain('24/7');
+    expect(hr.city.nearby.title).toBe('U blizini');
+    expect(hr.city.nearby.pill).toBe('{km} km · ~{min} min');
+    expect(en.city.nearby.pill).toBe('{km} km · ~{min} min');
+    expect(hr.city.nearby.always).toBe('uvijek');
+    expect(hr.city.nearby.outageNote).toBe('ZET trenutačno ne šalje položaje vozila; polasci su iz voznog reda, bez potvrde.');
+    expect(hr.city.sentence.kicker).toEqual({ promet: 'Promet', kultura: 'Kultura', vrijeme: 'Vrijeme', bicikli: 'Bicikli', nocas: 'Noćas', radovi: 'Radovi' });
   });
 
   it.each([['hr', HR], ['en', EN]] as const)('%s: no ellipsis, never "unavailable" as a headline, never "zid"', (name, catalogue) => {
@@ -389,7 +388,6 @@ describe('the header sentence templates are name-safe and match the sentence cli
     firstTram: 'Prvi tramvaj {route} polazi {time}.',
     event: '{time} počinje događanje „{title}” ({venue}).',
     opening: '{name}: rad počinje {time}.',
-    pharmacy: 'Dežurna ljekarna 24/7: {address}.',
     always: '{name}: {text}',
     outage: 'ZET ne šalje položaje vozila; polasci iz voznog reda, bez potvrde.',
     notice: 'ZET javlja: {notice}.',
@@ -399,9 +397,6 @@ describe('the header sentence templates are name-safe and match the sentence cli
     trainAt: '{station}: vlak, smjer {to}, polazi u {time}.',
     rainAt: 'Oko {time} {condition}; vjerojatnost {p}.',
     forecastTomorrow: 'Sutra {condition}, od {min} do {max} °C.',
-    supplyCutToday: '{street}: danas bez {what} od {from} do {until}.',
-    supplyCutTomorrow: '{street}: sutra bez {what} od {from} do {until}.',
-    roadUntil: '{street}: {what} do {until}.',
     openUntil: '{name}: otvoreno do {time}.',
     eventLastTram: 'Nakon „{title}” zadnji tramvaj {route} polazi {time}.',
     bikesEmpty: 'BAJS {station}: 0 bicikala; BAJS {other}: {bikes}.',
@@ -436,7 +431,6 @@ describe('the header sentence templates are name-safe and match the sentence cli
     firstTram: 'The first tram {route} leaves {time}.',
     event: '{title} starts {time}, {venue}.',
     opening: '{name} opens {time}.',
-    pharmacy: '24/7 duty pharmacy: {address}.',
     always: '{name}: {text}',
     outage: 'ZET is not sending vehicle positions; timetable departures, unconfirmed.',
     notice: 'ZET reports: {notice}.',
@@ -445,9 +439,6 @@ describe('the header sentence templates are name-safe and match the sentence cli
     trainAt: '{station}: train towards {to} leaves at {time}.',
     rainAt: 'Around {time} {condition}; chance {p}.',
     forecastTomorrow: 'Tomorrow {condition}, {min} to {max} °C.',
-    supplyCutToday: '{street}: no {what} today from {from} to {until}.',
-    supplyCutTomorrow: '{street}: no {what} tomorrow from {from} to {until}.',
-    roadUntil: '{street}: {what} until {until}.',
     openUntil: '{name}: open until {time}.',
     eventLastTram: 'After “{title}” the last tram {route} leaves {time}.',
     bikesEmpty: 'BAJS {station}: 0 bikes; BAJS {other}: {bikes}.',
@@ -460,20 +451,19 @@ describe('the header sentence templates are name-safe and match the sentence cli
     dryUntil: 'Dry until {time}.',
     hourlyTemp: 'Around {time} {temp} °C.',
   };
-  /** The templates of kiosk.sentence.*: not the kicker words, nor the cut's {what} words (kiosk.sentence.utility, a
-   *  group of their own), nor the plural of the {seen} slot (vehicles_*). */
+  /** Ignore the kicker labels and vehicle plurals in the template comparison. */
   const templates = (sentence: Record<string, unknown>): Record<string, unknown> =>
-    Object.fromEntries(Object.entries(sentence).filter(([key]) => key !== 'kicker' && key !== 'utility' && !/_(?:one|few|other)$/.test(key)));
+    Object.fromEntries(Object.entries(sentence).filter(([key]) => key !== 'kicker' && !/_(?:one|few|other)$/.test(key)));
 
   it('the catalogues carry the reviewed templates byte-exact, in both languages', () => {
-    expect(templates(hr.kiosk.sentence)).toEqual(HR_TEMPLATES);
-    expect(templates(en.kiosk.sentence)).toEqual(EN_TEMPLATES);
+    expect(templates(hr.city.sentence)).toEqual(HR_TEMPLATES);
+    expect(templates(en.city.sentence)).toEqual(EN_TEMPLATES);
   });
 
   it('equal the sentence client\'s own defaults wherever that module exports them', () => {
     const exported = sentenceModule as Record<string, unknown>;
-    if (exported.SENTENCE_COPY_HR !== undefined) expect(templates(hr.kiosk.sentence)).toEqual(exported.SENTENCE_COPY_HR);
-    if (exported.SENTENCE_COPY_EN !== undefined) expect(templates(en.kiosk.sentence)).toEqual(exported.SENTENCE_COPY_EN);
+    if (exported.SENTENCE_COPY_HR !== undefined) expect(templates(hr.city.sentence)).toEqual(exported.SENTENCE_COPY_HR);
+    if (exported.SENTENCE_COPY_EN !== undefined) expect(templates(en.city.sentence)).toEqual(exported.SENTENCE_COPY_EN);
   });
 
   it('puts every Croatian name slot in an envelope that needs no case or gender agreement', () => {
@@ -500,7 +490,7 @@ describe('the header sentence templates are name-safe and match the sentence cli
   });
 
   it('reads correctly with masculine and plural names, not only feminine ones', () => {
-    const s = hr.kiosk.sentence;
+    const s = hr.city.sentence;
     expect(fill(s.departureIn, { route: 6, to: 'Črnomerec', n: 3 })).toBe('Tramvaj 6, smjer Črnomerec, polazi za 3 min.');
     expect(fill(s.busAt, { route: 109, to: 'Dugave', time: '12:33' })).toBe('Autobus 109, smjer Dugave, polazi u 12:33.');
     expect(fill(s.closureUntil, { street: 'Trg bana Josipa Jelačića', until: '18:00' })).toBe('Trg bana Josipa Jelačića: zatvoreno za promet do 18:00.');
@@ -511,13 +501,10 @@ describe('the header sentence templates are name-safe and match the sentence cli
     expect(fill(s.firstTram, { route: 6, time: 'sutra u 04:16' })).toBe('Prvi tramvaj 6 polazi sutra u 04:16.');
     expect(fill(s.notice, { notice: 'Linije 5 i 13 u nedjelju mijenjaju trase' })).toBe('ZET javlja: Linije 5 i 13 u nedjelju mijenjaju trase.');
     expect(fill(s.trainAt, { station: 'Zagreb Glavni kolodvor', to: 'Savski Marof', time: '18:12' })).toBe('Zagreb Glavni kolodvor: vlak, smjer Savski Marof, polazi u 18:12.');
-    expect(fill(s.supplyCutTomorrow, { street: 'Vukovarska avenija', what: s.utility.struja, from: '08:00', until: '14:00' })).toBe('Vukovarska avenija: sutra bez struje od 08:00 do 14:00.');
-    expect(fill(s.roadUntil, { street: 'Jadranski most', what: 'zatvoreno za promet', until: '22:00' })).toBe('Jadranski most: zatvoreno za promet do 22:00.');
     expect(fill(s.openUntil, { name: 'Kino Europa', time: '23:00' })).toBe('Kino Europa: otvoreno do 23:00.');
     expect(fill(s.eventLastTram, { title: 'Intersonus', route: 6, time: 'u 23:52' })).toBe('Nakon „Intersonus” zadnji tramvaj 6 polazi u 23:52.');
     expect(fill(s.airIndex, { index: 4, word: 'loša', station: 'Zagreb-1' })).toBe('Kvaliteta zraka: loša, indeks 4; postaja Zagreb-1.');
     expect(fill(s.warningUntil, { event: 'Žuto upozorenje za vjetar', until: '17:00' })).toBe('DHMZ: Žuto upozorenje za vjetar do 17:00.');
-    expect(fill(s.supplyCutToday, { street: 'Zagorska ulica', what: s.utility.plin, from: '08:00', until: '14:00' })).toBe('Zagorska ulica: danas bez plina od 08:00 do 14:00.');
     expect(fill(s.heatWave, { level: 2, day: 'srijeda' })).toBe('Toplinski val: 2. stupanj, srijeda.');
   });
 });
@@ -527,26 +514,26 @@ describe('the header sentence templates are name-safe and match the sentence cli
 describe('the service families (upgrade U2)', () => {
   it('equal the catalogues, the typed families and the sentence client in both languages', () => {
     for (const key of ['service', 'serviceNone'] as const) {
-      expect(sentenceModule.SENTENCE_COPY_HR[key]).toBe(hr.kiosk.sentence[key]);
-      expect(sentenceModule.SENTENCE_COPY_EN[key]).toBe(en.kiosk.sentence[key]);
-      expect(SENTENCE_FAMILIES[key].hr).toBe(hr.kiosk.sentence[key]);
-      expect(SENTENCE_FAMILIES[key].en).toBe(en.kiosk.sentence[key]);
+      expect(sentenceModule.SENTENCE_COPY_HR[key]).toBe(hr.city.sentence[key]);
+      expect(sentenceModule.SENTENCE_COPY_EN[key]).toBe(en.city.sentence[key]);
+      expect(SENTENCE_FAMILIES[key].hr).toBe(hr.city.sentence[key]);
+      expect(SENTENCE_FAMILIES[key].en).toBe(en.city.sentence[key]);
     }
-    expect(fill(hr.kiosk.sentence.service, { seen: fill(hr.kiosk.sentence.vehicles_few, { count: 2 }), expected: 460 }))
+    expect(fill(hr.city.sentence.service, { seen: fill(hr.city.sentence.vehicles_few, { count: 2 }), expected: 460 }))
       .toBe('ZET: u pokretu 2 vozila, po voznom redu oko 460.');
-    expect(fill(en.kiosk.sentence.serviceNone, { expected: 460 })).toBe('ZET: no vehicle moving, about 460 by the timetable.');
+    expect(fill(en.city.sentence.serviceNone, { expected: 460 })).toBe('ZET: no vehicle moving, about 460 by the timetable.');
   });
   it('the notes, the status line and the counts beside them carry the same numbers as the sentence', () => {
     for (const catalogue of [HR, EN]) {
-      const sentence = leaf(catalogue, 'kiosk.sentence.service')!;
-      expect(leaf(catalogue, 'kiosk.nearby.silentNote')!.startsWith(sentence)).toBe(true);
+      const sentence = leaf(catalogue, 'city.sentence.service')!;
+      expect(leaf(catalogue, 'city.nearby.silentNote')!.startsWith(sentence)).toBe(true);
       expect(leaf(catalogue, 'arrivals.noteReduced')!.startsWith(sentence)).toBe(true);
-      expect(`${leaf(catalogue, 'kiosk.paired.serviceLine')!}.`).toBe(sentence);
+      expect(`${leaf(catalogue, 'city.transit.serviceLine')!}.`).toBe(sentence);
     }
   });
-  it('no kiosk.*, arrivals.* or landing.* string names a cause', () => {
+  it('no city.*, arrivals.* string names a cause', () => {
     for (const [name, catalogue] of [['hr', HR], ['en', EN]] as const) {
-      for (const group of ['kiosk', 'arrivals', 'landing']) {
+      for (const group of ['city', 'arrivals']) {
         for (const key of leafKeys(catalogue[group], group)) expect(leaf(catalogue, key), `${key} (${name})`).not.toMatch(/štrajk|strike/iu);
       }
     }

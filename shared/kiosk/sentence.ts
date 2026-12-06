@@ -104,7 +104,7 @@ const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/
 
 export type SentenceSlotType = 'route' | 'stop' | 'minutes' | 'clock' | 'time' | 'until'
   | 'temperature' | 'degrees' | 'count' | 'title' | 'venue' | 'street' | 'condition' | 'vehicles' | 'about'
-  | 'percent' | 'utility' | 'roadState' | 'airIndex' | 'airWord' | 'forecastCondition'
+  | 'percent' | 'airIndex' | 'airWord' | 'forecastCondition'
   | 'level' | 'day' | 'dhmzText';
 interface SlotRule { max: number; pattern: RegExp; names?: ExternalTextKind }
 // Only the display's supported alphabets, not visually similar Latin letters
@@ -127,10 +127,8 @@ export const SENTENCE_SLOT_RULES: Readonly<Record<SentenceSlotType, SlotRule>> =
   // The service families (upgrade U2): the vehicles ZET has moving, with their noun, and the timetable's count after "oko".
   vehicles: { max: 16, pattern: /^(?:0|[1-9]\d{0,3}) (?:vozilo|vozila|vehicle|vehicles)$/u },
   about: { max: 4, pattern: /^[1-9]\d{0,3}$/u },
-  // The facts-breadth families (docs/history/upgrade-2026-10-plan/U3.md S4): a chance of rain, what a cut takes away, a road state.
+  // The facts-breadth families (docs/history/upgrade-2026-10-plan/U3.md S4): a chance of rain.
   percent: { max: 5, pattern: /^(?:[1-9]\d?|100) %$/u },
-  utility: { max: 6, pattern: /^(?:struje|vode|plina|power|water|gas)$/u },
-  roadState: { max: 32, pattern: /^(?:radovi|privremena regulacija|zatvoreno za promet|zastoj|roadworks|temporary traffic regulation|closed to traffic|congestion)$/u },
   // R0's deviation families: the air index and its word (the phone's, city/air.ts, lower-cased), and tomorrow's
   // forecast in DHMZ's own legend words (shared/city/dhmz-symbols.ts) beside the short condition words.
   airIndex: { max: 1, pattern: /^[1-6]$/u },
@@ -187,7 +185,6 @@ export const SENTENCE_FAMILIES = {
   firstTram: { hr: 'Prvi tramvaj {route} polazi {time}.', en: 'The first tram {route} leaves {time}.', slots: { route: 'route', time: 'time' }, kinds: ['promet', 'nocas'] },
   event: { hr: '{time} počinje događanje „{title}” ({venue}).', en: '{title} starts {time}, {venue}.', slots: { time: 'time', title: 'title', venue: 'venue' }, kinds: ['kultura'] },
   opening: { hr: '{name}: rad počinje {time}.', en: '{name} opens {time}.', slots: { name: 'venue', time: 'time' }, kinds: ['kultura'] },
-  pharmacy: { hr: 'Dežurna ljekarna 24/7: {address}.', en: '24/7 duty pharmacy: {address}.', slots: { address: 'street' }, kinds: ['nocas'] },
   outage: { hr: 'ZET ne šalje položaje vozila; polasci iz voznog reda, bez potvrde.', en: 'ZET is not sending vehicle positions; timetable departures, unconfirmed.', slots: {}, kinds: ['promet'] },
   // ZET's own headline while the "ZET javlja" row stands (upgrade U1, shared/city/notices.ts). The slot is `notice`,
   // not `title`, because the copy guard puts every {title} inside „…”; the full stop is the writer's own.
@@ -195,7 +192,7 @@ export const SENTENCE_FAMILIES = {
   service: { hr: 'ZET: u pokretu {seen}, po voznom redu oko {expected}.', en: 'ZET: {seen} moving, about {expected} by the timetable.', slots: { seen: 'vehicles', expected: 'about' }, kinds: ['promet'] },
   serviceNone: { hr: 'ZET: nijedno vozilo u pokretu, po voznom redu oko {expected}.', en: 'ZET: no vehicle moving, about {expected} by the timetable.', slots: { expected: 'about' }, kinds: ['promet'] },
   // The facts-breadth families (U3.md S4, brief §7). A train is the timetable's; rain and tomorrow's forecast are
-  // DHMZ's; a cut is HEP's hours; a road state is HAK's; a place open now is OpenStreetMap's, said only where a kicker
+  // DHMZ's; a place open now is OpenStreetMap's, said only where a kicker
   // fits (kultura for a cinema or a library, noćas for any place at night). The two joins (S5): the last tram after
   // an event, and the nearest empty BAJS station beside one with bikes. R0's two deviation families: the air where its
   // index is poor or worse, with the phone's word and the station; a DHMZ warning of moderate severity or above with
@@ -203,9 +200,6 @@ export const SENTENCE_FAMILIES = {
   trainAt: { hr: '{station}: vlak, smjer {to}, polazi u {time}.', en: '{station}: train towards {to} leaves at {time}.', slots: { station: 'stop', to: 'stop', time: 'clock' }, kinds: ['promet'] },
   rainAt: { hr: 'Oko {time} {condition}; vjerojatnost {p}.', en: 'Around {time} {condition}; chance {p}.', slots: { time: 'clock', condition: 'condition', p: 'percent' }, kinds: ['vrijeme'] },
   forecastTomorrow: { hr: 'Sutra {condition}, od {min} do {max} °C.', en: 'Tomorrow {condition}, {min} to {max} °C.', slots: { condition: 'forecastCondition', min: 'degrees', max: 'degrees' }, kinds: ['vrijeme'] },
-  supplyCutToday: { hr: '{street}: danas bez {what} od {from} do {until}.', en: '{street}: no {what} today from {from} to {until}.', slots: { street: 'street', what: 'utility', from: 'clock', until: 'clock' }, kinds: ['radovi'] },
-  supplyCutTomorrow: { hr: '{street}: sutra bez {what} od {from} do {until}.', en: '{street}: no {what} tomorrow from {from} to {until}.', slots: { street: 'street', what: 'utility', from: 'clock', until: 'clock' }, kinds: ['radovi'] },
-  roadUntil: { hr: '{street}: {what} do {until}.', en: '{street}: {what} until {until}.', slots: { street: 'street', what: 'roadState', until: 'until' }, kinds: ['radovi'] },
   openUntil: { hr: '{name}: otvoreno do {time}.', en: '{name}: open until {time}.', slots: { name: 'venue', time: 'clock' }, kinds: ['kultura', 'nocas'] },
   eventLastTram: { hr: 'Nakon „{title}” zadnji tramvaj {route} polazi {time}.', en: 'After “{title}” the last tram {route} leaves {time}.', slots: { title: 'title', route: 'route', time: 'time' }, kinds: ['kultura', 'nocas'] },
   bikesEmpty: { hr: 'BAJS {station}: 0 bicikala; BAJS {other}: {bikes}.', en: 'BAJS {station}: 0 bikes; BAJS {other}: {bikes}.', slots: { station: 'stop', other: 'stop', bikes: 'count' }, kinds: ['bicikli'] },

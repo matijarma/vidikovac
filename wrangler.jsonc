@@ -55,6 +55,6 @@
   "observability": { "enabled": true, "head_sampling_rate": 0.2 },
   "build": {
     "command": "npm run build",
-    "watch_dir": ["worker", "app/src", "app/index.html", "app/izvori", "app/privatnost", "app/pristupacnost", "app/prijava", "app/statistika", "app/snimka", "app/dev"]
+    "watch_dir": ["worker", "app/src", "app/index.html", "app/o-aplikaciji", "app/izvori", "app/privatnost", "app/pristupacnost", "app/prijava", "app/statistika", "app/snimka", "app/dev"]
   }
 }

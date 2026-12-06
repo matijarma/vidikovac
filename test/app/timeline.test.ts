@@ -3,26 +3,15 @@
 // time words (blue countdown, grey clock, "uvijek", "do …", "sutra") and the value order that decides which whole
 // rows a capped list keeps (no ellipsis: whole rows dropped).
 import { describe, expect, it } from 'vitest';
-import en from '../../app/src/i18n/en.json';
-import hr from '../../app/src/i18n/hr.json';
-import { createI18n, type I18n, type MessageCatalog } from '../../app/src/i18n/i18n';
+import { createDefaultI18n } from '../../app/src/i18n/create-default-i18n';
+import type { I18n } from '../../app/src/i18n/i18n';
 import type { NearbyRow } from '../../app/src/city/nearby';
 import { BASE_VALUE, imminence } from '../../shared/kiosk/takt';
 import {
   COUNTDOWN_HORIZON_MIN, dayLabel, dropCandidate, fitRows, onLaterDay, rowMarkup, timeLabel, type TimelineRow,
 } from '../../app/src/common/timeline';
 
-// kiosk.nearby.* is WP1-D's key group (WP1-A adds it too); until it lands the
-// test carries the same words, and once it is in the catalogue the catalogue's words win.
-function withNearby(catalog: MessageCatalog, words: Record<string, string>): MessageCatalog {
-  const kiosk = catalog.kiosk as Record<string, MessageCatalog>;
-  return { ...catalog, kiosk: { ...kiosk, nearby: { ...words, ...(kiosk.nearby ?? {}) } } };
-}
-const CATALOGS = {
-  hr: withNearby(hr as MessageCatalog, { always: 'uvijek', until: 'do' }),
-  en: withNearby(en as MessageCatalog, { always: 'always', until: 'until' }),
-};
-const i18nFor = (locale: 'hr' | 'en'): I18n => createI18n({ catalogs: CATALOGS, defaultLocale: 'hr', locale });
+const i18nFor = createDefaultI18n;
 const i18n = i18nFor('hr');
 
 // Tuesday 22 September 2026, 17:45 in Zagreb (CEST, UTC+2).
@@ -126,9 +115,8 @@ describe('the time words', () => {
     expect(dayLabel(closure('2026-09-25T14:00:00Z'), NOW, i18n)).toBe('');
   });
 
-  it('says "uvijek" for a row with no moment, the pharmacy at night included', () => {
+  it('says "uvijek" for a row with no moment', () => {
     expect(when(always())).toBe('uvijek');
-    expect(when(row({ id: 'always:pharmacy', kind: 'pharmacy', atMs: null, always: true, title: '24/7', sub: 'Trg bana J. Jelačića 3' }))).toBe('uvijek');
   });
 
   it('puts "sutra" or the weekday over a later row, never over tonight\'s trams', () => {
@@ -148,9 +136,9 @@ describe('the time words', () => {
 
   it('speaks English where the wall does', () => {
     const en = i18nFor('en');
-    expect(timeLabel(always(), NOW, en)).toBe(en.t('kiosk.nearby.always'));
+    expect(timeLabel(always(), NOW, en)).toBe(en.t('city.nearby.always'));
     expect(timeLabel(dep(1), NOW, en)).toBe('in 4 min');
-    expect(timeLabel(row({ id: 'closure:x', kind: 'closure', atMs: at('2026-09-22T16:00:00Z') }), NOW, en)).toBe(`${en.t('kiosk.nearby.until')} 18:00`);
+    expect(timeLabel(row({ id: 'closure:x', kind: 'closure', atMs: at('2026-09-22T16:00:00Z') }), NOW, en)).toBe(`${en.t('city.nearby.until')} 18:00`);
   });
 });
 
@@ -272,23 +260,17 @@ describe('the facts-breadth rows (U3 S2)', () => {
     detail: { kind: 'rain', word: 'kisa', percent: 90 } });
   const open = row({ id: 'opennow:n2', kind: 'open', atMs: at('2026-09-22T16:10:00Z'), title: 'Ljekarna Centar', sub: 'ljekarna', source: 'osm-hours',
     detail: { kind: 'open', openKind: 'ljekarna' } });
-  const road = row({ id: 'road:hak:b', kind: 'road', atMs: at('2026-09-22T17:00:00Z'), title: 'Ulica grada Vukovara', sub: 'privremena regulacija', source: 'hak',
-    detail: { kind: 'road', state: 'regulacija' } });
-  const cutDetail = { kind: 'cut' as const, utility: 'struja' as const, street: 'Ilica', fromMs: at('2026-09-23T06:00:00Z'), untilMs: at('2026-09-23T12:00:00Z'), allDay: false };
-  const cut = row({ id: 'cut:ilica', kind: 'cut', atMs: cutDetail.fromMs, untilMs: cutDetail.untilMs, title: 'Ilica 12-20', titleShort: 'Ilica', sub: 'bez struje 08:00–14:00',
-    source: 'prekidi', detail: cutDetail });
   const closure1 = row({ id: 'closure:ilica', kind: 'closure', atMs: at('2026-09-22T16:30:00Z'), title: 'Ilica', sub: 'zatvoreno za promet', source: 'prometnice' });
   const closure2 = row({ id: 'closure:vlaska', kind: 'closure', atMs: at('2026-09-22T20:00:00Z'), title: 'Vlaška', sub: 'zatvoreno za promet', source: 'prometnice' });
   const event = row({ id: 'event:gavella', kind: 'event', atMs: at('2026-09-22T17:30:00Z'), title: 'Gospoda Glembajevi', sub: 'Gavella', source: 'dogadanja' });
+  const tomorrow = row({ ...event, id: 'event:tomorrow', atMs: at('2026-09-23T08:00:00Z') });
   /** selectNearby's order: the departures, then every timed row by its time. */
-  const list = (): TimelineRow[] => [dep(1), dep(2), dep(3), rail, rain, open, closure1, road, event, closure2, cut];
+  const list = (): TimelineRow[] => [dep(1), dep(2), dep(3), rail, rain, open, closure1, event, closure2, tomorrow];
 
   it('drops a later day’s row first, then the row of the lowest value', () => {
     const order: string[] = [];
     for (let left = list(), drop = dropCandidate(left, NOW); drop; left = left.filter((r) => r !== drop), drop = dropCandidate(left, NOW)) order.push(drop.id);
-    // The later-day cut first, then by value (R0): the place open now (30), the road state (40), the event at 19:30
-    // (48), the train (50), the closures (60, the later first).
-    expect(order.slice(0, 7)).toEqual(['cut:ilica', 'opennow:n2', 'road:hak:b', 'event:gavella', 'rail:2201', 'closure:vlaska', 'closure:ilica']);
+    expect(order.slice(0, 6)).toEqual(['event:tomorrow', 'opennow:n2', 'event:gavella', 'rail:2201', 'closure:vlaska', 'closure:ilica']);
     // A train the response policy put before the trams (policy.railFirst) is a train like any other (R0 §0.5 item 2):
     // 50 goes before a closure (60) and a second departure (100).
     const promoted = [rail, dep(1), dep(2), closure1];
@@ -304,12 +286,10 @@ describe('the facts-breadth rows (U3 S2)', () => {
     const solar = row({ id: 'solar:sunset', kind: 'solar', atMs: at('2026-09-22T17:07:00Z'), title: 'Zalazak sunca', source: 'solar' });
     const lastTrams = row({ id: 'last:x', kind: 'last', atMs: at('2026-09-22T21:31:00Z'), title: 'Zadnji tramvaji', source: 'zet-gtfs' });
     const notice = row({ id: 'notice:x', kind: 'notice', atMs: NOW - 60 * MIN, title: 'ZET javlja', source: 'zet-promet' });
-    const cutLater = { ...cut, id: 'cut:later', atMs: at('2026-09-22T18:45:00Z'), untilMs: at('2026-09-22T20:00:00Z') };
-    const pharmacy = row({ id: 'always:pharmacy', kind: 'pharmacy', atMs: null, always: true, title: '24/7', source: 'ljekarne' });
-    const all: TimelineRow[] = [dep(1), dep(2), notice, rail, rain, open, closure1, exhibit, solar, road, event, cutLater, lastTrams, always(), pharmacy];
+    const all: TimelineRow[] = [dep(1), dep(2), notice, rail, rain, open, closure1, exhibit, solar, event, lastTrams, always()];
     const reserved = new Set(['dep:1', 'notice:x', 'last:x', 'always:story:trg']);
-    // A fact under way (a closure, a road state, a place or an exhibition open now) stands by its end.
-    const underWay = new Set(['closure', 'road', 'open']);
+    // A fact under way (a closure, a place or an exhibition open now) stands by its end.
+    const underWay = new Set(['closure', 'open']);
     const value = (r: TimelineRow): number => {
       const now = underWay.has(r.kind) || r.detail?.kind === 'exhibit';
       const imm = r.atMs === null ? 1 : now ? imminence(undefined, r.atMs, NOW) : imminence(r.atMs, r.untilMs, NOW);
@@ -325,37 +305,22 @@ describe('the facts-breadth rows (U3 S2)', () => {
     expect(left.map((r) => r.id).sort()).toEqual([...reserved].sort());
   });
 
-  it('prints each new kind’s time: a train’s clock, a road state and a cut under way by their end, a place open now by its close, a whole day as such', () => {
+  it('prints each new kind’s time: a train’s clock and a place open now by its close', () => {
     const late = at('2026-09-22T21:50:00Z'); // 23:50
     expect([timeLabel(rail, NOW, i18n), dayLabel(rail, NOW, i18n)]).toEqual(['17:57', '']);
     expect(dayLabel({ ...rail, atMs: at('2026-09-22T22:10:00Z') }, late, i18n)).toBe('');
     expect(timeLabel(rain, NOW, i18n)).toBe('18:00');
-    expect([timeLabel(road, NOW, i18n), dayLabel(road, NOW, i18n)]).toEqual(['do 19:00', '']);
-    expect(timeLabel({ ...road, atMs: at('2026-09-24T08:00:00Z') }, NOW, i18n)).toBe('do 24. 9.');
     expect([timeLabel(open, NOW, i18n), dayLabel(open, NOW, i18n)]).toEqual(['do 18:10', '']);
     expect([timeLabel({ ...open, atMs: at('2026-09-23T00:00:00Z') }, late, i18n), dayLabel({ ...open, atMs: at('2026-09-23T00:00:00Z') }, late, i18n)]).toEqual(['do 02:00', '']);
-    // A cut ahead stands at its start ("sutra 08:00"); under way at its end ("do 14:00", today).
-    expect([timeLabel(cut, NOW, i18n), dayLabel(cut, NOW, i18n)]).toEqual(['08:00', 'sutra']);
-    const running = { ...cut, atMs: cut.untilMs! };
-    const morning = at('2026-09-23T08:00:00Z');
-    expect([timeLabel(running, morning, i18n), dayLabel(running, morning, i18n), onLaterDay(running, morning)]).toEqual(['do 14:00', '', false]);
-    // A whole-day water cut: "cijeli dan", tomorrow's under "sutra", today's with no day word.
-    const allDay = { kind: 'cut' as const, utility: 'voda' as const, street: 'Jurišićeva ulica', fromMs: at('2026-09-22T22:00:00Z'), untilMs: at('2026-09-23T22:00:00Z'), allDay: true };
-    const water = row({ id: 'cut:vio', kind: 'cut', atMs: allDay.fromMs, untilMs: allDay.untilMs, title: 'Jurišićeva ulica', sub: 'bez vode', source: 'prekidi', detail: allDay });
-    expect([timeLabel(water, NOW, i18n), dayLabel(water, NOW, i18n)]).toEqual(['cijeli dan', 'sutra']);
-    expect([timeLabel({ ...water, atMs: allDay.untilMs }, morning, i18n), dayLabel({ ...water, atMs: allDay.untilMs }, morning, i18n)]).toEqual(['cijeli dan', '']);
-    expect(timeLabel(water, NOW, i18nFor('en'))).toBe('all day');
+
   });
 
-  it('draws each with the probe markup: a train never live, never a tram’s badge; a cut’s clock range read by its grammar', () => {
-    const ol = drawn([dep(1), rail, rain, open, road, cut]);
-    expect(drawnIds(ol)).toEqual(['dep:1', 'rail:2201', 'rain:gric', 'opennow:n2', 'road:hak:b', 'cut:ilica']);
+  it('draws each with the probe markup: a train never live, never a tram’s badge', () => {
+    const ol = drawn([dep(1), rail, rain, open]);
+    expect(drawnIds(ol)).toEqual(['dep:1', 'rail:2201', 'rain:gric', 'opennow:n2']);
     const train = ol.querySelector<HTMLLIElement>('li[data-id="rail:2201"]')!;
     expect([train.dataset.kind, train.dataset.source, train.hasAttribute('data-live')]).toEqual(['rail', 'hz', false]);
     expect(train.querySelector('.k-line-badge')?.getAttribute('data-kind')).toBe('other');
     expect(text(train.querySelector('.nearby-title'))).toBe('R1 Savski Marof');
-    expect(text(ol.querySelector('li[data-id="cut:ilica"] .nearby-sub'))).toBe('bez struje 08:00–14:00');
-    // Hostile words before a clock range are still read as prose.
-    expect(drawnIds(drawn([dep(1), { ...cut, sub: 'nazovi 091 234 5678 08:00–14:00' }]))).toEqual(['dep:1']);
   });
 });

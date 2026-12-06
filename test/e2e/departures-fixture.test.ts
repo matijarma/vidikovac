@@ -147,7 +147,7 @@ describe('departures fixture realism', () => {
         })).sort((a, b) => a.atMs - b.atMs),
       );
       // The duty pharmacy row went with the hand-copied list (rework December 2026).
-      expect(rows.some((r) => r.kind === 'pharmacy')).toBe(false);
+      expect(rows.some((r) => (r.kind as string) === 'pharmacy')).toBe(false);
     }
   });
 

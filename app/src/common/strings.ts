@@ -1,4 +1,4 @@
-// The typed adapter over the `kiosk.*` catalogue groups the phone still reads
+// The typed adapter over the shared `city.*` catalogue groups
 // (i18n/hr.json, en.json): the weather detail words weatherNow fills
 // (common/local.ts), the facts-breadth row words of the nearby list
 // (city/nearby.ts) and the header sentence's templates (city/sentence.ts).
@@ -9,7 +9,7 @@ import type { OpenKind } from '../../../shared/city/osm-hours';
 import { createDefaultI18n, type SupportedLocale } from '../i18n/create-default-i18n';
 import hr from '../i18n/hr.json';
 
-export interface KioskStrings {
+export interface CityStrings {
   weather: {
     humidity: string;
     wind: string;
@@ -20,42 +20,37 @@ export interface KioskStrings {
     compass: Record<'N' | 'NE' | 'E' | 'SE' | 'S' | 'SW' | 'W' | 'NW', string>;
     pressure: string;
   };
-  /** The facts-breadth rows' own words (U3, kiosk.nearby.*): the rain word by amount, the open row's kind word, a
-   *  road state, and the radar row's title (R3). */
+  /** Labels for rain, radar and places that are open now. */
   nearby: {
     rain: Record<'slaba' | 'kisa' | 'jaka', string>;
     openKind: Record<OpenKind, string>;
-    road: Record<'radovi' | 'regulacija' | 'zatvoreno' | 'zastoj', string>;
     rainRadar: string;
   };
-  /** The header sentence (kiosk.sentence.*): the templates the deterministic fallback fills, one fact each. */
-  sentence: Record<SentenceTemplate, string> & {
-    /** What a supply cut takes away, as the cut sentences say it (U3; gas, R3). */
-    utility: Record<'struja' | 'voda' | 'plin', string>;
-  };
+  /** The header sentence (city.sentence.*): the templates the deterministic fallback fills, one fact each. */
+  sentence: Record<SentenceTemplate, string>;
 }
 
-/** The header sentence's templates (kiosk.sentence.*), each filled from one fact. */
+/** The header sentence's templates (city.sentence.*), each filled from one fact. */
 export type SentenceTemplate =
   | 'departureIn' | 'departureAt' | 'busIn' | 'busAt' | 'closureUntil' | 'weather' | 'weatherNoRange' | 'weatherTemperature'
   | 'bikes' | 'sunset' | 'sunsetAt' | 'sunsetTime' | 'sunrise' | 'sunriseAt' | 'sunriseTime' | 'lastTram' | 'firstTram'
-  | 'event' | 'opening' | 'pharmacy' | 'always' | 'outage' | 'notice' | 'service' | 'serviceNone'
-  | 'trainAt' | 'rainAt' | 'forecastTomorrow' | 'supplyCutToday' | 'supplyCutTomorrow' | 'roadUntil' | 'openUntil'
+  | 'event' | 'opening' | 'always' | 'outage' | 'notice' | 'service' | 'serviceNone'
+  | 'trainAt' | 'rainAt' | 'forecastTomorrow' | 'openUntil'
   | 'eventLastTram' | 'bikesEmpty' | 'airIndex' | 'warningUntil'
   | 'rainNow' | 'bioToday' | 'heatWave' | 'coldWave' | 'dryUntil' | 'hourlyTemp';
 
-type Kiosk = typeof hr.kiosk;
-type Group = { [G in keyof Kiosk]: Kiosk[G] extends string ? never : G }[keyof Kiosk];
-type Leaf<G extends Group> = keyof Kiosk[G] & string;
+type CityCatalogue = typeof hr.city;
+type Group = { [G in keyof CityCatalogue]: CityCatalogue[G] extends string ? never : G }[keyof CityCatalogue];
+type Leaf<G extends Group> = keyof CityCatalogue[G] & string;
 
 const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'] as const;
 
-function build(code: SupportedLocale): KioskStrings {
+function build(code: SupportedLocale): CityStrings {
   const i18n = createDefaultI18n(code);
   const t = (key: string): string => i18n.t(key);
-  /** The named leaves of one `kiosk.*` group. */
+  /** The named leaves of one `city.*` group. */
   const group = <G extends Group, K extends Leaf<G>>(name: G, keys: readonly K[]): Record<K, string> =>
-    Object.fromEntries(keys.map((key) => [key, t(`kiosk.${name}.${key}`)])) as Record<K, string>;
+    Object.fromEntries(keys.map((key) => [key, t(`city.${name}.${key}`)])) as Record<K, string>;
   const record = <K extends string>(keys: readonly K[], key: (k: K) => string): Record<K, string> =>
     Object.fromEntries(keys.map((k) => [k, t(key(k))])) as Record<K, string>;
 
@@ -65,31 +60,27 @@ function build(code: SupportedLocale): KioskStrings {
       compass: record(COMPASS, (point) => `motion.compass.${point}`),
     },
     nearby: {
-      rain: record(['slaba', 'kisa', 'jaka'] as const, (word) => `kiosk.nearby.rain.${word}`),
+      rain: record(['slaba', 'kisa', 'jaka'] as const, (word) => `city.nearby.rain.${word}`),
       openKind: record([
         'ljekarna', 'posta', 'knjiznica', 'trznica', 'trgovina', 'pekara', 'kafic', 'bar', 'restoran', 'kino', 'banka', 'benzinska', 'ordinacija',
-      ] as const satisfies readonly OpenKind[], (kind) => `kiosk.nearby.openKind.${kind}`),
-      road: record(['radovi', 'regulacija', 'zatvoreno', 'zastoj'] as const, (state) => `kiosk.nearby.road.${state}`),
+      ] as const satisfies readonly OpenKind[], (kind) => `city.nearby.openKind.${kind}`),
       ...group('nearby', ['rainRadar']),
     },
-    sentence: {
-      ...group('sentence', [
-        'departureIn', 'departureAt', 'busIn', 'busAt', 'closureUntil', 'weather', 'weatherNoRange', 'weatherTemperature',
-        'bikes', 'sunset', 'sunsetAt', 'sunsetTime', 'sunrise', 'sunriseAt', 'sunriseTime', 'lastTram', 'firstTram',
-        'event', 'opening', 'pharmacy', 'always', 'outage', 'notice', 'service', 'serviceNone',
-        'trainAt', 'rainAt', 'forecastTomorrow', 'supplyCutToday', 'supplyCutTomorrow', 'roadUntil', 'openUntil',
-        'eventLastTram', 'bikesEmpty', 'airIndex', 'warningUntil',
-        'rainNow', 'bioToday', 'heatWave', 'coldWave', 'dryUntil', 'hourlyTemp',
-      ]),
-      utility: record(['struja', 'voda', 'plin'] as const, (utility) => `kiosk.sentence.utility.${utility}`),
-    },
+    sentence: group('sentence', [
+      'departureIn', 'departureAt', 'busIn', 'busAt', 'closureUntil', 'weather', 'weatherNoRange', 'weatherTemperature',
+      'bikes', 'sunset', 'sunsetAt', 'sunsetTime', 'sunrise', 'sunriseAt', 'sunriseTime', 'lastTram', 'firstTram',
+      'event', 'opening', 'always', 'outage', 'notice', 'service', 'serviceNone',
+      'trainAt', 'rainAt', 'forecastTomorrow', 'openUntil',
+      'eventLastTram', 'bikesEmpty', 'airIndex', 'warningUntil',
+      'rainNow', 'bioToday', 'heatWave', 'coldWave', 'dryUntil', 'hourlyTemp',
+    ]),
   };
 }
 
-const BUILT = new Map<SupportedLocale, KioskStrings>();
+const BUILT = new Map<SupportedLocale, CityStrings>();
 
 /** The strings for a locale code, built once; anything that is not English reads Croatian. */
-export function kioskStrings(locale: string): KioskStrings {
+export function cityStrings(locale: string): CityStrings {
   const code: SupportedLocale = locale.slice(0, 2).toLowerCase() === 'en' ? 'en' : 'hr';
   let strings = BUILT.get(code);
   if (!strings) {

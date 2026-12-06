@@ -12,6 +12,10 @@ import { createRequire } from 'node:module';
 const url = (path: string) => new URL(`../../${path}`, import.meta.url);
 const read = (path: string) => readFileSync(url(path), 'utf8');
 const DOCS = ['README.md', 'docs/history/kiosk.md', 'docs/history/kaj-verification.md'];
+// December 2026: historical verification records preserve what ran on the old screen.
+const RETIRED_NPM = new Set(['observe:production']);
+const RETIRED_FILES = new Set(['scripts/observe-production.mjs', 'scripts/audit-production.mjs']);
+const isHistory = (doc: string): boolean => doc.startsWith('docs/history/');
 const SCRIPTS = new Set(Object.keys((JSON.parse(read('package.json')) as { scripts: Record<string, string> }).scripts));
 
 /** The text from a `## ` heading up to the next `## ` heading (or the end). */
@@ -46,12 +50,12 @@ describe('commands cited in the verification documents', () => {
   it.each(DOCS)('%s names only npm scripts that package.json defines', (doc) => {
     const cited = [...read(doc).matchAll(/\bnpm run ([a-z][\w:-]*)/g)].map((m) => m[1]);
     expect(cited.length).toBeGreaterThan(0);
-    expect([...new Set(cited)].filter((name) => !SCRIPTS.has(name))).toEqual([]);
+    expect([...new Set(cited)].filter((name) => !SCRIPTS.has(name) && !(isHistory(doc) && RETIRED_NPM.has(name)))).toEqual([]);
   });
 
   it.each(DOCS)('%s runs only node scripts that exist under scripts/', (doc) => {
     const cited = [...read(doc).matchAll(/\bnode (scripts\/[\w./-]+\.(?:mjs|js|ts))\b/g)].map((m) => m[1]);
-    expect([...new Set(cited)].filter((file) => !existsSync(url(file)))).toEqual([]);
+    expect([...new Set(cited)].filter((file) => !existsSync(url(file)) && !(isHistory(doc) && RETIRED_FILES.has(file)))).toEqual([]);
   });
 
   // Rework 2026-12: the production observer read a public screen and the acceptance tier measured the screen and the
@@ -72,7 +76,7 @@ describe('docs/history/kaj-verification.md, "Prihvaćanje, companion 2026-09"', 
     expect(acceptance.split('\n').filter((line) => line.startsWith('| ')).length).toBeGreaterThanOrEqual(12);
     for (const heading of ['Tri metra', 'Ručne provjere na uređaju', 'Što nikad ne ulazi u git']) expect(acceptance).toContain(`\n### ${heading}\n`);
     expect(tableRows(acceptance, 'Ručne provjere na uređaju').length - 1).toBeGreaterThanOrEqual(11);
-    for (const command of ['npm run accept', 'npm run accept:e2e', 'npm run replay:grade', 'npm run observe:production', 'npm run frames:sample']) {
+    for (const command of ['npm run accept', 'npm run accept:e2e', 'npm run replay:grade', 'npm run frames:sample']) {
       expect(acceptance, command).toContain(command);
     }
     expect(acceptance).toContain('e2e/legibility.ts');

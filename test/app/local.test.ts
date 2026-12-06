@@ -11,12 +11,12 @@ import { closuresByDistance, compassLabel, nearestHourlySteps, radarNow, weather
 import { emptyCity, type CityState } from '../../shared/city/types';
 import { CURATED_WALL, curatedCityPoints } from '../../app/src/city/curated';
 import { rankStops, sortRouteIds } from '../../app/src/common/stops';
-import { fill, kioskStrings } from '../../app/src/common/strings';
+import { fill, cityStrings } from '../../app/src/common/strings';
 
 const NOW = Date.parse('2026-09-11T12:32:00Z'); // 14:32 in Zagreb
 const STOP = { id: '106_1', name: 'Trg bana J. Jelačića', lon: 15.97726, lat: 45.81286, routes: ['6', '11', '12', '13', '14', '17', '31', '32', '34'] };
 const attr = { text: 'Izvor: test', url: 'https://example.test/', licence: 'Otvorena dozvola (NN 67/17)' };
-const hr = kioskStrings('hr');
+const hr = cityStrings('hr');
 
 type Item = ModuleSnapshot['items'][number];
 function snap(module: ModuleId, items: Item[], status: ModuleSnapshot['status'] = 'live'): ModuleSnapshot {
@@ -59,11 +59,11 @@ describe('kiosk copy', () => {
     return Object.entries(node as Record<string, unknown>).flatMap(([key, value]) => paths(value, prefix ? `${prefix}.${key}` : key)).sort();
   }
   it('hr and en carry exactly the same keys, built once per locale; anything not English reads Croatian', () => {
-    expect(paths(kioskStrings('en'))).toEqual(paths(hr));
+    expect(paths(cityStrings('en'))).toEqual(paths(hr));
     expect(fill('{a} · {b}', { a: 'x', b: 2 })).toBe('x · 2');
-    expect(kioskStrings('en-GB')).toBe(kioskStrings('en'));
-    expect(kioskStrings('de')).toBe(hr);
-    expect(kioskStrings('hr')).toBe(hr);
+    expect(cityStrings('en-GB')).toBe(cityStrings('en'));
+    expect(cityStrings('de')).toBe(hr);
+    expect(cityStrings('hr')).toBe(hr);
   });
   it('reads the compass words where the app keeps them (motion.compass.*)', () => {
     expect(hr.weather.compass.NW).toBe(createDefaultI18n('hr').t('motion.compass.NW'));
@@ -123,7 +123,7 @@ describe('local content from the teaser', () => {
     expect(wind({ temp: 11, windSpeed: 2.3 })).toEqual(['vjetar 2,3 m/s']);
     expect(wind({ temp: 11, windSpeed: 1.2, windDir: '-' })).toEqual(['vjetar 1,2 m/s']);
     expect(wind({ temp: 11, windSpeed: 4, windDir: 'NNE' })).toEqual(['vjetar sjeveroistok 4 m/s']);
-    expect(compassLabel('ese', kioskStrings('en'))).toBe('south-east');
+    expect(compassLabel('ese', cityStrings('en'))).toBe('south-east');
     expect(compassLabel('XYZ', hr)).toBe('');
   });
   it('orders the closures open now by distance from the stop', () => {

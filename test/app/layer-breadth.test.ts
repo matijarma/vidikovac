@@ -101,6 +101,7 @@ describe('Vrijeme: the hourly grid (R0, rebuilt in the irritation pass)', () => 
     expect(glyph(cold)!.getAttribute('aria-label')).toBe('oborine');
     expect(text(cold.querySelector('.wx-hour-temp'))).toBe('−1°');
     expect(cold.hasAttribute('data-wet')).toBe(false);
+    expect(text(cell({ temp: -0.4 }).querySelector('.wx-hour-temp'))).toBe('0°');
     // English words for the same cell.
     const en = cell({ temp: 16, prob: 45, weather: 'kiša' }, createDefaultI18n('en'));
     expect(glyph(en)!.getAttribute('aria-label')).toBe('rain');

@@ -20,7 +20,7 @@ describe('layers.css reflows the workspace by its own room', () => {
   });
   it('collapses every inner grid and the open detail in a narrow container, in rem so text zoom counts', () => {
     const block = /@container ws \(max-width: 36rem\) \{([\s\S]*?)\n\}/.exec(LAYERS)?.[1] ?? '';
-    expect(block).toMatch(/\.wx-grid, \.cv-grid, \.sf-grid \{ grid-template-columns: minmax\(0, 1fr\); \}/);
+    expect(block).toMatch(/\.wx-grid, \.cv-grid \{ grid-template-columns: minmax\(0, 1fr\); \}/);
     expect(block).toMatch(/\.ws-split\[data-detail-open='true'\] \.ws-primary \{ display: none; \}/);
     expect(block).toMatch(/\.ws-back \{ display: inline-flex; \}/);
     // The container rules come after the viewport rules they override, at equal specificity.
@@ -34,7 +34,6 @@ describe('layers.css reflows the workspace by its own room', () => {
   });
   it('control labels in a workspace wrap instead of widening their column, and auto-fit minimums never exceed the box', () => {
     expect(LAYERS).toMatch(/\.ws \.btn, \.ws \.btn-ghost, \.ws \.btn-quiet \{ white-space: normal;/);
-    expect(LAYERS).toContain('.sf-numbers { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(8.5rem, 100%), 1fr));');
     expect(LAYERS).toContain('.wx-figures { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(8rem, 100%), 1fr));');
   });
   it('never hides overflow or shrinks text to make room', () => {
@@ -71,9 +70,8 @@ describe('layers.css: Vrijeme on a phone', () => {
 });
 
 describe('links on tinted fills use the on-tint brand tone', () => {
-  it('scopes --tone-text-brand to the on-tint token on the safety level and state notes', () => {
-    expect(LAYERS).toMatch(/\.sf-level, \.ws \.state \{ --tone-text-brand: var\(--tone-text-brand-on-tint\); \}/);
-    expect(LAYERS).toMatch(/\.sf-level a:hover \{ color: var\(--tone-text-primary\); \}/);
+  it('scopes --tone-text-brand to the on-tint token on state notes', () => {
+    expect(LAYERS).toMatch(/\.ws \.state \{ --tone-text-brand: var\(--tone-text-brand-on-tint\); \}/);
   });
 });
 

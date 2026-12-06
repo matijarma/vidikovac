@@ -44,7 +44,7 @@ export type FeedErrors = Partial<Record<ModuleId, string>>;
 export interface NearbyList {
   /** section[data-testid=nearby] > [data-testid=nearby-head] + ol[data-testid=nearby-rows]. */
   html: string;
-  /** The measured circle as the head prints it, "2 km · ~15 min" (kiosk.nearby.pill). */
+  /** The measured circle as the head prints it, "2 km · ~15 min" (city.nearby.pill). */
   pill: string;
   /** The measured circle, metres (shared/city/frame.ts frameRadiusM): what the map frames around the place. */
   radiusM: number;

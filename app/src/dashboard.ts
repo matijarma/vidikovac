@@ -53,7 +53,7 @@ export const LAYER_STORAGE_KEY = 'vidikovac.layer';
 
 /** Layers whose renderers declare interactions as data-action and are safe to reconcile in place. */
 /** The "U blizini" kinds whose points Karta marks (R0): the breadth rows with a place of their own. */
-const MARKED_KINDS: ReadonlySet<string> = new Set(['open', 'opening', 'cut', 'road', 'rail']);
+const MARKED_KINDS: ReadonlySet<string> = new Set(['open', 'opening', 'rail']);
 const RECONCILED_LAYERS: ReadonlySet<string> = new Set<string>(['grad-sada', 'zrak-i-nebo', 'uprava-i-pravo', 'kultura']);
 
 function safeSessionStorage(): Pick<Storage, 'getItem' | 'setItem'> | undefined {

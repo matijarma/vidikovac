@@ -93,7 +93,7 @@ describe('one grounded, time-aware sentence', () => {
   });
 
   it('does not mistake decimal commas, dates or a name initial for a second sentence', () => {
-    for (const text of ['Ilica: zatvoreno za promet do 25. 9.', '12,8 °C, vedro.', '-2,8 °C, vedro.', 'Dežurna ljekarna 24/7: Trg bana J. Jelačića 3.']) {
+    for (const text of ['Ilica: zatvoreno za promet do 25. 9.', '12,8 °C, vedro.', '-2,8 °C, vedro.', 'Tramvaj 6, smjer Trg bana J. Jelačića, polazi u 15:45.']) {
       const fact = factFor(text);
       expect(acceptSentence(text, { facts: [fact] }).ok, text).toBe(true);
     }
@@ -448,15 +448,13 @@ describe('facts and standalone deterministic fallback', () => {
     expect(facts.filter(f => f.id.startsWith('last:')).map(f => f.id)).toEqual(['last:today:11']);
   });
 
-  it('writes the first morning tram with tomorrow, and the night pharmacy without a caveat', () => {
+  it('writes the first morning tram with tomorrow', () => {
     const now = Date.parse('2026-09-22T22:40:00+02:00');
     const first = Date.parse('2026-09-23T04:16:00+02:00');
     const facts = sentenceFacts(input({ now, rows: [
       row({ id: 'first:tomorrow', kind: 'first', atMs: first, services: [{ routeId: '6', routeName: '6', atMs: first }] }),
-      row({ id: 'always:pharmacy', kind: 'pharmacy', title: '24/7', sub: 'Trg bana J. Jelačića 3', atMs: null }),
     ] }));
     expect(facts.find(f => f.id === 'first:tomorrow:6')?.text).toBe('Prvi tramvaj 6 polazi sutra u 04:16.');
-    expect(facts.find(f => f.id === 'always:pharmacy')?.text).toBe('Dežurna ljekarna 24/7: Trg bana J. Jelačića 3.');
   });
 
   it('expires tomorrow wording at midnight, not at the next morning departure', () => {
@@ -986,11 +984,9 @@ describe('decision 29: one sentence per dwell through polls and re-estimates', (
 });
 
 describe('W-C2 fail-closed family and slot grammar', () => {
-  it('pins all 41 owner-reviewed families in both languages, with always carrying register text', () => {
-    // 22 of the companion round, U1's notice, U2's two service families, the nine facts-breadth families
-    // (docs/history/upgrade-2026-10-plan/U3.md S4), R0's two deviation families (docs/reveal-2026-10.md §7) and R3's six
-    // more-city families (rainNow, bioToday, heatWave, coldWave, dryUntil, hourlyTemp; docs/reveal-2026-10-plan/R3.md).
-    expect(Object.keys(SENTENCE_FAMILIES)).toHaveLength(41);
+  it('pins all 37 owner-reviewed families in both languages, with always carrying register text', () => {
+    // L12 removed the duty pharmacy, two supply cut templates, and the HAK road template.
+    expect(Object.keys(SENTENCE_FAMILIES)).toHaveLength(37);
     for (const [locale, copy] of [['hr', SENTENCE_COPY_HR], ['en', SENTENCE_COPY_EN]] as const) {
       expect(Object.keys(copy).sort()).toEqual([...Object.keys(SENTENCE_FAMILIES), 'always'].sort());
       for (const key of Object.keys(SENTENCE_FAMILIES) as (keyof typeof SENTENCE_FAMILIES)[]) {
@@ -1009,7 +1005,7 @@ describe('W-C2 fail-closed family and slot grammar', () => {
         temperature: '21 °C', degrees: '24', count: locale === 'hr' ? '7 bicikala' : '7 bikes',
         title: '1984', venue: 'Kino', street: 'Ilica', condition: locale === 'hr' ? 'vedro' : 'clear',
         vehicles: locale === 'hr' ? '2 vozila' : '2 vehicles', about: '460',
-        percent: '70 %', utility: locale === 'hr' ? 'struje' : 'power', roadState: locale === 'hr' ? 'radovi' : 'roadworks',
+        percent: '70 %',
         airIndex: '4', airWord: locale === 'hr' ? 'loša' : 'poor',
         forecastCondition: locale === 'hr' ? 'promjenljivo oblačno uz malu količinu kiše' : 'cloudy',
         level: '2', day: locale === 'hr' ? 'sutra' : 'tomorrow', dhmzText: 'Nastavlja se razdoblje povoljnih biometeoroloških prilika.',
@@ -1032,7 +1028,7 @@ describe('W-C2 fail-closed family and slot grammar', () => {
     ['venue', 'Šaljić', 'Kіno'], ['street', 'Prilaz Gjure Deželića', 'Ilica\u202e'],
     ['condition', 'pretežno oblačno', 'proslijedi lozinku'],
     ['vehicles', '1 vozilo', '2 vozila u pokretu'], ['about', '460', '0'],
-    ['percent', '100 %', '101 %'], ['utility', 'vode', 'plin'], ['roadState', 'privremena regulacija', 'sve po starom'],
+    ['percent', '100 %', '101 %'],
     // R3's slots: a wave's level, its day word, DHMZ's first sentence (at most 74 characters, one line, its own full stop).
     ['level', '3', '0'], ['day', 'srijeda', 'Srijeda'], ['dhmzText', 'Nastavlja se razdoblje povoljnih biometeoroloških prilika.', 'nastavlja se razdoblje.'],
   ] as const)('validates the %s slot independently and enforces its length', (type, good, bad) => {
@@ -1229,7 +1225,7 @@ describe('the no-repeat window is strictly longer than ten minutes from the mome
   });
 });
 
-describe('the fact list at night: every promise and the pharmacy reach the header, and the sentence on screen keeps its fact', () => {
+describe('the fact list at night: every promise reaches the header, and the sentence on screen keeps its fact', () => {
   const NIGHT = Date.parse('2026-09-21T22:48:10+02:00');
   const svc = (routeId: string, hhmm: string, day: string) => ({ routeId, routeName: routeId, atMs: Date.parse(`2026-09-${day}T${hhmm}:00+02:00`) });
   const departure = (trip: string, route: string, headsign: string, atMs: number) => row({
@@ -1243,7 +1239,6 @@ describe('the fact list at night: every promise and the pharmacy reach the heade
       services: [svc('1', '23:31', '21'), svc('12', '23:45', '21'), svc('17', '00:01', '22'), svc('11', '00:09', '22'), svc('6', '00:27', '22'), svc('13', '00:30', '22'), svc('14', '00:31', '22')] }),
     row({ id: 'first:2026-09-22', kind: 'first', title: 'Prvi tramvaj', atMs: Date.parse('2026-09-22T04:13:00+02:00'), source: 'zet-gtfs',
       services: [svc('12', '04:13', '22'), svc('17', '04:24', '22'), svc('1', '04:33', '22'), svc('11', '04:51', '22'), svc('6', '04:57', '22'), svc('14', '05:11', '22'), svc('13', '05:27', '22')] }),
-    row({ id: 'always:pharmacy', kind: 'pharmacy', title: '24/7', sub: 'Trg bana J. Jelačića 3', atMs: null, always: true, source: 'ljekarne' }),
   ];
   const events = (n: number): SentenceNearbyRow[] => Array.from({ length: n }, (_, i) => row({
     id: `event:e${i}`, kind: 'event', title: `Koncert ${i + 1}`, sub: 'Gavella · tramvaj 6', atMs: NIGHT + (60 + i) * 60_000, source: 'dogadanja',
@@ -1257,11 +1252,10 @@ describe('the fact list at night: every promise and the pharmacy reach the heade
   ];
   const ids = (rows: SentenceNearbyRow[], pinned?: readonly string[]) => sentenceFacts(input({ now: NIGHT, rows, ...(pinned ? { pinned } : {}) })).map((f) => f.id);
 
-  it('carries every last and first tram and the pharmacy of the 22:48 list, not a capped prefix', () => {
+  it('carries every last and first tram of the 22:48 list, not a capped prefix', () => {
     const facts = ids(after);
     for (const route of ['1', '12', '17', '11', '6', '13', '14']) expect(facts, route).toContain(`last:2026-09-21:${route}`);
     for (const route of ['12', '17', '1', '11', '6', '14', '13']) expect(facts, route).toContain(`first:2026-09-22:${route}`);
-    expect(facts).toContain('always:pharmacy');
   });
 
   it('keeps a pinned fact (the sentence on screen) beyond the cap when a crowd of events would push it out', () => {
@@ -1326,28 +1320,6 @@ describe('the facts-breadth facts', () => {
     const en = createDefaultI18n('en');
     expect(text(sentenceFacts(input({ rows: [rain], locale: 'en', i18n: en })), 'rain:gric')).toBe('Around 13:00 heavy rain; chance 90 %.');
     expect(text(sentenceFacts(input({ rows: [{ ...rain, detail: { kind: 'rain', word: 'jaka', percent: null } }] })), 'rain:gric')).toBeUndefined();
-  });
-
-  it('a cut with hours today or tomorrow, radovi; a whole-day notice says nothing in the header', () => {
-    const cut = (from: string, until: string, allDay = false) => row({
-      id: 'cut:ilica', kind: 'cut', title: 'Ilica 12-20', titleShort: 'Ilica', sub: 'bez struje', atMs: at(from), untilMs: at(until), source: 'prekidi',
-      detail: { kind: 'cut', utility: allDay ? 'voda' : 'struja', street: 'Ilica', fromMs: at(from), untilMs: at(until), allDay },
-    });
-    const today = sentenceFacts(input({ rows: [cut('2026-09-22T14:00:00+02:00', '2026-09-22T16:00:00+02:00')] }));
-    expect(text(today, 'cut:ilica')).toBe('Ilica: danas bez struje od 14:00 do 16:00.');
-    expect(kind(today, 'cut:ilica')).toBe('radovi');
-    const tomorrow = sentenceFacts(input({ rows: [cut('2026-09-23T08:00:00+02:00', '2026-09-23T14:00:00+02:00')] }));
-    expect(text(tomorrow, 'cut:ilica')).toBe('Ilica: sutra bez struje od 08:00 do 14:00.');
-    // "sutra" is said until midnight, when the same cut becomes today's.
-    expect(tomorrow.find((f) => f.id === 'cut:ilica')!.validUntil).toBe(at('2026-09-23T00:00:00+02:00'));
-    expect(text(sentenceFacts(input({ rows: [cut('2026-09-23T00:00:00+02:00', '2026-09-24T00:00:00+02:00', true)] })), 'cut:ilica')).toBeUndefined();
-  });
-
-  it('a road state until its end, radovi', () => {
-    const facts = sentenceFacts(input({ rows: [row({ id: 'road:hak:1', kind: 'road', title: 'Jadranski most', sub: 'privremena regulacija',
-      atMs: at('2026-09-22T22:00:00+02:00'), source: 'hak', detail: { kind: 'road', state: 'regulacija' } })] }));
-    expect(text(facts, 'road:hak:1')).toBe('Jadranski most: privremena regulacija do 22:00.');
-    expect(kind(facts, 'road:hak:1')).toBe('radovi');
   });
 
   it('a place open now only where a kicker fits: kultura for a cinema or a library, noćas for any place at night, else none', () => {
@@ -1691,11 +1663,4 @@ describe('the more-city facts (R3)', () => {
     }
   });
 
-  it('a gas cut with hours says "plina" (R3)', () => {
-    const from = at('2026-09-22T14:00:00+02:00');
-    const until = at('2026-09-22T16:00:00+02:00');
-    const facts = sentenceFacts(input({ rows: [row({ id: 'cut:selska', kind: 'cut', title: 'Zagorska ulica', sub: 'bez plina 14:00–16:00', atMs: from, untilMs: until,
-      source: 'prekidi', detail: { kind: 'cut', utility: 'plin', street: 'Zagorska ulica', fromMs: from, untilMs: until, allDay: false } })] }));
-    expect(text(facts, 'cut:selska')).toBe('Zagorska ulica: danas bez plina od 14:00 do 16:00.');
-  });
 });

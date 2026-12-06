@@ -1,4 +1,4 @@
-// The wall's name census and its hysteresis (WP2-A2, decisions 17 and 19),
+// The map's marker and name census,
 // the marker census, and the render census that reads them all back off a
 // drawn map: without MapLibre, in the MapLibre chunk (maplibre-entry.ts).
 // Only a drawn map ever runs them, so a lightweight screen never loads them;
@@ -155,138 +155,8 @@ export function nameCandidates(
   return out;
 }
 
-// --- Decision 19: the stop names' hysteresis on the public screen ------------
-//
-// Decision 17 hands a name to MapLibre's collision pass, which hides it the
-// moment a pill's box meets it and shows it again one placement cycle after
-// the box has gone. A 3-minute live capture at Trg counted 9 blinks under a
-// second: clusters merging and splitting beside a name, one name coming back
-// and knocking out its neighbour. So on the public screen a stop name that
-// comes back is HELD (overlays.ts stop-labels-held, cooperative: drawn over
-// a pill's box, never over another name) for NAME_HOLD_MS unless a pill's
-// drawn capsule covers it, and a name the pass hid less than
-// NAME_MIN_HIDDEN_MS ago comes back unseen (the `o` feature state at 0) until
-// that second is up, then fades in over NAME_FADE_MS. Pure: city-map.ts asks
-// MapLibre what it placed and what a pill covers, and applies the answer.
-
-/** How long a stop name that came back is held against a pill that only touches it. */
-export const NAME_HOLD_MS = 2000;
-/** The shortest a hidden stop name stays out of sight. */
-export const NAME_MIN_HIDDEN_MS = 1000;
-/** Our own fade of a stop name, out and in, on top of MapLibre's collision fade. */
-export const NAME_FADE_MS = 300;
-/** How often the public screen looks at its names. */
+/** Delay between checks for the first rendered vehicle pills. */
 export const NAME_TICK_MS = 100;
-
-/** A stop name's own ink: full, out of sight, or fading between the two. */
-type NameInk = 'full' | 'out' | 'in' | 'fading-out';
-interface NameState { placed: boolean; hiddenAt: number | null; ink: NameInk; fadeFrom: number; o: number }
-
-export interface NameTick {
-  /** The held stop ids, sorted, when they changed on this tick; null otherwise. */
-  held: readonly string[] | null;
-  /** The `o` feature state to write per stop id, 0 to 1 (overlays.ts reads a name without one as out of sight). */
-  opacity: ReadonlyMap<string, number>;
-}
-
-export interface NameHysteresis {
-  /** One look at the stop names at `t`: `placed` the ids MapLibre placed in
-   *  either layer, `covered` the held ones a pill's drawn capsule covers. */
-  tick(t: number, placed: ReadonlySet<string>, covered: ReadonlySet<string>): NameTick;
-  held(): readonly string[];
-}
-
-/**
- * The hysteresis. A name the collision pass hides, or a held name a pill
- * covers, fades out (its own `o`, beside MapLibre's) and stays out of sight
- * for NAME_MIN_HIDDEN_MS from then, whatever the pass does meanwhile; once
- * that second is up and MapLibre places it, it fades in and is held for
- * NAME_HOLD_MS, a pill covering it ending the hold early. A name first seen
- * as the picture opens (within its first second) is simply drawn; one first
- * seen later was out of sight all along and comes back like any other.
- */
-export function createNameHysteresis(): NameHysteresis {
-  const states = new Map<string, NameState>();
-  const held = new Map<string, number>();
-  const heldList = (): string[] => [...held.keys()].sort();
-  let startedAt: number | null = null;
-  return {
-    held: heldList,
-    tick(t, placed, covered) {
-      const opacity = new Map<string, number>();
-      let changed = false;
-      startedAt ??= t;
-      /** The ink a name has at `t`: a fade in counts on from where it started. */
-      const inkAt = (st: NameState): number => st.ink === 'in' ? Math.min(1, (t - st.fadeFrom) / NAME_FADE_MS) : st.ink === 'full' ? 1 : st.o;
-      // A fade out starts from the ink the name has, so a name caught fading in never flashes back to full first.
-      const goOut = (st: NameState): void => {
-        if (st.ink === 'out' || st.ink === 'fading-out') return;
-        st.hiddenAt = t;
-        const from = inkAt(st);
-        st.ink = 'fading-out';
-        st.fadeFrom = t - (1 - from) * NAME_FADE_MS;
-      };
-      // A hold ends when its time is up, or at once when a pill covers the name, which then goes out of sight.
-      for (const [id, until] of held) {
-        const cover = covered.has(id);
-        if (t < until && !cover) continue;
-        held.delete(id);
-        changed = true;
-        const st = states.get(id);
-        if (st && cover) goOut(st);
-      }
-      // Hidden by the collision pass.
-      for (const [id, st] of states) {
-        if (!st.placed || placed.has(id)) continue;
-        st.placed = false;
-        if (held.delete(id)) changed = true;
-        goOut(st);
-      }
-      for (const id of placed) {
-        let st = states.get(id);
-        // Placed again while it fades out: straight out of sight, never a second fade in over the first one's tail.
-        if (st && !st.placed && st.ink === 'fading-out') {
-          st.ink = 'out';
-          st.o = 0;
-          opacity.set(id, 0);
-        }
-        if (!st) {
-          const late = t - startedAt >= NAME_MIN_HIDDEN_MS;
-          st = { placed: true, hiddenAt: late ? startedAt : null, ink: late ? 'out' : 'full', fadeFrom: t, o: late ? 0 : 1 };
-          states.set(id, st);
-          opacity.set(id, st.o);
-          continue;
-        }
-        st.placed = true;
-      }
-      for (const [id, st] of states) {
-        // The fades step on.
-        if (st.ink === 'in' || st.ink === 'fading-out') {
-          const k = Math.min(1, (t - st.fadeFrom) / NAME_FADE_MS);
-          if (st.ink === 'in') {
-            if (k >= 1) st.ink = 'full';
-            st.o = k;
-            opacity.set(id, k);
-          } else {
-            if (k >= 1) st.ink = 'out';
-            st.o = 1 - k;
-            opacity.set(id, 1 - k);
-          }
-        }
-        // Back: placed, out of sight, its second up -- fade in and hold.
-        if (st.placed && st.ink === 'out' && st.hiddenAt !== null && t - st.hiddenAt >= NAME_MIN_HIDDEN_MS) {
-          st.ink = 'in';
-          st.fadeFrom = t;
-          st.o = 0;
-          opacity.set(id, 0);
-          held.set(id, t + NAME_HOLD_MS);
-          changed = true;
-        }
-      }
-      return { held: changed ? heldList() : null, opacity };
-    },
-  };
-}
 
 // --- The marker census (WP2, the probe contract of the companion plan §15.6)
 //
@@ -480,7 +350,6 @@ export interface CensusMap {
   isSourceLoaded?(id: string): boolean;
   project?(lonLat: [number, number]): { x: number; y: number };
   queryRenderedFeatures(geometry: unknown, options?: { layers?: string[] }): RenderedFeature[];
-  setFeatureState?(feature: { source: string; id: string }, state: Record<string, unknown>): void;
 }
 
 /** The layer and source ids the census reads, as the loaded module carries them. */
@@ -506,15 +375,6 @@ export interface RenderCensusHost {
   cityOverlays(): readonly StyleLayerLike[];
   /** The point features a name layer's source was last handed (nameCandidates). */
   sourcePoints(sourceId: string): readonly SourcePoint[];
-  /** The screen's own stop, whose name decision 19 always draws; null without one. */
-  stop(): { lon: number; lat: number } | null;
-  /** Whether this is the public screen's map (prozor), where the name hysteresis runs. */
-  prozor(): boolean;
-  /** Whether the stop beads are drawn at all (ProzorOptions.stopMarks): the whole-city window keeps them
-   *  rendered at opacity 0 for the finger, and data-stops says 0 for it. Absent, they are drawn. */
-  stopMarks?(): boolean;
-  /** The names the hysteresis holds changed: the overlays are re-derived with them. */
-  hold(names: readonly string[]): void;
 }
 
 export interface RenderCensus {
@@ -522,14 +382,12 @@ export interface RenderCensus {
   idle(): void;
   /** A `render` on a still camera: the first pills as soon as they are drawn, and the census once its key has settled (PROBE_SETTLE_MS). */
   settled(): void;
-  /** A `render`: one look at the public screen's names, at most every NAME_TICK_MS. */
-  nameTick(): void;
   destroy(): void;
 }
 
 /** The render census of one drawn map `m` (city-map.ts's probe comment): the
  *  vehicle attributes (data-pills, data-noses, data-bodies, data-twoway), the
- *  marker census and the overlaps, and decision 19's name hysteresis. */
+ *  marker census and the overlaps, and name placement. */
 export function createRenderCensus(m: CensusMap, l: CensusIds, host: RenderCensusHost): RenderCensus {
   /** The key the census was last taken for. */
   let renderProbeKey = '';
@@ -655,8 +513,8 @@ export function createRenderCensus(m: CensusMap, l: CensusIds, host: RenderCensu
       if (at) pillBoxes.push(pillBox(at, String(feature.properties.short ?? ''), host.scale()));
     }
     const view = { width: host.container.clientWidth, height: host.container.clientHeight };
-    const nameIds: string[] = [l.LAYERS.stopLabels, l.LAYERS.stopLabelsHeld, l.LAYERS.screenStopLabel, l.LAYERS.placeQuakeLabels, l.LAYERS.placeWorks, l.LAYERS.placeEvents,
-      l.LAYERS.placeSeat, l.LAYERS.placeAssembly, l.LAYERS.placePharmacy, CENSUS_LAYERS.labels].filter(has);
+    const nameIds: string[] = [l.LAYERS.stopLabels, l.LAYERS.screenStopLabel, l.LAYERS.placeQuakeLabels, l.LAYERS.placeWorks, l.LAYERS.placeEvents,
+      l.LAYERS.placeSeat, CENSUS_LAYERS.labels].filter(has);
     /** Decision 19: the screen's own name is drawn whatever crosses it; data-overlaps counts every other name. */
     const crossable = nameIds.filter((id) => id !== l.LAYERS.screenStopLabel);
     // The names placed, and the names the style would place with nothing in
@@ -704,76 +562,12 @@ export function createRenderCensus(m: CensusMap, l: CensusIds, host: RenderCensu
     // it placed, so a surface's density is a number (the desk drew about a thousand beads where the wall draws
     // the frame's). A window that keeps its beads at opacity 0 for the finger reports 0.
     const beads = new Set<string>();
-    if (has(l.LAYERS.stops) && host.stopMarks?.() !== false) {
+    if (has(l.LAYERS.stops)) {
       for (const feature of m.queryRenderedFeatures(undefined, { layers: [l.LAYERS.stops] })) beads.add(String(feature.properties.id ?? ''));
     }
     host.container.dataset.stops = String(beads.size);
-    host.container.dataset.stopNames = String([...placed].filter((key) => key.startsWith(`${l.LAYERS.stopLabels}:`) || key.startsWith(`${l.LAYERS.stopLabelsHeld}:`)).length);
+    host.container.dataset.stopNames = String([...placed].filter((key) => key.startsWith(`${l.LAYERS.stopLabels}:`)).length);
   }
 
-  /** Decision 19 on the public screen (createNameHysteresis above). */
-  let nameHold: NameHysteresis | null = null;
-  let nameTickAt = -Infinity;
-  /** How long a pill has crossed the screen's own name, in ms, and when that was last looked at (data-own-name-crossed). */
-  let ownCrossedMs = 0;
-  let ownLookedAt: number | null = null;
-
-  /** One look at the public screen's stop names (decision 19), at most every
-   *  NAME_TICK_MS on a still camera: what MapLibre placed, which held name a
-   *  pill's drawn capsule covers (the capsule less the names' 3 px padding,
-   *  so a touch is not a cover), and whether a pill crosses the screen's own
-   *  name. A handful of small queries, each around a held name or the own
-   *  name only. */
-  function nameTick(): void {
-    if (!host.styled() || !host.prozor() || !m.setFeatureState || m.isMoving?.()) return;
-    if (m.getLayer && !m.getLayer(l.LAYERS.stopLabelsHeld)) return;
-    const t = host.now();
-    if (t - nameTickAt < NAME_TICK_MS) return;
-    nameTickAt = t;
-    nameHold ??= createNameHysteresis();
-    const has = (id: string): boolean => !m.getLayer || Boolean(m.getLayer(id));
-    const at = (f: RenderedFeature): { x: number; y: number } | null => {
-      const c = f.geometry?.type === 'Point' ? f.geometry.coordinates as number[] : null;
-      return c && m.project ? m.project([c[0]!, c[1]!]) : null;
-    };
-    const placed = new Set<string>();
-    const heldAt = new Map<string, { x: number; y: number }>();
-    for (const f of m.queryRenderedFeatures(undefined, { layers: [l.LAYERS.stopLabels, l.LAYERS.stopLabelsHeld] })) {
-      const id = String(f.properties.id ?? '');
-      if (!id) continue;
-      placed.add(id);
-      const p = f.layer.id === l.LAYERS.stopLabelsHeld ? at(f) : null;
-      if (p) heldAt.set(id, p);
-    }
-    const stop = host.stop();
-    const ownAt = stop && m.project && Number.isFinite(stop.lon) && Number.isFinite(stop.lat) ? m.project([stop.lon, stop.lat]) : null;
-    const pills: ScreenBox[] = [];
-    if (heldAt.size > 0 || ownAt) {
-      for (const f of m.queryRenderedFeatures(undefined, { layers: [l.LAYERS.vehicles, l.LAYERS.vehicleSelected].filter(has) })) {
-        const p = at(f);
-        if (p) pills.push(pillBox(p, String(f.properties.short ?? ''), host.scale()));
-      }
-    }
-    const near = (box: ScreenBox, p: { x: number; y: number }): boolean => box.right > p.x - 400 && box.left < p.x + 400 && box.bottom > p.y - 160 && box.top < p.y + 160;
-    const covered = new Set<string>();
-    const pad = 3;
-    for (const [id, p] of heldAt) {
-      for (const box of pills) {
-        if (!near(box, p) || box.right - box.left <= 2 * pad) continue;
-        const hits = m.queryRenderedFeatures([[box.left + pad, box.top + pad], [box.right - pad, box.bottom - pad]], { layers: [l.LAYERS.stopLabelsHeld] });
-        if (hits.some((f) => String(f.properties.id ?? '') === id)) { covered.add(id); break; }
-      }
-    }
-    if (ownAt && has(l.LAYERS.screenStopLabel)) {
-      const crossed = pills.some((box) => near(box, ownAt) && m.queryRenderedFeatures([[box.left, box.top], [box.right, box.bottom]], { layers: [l.LAYERS.screenStopLabel] }).length > 0);
-      if (crossed && ownLookedAt !== null) ownCrossedMs += Math.min(t - ownLookedAt, 1000);
-      ownLookedAt = t;
-      host.container.dataset.ownNameCrossed = (ownCrossedMs / 1000).toFixed(1);
-    }
-    const result = nameHold!.tick(t, placed, covered);
-    for (const [id, o] of result.opacity) m.setFeatureState({ source: l.SOURCES.stops, id }, { o });
-    if (result.held) host.hold(result.held);
-  }
-
-  return { idle, settled, nameTick, destroy: cancelSettle };
+  return { idle, settled, destroy: cancelSettle };
 }
