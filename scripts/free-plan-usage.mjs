@@ -3,14 +3,23 @@
 // L13). One read-only POST to the GraphQL analytics API, with the datasets of the 5 Dec 2026 measurement of the old
 // production account; the limits, the per-class ceilings and HEADROOM come from shared/free-plan-budget.ts.
 //
-//   node scripts/free-plan-usage.mjs --account <id> --since <YYYY-MM-DD> [--until <YYYY-MM-DD>] [--script <worker>]
+//   node scripts/free-plan-usage.mjs [--account <id>] --since <YYYY-MM-DD> [--until <YYYY-MM-DD>] [--script <worker>]
 //     [--env <file>] [--namespaces <id>=<Class>,...] [--kv-namespace <id>] [--fixture <response.json>] [--json]
 //
+// The new account has no long-lived API token: run it through tools/with-new-account, which refreshes the cfa
+// login and writes its OAuth access token (about 1 h; GraphQL takes it as a Bearer token like an API token) with
+// the account id to a temp 0600 env file:
+//
+//   /data/projects/kajima/rework-private/tools/with-new-account bash -c \
+//     'node scripts/free-plan-usage.mjs --env "$CF_NEW_ENV_FILE" --since <YYYY-MM-DD>'
+//
+// --account    default CF_NEW_ACCOUNT_ID of the env file; required with --fixture.
 // --until      last day, inclusive; default yesterday (UTC), the last whole day.
 // --script     the Worker whose requests and CPU are shown; default the name in wrangler.jsonc (with --fixture, the
 //              script the fixture was recorded for). Account totals count every Worker on the account.
-// --env        KEY=VALUE file with CF_NEW_ACCOUNT_ID and CF_NEW_API_TOKEN (default: the private new-account.env).
-//              --account must equal CF_NEW_ACCOUNT_ID. The token needs only Account Analytics read.
+// --env        KEY=VALUE file with CF_NEW_ACCOUNT_ID and CF_NEW_API_TOKEN (default: $CF_NEW_ENV_FILE when set, else
+//              the private new-account.env, which holds ids only). --account must equal CF_NEW_ACCOUNT_ID. The token
+//              needs only Account Analytics read. It is never printed.
 // --namespaces Durable Object namespace ids to class names. Without it, the class names come from the response's
 //              own mapping (a fixture's extensions.recorded.namespaces); else the raw id is printed.
 // --kv-namespace  also query KV operations of this namespace; default the first KV namespace in wrangler.jsonc, if any.
@@ -22,7 +31,8 @@
 // R2 operations are limited per month, so a day is compared with a thirtieth of the monthly limit.
 //
 // Above 60% of a limit, apply the next valve; above 80%, act the same day. Exit 1 when any account total of any day
-// is over HEADROOM, 0 otherwise, 2 on a usage or configuration error.
+// is over HEADROOM, 0 otherwise, 2 on a usage or configuration error (a refused token included: it has expired, rerun
+// through with-new-account).
 //
 // It refuses the old production account (compared by hash; the id is not in this repository).
 import { createHash } from 'node:crypto';
@@ -35,6 +45,8 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 export const GRAPHQL_URL = 'https://api.cloudflare.com/client/v4/graphql';
 export const DEFAULT_ENV = '/data/projects/kajima/rework-private/new-account.env';
+export const WITH_NEW_ACCOUNT = '/data/projects/kajima/rework-private/tools/with-new-account';
+const WRAP = `run it through ${WITH_NEW_ACCOUNT} bash -c 'node scripts/free-plan-usage.mjs --env "$CF_NEW_ENV_FILE" ...'`;
 /** sha256 of the old production account id: that account is never metered from here. */
 export const OLD_ACCOUNT_SHA256 = 'cb83ce9cb52456a032650959b77b0f29f0e40a94cdfacc2634bed3d8da1dd25e';
 /** Durable Objects are billed at 128 MB of memory: GB-s = active seconds x 0.128. */
@@ -422,7 +434,7 @@ export function parseArgs(argv) {
     args[name] = value;
   }
   if (args.help) return { help: true };
-  if (typeof args.account !== 'string') throw new UsageError('free-plan-usage: --account <id> is required');
+  if (typeof args.account !== 'string' && typeof args.fixture === 'string') throw new UsageError('free-plan-usage: --account <id> is required with --fixture');
   if (typeof args.since !== 'string') throw new UsageError('free-plan-usage: --since <YYYY-MM-DD> is required');
   const until = typeof args.until === 'string' ? args.until : yesterdayUtc();
   for (const [k, v] of [['since', args.since], ['until', until]]) {
@@ -441,11 +453,11 @@ export function parseArgs(argv) {
   }
   return {
     help: false,
-    account: args.account.trim(),
+    account: typeof args.account === 'string' ? args.account.trim() : undefined,
     since: args.since,
     until,
     script: typeof args.script === 'string' ? args.script : undefined,
-    env: typeof args.env === 'string' ? args.env : DEFAULT_ENV,
+    env: typeof args.env === 'string' ? args.env : process.env.CF_NEW_ENV_FILE || DEFAULT_ENV,
     namespaces,
     kvNamespace: typeof args['kv-namespace'] === 'string' ? args['kv-namespace'] : undefined,
     fixture: typeof args.fixture === 'string' ? args.fixture : undefined,
@@ -464,7 +476,7 @@ export function yesterdayUtc(now = new Date()) {
  */
 export function loadEnv(path) {
   if (!existsSync(path)) {
-    throw new UsageError(`free-plan-usage: env file ${path} not found. Create it with two lines, CF_NEW_ACCOUNT_ID=<account id> and CF_NEW_API_TOKEN=<API token with Account Analytics read>, or pass --env <file>.`);
+    throw new UsageError(`free-plan-usage: env file ${path} not found. Pass --env <file> with two lines, CF_NEW_ACCOUNT_ID=<account id> and CF_NEW_API_TOKEN=<token with Account Analytics read>, or ${WRAP}.`);
   }
   /** @type {Record<string, string>} */
   const env = {};
@@ -474,7 +486,7 @@ export function loadEnv(path) {
     env[m[1]] = m[2].replace(/^(['"])(.*)\1$/, '$2');
   }
   const missing = ['CF_NEW_ACCOUNT_ID', 'CF_NEW_API_TOKEN'].filter((k) => !env[k]);
-  if (missing.length > 0) throw new UsageError(`free-plan-usage: env file ${path} lacks ${missing.join(' and ')}`);
+  if (missing.length > 0) throw new UsageError(`free-plan-usage: env file ${path} lacks ${missing.join(' and ')}${missing.includes('CF_NEW_API_TOKEN') ? ` (new-account.env holds ids only: ${WRAP})` : ''}`);
   return { account: env.CF_NEW_ACCOUNT_ID.trim(), token: env.CF_NEW_API_TOKEN.trim() };
 }
 
@@ -515,10 +527,10 @@ export async function main(argv, io = {}) {
   try {
     const opts = parseArgs(argv);
     if (opts.help) {
-      write('node scripts/free-plan-usage.mjs --account <id> --since <YYYY-MM-DD> [--until <YYYY-MM-DD>] [--script <worker>] [--env <file>] [--namespaces <id>=<Class>,...] [--kv-namespace <id>] [--fixture <response.json>] [--json]\n');
+      write('node scripts/free-plan-usage.mjs [--account <id>] --since <YYYY-MM-DD> [--until <YYYY-MM-DD>] [--script <worker>] [--env <file>] [--namespaces <id>=<Class>,...] [--kv-namespace <id>] [--fixture <response.json>] [--json]\n');
       return 0;
     }
-    assertNotOldAccount(opts.account);
+    if (opts.account !== undefined) assertNotOldAccount(opts.account);
     let response;
     let source;
     let script = opts.script;
@@ -528,6 +540,7 @@ export async function main(argv, io = {}) {
     } else {
       const env = loadEnv(opts.env);
       assertNotOldAccount(env.account);
+      opts.account ??= env.account;
       if (env.account !== opts.account) throw new UsageError(`free-plan-usage: --account does not match CF_NEW_ACCOUNT_ID in ${opts.env}`);
       const config = wrangler();
       script ??= config.name;
@@ -539,6 +552,7 @@ export async function main(argv, io = {}) {
         body: JSON.stringify(body),
       });
       const text = await res.text();
+      if (res.status === 401 || res.status === 403) throw new Error(`GraphQL HTTP ${res.status}: the token was refused. It has expired (the cfa OAuth access token lasts about 1 h) or lacks Account Analytics read: ${WRAP}. ${text.slice(0, 300)}`);
       if (!res.ok) throw new Error(`GraphQL HTTP ${res.status}: ${text.slice(0, 300)}`);
       response = JSON.parse(text);
       source = 'live';

@@ -61,10 +61,11 @@ It copies the sealed day (its manifest, release and accepted frames) to `rework-
 **Live (`scripts/free-plan-usage.mjs`).**
 
 ```sh
-node scripts/free-plan-usage.mjs --account <account id> --since <YYYY-MM-DD> [--until <YYYY-MM-DD>]
+/data/projects/kajima/rework-private/tools/with-new-account bash -c \
+  'node scripts/free-plan-usage.mjs --env "$CF_NEW_ENV_FILE" --since <YYYY-MM-DD> [--until <YYYY-MM-DD>]'
 ```
 
-It reads the account's GraphQL analytics (`workersInvocationsAdaptive`, `durableObjectsPeriodicGroups`, `durableObjectsInvocationsAdaptiveGroups`, `r2OperationsAdaptiveGroups`, `r2StorageAdaptiveGroups`) with the token in the private `new-account.env`. It prints each class's daily use as a share of the Free limit and of its ceiling, the account totals, and flags every limit above 60% and above 80%. It exits 1 when any account total is over `HEADROOM`. With `--fixture <file>` it summarises a recorded response instead and makes no request; `test/fixtures/free-plan-usage/` holds one in the shape of the old production account's 1 to 4 December 2026, and `test/scripts/free-plan-usage.test.ts` checks that the meter reproduces those days within 1%.
+It reads the account's GraphQL analytics (`workersInvocationsAdaptive`, `durableObjectsPeriodicGroups`, `durableObjectsInvocationsAdaptiveGroups`, `r2OperationsAdaptiveGroups`, `r2StorageAdaptiveGroups`). The new account has no long-lived API token, and the private `new-account.env` holds ids only. `tools/with-new-account` refreshes the `cfa` login and passes its OAuth access token (about 1 h) with the account id in a temp file, `$CF_NEW_ENV_FILE`. `--account` defaults to that file's `CF_NEW_ACCOUNT_ID`, and the token is never printed. It prints each class's daily use as a share of the Free limit and of its ceiling, the account totals, and flags every limit above 60% and above 80%. It exits 1 when any account total is over `HEADROOM`. With `--fixture <file>` it summarises a recorded response instead and makes no request; `test/fixtures/free-plan-usage/` holds one in the shape of the old production account's 1 to 4 December 2026, and `test/scripts/free-plan-usage.test.ts` checks that the meter reproduces those days within 1%.
 
 ## When live use climbs: the valves
 

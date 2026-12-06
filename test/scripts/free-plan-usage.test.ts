@@ -242,7 +242,7 @@ describe('the command line', () => {
 
   it('stops with a clear error when the env file is missing', async () => {
     const missing = join(tmpdir(), 'free-plan-usage-no-such-dir', 'new-account.env');
-    expect(() => loadEnv(missing)).toThrow(/env file .* not found\. Create it with two lines, CF_NEW_ACCOUNT_ID=.* and CF_NEW_API_TOKEN=/);
+    expect(() => loadEnv(missing)).toThrow(/env file .* not found\. Pass --env <file> with two lines, CF_NEW_ACCOUNT_ID=.* and CF_NEW_API_TOKEN=.*tools\/with-new-account bash -c .*--env "\$CF_NEW_ENV_FILE"/);
     const r = await run(['--account', PLACEHOLDER, '--since', '2026-12-01', '--env', missing]);
     expect(r.code).toBe(2);
     expect(r.err).toMatch(/not found/);
@@ -252,7 +252,7 @@ describe('the command line', () => {
     const dir = mkdtempSync(join(tmpdir(), 'free-plan-usage-'));
     const half = join(dir, 'half.env');
     writeFileSync(half, 'CF_NEW_ACCOUNT_ID=abc\n');
-    expect(() => loadEnv(half)).toThrow(/lacks CF_NEW_API_TOKEN/);
+    expect(() => loadEnv(half)).toThrow(/lacks CF_NEW_API_TOKEN \(new-account\.env holds ids only: run it through .*with-new-account/);
     const env = join(dir, 'new.env');
     writeFileSync(env, `# new account\nCF_NEW_ACCOUNT_ID="${PLACEHOLDER}"\nexport CF_NEW_API_TOKEN=test-token\n`);
     expect(loadEnv(env)).toEqual({ account: PLACEHOLDER, token: 'test-token' });
@@ -288,6 +288,36 @@ describe('the command line', () => {
     expect(JSON.parse(out).days).toHaveLength(4);
   });
 
+  it('takes the account from the env file of with-new-account, sends the OAuth token as Bearer, never prints it', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'free-plan-usage-'));
+    const env = join(dir, 'with-new-account.env');
+    // tools/with-new-account: new-account.env (ids, comments) plus the cfa login's OAuth access token.
+    const token = 'oauth.Access-Token_' + 'x'.repeat(74);
+    writeFileSync(env, `# New Cloudflare account\nCF_NEW_ACCOUNT_ID=${PLACEHOLDER}\nCF_NEW_ZONE=example.org\nCF_NEW_API_TOKEN=${token}\n`, { mode: 0o600 });
+    let seen: RequestInit | null = null;
+    const ok = (async (_url: string, init: RequestInit) => {
+      seen = init;
+      return new Response(JSON.stringify(response), { status: 200 });
+    }) as unknown as typeof fetch;
+    let out = '';
+    let err = '';
+    const code = await main(['--env', env, '--since', '2026-12-01', '--until', '2026-12-04', '--script', 'vidikovac', '--json'], { fetchImpl: ok, write: (s) => (out += s), writeError: (s) => (err += s) });
+    expect(err).toBe('');
+    expect(code).toBe(1);
+    expect((seen!.headers as Record<string, string>).authorization).toBe(`Bearer ${token}`);
+    expect(JSON.parse(String(seen!.body)).variables.account).toBe(PLACEHOLDER);
+    expect(out).not.toContain(token);
+    // An expired token: GraphQL answers 401; the meter says so, points at the wrapper, and never prints the token.
+    for (const status of [401, 403]) {
+      const expired = (async () => new Response('{"success":false,"errors":[{"code":10000,"message":"Authentication error"}]}', { status })) as unknown as typeof fetch;
+      out = '';
+      err = '';
+      expect(await main(['--env', env, '--since', '2026-12-01', '--until', '2026-12-04'], { fetchImpl: expired, write: (s) => (out += s), writeError: (s) => (err += s) })).toBe(2);
+      expect(err).toMatch(new RegExp(`GraphQL HTTP ${status}: the token was refused\\. It has expired .*with-new-account`));
+      expect(out + err).not.toContain(token);
+    }
+  });
+
   it('prints the fixture tables and exits 1 on the old production days', async () => {
     const r = await run(['--account', PLACEHOLDER, '--since', '2026-12-01', '--until', '2026-12-04', '--fixture', FIXTURE]);
     expect(r.err).toBe('');
@@ -301,7 +331,8 @@ describe('the command line', () => {
     const a = parseArgs(['--account', PLACEHOLDER, '--since=2026-12-01', '--namespaces', 'n1=TwinDO,n2=HistoryDO', '--json']);
     expect(a).toMatchObject({ account: PLACEHOLDER, since: '2026-12-01', namespaces: { n1: 'TwinDO', n2: 'HistoryDO' }, json: true });
     expect(a.until).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-    expect(() => parseArgs(['--since', '2026-12-01'])).toThrow(/--account/);
+    expect(parseArgs(['--since', '2026-12-01']).account).toBeUndefined();  // CF_NEW_ACCOUNT_ID of the env file
+    expect(() => parseArgs(['--since', '2026-12-01', '--fixture', FIXTURE])).toThrow(/--account <id> is required with --fixture/);
     expect(() => parseArgs(['--account', 'x', '--since', '1 Dec'])).toThrow(/YYYY-MM-DD/);
     expect(() => parseArgs(['--account', 'x', '--since', '2026-12-05', '--until', '2026-12-01'])).toThrow(/after/);
   });

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Install the transit maintenance runner as a systemd user timer.
 
-    python3 scripts/install-transit-maintenance.py [--state-dir DIR] [--publish] [--access-env FILE] [--account-id ID] [--enable]
+    python3 scripts/install-transit-maintenance.py [--state-dir DIR] [--publish] [--access-env FILE] [--account-id ID]
+        [--cf-binary BIN] [--enable]
 
 By default (dry run) it only prints what it would do: the frozen runner path,
 both unit files and the commands. With --enable it first runs every check
@@ -17,10 +18,21 @@ up on a missed run. Without --publish the installed service only checks and
 builds. It also writes DIR/config.json when none exists: the reviewed
 acceptance command (ACCEPTANCE_COMMAND) and the deployment the runner
 publishes to, the app origin and User-Agent of shared/site.json, the Worker's
-bucket and Workers Builds check (the runner's BUCKET and CHECK_NAME) and, with
---account-id, the Cloudflare account of every `cf` call. The frozen copy has
+bucket and Workers Builds check (the runner's BUCKET and CHECK_NAME), the CLI
+of its R2 and recordings calls (cfBinary, --cf-binary, default `cfa`) and, with
+--account-id, the Cloudflare account of every such call. The frozen copy has
 no site.json beside it, so this file is all it knows. An existing config.json
-is never touched; it is refused unless the frozen runner can run on it.
+is never touched; it is refused unless the frozen runner can run on it and it
+names the same cfBinary and account.
+
+`cfa` (~/.local/bin/cfa) is the isolated cf instance logged into the new
+account with its own OAuth login, which it refreshes on every call: the timer
+needs no wrapper and no token, and its calls carry no CLOUDFLARE_* variable, so
+the account is cfa's login's. --enable therefore runs `cfa auth whoami` (read
+only) and refuses unless the login sees exactly the configured account
+(--account-id, or accountId of an existing config.json). `--cf-binary cf` keeps
+the native cf, whose account is CLOUDFLARE_ACCOUNT_ID (it is logged into the old
+account).
 
 The units are kajima-transit-maintenance.*, with their own state directory.
 The old deployment's runner (vidikovac-transit-maintenance) is never read,
@@ -51,6 +63,7 @@ RUNNER = Path(__file__).resolve().with_name('transit-maintenance.py')
 SITE_JSON = Path(__file__).resolve().parents[1] / 'shared' / 'site.json'
 ACCOUNT_ID = re.compile(r'^[a-f0-9]{32}$')
 TOOLS = ('node', 'npm', 'git', 'cf', 'gh')
+CF_BINARY = 'cfa'  # the new account's isolated cf instance (its own OAuth login); config.json cfBinary
 SAFE_PATH = re.compile(r'^/[A-Za-z0-9/._@+-]+$')  # nothing systemd would expand, split or quote
 UNIT_TIMEOUT_MIN = 90   # TimeoutStartSec; the runner's RUN_BUDGET + TERM_GRACE must fit inside it
 STOP_TIMEOUT_SEC = 120  # TimeoutStopSec: SIGTERM to the runner, then this long before SIGKILL
@@ -104,10 +117,11 @@ def render_timer() -> str:
     ])
 
 
-def tool_path(which) -> tuple[str, list]:
-    """PATH for the unit: the directories of node, npm, git, cf and gh, then /usr/bin:/bin; and what is missing."""
+def tool_path(which, tools=TOOLS) -> tuple[str, list]:
+    """PATH for the unit: the directories of node, npm, git, cf and gh (and cfa), then /usr/bin:/bin; and what is
+    missing."""
     dirs, missing = [], []
-    for tool in TOOLS:
+    for tool in tools:
         found = which(tool)
         if not found:
             missing.append(tool)
@@ -128,12 +142,12 @@ def load_runner_module():
     return module
 
 
-def target_config(account_id: str | None) -> dict:
+def target_config(account_id: str | None, cf_binary: str = CF_BINARY) -> dict:
     """The config.json written for a new state directory: everything the frozen runner needs to know."""
     site = json.loads(SITE_JSON.read_text())
     runner = load_runner_module()
     config = {'acceptanceCommand': ACCEPTANCE_COMMAND, 'app': site['origin'], 'bucket': runner.BUCKET,
-              'checkName': runner.CHECK_NAME, 'userAgent': site['userAgent']}
+              'checkName': runner.CHECK_NAME, 'userAgent': site['userAgent'], 'cfBinary': cf_binary}
     if account_id is not None:
         config['accountId'] = account_id
     return config
@@ -156,7 +170,7 @@ def frozen_view(state: Path) -> dict:
         return runner.load_config(state)
 
 
-def config_problems(state: Path, account_id: str | None, written: dict | None = None) -> list:
+def config_problems(state: Path, account_id: str | None, written: dict | None = None, cf_binary: str = CF_BINARY) -> list:
     """An existing config.json as the frozen runner would read it, or the one about to be written."""
     path = state / 'config.json'
     if not os.path.lexists(path):
@@ -169,7 +183,32 @@ def config_problems(state: Path, account_id: str | None, written: dict | None = 
     problems = stale_problems(config)
     if account_id is not None and config.get('accountId') != account_id:
         problems.append(f'{path}: accountId differs from --account-id; fix or remove it')
+    if config.get('cfBinary') != cf_binary:
+        problems.append(f'{path}: cfBinary {config.get("cfBinary")!r} differs from --cf-binary {cf_binary!r}; fix or remove it')
     return problems
+
+
+def configured_account(state: Path, account_id: str | None) -> str | None:
+    """The account the runner will name: --account-id, else accountId of an existing config.json."""
+    if account_id is not None:
+        return account_id
+    try:
+        doc = json.loads((state / 'config.json').read_text())
+    except (OSError, ValueError):
+        return None
+    value = doc.get('accountId') if isinstance(doc, dict) else None
+    return value if isinstance(value, str) and ACCOUNT_ID.match(value) else None
+
+
+def login_problems(run, cf_binary: str, account_id: str | None) -> list:
+    """Read only: an isolated instance (cfa) acts on its own login's account, so `<cf_binary> auth whoami` must report
+    exactly the configured one. The native cf needs no check: the runner hands it CLOUDFLARE_ACCOUNT_ID."""
+    runner = load_runner_module()
+    if not runner.cf_isolated(cf_binary):
+        return []
+    rc, out = run([cf_binary, 'auth', 'whoami'])
+    problem = runner.whoami_problem(rc, out, account_id)
+    return [f'{cf_binary} auth whoami: {problem}; refusing (log in with `{cf_binary} auth login`, or fix --account-id)'] if problem else []
 
 
 def overlaps(a: Path, b: Path) -> bool:
@@ -219,7 +258,7 @@ def legacy_problems(run) -> list:
 
 def preflight(state: Path, path_env: str, missing: list, run, euid: int, access_env: Path | None,
               frozen: Path | None = None, digest: str | None = None, publish: bool = False, account_id: str | None = None,
-              written: dict | None = None) -> list:
+              written: dict | None = None, cf_binary: str = CF_BINARY) -> list:
     """What must hold before anything is written or enabled. Writes nothing; returns the problems."""
     problems = []
     if euid == 0:
@@ -243,9 +282,11 @@ def preflight(state: Path, path_env: str, missing: list, run, euid: int, access_
         if runner.RUN_BUDGET + runner.TERM_GRACE + 120 > UNIT_TIMEOUT_MIN * 60:
             problems.append('the runner budget does not fit the unit timeout')
         problems += [f'runner budget: {p}' for p in runner.budget_problems()]
-        problems += config_problems(state, account_id, written)
+        problems += config_problems(state, account_id, written, cf_binary)
     except Exception as error:  # noqa: BLE001 - reported, nothing enabled
         problems.append(f'state directory: {error}')
+    if cf_binary not in missing:
+        problems += login_problems(run, cf_binary, configured_account(state, account_id))
     if access_env is not None:  # only its type, owner and mode are checked; the contents are never read here
         try:
             st = os.lstat(access_env)
@@ -288,10 +329,16 @@ def main(argv=None, run=run_command, which=shutil.which, home: Path | None = Non
     parser.add_argument('--publish', action='store_true', help='the installed service publishes (snapshot, R2, push); default check-only')
     parser.add_argument('--access-env', help='Access service-token env file passed to the runner (default: its own)')
     parser.add_argument('--account-id', help='the Cloudflare account of every cf call (CLOUDFLARE_ACCOUNT_ID); required with --publish')
+    parser.add_argument('--cf-binary', default=CF_BINARY,
+                        help='the cf CLI of the runner\'s R2 and recordings calls (config.json cfBinary): cfa (default), the new '
+                             'account\'s own login, checked with `cfa auth whoami`; or cf, the native instance')
     parser.add_argument('--enable', action='store_true', help='write the frozen runner and units and enable the timer')
     args = parser.parse_args(argv)
     if args.account_id is not None and not ACCOUNT_ID.match(args.account_id):
         print('--account-id: 32 lowercase hex characters', file=sys.stderr)
+        return 2
+    if not load_runner_module().CONFIG_FORMS['cfBinary'].fullmatch(args.cf_binary):
+        print('--cf-binary: a command name or an absolute path', file=sys.stderr)
         return 2
 
     data = RUNNER.read_bytes()
@@ -305,17 +352,18 @@ def main(argv=None, run=run_command, which=shutil.which, home: Path | None = Non
         return 2
     frozen = state / 'lib' / digest / RUNNER.name
     units = home / '.config' / 'systemd' / 'user'
-    path_env, missing = tool_path(which)
+    path_env, missing = tool_path(which, TOOLS + ((args.cf_binary,) if args.cf_binary not in TOOLS else ()))
     # A publishing unit names its Access env file explicitly (default ~/projects/cloudflare.env).
     access_env = Path(args.access_env).absolute() if args.access_env else (home / 'projects' / 'cloudflare.env' if args.publish else None)
     service = render_service(sys.executable, frozen, state, path_env, args.publish, access_env, digest)
     timer = render_timer()
-    config_doc = target_config(args.account_id)
+    config_doc = target_config(args.account_id, args.cf_binary)
     actions = [
         f'systemd-analyze --user verify <tmp>/{NAME}.service <tmp>/{NAME}.timer (before anything is written)',
         f'copy {RUNNER} -> {frozen} (0400, sha256 {digest})',
         f'write {units / (NAME + ".service")} (0600)',
         f'write {units / (NAME + ".timer")} (0600)',
+        *([f'{args.cf_binary} auth whoami (read only): its login must see exactly the configured account'] if load_runner_module().cf_isolated(args.cf_binary) else []),
         f'write {state / "config.json"} (0600), only if absent: {json.dumps(config_doc)}',
         'systemctl --user daemon-reload',
         f'systemctl --user enable --now {NAME}.timer',
@@ -334,7 +382,8 @@ def main(argv=None, run=run_command, which=shutil.which, home: Path | None = Non
         print('Dry run: nothing written or enabled. Re-run with --enable after review.')
         return 0
 
-    problems = preflight(state, path_env, missing, run, euid, access_env, frozen, digest, args.publish, args.account_id, config_doc)
+    problems = preflight(state, path_env, missing, run, euid, access_env, frozen, digest, args.publish, args.account_id, config_doc,
+                         args.cf_binary)
     if problems:
         print('Not enabled:\n  ' + '\n  '.join(problems), file=sys.stderr)
         return 1

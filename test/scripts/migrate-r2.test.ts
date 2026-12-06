@@ -69,7 +69,7 @@ function tree(dir: string, prefix = ''): Record<string, string> {
   return out;
 }
 
-type Call = { account: string; token: string | null; argv: string[] };
+type Call = { account: string; token: string | null; argv: string[]; via: string };
 function calls(): Call[] {
   const path = join(cfRoot, 'calls.ndjson');
   if (!existsSync(path)) return [];
@@ -391,6 +391,79 @@ describe('migrate-r2 CLI', () => {
   });
 });
 
+
+describe('migrate-r2 and a token that expires mid-copy (F8)', () => {
+  const NEW_TOKEN_2 = 'new-account-token-REFRESHED-0123456789';
+  const keys = ['transit/a.json', 'transit/b.json', 'transit/c.json', 'transit/d.json', 'transit/e.json', 'transit/f.json'];
+
+  it('stops at the first refused call with exit 3 and the rerun advice; a rerun with a fresh token skips what landed', () => {
+    for (const key of keys) put(OLD, 'vidikovac-maps', key, `bytes of ${key}`);
+    // Token calls with --jobs 1: the destination listing, then per missing object exists-list, put, read-back.
+    // The token works for the listing and two objects, then expires.
+    const result = run([...accounts(), '--prefix', 'transit/', '--jobs', '1'], { FAKE_CF_EXPIRE_AFTER: '7' });
+    expect(result.status, result.stdout + result.stderr).toBe(3);
+    expect(result.stderr).toContain('token expired');
+    expect(result.stderr).toContain('/data/projects/kajima/rework-private/tools/with-new-account');
+    expect(result.stderr).toContain('--new-env "$CF_NEW_ENV_FILE"');
+    expect(result.stderr).toContain('completed keys are skipped on rerun');
+    expect(result.stdout + result.stderr).not.toContain(NEW_TOKEN);
+    expect(result.json).toEqual([]);  // no prefix report claims a finished copy
+    const landed = keys.filter((key) => has(NEW, 'kajima-maps', key));
+    expect(landed).toEqual(['transit/a.json', 'transit/b.json']);
+    // Nothing starts after the refused call: it is the last call of the run.
+    const log = calls();
+    const refused = log.filter((c) => c.token === NEW_TOKEN).length;
+    expect(refused).toBe(8);
+    expect(log.at(-1)!.token).toBe(NEW_TOKEN);
+    expect(readdirSync(tmp)).toEqual([]);
+
+    // with-new-account again: a fresh token. Completed keys are verified by hash and not put again.
+    writeFileSync(newEnv, `CF_NEW_ACCOUNT_ID=${NEW}\nCF_NEW_API_TOKEN=${NEW_TOKEN_2}\n`, { mode: 0o600 });
+    rmSync(join(cfRoot, 'calls.ndjson'));
+    const again = run([...accounts(), '--prefix', 'transit/', '--jobs', '1'], { FAKE_CF_TOKENS: JSON.stringify({ [NEW_TOKEN_2]: NEW }) });
+    expect(again.status, again.stdout + again.stderr).toBe(0);
+    expect(again.json[0]).toMatchObject({ same: { objects: 2 }, copied: { objects: 4 }, failed: [] });
+    expect(calls().filter((c) => c.argv[2] === 'put').map((c) => c.argv[3]).sort()).toEqual(keys.slice(2));
+    for (const key of keys) expect(object(NEW, 'kajima-maps', key).toString()).toBe(`bytes of ${key}`);
+  });
+
+  it('with parallel jobs, no new object starts after the refusal and the calls in flight finish first', () => {
+    for (const key of keys) put(OLD, 'vidikovac-maps', key, `bytes of ${key}`);
+    const result = run([...accounts(), '--prefix', 'transit/', '--jobs', '3'], { FAKE_CF_EXPIRE_AFTER: '4' });
+    expect(result.status).toBe(3);
+    expect(result.stderr).toContain('token expired');
+    expect(keys.filter((key) => has(NEW, 'kajima-maps', key)).length).toBeLessThan(keys.length);
+    expect(readdirSync(tmp)).toEqual([]);  // the temp dir is removed only after every call in flight ended
+  });
+
+  it('a refused source credential stops the run too, pointing at the old login', () => {
+    put(OLD, 'vidikovac-maps', 'transit/a.json', 'aaaa');
+    const oldEnv = join(work, 'old-account.env');
+    writeFileSync(oldEnv, `CF_OLD_ACCOUNT_ID=${OLD}\nCF_OLD_API_TOKEN=${OLD_TOKEN}\n`, { mode: 0o600 });
+    const result = run([...accounts(), '--old-env', oldEnv, '--prefix', 'transit/'], { FAKE_CF_EXPIRE_AFTER: '0' });
+    expect(result.status).toBe(3);
+    expect(result.stderr).toContain('the old account refused');
+    expect(result.stderr).toContain('cf auth whoami');
+    expect(calls().some((c) => c.argv[2] === 'put')).toBe(false);
+  });
+
+  it('defaults --new-env to $CF_NEW_ENV_FILE, and points at with-new-account when the file has no token', () => {
+    expect(parseArgs(['--from-account', OLD, '--to-account', NEW, '--prefix', 'transit/'], { CF_NEW_ENV_FILE: newEnv }).newEnv).toBe(newEnv);
+    expect(parseArgs(['--from-account', OLD, '--to-account', NEW, '--prefix', 'transit/'], {}).newEnv).toBe('/data/projects/kajima/rework-private/new-account.env');
+    writeFileSync(newEnv, `# ids only\nCF_NEW_ACCOUNT_ID=${NEW}\n`, { mode: 0o600 });
+    const result = run([...accounts(), '--prefix', 'transit/']);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain('new-account.env holds ids only');
+    expect(result.stderr).toContain('with-new-account');
+    expect(calls()).toEqual([]);
+  });
+
+  it('every call runs the native cf, never cfa (which would drop the token)', () => {
+    put(OLD, 'vidikovac-maps', 'transit/a.json', 'aaaa');
+    expect(run([...accounts(), '--prefix', 'transit/'], { KAJIMA_CF_BIN: 'cfa' }).status).toBe(0);
+    expect(calls().every((c) => c.via === 'cf')).toBe(true);
+  });
+});
 
 describe('migrate-r2 credentials (review finding 6)', () => {
   it('writes only with the new account token from new-account.env, and the source never sees it', () => {

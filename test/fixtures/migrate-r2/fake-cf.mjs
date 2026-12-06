@@ -17,6 +17,10 @@
 // ({token: account}) scopes each token to one account, as a Cloudflare API token
 // scoped to one account is: any call with it on another account fails with 403.
 // A call without a token stands for cf's own login (allowed on any account).
+// $FAKE_CF_EXPIRE_AFTER=<n>: a token works for its first n calls, then every call
+// with it is refused with 401, as the new account's 1 h OAuth access token is
+// once it expires in the middle of a long copy.
+// Calls through the fake cfa (fake-cfa.mjs) are logged with via: "cfa".
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
@@ -26,12 +30,20 @@ const account = process.env.CLOUDFLARE_ACCOUNT_ID ?? null;
 const token = process.env.CLOUDFLARE_API_TOKEN ?? null;
 const argv = process.argv.slice(2);
 if (!root) { process.stderr.write('fake cf: FAKE_CF_ROOT unset\n'); process.exit(4); }
-appendFileSync(join(root, 'calls.ndjson'), JSON.stringify({ account, token, argv }) + '\n');
+const via = process.env.FAKE_CF_VIA ?? 'cf';
+appendFileSync(join(root, 'calls.ndjson'), JSON.stringify({ account, token, argv, via }) + '\n');
 if (!account) { process.stderr.write('fake cf: CLOUDFLARE_ACCOUNT_ID unset\n'); process.exit(4); }
 const scopes = JSON.parse(process.env.FAKE_CF_TOKENS ?? '{}');
 if (token !== null && scopes[token] !== account) {
   process.stderr.write(`✘ APIError: [10000] Authentication error (403 Forbidden): the token is not valid for account ${account}\n`);
   process.exit(1);
+}
+if (token !== null && process.env.FAKE_CF_EXPIRE_AFTER !== undefined) {
+  const used = readFileSync(join(root, 'calls.ndjson'), 'utf8').split('\n').filter((line) => line && JSON.parse(line).token === token).length;
+  if (used > Number(process.env.FAKE_CF_EXPIRE_AFTER)) {
+    process.stderr.write(`✘ [10000] Authentication error\n  401 Unauthorized · HTTP /accounts/${account}/r2/buckets\n`);
+    process.exit(1);
+  }
 }
 
 const option = (name) => {

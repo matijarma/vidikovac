@@ -3,12 +3,19 @@
 // only, through the `cf` CLI. Run by the systemd user timer
 // kajima-recordings-mirror.timer at 04:45 Europe/Zagreb (installed at T0).
 //
-//   node scripts/pull-recordings.mjs [--account <id>] [--root <dir>] [--day YYYY-MM-DD] [--catch-up N]
+//   node scripts/pull-recordings.mjs [--account <id>] [--cf <bin>] [--root <dir>] [--day YYYY-MM-DD] [--catch-up N]
 //     [--history-days N] [--now ISO] [--print-units]
 //
 // The account is --account or CLOUDFLARE_ACCOUNT_ID (32 lowercase hex); the
 // root defaults to /data/projects/kajima/rework-private. The one function that
 // calls cf (createCf) allows only `list` and `get`.
+//
+// The CLI is --cf <bin>, else KAJIMA_CF_BIN, else `cf` (scripts/cf-instance.mjs).
+// The new account is reached only through `cfa`, the isolated instance with its
+// own OAuth login, which refreshes itself on every call and so runs unattended
+// from the timer: use --cf cfa (the native `cf` is logged into the old account).
+// A cfa call gets no CLOUDFLARE_* variable at all; --account then only labels
+// the report, and the account read is cfa's login's.
 //
 // Recordings: the 2-minute batches zet-rt/v2/YYYY/MM/DD/HHMM-<firstSeq>.kjr.gz
 // (UTC days). The days mirrored are --day, or the UTC day before --now (default
@@ -50,6 +57,7 @@ import {
 } from 'node:fs';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cfCallEnv, isAuthFailure, isolatedInstance, resolveCfBin } from './cf-instance.mjs';
 
 export const BUCKET = 'kajima-recordings';
 export const DEFAULT_ROOT = '/data/projects/kajima/rework-private';
@@ -65,7 +73,7 @@ const SCRIPT = fileURLToPath(import.meta.url);
 const UNPACK = join(dirname(SCRIPT), 'unpack-recordings.mjs');
 
 export class UsageError extends Error {}
-export const USAGE = 'usage: node scripts/pull-recordings.mjs [--account <id>] [--root <dir>] [--day YYYY-MM-DD] [--catch-up N] [--history-days N] [--now ISO] [--print-units]';
+export const USAGE = 'usage: node scripts/pull-recordings.mjs [--account <id>] [--cf <bin>] [--root <dir>] [--day YYYY-MM-DD] [--catch-up N] [--history-days N] [--now ISO] [--print-units]';
 
 /** @param {string} s */
 export function isDay(s) {
@@ -86,15 +94,18 @@ export const zagrebDay = (ms) => ZAGREB.format(new Date(ms));
 
 /** @param {string[]} argv @param {Record<string, string | undefined>} env */
 export function parseArgs(argv, env = process.env) {
-  /** @type {{ account: string | null, root: string, day: string | null, catchUp: number, historyDays: number, nowMs: number, printUnits: boolean }} */
-  const options = { account: null, root: DEFAULT_ROOT, day: null, catchUp: 3, historyDays: 14, nowMs: Date.now(), printUnits: false };
+  /** @type {{ account: string | null, cf: string, root: string, day: string | null, catchUp: number, historyDays: number, nowMs: number, printUnits: boolean }} */
+  const options = { account: null, cf: 'cf', root: DEFAULT_ROOT, day: null, catchUp: 3, historyDays: 14, nowMs: Date.now(), printUnits: false };
+  /** @type {string | null} */
+  let cfFlag = null;
   for (let i = 0; i < argv.length; i++) {
     const name = argv[i];
     if (name === '--print-units') { options.printUnits = true; continue; }
-    if (!['--account', '--root', '--day', '--catch-up', '--history-days', '--now'].includes(name)) throw new UsageError(`unknown argument ${name}`);
+    if (!['--account', '--cf', '--root', '--day', '--catch-up', '--history-days', '--now'].includes(name)) throw new UsageError(`unknown argument ${name}`);
     const value = argv[++i];
     if (value === undefined || value.startsWith('--')) throw new UsageError(`${name} needs a value`);
     if (name === '--account') options.account = value;
+    else if (name === '--cf') cfFlag = value;
     else if (name === '--root') options.root = resolve(value);
     else if (name === '--day') {
       if (!isDay(value)) throw new UsageError('--day is YYYY-MM-DD');
@@ -111,6 +122,7 @@ export function parseArgs(argv, env = process.env) {
       options.nowMs = ms;
     }
   }
+  try { options.cf = resolveCfBin(cfFlag, env); } catch (error) { throw new UsageError(`--cf: ${error instanceof Error ? error.message : String(error)}`); }
   options.account ??= env.CLOUDFLARE_ACCOUNT_ID || null;
   if (options.account !== null && !ACCOUNT.test(options.account)) throw new UsageError('the account is 32 lowercase hex characters');
   if (!options.printUnits && options.account === null) throw new UsageError('no account: pass --account or set CLOUDFLARE_ACCOUNT_ID');
@@ -163,10 +175,14 @@ function which(name, path = process.env.PATH ?? '') {
   return null;
 }
 
-/** The systemd user units, as text.
- * @param {{ node: string, script: string, root: string, account: string | null, cfPath: string | null }} o */
-export function units({ node, script, root, account, cfPath }) {
-  const path = [...new Set([cfPath ? dirname(cfPath) : null, dirname(node), '/usr/local/bin', '/usr/bin', '/bin'].filter(Boolean))].join(':');
+/** The systemd user units, as text. With an isolated instance (cfa), the service passes --account and --cf and sets
+ * no CLOUDFLARE_ACCOUNT_ID; its PATH holds cfa and the cf it runs.
+ * @param {{ node: string, script: string, root: string, account: string | null, cfPath: string | null, cf?: string, nativeCfPath?: string | null }} o */
+export function units({ node, script, root, account, cfPath, cf = 'cf', nativeCfPath = null }) {
+  const isolated = isolatedInstance(cf);
+  const dirs = [cfPath ? dirname(cfPath) : null, isolated && nativeCfPath ? dirname(nativeCfPath) : null, dirname(node), '/usr/local/bin', '/usr/bin', '/bin'];
+  const path = [...new Set(dirs.filter(Boolean))].join(':');
+  const flags = isolated ? [...(account ? ['--account', account] : []), '--cf', cf] : [];
   const service = [
     '# ~/.config/systemd/user/kajima-recordings-mirror.service',
     '[Unit]',
@@ -176,10 +192,11 @@ export function units({ node, script, root, account, cfPath }) {
     '',
     '[Service]',
     'Type=oneshot',
-    ...(account ? [`Environment=CLOUDFLARE_ACCOUNT_ID=${account}`] : []),
+    ...(account && !isolated ? [`Environment=CLOUDFLARE_ACCOUNT_ID=${account}`] : []),
     `Environment=PATH=${path}`,
-    ...(cfPath ? [] : ['# cf was not found on PATH when these units were printed; fix Environment=PATH.']),
-    `ExecStart=${unitArg(node)} ${unitArg(script)} --root ${unitArg(root)}`,
+    ...(cfPath ? [] : [`# ${cf} was not found on PATH when these units were printed; fix Environment=PATH.`]),
+    ...(isolated && !nativeCfPath ? [`# cf (which ${cf} runs) was not found on PATH when these units were printed; fix Environment=PATH.`] : []),
+    `ExecStart=${[unitArg(node), unitArg(script), ...flags.map(unitArg), '--root', unitArg(root)].join(' ')}`,
     'UMask=0077',
     'Nice=10',
     '',
@@ -216,7 +233,7 @@ function spawnCf(bin, args, account, outFile) {
       return;
     }
     const child = spawn(bin, args, {
-      env: { ...process.env, CLOUDFLARE_ACCOUNT_ID: account, CF_QUIET: '1', NO_COLOR: '1' },
+      env: cfCallEnv(bin, account),
       stdio: ['ignore', fd ?? 'pipe', 'pipe'],
     });
     /** @type {Buffer[]} */
@@ -236,7 +253,8 @@ function spawnCf(bin, args, account, outFile) {
   });
 }
 
-/** The only way to call cf: list and get on kajima-recordings, nothing else.
+/** The only way to call cf: list and get on kajima-recordings, nothing else. The native cf acts on `account`; an
+ * isolated instance (cfa) on its own login's.
  * @param {{ account: string, bin?: string }} options */
 export function createCf({ account, bin = 'cf' }) {
   if (!ACCOUNT.test(account)) throw new Error('policy: bad account');
@@ -249,7 +267,8 @@ export function createCf({ account, bin = 'cf' }) {
     if (verb === 'get' && (!a.key || !a.out)) throw new Error('get needs a key and an output file');
     const result = await spawnCf(bin, args, account, verb === 'get' ? a.out : undefined);
     if (result.code !== 0) {
-      const missing = /\[10007\]/.test(result.stderr) ? ' (no such key)' : '';
+      const missing = /\[10007\]/.test(result.stderr) ? ' (no such key)'
+        : isAuthFailure(result.stderr) ? ` (credential refused: check \`${bin} auth whoami\`${isolatedInstance(bin) ? '' : '; the new account is reached with --cf cfa'})` : '';
       throw new Error(`cf r2 objects ${verb} ${a.key ?? a.prefix} failed with exit ${result.code}${missing}: ${redact(result.stderr)}`);
     }
     return result.stdout.toString('utf8');
@@ -444,12 +463,13 @@ export async function main(argv) {
     return 2;
   }
   if (options.printUnits) {
-    const { service, timer } = units({ node: process.execPath, script: SCRIPT, root: options.root, account: options.account, cfPath: which('cf') });
+    const { service, timer } = units({ node: process.execPath, script: SCRIPT, root: options.root, account: options.account,
+      cf: options.cf, cfPath: options.cf.startsWith('/') ? options.cf : which(options.cf), nativeCfPath: which('cf') });
     process.stdout.write(`${service}\n${timer}`);
     return 0;
   }
   const account = /** @type {string} */ (options.account);
-  const cf = createCf({ account });
+  const cf = createCf({ account, bin: options.cf });
   mkdirSync(join(options.root, 'corpus-v2'), { recursive: true, mode: 0o700 });
   const unlock = lock(options.root);
   try {

@@ -12,6 +12,13 @@
 // Only 1 is a demonstrated defect of the candidate; 3 and 4 are retried later.
 // Every exit prints one JSON report naming its `outcome`.
 //
+// The recordings are read with --cf <bin>, else KAJIMA_CF_BIN, else `cf`
+// (scripts/cf-instance.mjs). The native cf reads the account CLOUDFLARE_ACCOUNT_ID
+// names and refuses to run without one; an isolated instance (cfa, the new
+// account's own OAuth login, which scripts/transit-maintenance.py passes as
+// KAJIMA_CF_BIN when config.json says "cfBinary": "cfa") reads its login's
+// account and gets no CLOUDFLARE_* variable.
+//
 // What can fail the candidate (decision D11, 28 Nov 2026). A report whose trip
 // is absent from the candidate's OWN source archive (trips.txt of --source)
 // says nothing about the candidate: ZET ran a trip it never published. Such
@@ -32,6 +39,7 @@ import { gunzipSync } from 'node:zlib';
 import { build } from 'esbuild';
 import Gtfs from 'gtfs-realtime-bindings';
 import { extractEntry, parseCsv, readZipEntries } from './gtfs-routes.mjs';
+import { cfCallEnv, isAuthFailure, isolatedInstance, resolveCfBin } from './cf-instance.mjs';
 
 const ROOT = resolve(import.meta.dirname, '..');
 // The twin's recordings (wrangler.jsonc RECORDINGS): 2-minute batches `zet-rt/v2/YYYY/MM/DD/HHMM-<firstSeq>.kjr.gz`
@@ -206,11 +214,16 @@ export function sampleFrames(frames, since, until) {
   return [...minutes.values()].sort((a, b) => a.at - b.at);
 }
 
-/** The production adapter: `cf` on the account the runner configured, never a guessed one. */
-function cf(args, binary = false) {
-  if (!/^[a-f0-9]{32}$/.test(process.env.CLOUDFLARE_ACCOUNT_ID ?? '')) throw new GateError('unavailable', 'no-cloudflare-account');
-  const p = spawnSync('cf', args, { cwd: ROOT, env: { ...process.env, CF_QUIET: '1', NO_COLOR: '1' }, timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
-  if (p.error || p.status !== 0) throw new GateError('unavailable', `cloudflare-read-failed:${args.slice(0, 3).join('-')}`);
+/** The production adapter: the native `cf` on the account the runner configured, never a guessed one; or an
+ *  isolated instance (cfa) on its own login's account, with no CLOUDFLARE_* variable. */
+export function cf(args, binary = false, bin = 'cf') {
+  const account = process.env.CLOUDFLARE_ACCOUNT_ID ?? '';
+  if (!isolatedInstance(bin) && !/^[a-f0-9]{32}$/.test(account)) throw new GateError('unavailable', 'no-cloudflare-account');
+  const p = spawnSync(bin, args, { cwd: ROOT, env: cfCallEnv(bin, account || null), timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
+  if (p.error || p.status !== 0) {
+    const auth = !p.error && isAuthFailure(p.stderr?.toString('utf8') ?? '');
+    throw new GateError('unavailable', `cloudflare-${auth ? 'auth' : 'read'}-failed:${args.slice(0, 3).join('-')}`);
+  }
   try { return binary ? p.stdout : JSON.parse(p.stdout.toString('utf8')); }
   catch { throw new GateError('unavailable', `cloudflare-read-unparsable:${args.slice(0, 3).join('-')}`); }
 }
@@ -276,13 +289,16 @@ function graded(read, index, inDepot, grading = {}) {
 }
 
 export async function main(argv = process.argv.slice(2), deps = {}) {
-  const root = deps.root ?? ROOT, cfRead = deps.cf ?? cf, clock = deps.clock ?? (() => Date.now() / 1000);
-  const options = { frames: null, report: '.cache/transit-join-report.json', now: new Date(clock() * 1000).toISOString(), source: null };
+  const root = deps.root ?? ROOT, clock = deps.clock ?? (() => Date.now() / 1000);
+  const options = { frames: null, report: '.cache/transit-join-report.json', now: new Date(clock() * 1000).toISOString(), source: null, cf: null };
   for (let i = 0; i < argv.length; i += 2) {
-    const key = { '--frames': 'frames', '--report': 'report', '--now': 'now', '--source': 'source' }[argv[i]];
-    if (!key || !argv[i + 1]) throw new GateError('usage', 'usage: check-transit-joins.mjs [--source <the candidate\'s source zip>] [--frames <private directory>] [--report <file>] [--now <ISO instant>]');
+    const key = { '--frames': 'frames', '--report': 'report', '--now': 'now', '--source': 'source', '--cf': 'cf' }[argv[i]];
+    if (!key || !argv[i + 1]) throw new GateError('usage', 'usage: check-transit-joins.mjs [--source <the candidate\'s source zip>] [--frames <private directory>] [--report <file>] [--now <ISO instant>] [--cf <bin>]');
     options[key] = argv[i + 1];
   }
+  let bin;
+  try { bin = resolveCfBin(options.cf, deps.env ?? process.env); } catch (error) { throw new GateError('usage', `--cf: ${error instanceof Error ? error.message : String(error)}`); }
+  const cfRead = deps.cf ?? ((args, binary) => cf(args, binary, bin));
   const nowSec = Math.floor(Date.parse(options.now) / 1000);
   if (!Number.isFinite(nowSec)) throw new GateError('usage', 'invalid-check-clock');
   const { release, index, inDepot } = await candidateOf(root);
