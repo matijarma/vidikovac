@@ -111,6 +111,8 @@ async function mapReady(page) {
   await page.locator('#layer-u-pokretu').waitFor({ timeout: 20_000 });
   await page.waitForFunction(() => ['ready', 'tiles-failed', 'unavailable'].includes(
     document.querySelector('[data-testid=map-canvas]')?.getAttribute('data-map-status') ?? ''), null, { timeout: 40_000 }).catch(() => undefined);
+  // On a desk Sada stands beside the map: its list's reserved rows fill once their sources answer.
+  await quiet(page);
   await page.waitForTimeout(1_500);
 }
 async function boardReady(page) {
