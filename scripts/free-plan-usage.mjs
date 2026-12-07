@@ -30,9 +30,11 @@
 // cpuTime, are microseconds. Durable Object GB-s are billed at 128 MB: activeTime seconds x 0.128.
 // R2 operations are limited per month, so a day is compared with a thirtieth of the monthly limit.
 //
-// Above 60% of a limit, apply the next valve; above 80%, act the same day. Exit 1 when any account total of any day
-// is over HEADROOM, 0 otherwise, 2 on a usage or configuration error (a refused token included: it has expired, rerun
-// through with-new-account).
+// Above 60% of a limit, apply the next valve; above 80%, act the same day. Durable Object memory resets
+// (durableObjectsPeriodicGroups exceededMemoryErrors: an object past its isolate's 128 MB, risk R-2) are shown per
+// class and as an account row whose only budget is none: any reset turns it red. Exit 1 when any account total of any
+// day is over HEADROOM or any object was reset, 0 otherwise, 2 on a usage or configuration error (a refused token
+// included: it has expired, rerun through with-new-account).
 //
 // It refuses the old production account (compared by hash; the id is not in this repository).
 import { createHash } from 'node:crypto';
@@ -120,7 +122,7 @@ export function buildQuery({ account, since, until, kvNamespaceId = null }) {
         dimensions { date scriptName status }
       }
       durableObjectsPeriodicGroups(limit: ${ROW_LIMIT}, filter: { ${range} }) {
-        sum { activeTime cpuTime rowsRead rowsWritten subrequests }
+        sum { activeTime cpuTime rowsRead rowsWritten subrequests exceededMemoryErrors }
         dimensions { date namespaceId }
       }
       durableObjectsInvocationsAdaptiveGroups(limit: ${ROW_LIMIT}, filter: { ${range} }) {
@@ -145,17 +147,18 @@ export function buildQuery({ account, since, until, kvNamespaceId = null }) {
 }
 
 /**
- * @typedef {null | 'next-valve' | 'act-today'} Flag
+ * @typedef {null | 'next-valve' | 'act-today' | 'memory'} Flag
  * @typedef {{ key: string, label: string, used: number | null, limit: number, share: number | null, flag: Flag }} Total
  * @typedef {{ doRequests: number, gbSeconds: number, rowsRead: number, rowsWritten: number }} ClassShares
  * @typedef {{ namespaceId: string, className: string, requests: number, activeSeconds: number, cpuSeconds: number,
- *   gbSeconds: number, rowsRead: number, rowsWritten: number, subrequests: number, free: ClassShares,
+ *   gbSeconds: number, rowsRead: number, rowsWritten: number, subrequests: number, memoryErrors: number, free: ClassShares,
  *   ceiling: ClassShares | null }} DoClass
  * @typedef {{ bucket: string, classA: number, classB: number, free: number, ops: Record<string, number> }} R2Bucket
  * @typedef {{ script: string, requests: number, successRequests: number, errors: number, cpuP50Ms: number | null,
  *   cpuP99Ms: number | null, cpuTotalSeconds: number }} WorkerDay
  * @typedef {{ date: string, worker: WorkerDay, durableObjects: DoClass[], r2: R2Bucket[],
- *   r2StorageBytes: number | null, kv: Record<string, number> | null, totals: Total[] }} Day
+ *   r2StorageBytes: number | null, kv: Record<string, number> | null, totals: Total[],
+ *   memoryResets: { className: string, errors: number }[] }} Day
  * @typedef {{ days: Day[], over: { date: string, key: string, share: number }[], exitCode: 0 | 1 }} Summary
  */
 
@@ -228,7 +231,8 @@ export function summarise(response, options = {}) {
       let entry = byNs.get(id);
       if (!entry) {
         const className = names[id] ?? id;
-        entry = { namespaceId: id, className, requests: 0, activeSeconds: 0, cpuSeconds: 0, gbSeconds: 0, rowsRead: 0, rowsWritten: 0, subrequests: 0, free: /** @type {ClassShares} */ ({}), ceiling: null };
+        entry = { namespaceId: id, className, requests: 0, activeSeconds: 0, cpuSeconds: 0, gbSeconds: 0, rowsRead: 0, rowsWritten: 0, subrequests: 0,
+          memoryErrors: 0, free: /** @type {ClassShares} */ ({}), ceiling: null };
         byNs.set(id, entry);
       }
       return entry;
@@ -240,6 +244,7 @@ export function summarise(response, options = {}) {
       entry.rowsRead += num(row.sum?.rowsRead);
       entry.rowsWritten += num(row.sum?.rowsWritten);
       entry.subrequests += num(row.sum?.subrequests);
+      entry.memoryErrors += num(row.sum?.exceededMemoryErrors);
     }
     for (const row of on(invocations)) ns(dims(row).namespaceId).requests += num(row.sum?.requests);
     // The budgeted classes in DAILY_CEILING order, then the rest by name: the same order every day.
@@ -305,16 +310,19 @@ export function summarise(response, options = {}) {
       ['doGbSeconds', 'DO GB-s', sum('gbSeconds'), FREE_LIMITS.doGbSeconds],
       ['rowsRead', 'DO rows read', sum('rowsRead'), FREE_LIMITS.rowsRead],
       ['rowsWritten', 'DO rows written', sum('rowsWritten'), FREE_LIMITS.rowsWritten],
+      // An object past its isolate's 128 MB is reset by the platform (risk R-2, spike S1): none is the only budget.
+      ['doMemoryErrors', 'DO memory resets', sum('memoryErrors'), 0],
       ['r2ClassA', 'R2 class A', r2.reduce((s, b) => s + b.classA, 0), FREE_LIMITS.r2ClassAPerMonth / 30],
       ['r2ClassB', 'R2 class B', r2.reduce((s, b) => s + b.classB, 0), FREE_LIMITS.r2ClassBPerMonth / 30],
       ['r2StorageBytes', 'R2 storage bytes', r2StorageBytes, FREE_LIMITS.r2StorageBytes],
     ];
     if (kvops) rows.push(['kvWrites', 'KV writes', kv === null ? null : (kv.write ?? 0), FREE_LIMITS.kvWrites]);
     const totals = rows.map(([key, label, used, limit]) => {
-      const share = used === null ? null : used / limit;
-      return { key, label, used, limit, share, flag: flagOf(share) };
+      const share = used === null ? null : shareOf(used, limit);
+      return { key, label, used, limit, share, flag: key === 'doMemoryErrors' ? (used ? /** @type {Flag} */ ('memory') : null) : flagOf(share) };
     });
-    return { date, worker, durableObjects, r2, r2StorageBytes, kv, totals };
+    const reset = durableObjects.filter((d) => d.memoryErrors > 0);
+    return { date, worker, durableObjects, r2, r2StorageBytes, kv, totals, memoryResets: reset.map((d) => ({ className: d.className, errors: d.memoryErrors })) };
   });
 
   const over = [];
@@ -360,7 +368,8 @@ function table(rows, right) {
   const widths = rows[0].map((_, i) => Math.max(...rows.map((r) => r[i].length)));
   return rows.map((r) => '  ' + r.map((c, i) => (right[i] ? c.padStart(widths[i]) : c.padEnd(widths[i]))).join('  ').trimEnd()).join('\n');
 }
-const FLAG_TEXT = { 'next-valve': 'over 60%: apply the next valve', 'act-today': 'over 80%: act today' };
+const FLAG_TEXT = { 'next-valve': 'over 60%: apply the next valve', 'act-today': 'over 80%: act today',
+  memory: 'RED: an object outgrew its 128 MB isolate and was reset (R-2)' };
 
 /**
  * The summary as plain-text tables.
@@ -379,7 +388,7 @@ export function formatText(summary, meta = {}) {
     out.push('', `== ${day.date}`);
     out.push(`  Worker ${w.script}: ${int.format(w.requests)} requests (${int.format(w.successRequests)} success, ${int.format(w.errors)} errors), CPU p50 ${fmt(w.cpuP50Ms)} ms, p99 ${fmt(w.cpuP99Ms)} ms, total ${fmt(w.cpuTotalSeconds)} s`);
     if (day.durableObjects.length > 0) {
-      const rows = [['DO class', 'requests', 'free', 'ceil', 'GB-s', 'free', 'ceil', 'rows read', 'free', 'ceil', 'rows written', 'free', 'ceil', 'active s', 'CPU s']];
+      const rows = [['DO class', 'requests', 'free', 'ceil', 'GB-s', 'free', 'ceil', 'rows read', 'free', 'ceil', 'rows written', 'free', 'ceil', 'active s', 'CPU s', 'mem resets']];
       for (const d of day.durableObjects) {
         const c = d.ceiling;
         rows.push([
@@ -388,7 +397,7 @@ export function formatText(summary, meta = {}) {
           fmt(d.gbSeconds), pct(d.free.gbSeconds), c ? pct(c.gbSeconds) : '-',
           int.format(d.rowsRead), pct(d.free.rowsRead), c ? pct(c.rowsRead) : '-',
           int.format(d.rowsWritten), pct(d.free.rowsWritten), c ? pct(c.rowsWritten) : '-',
-          fmt(d.activeSeconds), fmt(d.cpuSeconds),
+          fmt(d.activeSeconds), fmt(d.cpuSeconds), int.format(d.memoryErrors),
         ]);
       }
       out.push(table(rows, rows[0].map((_, i) => i > 0)));
@@ -402,7 +411,9 @@ export function formatText(summary, meta = {}) {
     for (const t of day.totals) {
       const used = t.key === 'r2StorageBytes' ? (t.used === null ? '-' : bytes(t.used)) : fmt(t.used);
       const limit = t.key === 'r2StorageBytes' ? bytes(t.limit) : fmt(t.limit);
-      rows.push([t.label, used, limit, pct(t.share), t.flag ? FLAG_TEXT[t.flag] : '']);
+      const flag = t.flag === 'memory' ? `${FLAG_TEXT.memory}: ${day.memoryResets.map((r) => `${r.className} ${int.format(r.errors)}`).join(', ')}`
+        : t.flag ? FLAG_TEXT[t.flag] : '';
+      rows.push([t.label, used, limit, pct(t.share), flag]);
     }
     out.push(table(rows, [false, true, true, true, false]));
   }

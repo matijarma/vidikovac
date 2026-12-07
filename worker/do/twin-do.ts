@@ -78,7 +78,7 @@ import { randomSalt, TransitHistoryStore, type ObservationSalts, type Observatio
 import { historyStub } from './history-do';
 import type { HistoryDelivery, HistoryDeliveryAck } from '../twin/history-delivery';
 import { HourCounters, type HourCounterRow } from '../twin/hour-counters';
-import { CHECKPOINT_MS, checkpointCopyKey, readCheckpointAtAnyAge, writeCheckpoint, type TwinCheckpoint } from '../twin/checkpoint';
+import { CHECKPOINT_MS, CHECKPOINT_OVERSIZE_GZ_BYTES, checkpointCopyKey, readCheckpointAtAnyAge, writeCheckpoint, type CheckpointWrite, type TwinCheckpoint } from '../twin/checkpoint';
 import { importLearnedBlob, type LearnedImportResult } from '../twin/learned-import';
 import { TWIN_DO_NAME } from '../twin/twin-name';
 import { newTrack, pushFix } from '../../shared/motion/track';
@@ -344,6 +344,8 @@ export class TwinDO extends DurableObject<Env> {
   /** The hour of the last hourly flush; null before the first tick of a life. */
   private flushedHour: number | null = null;
   private lastStateBytes = 0;
+  /** The last checkpoint's size, gzipped and raw, for the hourly size line. */
+  private lastCheckpoint: { gzBytes: number; rawBytes: number } | null = null;
   /** The last tick's vehicles held off the map and ZET's own statement counts, for the hourly size line. */
   private lastShape: { hidden: { depot: number; parked: number; bed: number }; operator: Record<string, number> } | null = null;
   /** The old graph's edge and node partitions could not be dropped: never load them. */
@@ -543,7 +545,7 @@ export class TwinDO extends DurableObject<Env> {
   }
 
   /** A checkpoint put that never settles must not hold the alarm: past the bound it is a failed write. */
-  private async writeCheckpointBounded(snapshot: TwinCheckpoint, key?: string): Promise<{ key: string; sha256: string }> {
+  private async writeCheckpointBounded(snapshot: TwinCheckpoint, key?: string): Promise<CheckpointWrite> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
@@ -566,11 +568,18 @@ export class TwinDO extends DurableObject<Env> {
     this.checkpointSlot = slot;
     try {
       const snapshot = this.snapshot();
-      await this.writeCheckpointBounded(snapshot);
+      const written = await this.writeCheckpointBounded(snapshot);
       this.observation?.markCheckpointed(snapshot.savedAtMs);
+      this.noteCheckpoint(written);
     } catch (error) {
       logError('twin_checkpoint_failed', error);
     }
+  }
+
+  /** A checkpoint past CHECKPOINT_OVERSIZE_GZ_BYTES is counted: the twin is heading for its isolate's 128 MB (F9). */
+  private noteCheckpoint(written: CheckpointWrite): void {
+    this.lastCheckpoint = { gzBytes: written.gzBytes, rawBytes: written.rawBytes };
+    if (written.gzBytes > CHECKPOINT_OVERSIZE_GZ_BYTES) this.count('twin_measurement', 'checkpoint', 'oversize');
   }
 
   private async flushRecording(nowMs: number): Promise<void> {
@@ -677,7 +686,8 @@ export class TwinDO extends DurableObject<Env> {
     if (learnedFlushed && this.state) {
       const pins = this.payload?.items.filter((item) => item.id.startsWith('vehicle:')).length ?? 0;
       const { depot, parked, bed } = this.lastShape?.hidden ?? { depot: 0, parked: 0, bed: 0 };
-      logInfo('twin_state_size', { bytes: this.lastStateBytes, vehicles: Object.keys(this.state.tracks).length, pins,
+      logInfo('twin_state_size', { bytes: this.lastStateBytes, checkpointGz: this.lastCheckpoint?.gzBytes, checkpointRaw: this.lastCheckpoint?.rawBytes,
+        vehicles: Object.keys(this.state.tracks).length, pins,
         hidden: depot + parked + bed, depot, parked, bed, ...(this.lastShape?.operator ?? {}) });
     }
     return learnedFlushed;
@@ -740,10 +750,10 @@ export class TwinDO extends DurableObject<Env> {
   async checkpointNow(): Promise<CheckpointReceipt> {
     await this.loadCheckpointOnce();
     const snapshot = this.snapshot();
-    await this.writeCheckpointBounded(snapshot);
+    this.noteCheckpoint(await this.writeCheckpointBounded(snapshot));
     this.observation?.markCheckpointed(snapshot.savedAtMs);
     const copy = await this.writeCheckpointBounded(snapshot, checkpointCopyKey(snapshot.savedAtMs));
-    return { ...copy, releaseId: snapshot.releaseId };
+    return { key: copy.key, sha256: copy.sha256, releaseId: snapshot.releaseId };
   }
 
   /** POST /api/admin/twin/acquisition: stop or resume polling ZET. The alarm keeps ageing what the twin holds. */
@@ -1447,6 +1457,7 @@ export class TwinDO extends DurableObject<Env> {
     this.pendingRecord = null;
     this.recording = new RecordingBatch();
     this.lastStateBytes = 0;
+    this.lastCheckpoint = null;
     this.lastShape = null;
     this.checkpointSlot = null;
     this.flushedHour = null;
