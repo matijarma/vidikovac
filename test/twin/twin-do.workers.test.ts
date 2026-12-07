@@ -408,7 +408,8 @@ describe('TwinDO', () => {
       expect(report.learnedFlushed).toBe(true);
       const lines = sizeLines();
       expect(lines).toHaveLength(1);
-      expect(lines[0]).toMatch(/twin_state_size bytes=\d+ vehicles=1 pins=1( |$)/);
+      // With the last checkpoint's size, gzipped and raw (rework F9, risk R-2: how close the twin is to its 128 MB).
+      expect(lines[0]).toMatch(/twin_state_size bytes=\d+ checkpointGz=[1-9]\d* checkpointRaw=[1-9]\d* vehicles=1 pins=1( |$)/);
       // The same number the tick report carries, so /stats and the log agree.
       expect(report.stateBytes).toBeGreaterThan(0);
       expect(lines[0]).toContain(`bytes=${report.stateBytes} `);

@@ -11,6 +11,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildQuery,
   flagOf,
+  formatText,
   isOldAccount,
   loadEnv,
   main,
@@ -195,6 +196,29 @@ describe('flags and exit', () => {
     expect(busy.days[0].durableObjects[0].className).toBe('n1');
   });
 
+  it('turns the memory row red and exits 1 on any reset, naming the class (risk R-2)', () => {
+    const withResets = (errors: number) => {
+      const response = day(50_000, 60_000);
+      const account = response.data.viewer.accounts[0];
+      account.durableObjectsPeriodicGroups.push({ sum: { activeTime: 1e6, cpuTime: 1e5, rowsRead: 0, rowsWritten: 0, exceededMemoryErrors: errors } as never,
+        dimensions: { date: '2027-01-02', namespaceId: 'n2' } });
+      return summarise(response, { script: 'kajima', namespaces: { n1: 'HistoryDO', n2: 'TwinDO' } });
+    };
+    const calm = withResets(0);
+    const row = (summary: ReturnType<typeof summarise>) => summary.days[0].totals.find((t) => t.key === 'doMemoryErrors')!;
+    expect(row(calm)).toMatchObject({ used: 0, limit: 0, share: 0, flag: null });
+    expect(calm.exitCode).toBe(0);
+    const reset = withResets(4);
+    expect(reset.days[0].durableObjects.map((d) => [d.className, d.memoryErrors])).toEqual([['TwinDO', 4], ['HistoryDO', 0]]);
+    expect(row(reset)).toMatchObject({ used: 4, limit: 0, share: Number.POSITIVE_INFINITY, flag: 'memory' });
+    expect(reset.days[0].memoryResets).toEqual([{ className: 'TwinDO', errors: 4 }]);
+    expect(reset.over).toEqual([{ date: '2027-01-02', key: 'doMemoryErrors', share: Number.POSITIVE_INFINITY }]);
+    expect(reset.exitCode).toBe(1);
+    const text = formatText(reset);
+    expect(text).toMatch(/DO memory resets +4 +0 +over 0 +RED: an object outgrew its 128 MB isolate and was reset \(R-2\): TwinDO 4/);
+    expect(text).toMatch(/TwinDO .* 4\n/);
+  });
+
   it('throws on GraphQL errors', () => {
     expect(() => summarise({ data: null, errors: [{ message: 'not authorized' }] })).toThrow(/not authorized/);
   });
@@ -207,6 +231,7 @@ describe('the query and the R2 classes', () => {
       expect(query).toContain(set);
     }
     expect(query).not.toContain('kvOperationsAdaptiveGroups');
+    expect(query).toMatch(/durableObjectsPeriodicGroups\(.*\n\s*sum \{[^}]*exceededMemoryErrors[^}]*\}/);
     expect(variables).toEqual({ account: PLACEHOLDER, since: '2027-01-01', until: '2027-01-07' });
     const withKv = buildQuery({ account: PLACEHOLDER, since: '2027-01-01', until: '2027-01-07', kvNamespaceId: 'k' });
     expect(withKv.query).toContain('kvOperationsAdaptiveGroups');
