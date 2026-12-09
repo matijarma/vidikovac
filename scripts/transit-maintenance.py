@@ -99,7 +99,7 @@ STAGING_MARKER = 'vidikovac-transit-maintenance-staging.json'
 MANIFEST_PATH = 'app/public/data/transit-release.json'
 STAGING_DIR = '.cache/transit-releases'
 BUILDER = 'scripts/build-transit-release.mjs'
-BUILDER_VERSION = 2  # scripts/transit-builder-version.json; bump and reinstall the frozen runner together
+BUILDER_VERSION = 3  # scripts/transit-builder-version.json; bump and reinstall the frozen runner together
 JOIN_VALIDATOR = 'scripts/check-transit-joins.mjs'
 MOTION = {'networkSha256': 'app/public/data/zet-network.json', 'tripsSha256': 'app/public/data/zet-trips.json',
           'expectSha256': 'app/public/data/zet-expect.json',

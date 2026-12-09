@@ -1609,13 +1609,26 @@ export async function streamTripEndpoints(buf, entry) {
 // ---------------------------------------------------------------------------
 // Orchestration.
 
+/** @typedef {{ from: [number, number], to: [number, number], via?: [number, number], routes: string[], reason: string }} Connector */
+/** @typedef {Connector & { onlyFeed?: string, byFeed?: Record<string, Partial<Connector>> }} ConnectorOverride */
+
+/** Apply only the reviewed coordinates and evidence for this exact feed version.
+ * @param {ConnectorOverride[]} connectors
+ * @param {string} feedVersion
+ * @returns {Connector[]}
+ */
+export function connectorsForFeed(connectors, feedVersion) {
+  return connectors.flatMap(({ onlyFeed, byFeed, ...connector }) =>
+    onlyFeed === undefined || onlyFeed === feedVersion ? [{ ...connector, ...byFeed?.[feedVersion] }] : []);
+}
+
 /**
  * Builds the version 2 artefact from a fully-loaded GTFS zip buffer.
  * @param {Uint8Array} zipBuf
  * @param {{ now?: () => Date, diagramBusCount?: number, fallbackMtime?: string | null, log?: (s: string) => void,
  *   overrides?: { unreachableStops?: ({ id: string, name?: string, reason?: string } | string)[],
  *     servedGaps?: { path: string, stop: string, reason: string }[],
- *     connectors?: { from: [number, number], to: [number, number], via?: [number, number], routes: string[], reason: string }[],
+ *     connectors?: ConnectorOverride[],
  *     longLegs?: { route?: string, from: string, to: string, reason: string }[] } }} [opts]
  *   `overrides` is the parsed OVERRIDES_PATH file; main() reads it, tests pass their own.
  */
@@ -1789,8 +1802,10 @@ export async function buildNetwork(zipBuf, opts = {}) {
    * and then all of this has to follow.
    */
   function deriveFromGraph(graph) {
-    // Edge interiors simplified at 5 m, endpoints kept (the graph's nodes).
+    // Simplify drawn rails, but keep the measured via point of a connector
+    // even when its bend is shallower than the simplification tolerance.
     const edgeUnits = graph.edges.map((e) => {
+      if (e.owners.size === 0) return e.units;
       const plane = e.units.map(unitsToMetres);
       const keep = dpIndices(plane, SIMPLIFY_METRES);
       return keep.map((i) => e.units[i]);
@@ -2595,7 +2610,7 @@ export async function buildNetwork(zipBuf, opts = {}) {
   // connector, stop being long, and the crossing they really turn at is never
   // noded. A connector therefore repairs a turn the router otherwise takes the
   // long way round; it cannot give a pattern its only route.
-  const connectorEntries = overrides.connectors ?? [];
+  const connectorEntries = connectorsForFeed(overrides.connectors ?? [], feedVersion);
   const connect = (g) => {
     if (connectorEntries.length === 0) return { graph: g, connectors: [] };
     const nodeUnits = new Map(); // node -> units, from any edge that starts or ends there

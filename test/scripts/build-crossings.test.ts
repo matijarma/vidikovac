@@ -25,8 +25,8 @@ import { straight, syntheticNetwork, type SynthSpec } from '../motion/synthetic-
 // survive a rebuild, one crossing for the audit's eight-node Zagrepčanka
 // stand, no crossing made of a track drawn twice, approach zones no
 // neighbour can starve, one crossing per terminus loop, and names people
-// recognise. The catalogue that ships is cut from feed 000398 (the network
-// W2 deploys); 000396 is rebuilt here from a frozen copy of its network.
+// recognise. Feed 000398 and its catalogue are paired fixtures; 000396 is
+// rebuilt here from a frozen copy of its network.
 
 const text = (path: string) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
 const fixture = (name: string) => JSON.parse(gunzipSync(readFileSync(new URL(`../fixtures/networks/${name}`, import.meta.url))).toString('utf8'));
@@ -34,13 +34,13 @@ const net398Wire = fixture('zet-network-000398.json.gz');
 const net396Wire = fixture('zet-network-000396.json.gz');
 const streetsWire = JSON.parse(text('app/public/data/streets-geo.json'));
 const overrides = JSON.parse(text('scripts/crossings-overrides.json')) as CrossingsOverrides;
-const committedText = text('app/public/data/zet-crossings.json');
+const committedText = text('test/fixtures/crossings/catalogue-000398.json');
 const committed = JSON.parse(committedText) as CrossingsWire;
 const build = (extra: { network?: unknown; previous?: unknown; streets?: unknown; overrides?: CrossingsOverrides } = {}) =>
   buildCrossings({ network: net398Wire, streets: streetsWire, overrides, previous: committed, ...extra });
 const near = (c: { at: [number, number] }, lon: number, lat: number) => dist(toPlane(c.at[0], c.at[1]), toPlane(lon, lat));
 
-describe('the catalogue that ships: feed 000398', () => {
+describe('the pinned catalogue: feed 000398', () => {
   const result = build();
   const net = result.net;
   const index = decodeCrossings(result.wire, net);
@@ -53,7 +53,8 @@ describe('the catalogue that ships: feed 000398', () => {
   });
 
   it('writes what the CLI reads', async () => {
-    const out = await main({ core, network: 'test/fixtures/networks/zet-network-000398.json.gz', write: false, review: true, log: () => {} });
+    const out = await main({ core, network: 'test/fixtures/networks/zet-network-000398.json.gz',
+      previousPath: 'test/fixtures/crossings/catalogue-000398.json', write: false, review: true, log: () => {} });
     expect(out.text).toBe(committedText);
     for (const place of REVIEW_PLACES) expect(out.review).toContain(`== ${place.label}`);
   });
@@ -218,6 +219,11 @@ describe('the catalogue that ships: feed 000398', () => {
     const merge = build({ overrides: { ...overrides, merges: [{ at: [[16.3, 45.9], [15.962334, 45.799517]], reason: 'test' }] } });
     expect(merge.report.problems.join(' ')).toMatch(/picks no crossing/);
   });
+});
+
+it('rebuilds the served catalogue from the served network', async () => {
+  const out = await main({ core, write: false, log: () => {} });
+  expect(out.text).toBe(text('app/public/data/zet-crossings.json'));
 });
 
 describe('the same generator on feed 000396', () => {

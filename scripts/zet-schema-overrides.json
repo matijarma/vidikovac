@@ -88,6 +88,13 @@
     { "name": "Jukićeva", "reason": "Additional feed stop not labelled in the historical artwork; existing neighboring stops bracket its section." },
     { "name": "Koledovčina", "reason": "Additional feed stop not labelled in the historical artwork." },
     { "name": "Medveščak", "reason": "Additional feed platform absent from the original printed stops." },
-    { "name": "Vinogradska 3", "reason": "Additional feed platform not labelled in the historical artwork." }
+    { "name": "Vinogradska 3", "reason": "Additional feed platform not labelled in the historical artwork." },
+    { "name": "Ukrajinska", "reason": "Feed 000399: line 8 extends past the printed Zapruđe terminus on Sarajevska; the artwork has no stop circle for platforms 2116_3/2116_4." },
+    { "name": "Murati", "reason": "Feed 000399: line 8 extension beyond the printed diagram, platforms 2117_3/2117_4." },
+    { "name": "Kamenarka", "reason": "Feed 000399: new line 8 terminus beyond the printed diagram, platforms 2118_3/2118_4." },
+    { "name": "Sarajev.-Ukrajinska", "reason": "Bus stop 1465_24 near the new line 8 rails south of the printed diagram; no tram calls." },
+    { "name": "Sarajev.-Vatikanska", "reason": "Bus stops 1464_23/1464_24 near the new line 8 rails south of the printed diagram; no tram calls." },
+    { "name": "Sarajevska - Hrelić", "reason": "Bus stops 918_23/918_24 near the new line 8 rails south of the printed diagram; no tram calls." },
+    { "name": "Sarajevska-rotor", "reason": "Bus stop 1922_23 near the new line 8 rails south of the printed diagram; no tram calls." }
   ]
 }

@@ -254,12 +254,16 @@ These are assumptions to confirm on the VM before enabling `--publish`:
 - `gh api repos/matijarma/vidikovac/commits/<sha>/check-runs` reports a run named exactly `Workers Builds: vidikovac` within about 20 minutes, and its deploy reaches the static manifest and catalogue (60 s cache) well inside the gate's 10 minutes.
 - `scripts/check-transit-joins.mjs` exits 0 when joins are valid, run with no arguments from the clone root after the build; it then reads the last hour of recordings from R2 through `cf` (the rehearsal uses `--frames` and `--now` instead).
 
-## Observation release builder (version 2)
+## Observation release builder (version 3)
 
 `scripts/transit-builder-version.json` and the frozen runner's `BUILDER_VERSION`
 are changed together whenever builder behavior changes. The version enters the
 release identity and rebuild decision even when the source ZIP and horizon are
 unchanged. Reinstall the reviewed frozen runner when updating this version.
+
+Version 3 preserves the measured via point on a rail connector even when its
+bend falls within the simplification tolerance for drawn tracks. Feed 000399
+uses this at the Mihaljevac crossover.
 
 The builder runs canonical crossings immediately after the network, refuses
 all crossing-generation problems and graph mismatches, and builds the observation
