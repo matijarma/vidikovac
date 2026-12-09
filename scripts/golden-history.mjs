@@ -66,6 +66,7 @@ const bundle = await build({
 const mf = new Miniflare({
   modules: [{ type: 'ESModule', path: 'golden.mjs', contents: bundle.outputFiles[0].text }],
   compatibilityDate: '2026-07-01', compatibilityFlags: ['nodejs_compat'],
+  bindings: { DEPLOYMENT_MODE: 'live', HISTORY_CANONICAL_FROM: '1970-01-01' },
   durableObjects: { HISTORY_DO: { className: 'GoldenHistoryDO', useSQLite: true } },
   r2Buckets: ['RECORDINGS'],
 });

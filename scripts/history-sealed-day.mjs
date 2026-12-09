@@ -45,6 +45,8 @@ async function run(tree) {
     platform: 'browser', target: 'es2022', external: ['cloudflare:*', 'node:*'], logLevel: 'error', nodePaths: [join(repo, 'node_modules')] });
   const mf = new Miniflare({ modules: [{ type: 'ESModule', path: 'w.mjs', contents: bundle.outputFiles[0].text }],
     compatibilityDate: '2026-07-01', compatibilityFlags: ['nodejs_compat'],
+    // This is a sealed, already-active capture, never a production deployment or bootstrap rehearsal.
+    bindings: { DEPLOYMENT_MODE: 'live', HISTORY_CANONICAL_FROM: '1970-01-01' },
     durableObjects: { HISTORY_DO: { className: 'GoldenHistoryDO', useSQLite: true } }, r2Buckets: ['RECORDINGS'] });
   const call = async (path, body) => {
     const r = await mf.dispatchFetch('http://x' + path, body === undefined ? {} : { method: 'POST', body });
@@ -55,8 +57,12 @@ async function run(tree) {
     const months = new Set();
     for await (const line of createInterface({ input: createReadStream(DELIVERIES).pipe(createGunzip()), crlfDelay: Infinity })) {
       if (!line) continue;
-      months.add(JSON.parse(line).month);
-      await call('/deliver', line);
+      const { month, sequence } = JSON.parse(line);
+      months.add(month);
+      const receipt = await (await call('/deliver', line)).json();
+      // The legacy driver returns an array of split v1 imports; the rewritten one returns a single ACK.
+      if (!Array.isArray(receipt) && receipt?.accepted !== true && receipt?.duplicate !== true)
+        throw new Error(`sealed-day history shard refused ${month} delivery ${sequence}`);
     }
     // Two hours and seven hours after the last day with cells closes (2026-12-04, Zagreb): every wait is final,
     // then every day is rolled up and exported.
