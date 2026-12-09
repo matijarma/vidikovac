@@ -7,6 +7,7 @@
 // layout across the change.
 
 import { createHash } from 'node:crypto';
+import type { RelayProvenance } from './raw-relay';
 
 export const RECORDING_PREFIX = 'zet-rt';
 
@@ -41,6 +42,9 @@ export interface AcquisitionReceipt {
   nextFetchAtMs: number;
   retryAfterAtMs: number | null;
   artifactFeedVersion: string;
+  /** Fixed label distinguishes even failed relay reads from direct upstream acquisitions. */
+  acquisitionSource?: 'old-raw-relay';
+  relay?: RelayProvenance;
 }
 
 /** `zet-rt/capture/YYYY/MM/DD/<attemptedAtMs>-<seq>-<objectId>`, outside legacy day listings. */

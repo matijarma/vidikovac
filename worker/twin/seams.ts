@@ -11,11 +11,9 @@ import type { GraphNetwork } from '../../shared/motion/network';
 import type { TripIndex } from '../../shared/motion/trips';
 import type { Env } from '../env';
 import { upstreamFetchConditional } from '../feed/http';
-import { ZET_RT_URL } from '../feed/modules/zet-rt';
 import { loadZetRoutes, type ZetRoutes } from '../feed/modules/zet-routes';
 import { fetchDwellOverrides, fetchExpectIndex, fetchNetwork, fetchTripIndex, type DwellOverridesResult } from './assets';
 import { loadTransitRelease, type TransitReleaseState } from '../city/transit-release';
-import { upstreamUrl } from './poll';
 
 /** Fetches the feed, sending `If-None-Match` when an ETag is known; resolves
  *  to a 200 with bytes or a 304, throws on anything else. */
@@ -71,10 +69,10 @@ export function setTwinExpectSourceForTest(source: TwinExpectSource | null): voi
   expectOverride = source;
 }
 
-/** ZET's feed, or the replay server under APP_ENV=test with ZET_RT_URL set (poll.ts upstreamUrl). */
-export function twinUpstream(env?: Pick<Env, 'APP_ENV'> & { ZET_RT_URL?: string }): TwinUpstream {
-  const url = upstreamUrl(env, ZET_RT_URL);
-  return upstreamOverride ?? ((etag) => upstreamFetchConditional(url, etag));
+/** Direct frames are a fixture-only seam; production goes exclusively through RawRelay. */
+export function twinUpstream(env: Pick<Env, 'APP_ENV'> & { ZET_RT_URL?: string }): TwinUpstream {
+  if (env.APP_ENV !== 'test') throw new Error('direct realtime acquisition is disabled');
+  return upstreamOverride ?? ((etag) => upstreamFetchConditional(env.ZET_RT_URL?.trim() || 'http://127.0.0.1:9/gtfs-rt-protobuf', etag));
 }
 
 export function twinIndexSource(env: Env): TwinIndexSource {

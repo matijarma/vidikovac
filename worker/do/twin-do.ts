@@ -40,6 +40,7 @@ import type { GraphNetwork } from '../../shared/motion/network';
 import type { TripIndex } from '../../shared/motion/trips';
 import type { Env } from '../env';
 import { producersEnabled } from '../launch-state';
+import { RawRelay, rawRelayConfigured, type RelayRead } from '../twin/raw-relay';
 import type { ServerEvent, TwinTickDim } from '../../shared/metric-events';
 import type { FeedPayload } from '../feed/payload';
 import { type ZetRoutes } from '../feed/modules/zet-routes';
@@ -354,6 +355,7 @@ export class TwinDO extends DurableObject<Env> {
   private storageFailure: { sinceMs: number; reason: 'alarm' | 'sql'; error: string } | null = null;
   private lastAlarmAtMs = 0;
   private armedAtMs: number | null = null;
+  private readonly rawRelay = new RawRelay();
   private acquisitionOn = false;
   /** First permitted poll of this enabled/cold life; checkpoint restoration cannot move it earlier. */
   private acquisitionNotBeforeMs = 0;
@@ -767,7 +769,7 @@ export class TwinDO extends DurableObject<Env> {
   /** POST /api/admin/twin/acquisition: stop or resume polling ZET. The alarm keeps ageing what the twin holds. */
   setAcquisition(on: boolean): { on: boolean } {
     // Do not leave a queued enable behind during migration: the later live build still needs an explicit enable.
-    const enabled = on && producersEnabled(this.env);
+    const enabled = on && producersEnabled(this.env) && (this.env.APP_ENV === 'test' || rawRelayConfigured(this.env));
     metaSet(this.ctx.storage.sql, ACQUISITION_KEY, enabled ? 'on' : 'off');
     this.acquisitionOn = enabled;
     this.acquisitionNotBeforeMs = enabled ? phaseAlignUp(this.now(), this.phaseMs, this.intervalMs) : 0;
@@ -960,27 +962,43 @@ export class TwinDO extends DurableObject<Env> {
     const etag = this.collector.forceUnconditional ? null : (this.state ?? this.savedState)?.etag ?? null;
     const attemptedAt = this.now();
     this.collector.poll = beginPoll(this.collector.poll, attemptedAt, this.phaseMs, this.intervalMs);
-    let response: Response;
+    const useRelay = this.env.APP_ENV !== 'test';
+    let relay: RelayRead | null = null;
+    let responseEtag: string | null = null;
     let bytes: Uint8Array | undefined;
     let responseAt: number | null = null;
     let receivedAt: number | null = null;
     let status: number | null = null;
     try {
       this.requestActive = true;
-      response = await twinUpstream(this.env)(etag);
-      responseAt = this.now();
-      status = response.status;
-      if (!response.ok && status !== 304) throw new UpstreamError(`upstream ${status} ${response.statusText}`, {
-        kind: 'http', status, retryAfterAtMs: parseRetryAfter(response.headers.get('retry-after'), responseAt), attemptedAtMs: attemptedAt, receivedAtMs: responseAt });
-      // A header is not a complete response. Body failures must continue
-      // the existing failure streak rather than reset it to 30 s each time.
-      this.collector.poll = { ...this.collector.poll, lastResponseAtMs: responseAt, lastHttpStatus: status };
-      if (status !== 304) {
-        bytes = new Uint8Array(await response.arrayBuffer());
-        receivedAt = this.now();
-        this.collector.lastReceivedAtMs = receivedAt;
+      if (useRelay) {
+        relay = await this.rawRelay.read(this.env, etag, () => this.now());
+        responseAt = relay.responseAtMs;
+        status = relay.status;
+        if (!relay.fresh) throw new UpstreamError('relay source unavailable: stale evidence', {
+          kind: 'http', status: 503, retryAfterAtMs: null, attemptedAtMs: attemptedAt, receivedAtMs: relay.receivedAtMs });
+        responseEtag = relay.etag;
+        bytes = relay.bytes;
+        if (relay.status === 200) receivedAt = relay.receivedAtMs;
+      } else {
+        const response = await twinUpstream(this.env)(etag);
+        responseAt = this.now();
+        status = response.status;
+        responseEtag = response.headers.get('etag');
+        if (!response.ok && status !== 304) throw new UpstreamError(`upstream ${status} ${response.statusText}`, {
+          kind: 'http', status, retryAfterAtMs: parseRetryAfter(response.headers.get('retry-after'), responseAt), attemptedAtMs: attemptedAt, receivedAtMs: responseAt });
+        // A header is not a complete response. Body failures must continue the existing failure streak.
+        this.collector.poll = { ...this.collector.poll, lastResponseAtMs: responseAt, lastHttpStatus: status };
+        if (status !== 304) {
+          bytes = new Uint8Array(await response.arrayBuffer());
+          receivedAt = this.now();
+        }
       }
-      this.collector.poll = pollSucceeded(this.collector.poll, status, receivedAt ?? responseAt, this.phaseMs, this.intervalMs);
+      if (receivedAt !== null) this.collector.lastReceivedAtMs = receivedAt;
+      this.collector.poll = pollSucceeded(this.collector.poll, status, relay?.receivedAtMs ?? receivedAt ?? responseAt, this.phaseMs, this.intervalMs);
+      // Poll scheduling sees the NEW clock; the source-success stamp stays on the original OLD receipt,
+      // including on repeated 200 and 304 responses. It must not make stale evidence look newly acquired.
+      if (relay) this.collector.poll.lastHttpSuccessAtMs = relay.provenance.originalReceipt.receivedAtMs;
       this.requestActive = false;
     } catch (error) {
       this.requestActive = false;
@@ -995,7 +1013,8 @@ export class TwinDO extends DurableObject<Env> {
       if ((httpStatus === 429 || httpStatus === 503) && failure?.retryAfterAtMs != null) this.count('twin_poll_backoff', String(httpStatus));
       this.capture({ version: 1, sourceObjectId: this.ctx.id.toString(), sequence: this.collector.poll.sequence,
         attemptedAtMs: attemptedAt, responseAtMs: httpStatus === null ? responseAt : at, receivedAtMs: null, httpStatus: httpStatus ?? status,
-        outcome, nextFetchAtMs: this.collector.poll.nextFetchAtMs, retryAfterAtMs: this.collector.poll.retryAfterAtMs, artifactFeedVersion: FEED_VERSION });
+        outcome, nextFetchAtMs: this.collector.poll.nextFetchAtMs, retryAfterAtMs: this.collector.poll.retryAfterAtMs, artifactFeedVersion: FEED_VERSION,
+        ...(useRelay ? { acquisitionSource: 'old-raw-relay', ...(relay ? { relay: relay.provenance } : {}) } : {}) });
       const aged = await this.ageSafely();
       this.record({ headerSec: this.state?.headerTs ?? null, outcome: aged ? 'aged' : 'engine_error', processedAtMs: this.now(), publishedAtMs: this.collector.lastPublishedAtMs, accepted: false }, null);
       return this.finish({ ...this.baseline('error', cold), recorded: 'batched', ...(aged ? { evicted: aged.evicted, vehicles: Object.keys(aged.state.tracks).length } : {}) });
@@ -1004,11 +1023,12 @@ export class TwinDO extends DurableObject<Env> {
     this.count('twin_acquisition', status === 304 ? 'not_modified' : 'http_success', String(status));
     this.capture({ version: 1, sourceObjectId: this.ctx.id.toString(), sequence: this.collector.poll.sequence,
       attemptedAtMs: attemptedAt, responseAtMs: responseAt, receivedAtMs: receivedAt, httpStatus: status,
-      outcome: this.collector.poll.lastOutcome, nextFetchAtMs: this.collector.poll.nextFetchAtMs, retryAfterAtMs: null, artifactFeedVersion: FEED_VERSION }, bytes);
+      outcome: this.collector.poll.lastOutcome, nextFetchAtMs: this.collector.poll.nextFetchAtMs, retryAfterAtMs: null, artifactFeedVersion: FEED_VERSION,
+      ...(relay ? { acquisitionSource: 'old-raw-relay', relay: relay.provenance } : {}) }, bytes);
     let decoded: ReturnType<typeof decodeFeed> | null = null;
     if (bytes) {
       try {
-        decoded = decodeFeed(bytes);
+        decoded = relay?.decoded ?? decodeFeed(bytes);
         if (decoded.headerTs === null) throw new Error('missing-feed-header-timestamp');
         this.collector.lastObservedHeaderSec = decoded.headerTs;
       } catch (error) {
@@ -1023,6 +1043,19 @@ export class TwinDO extends DurableObject<Env> {
     try {
       if (!this.state) await this.restore();
       await this.ensureAssets(this.now(), cold);
+      const routes = await twinRoutes();
+      // Evidence must still be usable at issuance, not just before asynchronous asset loading.
+      const relayMismatch = relay && (this.transitRelease?.mode !== 'release'
+        || this.transitRelease.release.feedVersion !== relay.provenance.originalReceipt.artifactFeedVersion
+        || !transitReleaseId(this.transitRelease, this.index, this.net));
+      if (relay && (relayMismatch || this.now() > relay.usableUntilMs)) {
+        this.collector.forceUnconditional = true; // Reconsider the frame after a compatible release is loaded.
+        const aged = await this.ageSafely();
+        this.record({ headerSec: relay.provenance.sourceHeaderSec, outcome: relayMismatch ? 'relay-release-mismatch' : 'relay-stale-at-issuance',
+          processedAtMs: this.now(), publishedAtMs: this.collector.lastPublishedAtMs, accepted: false }, null);
+        return this.finish({ ...this.baseline(relayMismatch ? 'stale_index' : 'deferred', cold), recorded: 'batched',
+          ...(aged ? { evicted: aged.evicted, vehicles: Object.keys(aged.state.tracks).length } : {}) });
+      }
       const header = decoded?.headerTs ?? null;
       // Only the archival eligibility uses this earlier header value.
       const priorHeader = this.state?.headerTs ?? null;
@@ -1030,7 +1063,6 @@ export class TwinDO extends DurableObject<Env> {
         && (priorHeader === null || header >= priorHeader) && header * 1000 <= this.now() + FUTURE_TOLERANCE_S * 1000) {
         legacyKey = legacyFrameKey(header);
       }
-      const routes = await twinRoutes();
       // Dependencies are settled. Select the newest state/clock and decide
       // and advance synchronously, so an ageing tick cannot be overwritten.
       const previous = this.state ?? emptyState();
@@ -1039,7 +1071,7 @@ export class TwinDO extends DurableObject<Env> {
         : previous.headerTs !== null && header < previous.headerTs ? 'regressed'
           : header * 1000 > nowMs + FUTURE_TOLERANCE_S * 1000 ? 'future' : null;
       const unchanged = decoded === null || header === previous.headerTs;
-      const result = this.advance({ ...previous, etag: refused ? previous.etag : response.headers.get('etag') ?? previous.etag },
+      const result = this.advance({ ...previous, etag: refused ? previous.etag : responseEtag ?? previous.etag },
         refused || unchanged ? null : decoded, nowMs, routes, receivedAt);
       const publishedAt = result.publishedAtMs;
       const accepted = decoded !== null && refused === null && !unchanged;

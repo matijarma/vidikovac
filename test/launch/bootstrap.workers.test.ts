@@ -52,6 +52,19 @@ describe('production bootstrap barrier', () => {
     expect(urls).toEqual(['http://127.0.0.1:9/gtfs-rt-protobuf']);
   });
 
+  it('cannot enable production acquisition without the OLD relay identity', async () => {
+    const requests = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 503 }));
+    const twin = twinStub(BASE, `relay-unconfigured-${++seq}`);
+    await runInDurableObject(twin, (instance: TwinDO) => {
+      const target = instance as unknown as { env: LaunchEnv };
+      target.env = { ...target.env, APP_ENV: 'production', DEPLOYMENT_MODE: 'live' };
+      vi.spyOn(instance, 'now').mockReturnValue(Date.parse('2030-01-01T00:00:05Z'));
+    });
+    expect(await twin.setAcquisition(true)).toEqual({ on: false });
+    await twin.tick();
+    expect(requests).not.toHaveBeenCalled();
+  });
+
   it('keeps a cold public twin request, direct tick and queued alarm from acquiring or writing recordings', async () => {
     let requests = 0;
     setTwinUpstreamForTest(async () => { requests++; return new Response(null, { status: 304 }); });

@@ -1774,7 +1774,10 @@ class CfCliContract(unittest.TestCase):
             root = Path(d)
             (root / 'home').mkdir()
             env = {'PATH': os.pathsep.join({str(Path(shutil.which('cf')).parent), str(Path(shutil.which('node')).parent), '/usr/bin', '/bin'}),
-                   'HOME': str(root / 'home'), 'CF_SEND_TELEMETRY': 'false', 'NO_COLOR': '1'}
+                   'HOME': str(root / 'home'), 'CF_SEND_TELEMETRY': 'false', 'NO_COLOR': '1',
+                   # The offline R2 roundtrip does not exercise dev-registry watching. Avoid shared-host
+                   # inotify exhaustion in the CLI's otherwise unrelated Miniflare registry watcher.
+                   'CHOKIDAR_USEPOLLING': '1'}
             local = ['--local', '--persist-to', str(root / 'persist')]
             commands, t = tm.Commands(env), tm.Target()
             body = json.dumps({'schema': 1, 'bytes': [0, 1, 2]}).encode()

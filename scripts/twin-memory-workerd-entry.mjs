@@ -70,9 +70,10 @@ export class MemoryTwin extends TwinDO {
     ctx.storage.setAlarm = async (at) => { alarmAt = typeof at === 'number' ? at : at.getTime(); };
     ctx.storage.getAlarm = async () => alarmAt;
     ctx.storage.deleteAlarm = async () => { alarmAt = null; };
-    super(ctx, env);
+    const fixtureEnv = { ...env, APP_ENV: 'test' };
+    super(ctx, fixtureEnv);
     this.env = {
-      ...env,
+      ...fixtureEnv,
       DEPLOYMENT_MODE: 'live',
       HISTORY_CANONICAL_FROM: '1970-01-01',
       RECORDINGS: bucket,

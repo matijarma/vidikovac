@@ -199,7 +199,7 @@ export async function runDay(options) {
 
   const phase = (frames[0][0] * 1000 + AVAILABLE_AFTER_MS) % TICK_MS;
   const env = {
-    APP_ENV: 'production', DEPLOYMENT_MODE: 'live', HISTORY_CANONICAL_FROM: '1970-01-01',
+    APP_ENV: 'test', DEPLOYMENT_MODE: 'live', HISTORY_CANONICAL_FROM: '1970-01-01',
     ASSETS, RECORDINGS, METRICS_DO, HISTORY_DO,
     CF_VERSION_METADATA: { id: 'f9-twin-memory', tag: '', timestamp: '' },
     ZET_POLL_PHASE_MS: String(phase),
