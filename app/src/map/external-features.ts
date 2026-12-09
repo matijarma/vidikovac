@@ -1,7 +1,8 @@
 // Named static sources belong to the lazy map renderer. The public API is
 // re-exported by city-map for pure callers, but startup imports no renderer.
 import { toLonLat } from '../../../shared/motion/geo';
-import { mainShapes, type Network } from '../../../shared/motion/network';
+import { mainShapes, type GraphNetwork, type Network } from '../../../shared/motion/network';
+import { LOOP_PATH_DIRECTION } from '../../../shared/motion/schema';
 import { vetExternal, vetExternalMap } from '../../../shared/kiosk/external-text-boundary';
 import { ROUTE_TYPE_BUS, ROUTE_TYPE_TRAM } from '../motion/schematic';
 import { vehicleKind } from './vehicle-mark';
@@ -109,12 +110,22 @@ export function stopsToGeoJson(net: Network): StopFeatureCollection {
     return { stop, routes, lines, tram: types.includes(ROUTE_TYPE_TRAM), bus: types.includes(ROUTE_TYPE_BUS) };
   });
   const labelled = new Map<string, { id: string; rank: number }>();
+  // Geometry stays useful for the route styling, not for claiming a bus stop has tram service.
+  const paths = (net as Partial<GraphNetwork>).paths;
+  const servedTram = paths?.some(path => path.served !== undefined) ? new Set<string>() : null;
+  if (servedTram && paths) for (const path of paths) {
+    if (path.direction === LOOP_PATH_DIRECTION || net.routes.get(path.route)?.type !== ROUTE_TYPE_TRAM) continue;
+    for (const { stop } of path.served ?? []) {
+      const platform = net.stops[stop];
+      if (platform) servedTram.add(platform.id);
+    }
+  }
   const interchange = new Map<string, { tram: boolean; terminal: boolean }>();
   for (const { stop, routes, tram } of rows) {
     const best = labelled.get(stop.name);
     if (!best || routes.length > best.rank || (routes.length === best.rank && stop.id < best.id)) labelled.set(stop.name, { id: stop.id, rank: routes.length });
     const seen = interchange.get(stop.name) ?? { tram: false, terminal: false };
-    interchange.set(stop.name, { tram: seen.tram || tram, terminal: seen.terminal || stop.terminal });
+    interchange.set(stop.name, { tram: seen.tram || (servedTram?.has(stop.id) ?? tram), terminal: seen.terminal || stop.terminal });
   }
   const built: StopFeatureCollection = {
     type: 'FeatureCollection',

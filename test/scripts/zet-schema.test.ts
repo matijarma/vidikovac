@@ -87,7 +87,8 @@ describe('the ZET artwork build', () => {
     }
     const names = new Set(schema.stops.map((s: any) => s.name));
     const unassigned = [...new Set(net.stops.filter(s => s.onEdge?.length).map(s => s.name))].filter(name => !names.has(name));
-    expect(unassigned.every(name => overrides.unmapped.some((entry: any) => (typeof entry === 'string' ? entry : entry.name) === name))).toBe(true);
+    const unexpected = unassigned.filter(name => !overrides.unmapped.some((entry: any) => (typeof entry === 'string' ? entry : entry.name) === name));
+    expect(unexpected.sort()).toEqual([]);
     for (const line of schema.lines) {
       expect(line.pts.every(([x, y]: number[]) => Number.isFinite(x) && Number.isFinite(y) && x >= 0 && y >= 0 && x <= schema.box[0] && y <= schema.box[1])).toBe(true);
       expect(line.stops.every((s: any, i: number) => i === 0 || s.u >= line.stops[i - 1].u)).toBe(true);

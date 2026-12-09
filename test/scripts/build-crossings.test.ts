@@ -34,13 +34,19 @@ const net398Wire = fixture('zet-network-000398.json.gz');
 const net396Wire = fixture('zet-network-000396.json.gz');
 const streetsWire = JSON.parse(text('app/public/data/streets-geo.json'));
 const overrides = JSON.parse(text('scripts/crossings-overrides.json')) as CrossingsOverrides;
-const committedText = text('app/public/data/zet-crossings.json');
+const fixtureCatalogue = 'test/fixtures/crossings/catalogue-000398.json';
+const committedText = text(fixtureCatalogue);
 const committed = JSON.parse(committedText) as CrossingsWire;
 const build = (extra: { network?: unknown; previous?: unknown; streets?: unknown; overrides?: CrossingsOverrides } = {}) =>
   buildCrossings({ network: net398Wire, streets: streetsWire, overrides, previous: committed, ...extra });
 const near = (c: { at: [number, number] }, lon: number, lat: number) => dist(toPlane(c.at[0], c.at[1]), toPlane(lon, lat));
 
-describe('the catalogue that ships: feed 000398', () => {
+it('rebuilds the served network and its own crossing catalogue byte for byte', async () => {
+  const built = await main({ core, write: false, log: () => {} });
+  expect(built.text).toBe(text('app/public/data/zet-crossings.json'));
+});
+
+describe('the paired feed-000398 crossing fixture', () => {
   const result = build();
   const net = result.net;
   const index = decodeCrossings(result.wire, net);
@@ -53,7 +59,7 @@ describe('the catalogue that ships: feed 000398', () => {
   });
 
   it('writes what the CLI reads', async () => {
-    const out = await main({ core, network: 'test/fixtures/networks/zet-network-000398.json.gz', write: false, review: true, log: () => {} });
+    const out = await main({ core, network: 'test/fixtures/networks/zet-network-000398.json.gz', previousPath: fixtureCatalogue, write: false, review: true, log: () => {} });
     expect(out.text).toBe(committedText);
     for (const place of REVIEW_PLACES) expect(out.review).toContain(`== ${place.label}`);
   });

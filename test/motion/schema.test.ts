@@ -33,6 +33,22 @@ function artwork(): RawSchema {
   };
 }
 
+it('does not pin a tram to a drawn stop while it is on an undrawn served extension', () => {
+  const schema = decodeSchema(artwork());
+  const spec: SynthSpec = {
+    edges: [{ from: 0, to: 1, pts: straight(0, 1400) }],
+    routes: [{ id: '1', type: 0, paths: [{ id: 'extended', direction: 0, edges: [0], served: ['a', 'b', 'c', 'd'] }] }],
+    stops: [{ id: 'a', name: 'A', edge: 0, s: 100 }, { id: 'b', name: 'B', edge: 0, s: 400 },
+      { id: 'c', name: 'C', edge: 0, s: 800 }, { id: 'd', name: 'Off the artwork', edge: 0, s: 1200 }],
+  };
+  const net = syntheticNetwork(spec);
+  const placer = createSchemaPlacer(schema, net);
+  expect(placer.place(0, 800)).toMatchObject({ x: 110, y: 120 });
+  expect(placer.place(0, 900)).toBeNull();
+  expect(placer.place(0, 1200)).toBeNull();
+  expect(net.toPathPoint(0, 1200)).toEqual({ x: 1200, y: 0 }); // Geographic placement still exists.
+});
+
 it('places stop occurrences on forward/reverse legs, clamps termini, uses trackless chords and rejects unplaceable motion', () => {
   const raw = artwork();
   const unchanged = JSON.stringify(raw);

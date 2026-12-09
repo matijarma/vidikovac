@@ -114,9 +114,13 @@ describe('compact schematic markers', () => {
     const used = new Set<string>(), drawn: Drawn[] = [];
     net.paths.forEach((path, index) => {
       const key = `${path.route}:${path.direction}`;
-      if (used.has(key) || !schema.lines.some(l => l.route === path.route && !l.night) || !matchSchemaPath(schema, net, index).placeable) return;
+      if (used.has(key) || !schema.lines.some(l => l.route === path.route && !l.night)) return;
+      const match = matchSchemaPath(schema, net, index);
+      if (!match.placeable) return;
       used.add(key);
-      for (let n = 0; n < 6; n++) drawn.push(tram({ id: `${key}:${n}`, routeId: path.route, path: index, s: path.len * ((n + .2 + (index % 7) / 10) / 6) }));
+      // Exercise marker density on the artwork, not the undrawn ends of a geographic route.
+      const start = match.stops[0]!.s, end = match.stops.at(-1)!.s;
+      for (let n = 0; n < 6; n++) drawn.push(tram({ id: `${key}:${n}`, routeId: path.route, path: index, s: start + (end - start) * ((n + .2 + (index % 7) / 10) / 6) }));
     });
     const marks = schemaVehicleMarks(createSchemaPlacer(schema, net), drawn, { ...viewport, scale: .3935608369, x: -12, y: 150 });
     expect(marks).toHaveLength(180);

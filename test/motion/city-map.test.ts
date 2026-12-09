@@ -1977,7 +1977,12 @@ describe('tram interchanges on the stop features (Ruling 30)', () => {
   it('picks a set the size of a city window, not of a timetable', () => {
     const hubs = new Set(features.filter((f) => f.properties.tramInterchange).map((f) => f.properties.name));
     const tramNames = new Set(features.filter((f) => f.properties.tram).map((f) => f.properties.name));
-    expect(hubs.size).toBe(29);
+    const hubCount = NET.feedVersion === '000399' ? 30 : pinFor(NET.feedVersion, { '000396': 29, '000398': 29 });
+    if (hubCount !== undefined) expect(hubs.size).toBe(hubCount);
+    if (NET.feedVersion === '000399') {
+      expect(flagOf('Kamenarka')).toBe(true); // The newly served line 8 terminus.
+      expect(flagOf('Sarajevska-rotor')).toBe(false); // Only a bus calls; nearby tracks are not service.
+    }
     // The reduction is the point: the ranked reading named 41 and every
     // tram-served name is over a hundred.
     expect(tramNames.size).toBeGreaterThan(100);

@@ -467,8 +467,11 @@ export async function goldenTwin(
 
 /** The published payload's digest: the wire less the collector's own health block. */
 export function payloadDigest(payload: unknown): string {
-  const copy = structuredClone(payload) as { sources?: { zet?: Record<string, unknown> } } | null;
+  const copy = structuredClone(payload) as { sources?: { zet?: Record<string, unknown> }; items?: { motion?: { builtAt?: string } }[] } | null;
   if (copy?.sources?.zet) delete copy.sources.zet.collector;
+  // The capture was taken with 000398's build stamp. Replaying it must not depend on
+  // today's deployed asset timestamp; every other motion field remains in the byte comparison.
+  for (const item of copy?.items ?? []) if (typeof item.motion?.builtAt === 'string') item.motion.builtAt = '2026-11-26T11:01:12.000Z';
   return sha256(JSON.stringify(copy));
 }
 

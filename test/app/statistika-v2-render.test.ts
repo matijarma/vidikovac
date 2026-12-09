@@ -778,11 +778,14 @@ function fixtureAnswer(shape: 'ready' | 'insufficient' | 'collecting' = 'ready',
 describe('the controller', () => {
   let page: PageController | null = null;
   beforeEach(() => {
+    // Controller fixtures need a day with service already underway, not the actual wall clock at midnight.
+    vi.spyOn(Date, 'now').mockReturnValue(FIXTURE_NOW);
     document.body.innerHTML = BODY;
   });
   afterEach(() => {
     page?.stop();
     page = null;
+    vi.restoreAllMocks();
     history.replaceState(null, '', '/');
   });
 

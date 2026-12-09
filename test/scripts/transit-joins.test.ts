@@ -172,7 +172,7 @@ describe('transit release join gate outcomes', () => {
     quiet();
     const mismatch = await run([...now, '--report', 'r.json'], { root: candidate({ motion: { tripsSha256: 'f'.repeat(64) } }), cf: () => [] });
     expect(mismatch).toMatchObject({ code: 1, report: { outcome: 'candidate-inconsistent', reason: 'candidate-trip-index-hash-mismatch' } });
-    const otherFeed = await run([...now, '--report', 'r.json'], { root: candidate({ feedVersion: '000399' }), cf: () => [] });
+    const otherFeed = await run([...now, '--report', 'r.json'], { root: candidate({ feedVersion: 'fixture-feed-that-is-not-deployed' }), cf: () => [] });
     expect(otherFeed).toMatchObject({ code: 1, report: { outcome: 'candidate-inconsistent', reason: 'candidate-feed-version-mismatch' } });
     expect(await run(['--bogus', 'x'], { root: candidate(), cf: () => [] })).toMatchObject({ code: 2, report: { outcome: 'usage' } });
   });
@@ -347,7 +347,10 @@ describe('source-unscheduled reports and the deployed release (D11)', () => {
     const committed = resolve(import.meta.dirname, '../../app/public/data/zet-trips.json');
     const index = JSON.parse(readFileSync(committed, 'utf8')) as { feedVersion: string; builtAt: string };
     const { decodeTripIndex } = await import('../../shared/motion/trips');
-    const known = [...decodeTripIndex(index).tripsById.keys()].slice(0, 3);
+    const tripsById = decodeTripIndex(index).tripsById;
+    const known = [...tripsById.keys()].slice(0, 3);
+    const unscheduled = 'fixture_not_in_candidate_or_source';
+    expect(tripsById.has(unscheduled)).toBe(false);
     const root = mkdtempSync(join(tmpdir(), 'join-d11-')); repos.push(root);
     mkdirSync(join(root, 'app/public/data'), { recursive: true });
     copyFileSync(committed, join(root, 'app/public/data/zet-trips.json'));
@@ -356,18 +359,18 @@ describe('source-unscheduled reports and the deployed release (D11)', () => {
       sourceZipSha256: createHash('sha256').update(zip).digest('hex'), motion: { tripsSha256: createHash('sha256').update(readFileSync(committed)).digest('hex') } };
     writeFileSync(join(root, 'app/public/data/transit-release.json'), JSON.stringify(manifest));
     const framesDir = join(root, 'frames'); mkdirSync(framesDir);
-    const nowIso = '2026-11-28T04:00:00.000Z', end = Date.parse(nowIso) / 1000;
+    const nowIso = new Date(Date.parse(index.builtAt) + 12 * 60_000).toISOString(), end = Math.floor(Date.parse(nowIso) / 1000);
     for (let k = 0; k < 12; k++) {
       const at = end - 5 - (11 - k) * 60;
       const entity = [...known.flatMap((trip, t) => Array.from({ length: 4 }, (_, i) => vehicle(`v${t}-${i}`, trip, String(6 + t), at - 3))),
-        ...(k < 2 ? [vehicle('ghost', '0_15_701_7_10016', '7', at - 3)] : [])];
+        ...(k < 2 ? [vehicle('ghost', unscheduled, '7', at - 3)] : [])];
       writeFileSync(join(framesDir, `${at}.pb`), Gtfs.transit_realtime.FeedMessage.encode(Gtfs.transit_realtime.FeedMessage.fromObject({ header: { gtfsRealtimeVersion: '2.0', timestamp: at }, entity })).finish());
     }
     const args = ['--source', zipPath, '--frames', framesDir, '--now', nowIso, '--report', 'r.json'];
     // First activation: no git work tree, so no deployed release to compare with.
     const firstRun = await run(args, { root });
     expect(firstRun).toMatchObject({ code: 0, report: { outcome: 'pass', deployed: null, eligible: 144, joined: 144, sourceArchive: manifest.sourceZipSha256,
-      sourceUnscheduled: { reports: 2, trips: [{ trip: '0_15_701_7_10016', reports: 2 }] } } });
+      sourceUnscheduled: { reports: 2, trips: [{ trip: unscheduled, reports: 2 }] } } });
     // A clone whose HEAD carries a release: compared, equal, still a pass.
     const git = (...a: string[]) => execFileSync('git', ['-C', root, ...a], { stdio: 'pipe' });
     git('init', '-q'); git('add', 'app/public/data'); git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'deployed');

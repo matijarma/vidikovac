@@ -31,6 +31,7 @@ import {
   TERMINUS_TRIM_STOPS,
   buildNetwork,
   buildRailGraph,
+  connectorsForFeed,
   decodeEdgeChain,
   decodeStopOn,
   decodeStopOnEdge,
@@ -744,7 +745,7 @@ describe('the committed artefact', () => {
     const parsed = JSON.parse(readFileSync(artefactPath).toString('utf8'));
     const net = decodeNetwork(parsed);
     const overrides = JSON.parse(readFileSync(resolve(process.cwd(), 'scripts/gtfs-shapes-overrides.json'), 'utf8'));
-    const connectors = overrides.connectors as { from: [number, number]; to: [number, number]; via?: [number, number]; routes: string[]; reason: string }[];
+    const connectors = connectorsForFeed(overrides.connectors, net.feedVersion);
     // Three joints (Glavni kolodvor, the Mihaljevac loop's top, a Dubrava
     // joint) and, per decision 25, the Tuđmana turn for line 1 and thirteen
     // terminus turns the shapes stop short of; rail round 2 adds the Zapruđe
@@ -752,8 +753,8 @@ describe('the committed artefact', () => {
     // draws the Glavni kolodvor and Tuđmana turns and the Kvaternikov trg
     // crossover of line 13 in its own shapes, and the build refuses a
     // connector no path runs, so those three left the file: 15.
-    expect(connectors.length).toBe(15);
-    expect(connectors.filter((c) => c.via).length).toBe(10);
+    const expected = net.feedVersion === '000399' ? [16, 11] : pinFor(net.feedVersion, { '000396': [15, 10], '000398': [15, 10] });
+    if (expected) expect([connectors.length, connectors.filter((c) => c.via).length]).toEqual(expected);
     const near = (p: { x: number; y: number }, point: [number, number]) => {
       const [lon, lat] = toLonLat(p);
       const a = toMetres(lon, lat);
@@ -936,12 +937,13 @@ describe('the committed artefact', () => {
       return Math.hypot(a.x - b.x, a.y - b.y) <= CONNECTOR_SNAP_METRES;
     };
     const connectorEdges = new Set<number>();
-    for (const c of overrides.connectors as { from: [number, number]; to: [number, number] }[]) {
+    const connectors = connectorsForFeed(overrides.connectors, net.feedVersion);
+    for (const c of connectors) {
       net.edges.forEach((edge, idx) => {
         if (nearPoint(edge.pts[0], c.from) && nearPoint(edge.pts[edge.pts.length - 1], c.to)) connectorEdges.add(idx);
       });
     }
-    expect(connectorEdges.size).toBe(overrides.connectors.length);
+    expect(connectorEdges.size).toBe(connectors.length);
     const usable = (e: number, L: string, F: string) =>
       !connectorEdges.has(e) || net.edges[e].pts.some((q) => Math.hypot(q.x - at(L).x, q.y - at(L).y) <= CONNECTOR_MAX_METRES || Math.hypot(q.x - at(F).x, q.y - at(F).y) <= CONNECTOR_MAX_METRES);
     /** Cheapest interior cost from the end of edge `from` to every node within the cap, over the edges a loop from L to F may run. */
@@ -1372,6 +1374,15 @@ function makeConnectorZip(): Uint8Array {
 }
 
 describe('a connector the overrides file names', () => {
+  it('uses a feed-specific connector endpoint without accepting an incorrect one on another feed', async () => {
+    const connectors = [{ ...CN_CONNECTOR, from: cnPoint([150, 40]), byFeed: { '000123': { from: CN_CONNECTOR.from } } }];
+    const net = await buildNetwork(makeConnectorZip(), { diagramBusCount: 0, overrides: { connectors } });
+    expect(net.report.connectors[0]).toMatchObject({ from: CN_CONNECTOR.from, edge: 4 });
+    const foreign = [{ ...connectors[0], byFeed: { '000124': { from: CN_CONNECTOR.from } } }];
+    await expect(buildNetwork(makeConnectorZip(), { diagramBusCount: 0, overrides: { connectors: foreign } }))
+      .rejects.toThrow(/no node\(s\) where an edge ends/);
+  });
+
   it('joins two tracks that end and start metres apart, so a pattern turning there routes in one hop, and refuses a connector that matches no node, runs no path or carries a line it does not name', async () => {
     // Without it the pattern runs the bypass, and the build refuses the leg.
     await expect(buildNetwork(makeConnectorZip(), { diagramBusCount: 0 })).rejects.toThrow(/Zapadno -> Sjeverno.*gtfs-shapes-overrides\.json/s);

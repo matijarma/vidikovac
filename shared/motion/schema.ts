@@ -486,7 +486,7 @@ function loopEntry(line: SchemaLine, net: GraphNetwork, path: GraphNetwork['path
 
 /** Cached stop brackets, including cached rejection of unplaceable paths. */
 export function createSchemaPlacer(schema: Schema, net: GraphNetwork): SchemaPlacer {
-  const cache = new Map<number, { match: SchemaPathMatch; positions: number[] }>();
+  const cache = new Map<number, { match: SchemaPathMatch; positions: number[]; undrawnBefore: boolean; undrawnAfter: boolean }>();
   const loops = new Map<number, SchemaPlacement | null>();
   return {
     place(pathIdx, s) {
@@ -500,12 +500,19 @@ export function createSchemaPlacer(schema: Schema, net: GraphNetwork): SchemaPla
       let cached = cache.get(pathIdx);
       if (!cached) {
         const match = matchSchemaPath(schema, net, pathIdx);
-        cached = { match, positions: match.line ? diagramPositions(match.line) : [] };
+        const served = net.paths[pathIdx].served;
+        const first = served?.[0], last = served?.at(-1);
+        const notPrinted = (stop: number): boolean => !match.line?.stops.some(item => item.name === net.stops[stop]?.name);
+        // Clamp normal termini as before; only explicit unmapped service beyond an edge is an undrawn extension.
+        cached = { match, positions: match.line ? diagramPositions(match.line) : [],
+          undrawnBefore: first !== undefined && first.s < (match.stops[0]?.s ?? -Infinity) && notPrinted(first.stop),
+          undrawnAfter: last !== undefined && last.s > (match.stops.at(-1)?.s ?? Infinity) && notPrinted(last.stop) };
         cache.set(pathIdx, cached);
       }
       const { match, positions } = cached;
       if (!match.placeable || !match.line) return null;
       const { stops, line } = match;
+      if ((cached.undrawnBefore && s < stops[0].s) || (cached.undrawnAfter && s > stops[stops.length - 1].s)) return null;
       // Upper bound selects the outgoing leg at an exact turning stop.
       let lo = 0;
       let hi = stops.length;

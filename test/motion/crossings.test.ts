@@ -24,10 +24,8 @@ import { straight, syntheticNetwork, type SynthSpec } from './synthetic-network'
 // Lane D1: one record per physical crossing, and a lookup from a place on a
 // path to the one traversal of a crossing it belongs to (what lets a learner
 // count at most one wait per crossing traversal). These tests hold the
-// lookup to hand-built geometry first, then to the catalogue that ships,
-// decoded against the feed-000398 network it was cut from (a frozen copy in
-// test/fixtures/networks: the branch still serves 000396 until the W2
-// release brings 000398).
+// lookup to hand-built geometry and to the paired 000398 fixture. The deployed
+// network/catalogue pair is checked separately and may change with the timetable.
 
 /** A street running east (edges 0 -> 1 -> 2) with a junction at x = 500
  *  (node 1, a branch north: edge 3) and a second one 30 m on at x = 530
@@ -218,20 +216,27 @@ describe('crossing traversals on hand-built geometry', () => {
   });
 });
 
-describe('the catalogue that ships, on the feed-000398 network', () => {
+const readJSON = (path: string) => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
+
+it('the deployed crossing catalogue decodes against its deployed graph and names the served release identity', () => {
+  const net = decodeNetwork(readJSON('../../app/public/data/zet-network.json'));
+  const wire = readJSON('../../app/public/data/zet-crossings.json') as CrossingsWire;
+  const release = readJSON('../../app/public/data/transit-release.json');
+  const index = decodeCrossings(wire, net);
+  expect(index.graphHash).toBe(release.graphHash);
+  expect(index.feedVersion).toBe(release.feedVersion);
+  expect(index.crossings.length).toBeGreaterThan(0);
+});
+
+describe('the feed-000398 catalogue on its captured network', () => {
   const fixture = (name: string) => JSON.parse(gunzipSync(readFileSync(new URL(`../fixtures/networks/${name}`, import.meta.url))).toString('utf8'));
   const net = decodeNetwork(fixture('zet-network-000398.json.gz'));
-  const wire = JSON.parse(readFileSync(new URL('../../app/public/data/zet-crossings.json', import.meta.url), 'utf8')) as CrossingsWire;
+  const wire = readJSON('../fixtures/crossings/catalogue-000398.json') as CrossingsWire;
   const index = decodeCrossings(wire, net);
 
-  it('is cut from the network W2 deploys', () => {
+  it('is cut from the 000398 fixture network', () => {
     expect(index.graphHash).toBe('58bec3e1a395efce');
     expect(index.feedVersion).toBe('000398');
-  });
-
-  it('names the graph it is served beside (until W2 lands, this branch still serves 000396)', () => {
-    const served = JSON.parse(readFileSync(new URL('../../app/public/data/zet-network.json', import.meta.url), 'utf8')) as { graphHash: string };
-    if (served.graphHash !== 'b0ac946be55f8f79') expect(wire.graphHash).toBe(served.graphHash);
   });
 
   it('puts every junction node of the rails as drawn in exactly one crossing, and no node that is one only by a duplicated edge', () => {
