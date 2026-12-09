@@ -24,6 +24,10 @@ export function importDays({ day, from, to }) {
   if (day && (from || to)) throw new Error('use --day or --from/--to, not both');
   const first = day ?? from, last = day ?? to;
   if (!DAY.test(first ?? '') || !DAY.test(last ?? '')) throw new Error('days are YYYY-MM-DD');
+  for (const day of [first, last]) {
+    const at = Date.parse(day + 'T12:00:00Z');
+    if (!Number.isFinite(at) || new Date(at).toISOString().slice(0, 10) !== day) throw new Error('days must be real civil dates');
+  }
   if (last < first) throw new Error('--to is before --from');
   /** @type {string[]} */
   const days = [];
@@ -36,7 +40,7 @@ export function importDays({ day, from, to }) {
 
 /** One POST per day, in order; stops at the first refusal.
  * @param {{ days: string[], origin: string, dir?: string, headers?: Record<string, string>,
- *   fetch?: (url: URL, init: { method: string, headers: Record<string, string>, body?: Uint8Array }) => Promise<Response>,
+ *   fetch?: (url: URL, init: { method: string, redirect: 'error', headers: Record<string, string>, body?: Uint8Array }) => Promise<Response>,
  *   log?: (line: string) => void }} options */
 export async function importHistory({ days, origin, dir, headers = {}, fetch: send = fetch, log = console.log }) {
   /** @type {{ day: string, status: number, [key: string]: unknown }[]} */
@@ -44,14 +48,18 @@ export async function importHistory({ days, origin, dir, headers = {}, fetch: se
   for (const day of days) {
     const body = dir ? readFileSync(join(dir, `${day}.jsonl.gz`)) : undefined;
     const response = await send(new URL(`/api/admin/history/import?day=${day}`, origin), {
-      method: 'POST', headers: { ...headers, ...(body ? { 'content-type': 'application/gzip' } : {}) }, body,
+      method: 'POST', redirect: 'error', headers: { ...headers, ...(body ? { 'content-type': 'application/gzip' } : {}) }, body,
     });
-    const text = await response.text();
     let result;
-    try { result = JSON.parse(text); } catch { result = { error: text.slice(0, 200) }; }
-    log(`${day} ${response.status} ${JSON.stringify(result)}`);
-    results.push({ day, status: response.status, ...result });
-    if (!response.ok) break;
+    try { result = await response.json(); } catch { result = null; }
+    const count = (n) => Number.isSafeInteger(n) && n >= 0;
+    const valid = response.status === 200 && result?.day === day && count(result.cells) && count(result.coverage);
+    const receipt = valid ? { day, status: 200, cells: result.cells, coverage: result.coverage }
+      : { day, status: response.ok ? 502 : response.status,
+          error: !response.ok && typeof result?.error === 'string' ? result.error.slice(0, 200) : 'invalid-history-import-receipt' };
+    log(`${day} ${receipt.status} ${JSON.stringify(receipt)}`);
+    results.push(receipt);
+    if (!valid) break;
   }
   return results;
 }

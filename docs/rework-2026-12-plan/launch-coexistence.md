@@ -33,6 +33,14 @@ Choose **D as the Europe/Zagreb civil date when NEW canonical collection begins*
 
 Immutable NEW day exports retain `history-jsonl-v1` bytes and add R2 metadata `canonicalFrom` and `partialCollection`. Export completion is object completion, not a claim of full-day observation. Public today answers may add a boolean `partialCollection`; historical reports may add a bounded `partialCollectionDays` date list. Historical `observedSinceMs`, measured counts, publication/privacy thresholds and frozen recovery inputs do not change.
 
+## Preparing a validated release
+
+`python3 -B -I scripts/propagate-transit-release.py --package <RELEASE-READY directory> --receipt-sha256 <pinned receipt hash>` checks the transfer package offline. It verifies the exact generated tree and all referenced objects without extracting an untrusted tar tree. In a clean dedicated rework-lanes worktree, add `--expected-head <local sha> --expected-remote-head <NEW sha or absent> --stage-r2 --apply-assets` to stage immutable objects and update only the allowed generated files. Any source mismatch, moved target head, missing bytes, wrong account or conflicting target bytes stops the operation. Rediscover the accepted OLD release if it moved; **never publish a stale package or run the OLD publisher from NEW**.
+
+The recovery owner supplies accepted packages. The NEW release owner serializes prepare, integration, build and readiness checks using the private release lock, then pushes only `rework/2026-12`. The propagator never pushes or changes the mutable retention registry. The same script's `--watch` compares the served OLD and NEW release identities and reports drift or a validity of less than 24 hours. Alert on drift; a new OLD manifest does not alone authorize a new NEW release.
+
+For initial public data migration, pass `--coexistence`; this skips the mutable OLD catalogue, retained registry and runner status, and forbids `--overwrite`. The explicitly opted-in `--seed-catalogue` is only for the first quiescent bootstrap and validates every dependency by hash before seeding. The migration script verifies all payloads across selected prefixes before publishing indexes, and indexes before roots. Reconcile retention separately under the same lock from verified references; never overwrite the catalogue after producers are live. `--dry-run` inventories but does not verify bytes.
+
 ## Gates before directing visitors
 
 1. Both peers acknowledge ownership and exact OLD machine dependencies.

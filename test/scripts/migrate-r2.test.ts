@@ -379,6 +379,47 @@ describe('migrate-r2 CLI', () => {
     expect(puts).toEqual(['transit/releases/artefacts/r1/zet-trips.json', 'transit/releases/manifests/r1.json', 'transit/releases/retained.json']);
   });
 
+  it('holds transit release manifests when a city chunk fails even with transit listed first', () => {
+    const chunk = 'city/v1/chunks/example.json';
+    const release = 'transit/releases/manifests/accepted.json';
+    put(OLD, 'vidikovac-maps', chunk, '{}');
+    put(OLD, 'vidikovac-maps', release, '{"r":1}');
+    put(OLD, 'vidikovac-maps', 'transit/releases/artefacts/accepted/core.json', '{}');
+    const result = run([...accounts(), '--prefix', 'transit/', '--prefix', 'city/v1/'], { FAKE_CF_GET_MISSING: chunk });
+    expect(result.status).toBe(1);
+    expect(result.json.find((r) => r.prefix === 'transit/').held).toEqual([release]);
+    expect(has(NEW, 'kajima-maps', release)).toBe(false);
+  });
+
+  it('omits mutable runner/catalogue keys in coexistence and refuses overwrite', () => {
+    const live = ['transit/maintenance/status.json', 'transit/releases/retained.json', 'city/v1/manifest.json'];
+    for (const key of live) put(OLD, 'vidikovac-maps', key, '{"source":"old"}');
+    put(OLD, 'vidikovac-maps', 'city/v1/chunks/one.json', '{}');
+    const flags = [...accounts(), '--coexistence', '--prefix', 'city/v1/', '--prefix', 'transit/'];
+    const result = run(flags);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.json.flatMap((r) => r.omittedMutable).sort()).toEqual([...live].sort());
+    expect(live.every((key) => !has(NEW, 'kajima-maps', key))).toBe(true);
+    expect(result.json[0].verified).toEqual([{ key: 'city/v1/chunks/one.json', bytes: 2, sha256: createHash('sha256').update('{}').digest('hex') }]);
+    expect(run([...flags, '--overwrite']).status).toBe(2);
+  });
+
+  it('seeds a bootstrap catalogue only when its exact content-addressed dependencies were verified', () => {
+    const data = '{"test":1}';
+    const hash = createHash('sha256').update(data).digest('hex');
+    const chunk = `city/v1/chunks/${hash}.json`;
+    const root = 'city/v1/manifest.json';
+    put(OLD, 'vidikovac-maps', root, JSON.stringify({ schema: 1, sources: [{ chunks: [{ hash, bytes: data.length }] }] }));
+    const flags = [...accounts(), '--coexistence', '--seed-catalogue', '--prefix', 'city/v1/'];
+    const incomplete = run(flags);
+    expect(incomplete.status).toBe(1);
+    expect(incomplete.json[0].failed[0].reason).toContain('unverified catalogue chunk');
+    expect(has(NEW, 'kajima-maps', root)).toBe(false);
+    put(OLD, 'vidikovac-maps', chunk, data);
+    expect(run(flags).status).toBe(0);
+    expect(has(NEW, 'kajima-maps', root)).toBe(true);
+  });
+
   it('a key gone between list and get is a failure with the 10007 reason, not a crash', () => {
     put(OLD, 'vidikovac-maps', 'transit/gone.json', 'gone');
     put(OLD, 'vidikovac-maps', 'transit/kept.json', 'kept');

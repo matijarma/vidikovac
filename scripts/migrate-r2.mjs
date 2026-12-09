@@ -125,7 +125,10 @@ export function allowed(side, verb, dryRun) {
 
 export class UsageError extends Error {}
 
-export const USAGE = 'usage: node scripts/migrate-r2.mjs --from-account <old> --to-account <new> --prefix <p> [--prefix <p>...] [--before YYYY-MM-DD] [--overwrite] [--dry-run] [--jobs N] [--new-env FILE] [--old-env FILE]';
+export const USAGE = 'usage: node scripts/migrate-r2.mjs --from-account <old> --to-account <new> --prefix <p> [--prefix <p>...] [--before YYYY-MM-DD] [--coexistence [--seed-catalogue] | --overwrite] [--dry-run] [--jobs N] [--new-env FILE] [--old-env FILE]';
+const CATALOGUE = 'city/v1/manifest.json';
+const LIVE_KEYS = new Set([CATALOGUE, 'transit/maintenance/status.json', 'transit/releases/retained.json']);
+const HASH = /^[a-f0-9]{64}$/;
 
 /** @param {string} s */
 export function isDay(s) {
@@ -136,12 +139,15 @@ export function isDay(s) {
 
 /** @param {string[]} argv the arguments after the script name @param {Record<string, string | undefined>} env */
 export function parseArgs(argv, env = process.env) {
-  /** @type {{ fromAccount: string | null, toAccount: string | null, prefixes: string[], before: string | null, dryRun: boolean, overwrite: boolean, jobs: number, newEnv: string, oldEnv: string | null }} */
-  const options = { fromAccount: null, toAccount: null, prefixes: [], before: null, dryRun: false, overwrite: false, jobs: DEFAULT_JOBS, newEnv: env.CF_NEW_ENV_FILE || DEFAULT_NEW_ENV, oldEnv: null };
+  /** @type {{ fromAccount: string | null, toAccount: string | null, prefixes: string[], before: string | null, dryRun: boolean, overwrite: boolean, coexistence: boolean, seedCatalogue: boolean, jobs: number, newEnv: string, oldEnv: string | null }} */
+  const options = { fromAccount: null, toAccount: null, prefixes: [], before: null, dryRun: false, overwrite: false, coexistence: false,
+    seedCatalogue: false, jobs: DEFAULT_JOBS, newEnv: env.CF_NEW_ENV_FILE || DEFAULT_NEW_ENV, oldEnv: null };
   for (let i = 0; i < argv.length; i++) {
     const name = argv[i];
     if (name === '--dry-run') { options.dryRun = true; continue; }
     if (name === '--overwrite') { options.overwrite = true; continue; }
+    if (name === '--coexistence') { options.coexistence = true; continue; }
+    if (name === '--seed-catalogue') { options.seedCatalogue = true; continue; }
     if (!['--from-account', '--to-account', '--prefix', '--before', '--jobs', '--new-env', '--old-env'].includes(name)) throw new UsageError(`unknown argument ${name}`);
     const value = argv[++i];
     if (value === undefined || value.startsWith('--')) throw new UsageError(`${name} needs a value`);
@@ -169,6 +175,11 @@ export function parseArgs(argv, env = process.env) {
   const history = options.prefixes.some((p) => PREFIXES[p].history);
   if (history && !options.before) throw new UsageError('private/history/ needs --before YYYY-MM-DD (the new HistoryDO floor)');
   if (options.before && options.prefixes.some((p) => !PREFIXES[p].history)) throw new UsageError('--before applies to private/history/ only; run the other prefixes without it');
+  if (options.coexistence && options.overwrite) throw new UsageError('--coexistence never overwrites destination bytes');
+  if (options.seedCatalogue && (!options.coexistence || !options.prefixes.includes('city/v1/')))
+    throw new UsageError('--seed-catalogue needs --coexistence and city/v1/; only use with CatalogueDO still quiescent');
+  if (options.coexistence && options.prefixes.includes('transit/') && !options.prefixes.includes('city/v1/'))
+    throw new UsageError('coexistence transit migration must verify its city/v1/ dependencies in the same run');
   return options;
 }
 
@@ -440,7 +451,7 @@ async function exists(cf, bucket, key) {
 
 /** One object of a real run: `same`, `copied`, `differs` (the destination holds other bytes; kept), `conflict`
  * (another write raced this one; kept) or `failed`. */
-async function migrateObject(cf, entry, { src, dst }, tmp, n, overwrite = false) {
+async function migrateObject(cf, entry, { src, dst }, tmp, n, overwrite = false, verifyReferences = () => {}) {
   const files = { src: join(tmp, `${n}.src`), dst: join(tmp, `${n}.dst`), back: join(tmp, `${n}.back`) };
   try {
     /** @type {string | null} */
@@ -450,7 +461,10 @@ async function migrateObject(cf, entry, { src, dst }, tmp, n, overwrite = false)
       await cf('from', 'get', { bucket: entry.from, key: src.key, out: files.src });
       checkSize(files.src, src.size, 'the source download');
       const [a, b] = await Promise.all([sha256File(files.src), sha256File(files.dst)]);
-      if (a === b) return { state: 'same', key: src.key, size: src.size };
+      if (a === b) {
+        verifyReferences(src.key, files.src);
+        return { state: 'same', key: src.key, size: src.size, sha256: a };
+      }
       srcHash = a;
     }
     if (dst && !overwrite) return { state: 'differs', key: src.key, size: src.size };
@@ -460,6 +474,7 @@ async function migrateObject(cf, entry, { src, dst }, tmp, n, overwrite = false)
       checkSize(files.src, src.size, 'the source download');
       srcHash = await sha256File(files.src);
     }
+    verifyReferences(src.key, files.src);
     if (!overwrite && await exists(cf, entry.to, src.key)) {
       return { state: 'conflict', key: src.key, reason: 'appeared at the destination since the listing: another writer; kept (create-only)' };
     }
@@ -468,7 +483,7 @@ async function migrateObject(cf, entry, { src, dst }, tmp, n, overwrite = false)
     if (statSync(files.back).size !== src.size || (await sha256File(files.back)) !== srcHash) {
       return { state: 'conflict', key: src.key, reason: 'the read-back differs from the source (SHA-256): another write landed, or the upload broke' };
     }
-    return { state: 'copied', key: src.key, size: src.size };
+    return { state: 'copied', key: src.key, size: src.size, sha256: srcHash };
   } catch (error) {
     if (error instanceof AuthError) throw error;  // the credential, not this object: the run stops
     return { state: 'failed', key: src.key, reason: error instanceof Error ? error.message : String(error) };
@@ -477,11 +492,7 @@ async function migrateObject(cf, entry, { src, dst }, tmp, n, overwrite = false)
   }
 }
 
-/** Lists, plans and (unless dry) copies one prefix. Never throws for cf trouble, which lands in `failed`, except a
- * refused credential (AuthError), which stops the run.
- * @param {{ cf: ReturnType<typeof createCf>, prefix: string, accounts: { from: string, to: string }, before: string | null,
- *   dryRun: boolean, jobs?: number, tmp?: string | null, perPage?: number, log?: (line: string) => void }} o */
-export async function migratePrefix({ cf, prefix, accounts, before, dryRun, overwrite = false, jobs = DEFAULT_JOBS, tmp = null, perPage = PER_PAGE, log = console.log }) {
+async function planPrefix({ cf, prefix, accounts, before, dryRun, overwrite = false, coexistence = false, seedCatalogue = false, perPage = PER_PAGE, log = console.log }) {
   const entry = PREFIXES[prefix];
   const zero = { objects: 0, bytes: 0 };
   const result = {
@@ -490,12 +501,20 @@ export async function migratePrefix({ cf, prefix, accounts, before, dryRun, over
     /** @type {string[]} */ overLimit: [], same: zero, copied: zero, /** @type {string[]} */ differs: [],
     /** @type {{ key: string, reason: string }[]} */ conflicts: [], /** @type {string[]} */ held: [],
     /** @type {{ key: string | null, reason: string }[]} */ failed: [],
+    /** @type {string[]} */ omittedMutable: [],
+    /** @type {{ key: string, bytes: number, sha256: string }[]} */ verified: [],
   };
   log(`migrate-r2: ${prefix} ${entry.from} (${accounts.from}) -> ${entry.to} (${accounts.to})${dryRun ? ', dry run' : ''}${result.before ? `, days before ${result.before}` : ''}`);
   let plan;
   try {
     const [sourceItems, destinationItems] = [await listAll(cf, 'from', entry.from, prefix, perPage), await listAll(cf, 'to', entry.to, prefix, perPage)];
-    const { selected, excluded } = selectKeys(prefix, sourceItems, before);
+    let { selected, excluded } = selectKeys(prefix, sourceItems, before);
+    if (coexistence) {
+      const omit = (item) => LIVE_KEYS.has(item.key) && !(seedCatalogue && item.key === CATALOGUE);
+      result.omittedMutable = selected.filter(omit).map((item) => item.key);
+      excluded += result.omittedMutable.length;
+      selected = selected.filter((item) => !omit(item));
+    }
     const wanted = new Set(selected.map((i) => i.key));
     plan = planCopy(selected, destinationItems.filter((i) => wanted.has(i.key)));
     result.source = tally(selected);
@@ -508,44 +527,100 @@ export async function migratePrefix({ cf, prefix, accounts, before, dryRun, over
     if (error instanceof AuthError) throw error;
     result.failed.push({ key: null, reason: error instanceof Error ? error.message : String(error) });
     log(`  failed to list: ${result.failed[0].reason}`);
-    return result;
+    return { result, entry, work: [], outcomes: [] };
   }
   log(`  source: ${result.source.objects} objects, ${result.source.bytes} bytes; excluded: ${result.excluded}`);
+  for (const key of result.omittedMutable) log(`  omitted live key ${key} (reconcile separately)`);
   log(`  present with the same size (${dryRun ? 'would be verified' : 'verified'} by SHA-256): ${result.present.objects} objects, ${result.present.bytes} bytes`);
   log(`  missing or of another size (${dryRun ? 'would be copied' : 'to copy'}): ${result.toCopy.objects} objects, ${result.toCopy.bytes} bytes`);
   if (result.otherSize.objects) log(`  of those, held with another size at the destination (${overwrite ? 'replaced' : 'kept: only --overwrite replaces them'}): ${result.otherSize.objects} objects, ${result.otherSize.bytes} bytes`);
   if (result.overLimit.length) log(`  over the ${PUT_LIMIT_BYTES} byte put limit: ${result.overLimit.join(', ')}`);
-  if (dryRun) return result;
-  if (!tmp) throw new Error('a real run needs a temp dir');
+  return { result, entry, work: [...plan.present, ...plan.toCopy], outcomes: [] };
+}
 
-  const work = [...plan.present, ...plan.toCopy];
-  const outcomes = [];
-  let n = 0;
-  for (const phase of [0, 1, 2]) {
-    const items = work.filter((item) => phaseOf(item.src.key) === phase);
-    if (!items.length) continue;
-    if (outcomes.some((o) => o.state !== 'same' && o.state !== 'copied')) {
-      for (const item of items) {
-        outcomes.push({ state: 'held', key: item.src.key });
-        log(`  held ${item.src.key} (an earlier payload or manifest did not land; not published)`);
-      }
-      continue;
+/** Verify the bytes named by the exact manifest being copied, not a locally newer catalogue read.
+ * Older, builder-less transit manifests have only static-asset motion hashes, not R2 artefact references. */
+function checkReferences(key, file, verified) {
+  const chunkKey = /^city\/v1\/chunks\/([a-f0-9]{64})\.json$/.exec(key);
+  if (chunkKey) return; // validated by the referring manifest below, against this object's actual bytes
+  const release = /^transit\/releases\/manifests\/([A-Za-z0-9_-]+)\.json$/.exec(key);
+  if (!release && key !== CATALOGUE) return;
+  if (statSync(file).size > 2 * 1024 * 1024) throw new Error('unexpected manifest size');
+  const manifest = JSON.parse(readFileSync(file, 'utf8'));
+  const checkChunks = (chunks) => {
+    if (!Array.isArray(chunks)) throw new Error('invalid catalogue chunk inventory');
+    for (const chunk of chunks) {
+      const item = verified.get(`city/v1/chunks/${chunk?.hash}.json`);
+      if (!HASH.test(chunk?.hash ?? '') || item?.sha256 !== chunk.hash || item.size !== chunk.bytes)
+        throw new Error('unverified catalogue chunk ' + String(chunk?.hash ?? '').slice(0, 64));
     }
-    const base = n;
-    n += items.length;
-    outcomes.push(...await pool(items, jobs, async (item, i) => migrate(item, base + i)));
+  };
+  if (manifest?.schema !== 1) throw new Error('unexpected migration manifest schema');
+  if (key === CATALOGUE) {
+    if (!Array.isArray(manifest.sources)) throw new Error('invalid catalogue sources');
+    for (const source of manifest.sources) checkChunks(source?.chunks);
+    return;
   }
-  async function migrate(item, k) {
-    const outcome = await migrateObject(cf, entry, item, tmp, k, overwrite);
-    log(`  ${outcome.state} ${outcome.key}${outcome.state === 'failed' || outcome.state === 'conflict' ? `: ${outcome.reason}` : outcome.state === 'differs' ? ' (other bytes at the destination; kept without --overwrite)' : ` (${outcome.size} bytes)`}`);
-    return outcome;
+  const id = release[1];
+  if (manifest.releaseId !== id && !(id.startsWith('legacy-') && manifest.kind === 'legacy')) throw new Error('release manifest identity differs from key');
+  checkChunks(manifest.zet?.chunks);
+  if (manifest.builderVersion === undefined) return;
+  for (const [field, name] of Object.entries({ networkSha256: 'zet-network.json', tripsSha256: 'zet-trips.json',
+    expectSha256: 'zet-expect.json', crossingsSha256: 'zet-crossings.json', observationTimetableSha256: 'zet-observation-timetable.json' })) {
+    const digest = manifest.motion?.[field];
+    if (!HASH.test(digest ?? '') || verified.get(`transit/releases/artefacts/${id}/${name}`)?.sha256 !== digest)
+      throw new Error(`unverified release artefact ${id}/${name}`);
   }
+}
+
+/** All selected source payloads across all prefixes must land before any index, then roots. */
+export async function migratePrefixes({ prefixes, cf, accounts, before = null, dryRun = false, overwrite = false, coexistence = false,
+  seedCatalogue = false, jobs = DEFAULT_JOBS, tmp = null, perPage = PER_PAGE, log = console.log }) {
+  const plans = [];
+  for (const prefix of prefixes) plans.push(await planPrefix({ cf, prefix, accounts, before, dryRun, overwrite, coexistence, seedCatalogue, perPage, log }));
+  if (dryRun) return plans.map(({ result }) => result);
+  if (!tmp) throw new Error('a real run needs a temp dir');
+  let n = 0;
+  const verified = new Map();
+  for (const phase of [0, 1, 2]) {
+    const held = phase > 0 && plans.some(({ result, outcomes }) => result.failed.length || outcomes.some((o) => !o.sha256));
+    for (const { entry, work, outcomes } of plans) {
+      const items = work.filter((item) => phaseOf(item.src.key) === phase);
+      if (held) {
+        for (const item of items) {
+          outcomes.push({ state: 'held', key: item.src.key });
+          log(`  held ${item.src.key} (an earlier payload or manifest did not land; not published)`);
+        }
+        continue;
+      }
+      const base = n;
+      n += items.length;
+      const thisPhase = await pool(items, jobs, async (item, i) => {
+        const outcome = await migrateObject(cf, entry, item, tmp, base + i, overwrite,
+          coexistence ? (key, file) => checkReferences(key, file, verified) : undefined);
+        log(`  ${outcome.state} ${outcome.key}${outcome.state === 'failed' || outcome.state === 'conflict' ? `: ${outcome.reason}` : outcome.state === 'differs' ? ' (other bytes at the destination; kept without --overwrite)' : ` (${outcome.size} bytes)`}`);
+        return outcome;
+      });
+      outcomes.push(...thisPhase);
+      for (const outcome of thisPhase) if (outcome.sha256) verified.set(outcome.key, outcome);
+    }
+  }
+  return plans.map(({ result, outcomes }) => summarize(result, outcomes, log));
+}
+
+/** Keep the single-prefix API used by the runner tools and existing tests. */
+export async function migratePrefix({ prefix, ...options }) {
+  return (await migratePrefixes({ ...options, prefixes: [prefix] }))[0];
+}
+
+function summarize(result, outcomes, log) {
+  result.verified = outcomes.filter((o) => o.sha256).map((o) => ({ key: o.key, bytes: o.size, sha256: o.sha256 }));
   result.held = outcomes.filter((o) => o.state === 'held').map((o) => o.key);
   result.same = tally(outcomes.filter((o) => o.state === 'same'));
   result.copied = tally(outcomes.filter((o) => o.state === 'copied'));
   result.differs = outcomes.filter((o) => o.state === 'differs').map((o) => o.key);
   result.conflicts = outcomes.filter((o) => o.state === 'conflict').map((o) => ({ key: o.key, reason: o.reason }));
-  result.failed = outcomes.filter((o) => o.state === 'failed').map((o) => ({ key: o.key, reason: o.reason }));
+  result.failed.push(...outcomes.filter((o) => o.state === 'failed').map((o) => ({ key: o.key, reason: o.reason })));
   log(`  done: ${result.copied.objects} copied, ${result.same.objects} same, ${result.differs.length} differ (kept), ${result.conflicts.length} conflicts (kept), ${result.held.length} held, ${result.failed.length} failed`);
   return result;
 }
@@ -578,8 +653,7 @@ export async function main(argv) {
   process.on('SIGTERM', onSignal);
   let failed = false;
   try {
-    for (const prefix of options.prefixes) {
-      const result = await migratePrefix({ cf, prefix, accounts, before: options.before, dryRun: options.dryRun, overwrite: options.overwrite, jobs: options.jobs, tmp });
+    for (const result of await migratePrefixes({ ...options, cf, accounts, tmp })) {
       if (result.failed.length || result.differs.length || result.conflicts.length || result.held.length) failed = true;
       console.log(JSON.stringify(result));
     }

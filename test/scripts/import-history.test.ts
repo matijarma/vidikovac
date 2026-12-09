@@ -13,6 +13,24 @@ describe('scripts/import-history.mjs', () => {
     expect(() => importDays({ from: '2026-12-13', to: '2026-12-12' })).toThrow('before');
     expect(() => importDays({ day: '2026-12-13', from: '2026-12-12' })).toThrow('not both');
     expect(() => importDays({ day: '13.12.2026' })).toThrow('YYYY-MM-DD');
+    expect(() => importDays({ day: '2026-02-30' })).toThrow('real civil dates');
+  });
+
+  it('does not follow redirects or mistake a login page or embedded status for an import receipt', async () => {
+    const init: { redirect?: string }[] = [];
+    const days = ['2026-12-01', '2026-12-02'];
+    for (const [response, status] of [
+      [new Response('login page', { status: 200 }), 502],
+      [Response.json({ status: 200, error: 'day has own data' }, { status: 409 }), 409],
+      [Response.json({ cells: 3, coverage: 2, day: '2026-12-02' }), 502],
+      [new Response(null, { status: 302, headers: { Location: 'https://different.test/' } }), 302],
+    ] as const) {
+      const results = await importHistory({ days, origin: 'https://example.test', headers: { 'CF-Access-Client-Id': 'synthetic.access' },
+        fetch: async (_url, options) => { init.push(options); return response.clone(); }, log: () => {} });
+      expect(results).toHaveLength(1);
+      expect(results[0]).toMatchObject({ day: days[0], status });
+    }
+    expect(init.every((options) => options.redirect === 'error')).toBe(true);
   });
 
   it('posts each day with the Access headers, sends local files with --dir and stops at the first refusal', async () => {
