@@ -11,7 +11,7 @@
  },
  "3": {
   "shortName": "3",
-  "longName": "Ljubljanica -Savišće",
+  "longName": "Ljubljanica-Savišće",
   "type": 0
  },
  "4": {
@@ -51,7 +51,7 @@
  },
  "12": {
   "shortName": "12",
-  "longName": "Ljubljanica -Dubrava",
+  "longName": "Ljubljanica-Dubrava",
   "type": 0
  },
  "13": {
@@ -93,6 +93,11 @@
   "shortName": "34",
   "longName": "Ljubljanica - Dubec",
   "type": 0
+ },
+ "35": {
+  "shortName": "35",
+  "longName": "Kvatern.trg - Hrelić",
+  "type": 3
  },
  "101": {
   "shortName": "101",
