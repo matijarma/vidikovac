@@ -22,7 +22,8 @@ import {
 import { validateHistoryQuery } from './transit-history-store';
 import { TRANSIT_BAND_HOURS, type TransitTimeBand } from '../../shared/statistika-v2';
 import type { TransitReportQuery } from '../../shared/statistika-v2';
-import { knownHistoryRefusal, unknownHistoryWait, OVERLAPPING_SERVICE_SPELLS } from './history-unknown';
+import { knownHistoryRefusal, unknownHistoryWait, describeHistoryRefusal, countHistoryRefusal,
+  type HistoryRefusal, type HistoryRefusalCounter } from './history-unknown';
 
 export function ensureHistoryArchive(sql: SqlStorage) {
   sql.exec('CREATE TABLE IF NOT EXISTS history_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
@@ -473,7 +474,7 @@ export class HistoryArchive {
       reason: 'feed-and-trip-join',
     }));
     let cell: HistoryCell;
-    let refused = false;
+    let refusal: HistoryRefusal | null = null;
     try {
       const input = arrivalPartition({
         scope,
@@ -488,11 +489,13 @@ export class HistoryArchive {
       });
       cell = passengerWaitCell(input, versions, Math.max(toMs, ...episodes.map((e) => e.evidenceThroughMs)));
     } catch (error) {
-      // Only the independently reproduced, understood evidence refusal is
-      // projected as unknown. Storage/programming errors remain retryable.
+      // A typed kernel refusal rejects this WAIT estimate, not its archival
+      // source evidence. Error/TypeError/storage failures are not refusals.
       if (!knownHistoryRefusal(error)) throw error;
+      // Errors in this independently validated non-assertion must escape: an
+      // invalid fallback identity/construction leaves the job unchanged.
       cell = unknownHistoryWait(scope, fromMs, versions, expected);
-      refused = true;
+      refusal = describeHistoryRefusal(error);
     }
     if (
       sql.exec('SELECT cell FROM history_cells WHERE cell=? AND bucket=?', historyCellKey(cell), fromMs).toArray()
@@ -500,14 +503,14 @@ export class HistoryArchive {
     )
       return false;
     this.add(cell);
-    if (refused) {
+    if (refusal) {
       // One bounded diagnostic row per civil day, updated in the same job
-      // transaction. It contains no trip/vehicle/visit identities.
+      // transaction. It contains no raw error text or trip/vehicle/visit IDs.
       const key = `finalization-refusal:${zagrebDate(fromMs)}`;
       const value = sql.exec<{ value: string }>('SELECT value FROM history_meta WHERE key=?', key).toArray()[0]?.value;
-      const previous = value ? JSON.parse(value) as { count: number; firstHourMs: number } : null;
-      sql.exec('INSERT OR REPLACE INTO history_meta VALUES (?,?)', key, JSON.stringify({ reason: OVERLAPPING_SERVICE_SPELLS,
-        count: (previous?.count ?? 0) + 1, firstHourMs: previous?.firstHourMs ?? fromMs, lastHourMs: fromMs }));
+      const previous = value ? JSON.parse(value) as HistoryRefusalCounter : null;
+      sql.exec('INSERT OR REPLACE INTO history_meta VALUES (?,?)', key,
+        JSON.stringify(countHistoryRefusal(previous, refusal, fromMs)));
     }
     return true;
   }

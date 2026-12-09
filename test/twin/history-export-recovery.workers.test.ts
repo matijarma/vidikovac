@@ -7,7 +7,7 @@ import type { HistoryDO } from '../../worker/do/history-do';
 import { HistoryArchive } from '../../worker/twin/history-archive';
 import { HistoryExporter, historyDayWindow } from '../../worker/twin/history-export';
 import { type HistoryBatch, zagrebMidnight } from '../../worker/twin/history-batch';
-import { HOUR_MS, durationCell } from '../../shared/motion/transit-history';
+import { HOUR_MS, durationCell, passengerWaitCell } from '../../shared/motion/transit-history';
 import { gatePassengerWaitSummary, PassengerWaitInputError } from '../../shared/passenger-wait';
 import { arrivalPartition } from '../../shared/motion/arrival-opportunities';
 import { emptyEpisodeCheckpoint, extractEpisodeStep } from '../../shared/motion/episodes';
@@ -33,6 +33,104 @@ function batch(ambiguous=true): HistoryBatch {
 afterEach(()=>vi.restoreAllMocks());
 
 describe('old finalizer failure isolation',()=>{
+  it('archives the real null-time headway refusal as unknown, retaining source evidence and prior diagnostic counts',async()=>{
+    const fromMs=zagrebMidnight(DAY),shift=(fromMs-START)/1000;
+    const visits=[0,40].map((offset,n)=>{
+      const c=stopContext({runKey:'bounded-'+n,serviceSpellId:'bounded-spell',serviceDate:DAY});
+      let checkpoint=emptyEpisodeCheckpoint();const finalized=[];
+      for(const [seconds,position] of [[0,80],[10,140],[20,220]]) {
+        const step=extractEpisodeStep(checkpoint,report(shift+offset+seconds,position,c),lookupOf([]),'bounded-'+n);
+        checkpoint=step.checkpoint;finalized.push(...step.finalized);
+      }
+      const visit=finalized[0].episode;if(visit.kind!=='stop')throw new Error('invalid stop fixture');return visit;
+    });
+    const expected:HistoryBatch['expected']=visits.map((v,n)=>({...batch(false).expected[0],key:'bounded-'+n,serviceSpellId:v.serviceSpellId,
+      serviceDate:v.serviceDate!,epoch:v.epoch,originalScheduledMs:fromMs+10_000+n*40_000,eventId:v.eventId,observedService:true}));
+    expected.push({...batch(false).expected[0],key:'unbounded-night',serviceSpellId:'unbounded-spell',serviceDate:'2026-11-22',
+      originalScheduledMs:fromMs+30_000,eventId:null,observedService:false});
+    const coverage=[{fromMs:fromMs+5000,toMs:fromMs+15_000,fresh:true,joined:true,sourceThroughMs:fromMs+15_000}];
+    const input={scope,methodVersion:expected[0].epoch.methodVersion,compatibilityKey:expected[0].epoch.compatibilityKey!,
+      query:{fromMs,toMs:fromMs+HOUR_MS},episodes:visits,expected,scheduleComplete:false,
+      coverage:coverage.map(c=>({...c,serviceSpellId:expected[0].serviceSpellId,epoch:expected[0].epoch,status:'qualified' as const,reason:'feed-and-trip-join'})),
+      exposure:[{fromMs,toMs:fromMs+HOUR_MS,serviceSpellId:expected[0].serviceSpellId,epoch:expected[0].epoch}]};
+    let refusal:unknown;try{arrivalPartition(input);}catch(error){refusal=error;}
+    expect(refusal).toBeInstanceOf(PassengerWaitInputError);
+    expect((refusal as Error).message).toBe('evidence: a null-time possible opportunity lies in a service spell with no bounded evidence');
+    await runInDurableObject(stub(),(_i,ctx)=>{
+      const a=new HistoryArchive(ctx.storage);a.ingest({...batch(false),visits,expected,coverage});
+      const originals=()=>({visits:ctx.storage.sql.exec('SELECT * FROM history_visits ORDER BY event').toArray(),
+        expected:ctx.storage.sql.exec('SELECT * FROM history_expected ORDER BY id').toArray(),
+        coverage:ctx.storage.sql.exec('SELECT * FROM history_coverage ORDER BY route,start').toArray()});
+      const before=originals();const key='finalization-refusal:'+DAY;
+      // Existing deployed counters must remain attributable to overlaps, not to this new subtype.
+      ctx.storage.sql.exec('INSERT INTO history_meta VALUES (?,?)',key,JSON.stringify({reason:'overlapping-service-spells',count:6,firstHourMs:fromMs,lastHourMs:fromMs}));
+      expect(a.finalizeHours(NOW,32)).toBe(1);
+      expect(ctx.storage.sql.exec('SELECT * FROM history_wait_jobs').toArray()).toEqual([]);
+      const cells=a.readCells({fromMs,toMs:fromMs+HOUR_MS,windows:[{fromMs,toMs:fromMs+HOUR_MS}],resolution:'hour'}).cells;
+      expect(cells).toHaveLength(1);const c=cells[0];if(c.kind!=='passenger-wait')throw new Error('wrong cell');
+      expect(gatePassengerWaitSummary(c.summary).status).toBe('insufficient');
+      expect(c.summary.whole).toMatchObject({meanLowerSec:0,meanUpperSec:null,unknownMs:HOUR_MS,freshJoinedMs:0});
+      expect(c.summary.accounting).toMatchObject({qualifiedHeadways:0,relevantExpected:3,observed:0,supportedNonOperation:0});
+      expect(originals()).toEqual(before);
+      const audit=JSON.parse(ctx.storage.sql.exec<{value:string}>('SELECT value FROM history_meta WHERE key=?',key).one().value);
+      expect(audit).toMatchObject({reason:'waiting-estimate-refused',count:7,firstHourMs:fromMs,lastHourMs:fromMs,
+        bySubtype:{'overlapping-service-spells':6,'unbounded-service-spell':1,'other-input-refusal':0},
+        lastSubtype:'unbounded-service-spell',lastFingerprint:createHash('sha256').update((refusal as Error).message).digest('hex')});
+      expect(JSON.stringify(audit)).not.toContain('unbounded-night');
+      expect(a.finalizeHours(NOW,32)).toBe(0);
+      expect(JSON.parse(ctx.storage.sql.exec<{value:string}>('SELECT value FROM history_meta WHERE key=?',key).one().value)).toEqual(audit);
+    });
+  });
+  it('handles a different typed estimate refusal without claiming that it was an overlap',async()=>{
+    const expected=batch(false).expected.map((e,n)=>({...e,originalScheduledMs:START+10_000+n*10_000,
+      epoch:{...e.epoch,compatibilityKey:n?'different-comparison-cohort':e.epoch.compatibilityKey}}));
+    const input=arrivalPartition({scope,methodVersion:expected[0].epoch.methodVersion,compatibilityKey:expected[0].epoch.compatibilityKey!,
+      query:{fromMs:START,toMs:START+HOUR_MS},episodes:[],expected,coverage:[],scheduleComplete:false,
+      exposure:[{fromMs:START,toMs:START+HOUR_MS,serviceSpellId:expected[0].serviceSpellId,epoch:expected[0].epoch}]});
+    let refusal:unknown;try{passengerWaitCell(input,versions,START+HOUR_MS);}catch(error){refusal=error;}
+    expect(refusal).toBeInstanceOf(PassengerWaitInputError);
+    expect((refusal as Error).message).toBe('schedule.times[1] epoch does not match the partition method/compatibilityKey');
+    await runInDurableObject(stub(),(_i,ctx)=>{
+      const a=new HistoryArchive(ctx.storage);a.ingest({...batch(false),expected});
+      const original=ctx.storage.sql.exec('SELECT * FROM history_expected ORDER BY id').toArray();
+      expect(a.finalizeHours(NOW,32)).toBe(1);
+      const cells=a.readCells({fromMs:START,toMs:START+HOUR_MS,windows:[{fromMs:START,toMs:START+HOUR_MS}],resolution:'hour'}).cells;
+      expect(cells).toHaveLength(1);const c=cells[0];if(c.kind!=='passenger-wait')throw new Error('wrong cell');
+      expect(gatePassengerWaitSummary(c.summary).status).toBe('insufficient');
+      expect(c.summary.whole).toMatchObject({meanLowerSec:0,meanUpperSec:null,unknownMs:HOUR_MS,freshJoinedMs:0});
+      expect(c.summary.accounting).toMatchObject({relevantExpected:2,observed:0,supportedNonOperation:0});
+      expect(ctx.storage.sql.exec('SELECT * FROM history_expected ORDER BY id').toArray()).toEqual(original);
+      const audit=JSON.parse(ctx.storage.sql.exec<{value:string}>("SELECT value FROM history_meta WHERE key LIKE 'finalization-refusal:%'").one().value);
+      expect(audit).toMatchObject({reason:'waiting-estimate-refused',count:1,
+        bySubtype:{'overlapping-service-spells':0,'unbounded-service-spell':0,'other-input-refusal':1},lastSubtype:'other-input-refusal',
+        lastFingerprint:createHash('sha256').update((refusal as Error).message).digest('hex')});
+    });
+  });
+  it.each([null,''])('does not fabricate a fallback identity for compatibilityKey %s',async compatibilityKey=>{
+    await runInDurableObject(stub(),(_i,ctx)=>{
+      const a=new HistoryArchive(ctx.storage);const expected=batch(false).expected.map(e=>({...e,epoch:{...e.epoch,compatibilityKey}}));
+      a.ingest({...batch(false),expected});
+      const jobs=ctx.storage.sql.exec('SELECT * FROM history_wait_jobs ORDER BY bucket').toArray();
+      const original=ctx.storage.sql.exec('SELECT * FROM history_expected ORDER BY id').toArray();
+      expect(()=>a.finalizeHours(NOW,32)).toThrow(compatibilityKey===null?'history: unknown hour has no identity':PassengerWaitInputError);
+      expect(ctx.storage.sql.exec('SELECT * FROM history_wait_jobs ORDER BY bucket').toArray()).toEqual(jobs);
+      expect(ctx.storage.sql.exec('SELECT * FROM history_expected ORDER BY id').toArray()).toEqual(original);
+      expect(ctx.storage.sql.exec('SELECT * FROM history_cells').toArray()).toEqual([]);
+      expect(ctx.storage.sql.exec("SELECT * FROM history_meta WHERE key LIKE 'finalization-refusal:%'").toArray()).toEqual([]);
+    });
+  });
+  it('does not convert an ordinary TypeError inside estimate construction into an unknown hour',async()=>{
+    await runInDurableObject(stub(),(_i,ctx)=>{
+      const a=new HistoryArchive(ctx.storage);a.ingest(batch(false));
+      const e={...batch(false).expected[0],scope:{...scope,routeId:'different-route'}};
+      ctx.storage.sql.exec('UPDATE history_expected SET body=? WHERE id=?',JSON.stringify(e),e.key);
+      const jobs=ctx.storage.sql.exec('SELECT * FROM history_wait_jobs ORDER BY bucket').toArray();
+      expect(()=>a.finalizeHours(NOW,32)).toThrow('arrival opportunities: scope mismatch');
+      expect(ctx.storage.sql.exec('SELECT * FROM history_wait_jobs ORDER BY bucket').toArray()).toEqual(jobs);
+      expect(ctx.storage.sql.exec('SELECT * FROM history_cells').toArray()).toEqual([]);
+      expect(ctx.storage.sql.exec("SELECT * FROM history_meta WHERE key LIKE 'finalization-refusal:%'").toArray()).toEqual([]);
+    });
+  });
   it('drains the real evidence-stage overlap from two extracted boardings across a service-date boundary',async()=>{
     const fromMs=zagrebMidnight(DAY),shift=(fromMs-START)/1000;
     const visits=[['night-old','2026-11-22',0],['day-new',DAY,5]].map(([stream,date,offset])=>{
@@ -92,7 +190,8 @@ describe('old finalizer failure isolation',()=>{
       expect(ctx.storage.sql.exec('SELECT body FROM history_visits ORDER BY event').toArray()).toEqual(before);
       expect(archive.finalizeHours(NOW,32)).toBe(0);
       const audit=ctx.storage.sql.exec<{value:string}>("SELECT value FROM history_meta WHERE key LIKE 'finalization-refusal:%'").toArray();
-      expect(audit).toHaveLength(1);expect(JSON.parse(audit[0].value)).toMatchObject({reason:'overlapping-service-spells',count:1});
+      expect(audit).toHaveLength(1);expect(JSON.parse(audit[0].value)).toMatchObject({reason:'waiting-estimate-refused',count:1,
+        bySubtype:{'overlapping-service-spells':1,'unbounded-service-spell':0,'other-input-refusal':0},lastSubtype:'overlapping-service-spells'});
     });
   });
 });
@@ -198,6 +297,20 @@ describe('archival bounds and immutable daily evidence',()=>{
       fn.mockRestore();expect(a.finalizeHours(NOW,32)).toBe(n);
     });
   });
+  it.each([['Error',Error],['TypeError',TypeError],['out-of-boundary typed error',PassengerWaitInputError]] as const)(
+    'rolls back a partial cell write on %s and leaves the refused job retryable',async(_name,Failure)=>{
+      await runInDurableObject(stub(),(_i,ctx)=>{
+        const a=new HistoryArchive(ctx.storage);a.ingest(batch());
+        const jobs=ctx.storage.sql.exec('SELECT * FROM history_wait_jobs ORDER BY bucket').toArray();
+        const write=a.add.bind(a);const failure=new Failure('storage write unavailable');
+        const fn=vi.spyOn(a,'add').mockImplementation(cell=>{write(cell);throw failure;});
+        expect(()=>a.finalizeHours(NOW,32)).toThrow(failure);
+        expect(ctx.storage.sql.exec('SELECT * FROM history_wait_jobs ORDER BY bucket').toArray()).toEqual(jobs);
+        expect(ctx.storage.sql.exec('SELECT * FROM history_cells').toArray()).toEqual([]);
+        expect(ctx.storage.sql.exec("SELECT * FROM history_meta WHERE key LIKE 'finalization-refusal:%'").toArray()).toEqual([]);
+        fn.mockRestore();expect(a.finalizeHours(NOW,32)).toBe(jobs.length);
+      });
+    });
   it('never changes an expected row of a sealed day through a later visit association',async()=>{
     await runInDurableObject(stub(),(_i,ctx)=>{
       const a=new HistoryArchive(ctx.storage);a.ingest(batch(false));
