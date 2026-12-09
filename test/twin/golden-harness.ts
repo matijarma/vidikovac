@@ -244,6 +244,7 @@ export const clock = { ms: 0 };
 
 /** The phase of the replay's tick grid (set by installSeams from the fixture's first tick). */
 export const replayPhase = { ms: AVAILABLE_AFTER_MS };
+let replayFromMs = 0;
 
 /** Answers the history object's acknowledgement; a test may make it fail. */
 export const historyBehaviour: { fail: boolean } = { fail: false };
@@ -368,7 +369,8 @@ export function goldenEnv(base: Env, sinks: GoldenSinks): Env {
 export function installSeams(frames: ReplayFrame[], sinks: GoldenSinks, feed: GoldenFeed = '000395'): { calls: () => number } {
   activeFeed = feed;
   const w = goldenWorld(feed);
-  replayPhase.ms = (frames[0].headerTs * 1000 + AVAILABLE_AFTER_MS) % TICK_MS;
+  replayFromMs = frames[0].headerTs * 1000 + AVAILABLE_AFTER_MS;
+  replayPhase.ms = replayFromMs % TICK_MS;
   const deployed: TransitReleaseState = { mode: 'release', release: w.release };
   setDeployedTransitReleaseForTest(deployed);
   setTwinTransitReleaseForTest(async () => deployed);
@@ -444,6 +446,13 @@ export async function goldenTwin(
     const twin = instance as unknown as { env: Env };
     twin.env = goldenEnv(twin.env, sinks);
     vi.spyOn(instance, 'now').mockImplementation(() => clock.ms);
+    // These are already-active capture windows, not launch-startup tests. Enable before the first
+    // captured tick, never at a leftover end-clock from a previous test or restore scenario.
+    const savedClock = clock.ms;
+    try {
+      clock.ms = replayFromMs - TICK_MS;
+      if (!instance.setAcquisition(true).on) throw new Error('golden: live deployment/boundary not configured');
+    } finally { clock.ms = savedClock; }
     vi.spyOn(state.storage, 'setAlarm').mockImplementation(async (at: number | Date) => {
       if (alarmBehaviour.fail) throw new Error('Exceeded allowed rows written in Durable Objects free tier.');
       alarms.armed = typeof at === 'number' ? at : at.getTime();

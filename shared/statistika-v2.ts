@@ -341,6 +341,8 @@ export interface TransitReportEnvelope {
  * selected civil period and band. The UI never infers that a partial sample
  * covers every requested day or describes a year-round usual value. */
 export interface PublicTransitReport extends TransitReportEnvelope {
+  /** Canonical collection began partway through these selected days; never implies full-day coverage. */
+  partialCollectionDays?: readonly string[];
   window: PublicTransitWindow;
   selection: TransitSelection;
 }
@@ -579,10 +581,22 @@ function reasonProblems(where: string, value: unknown, list: readonly string[]):
   return value.flatMap((r, i) => (isListed(list, r) ? [] : [`${where}.reasons[${i}]: unlisted code ${JSON.stringify(r)}`]));
 }
 
+/** Bounded public dates only: no source identities or arbitrary metadata in the migration annotation. */
+export function isPartialCollectionDays(value: unknown): value is readonly string[] {
+  if (!Array.isArray(value) || value.length > 90 || new Set(value).size !== value.length) return false;
+  return value.every((day: unknown) => {
+    if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return false;
+    const at = Date.parse(day + 'T00:00:00Z');
+    return Number.isFinite(at) && new Date(at).toISOString().slice(0, 10) === day;
+  });
+}
+
 /** Problems with a public report's codes, row methods, duration statistics, ranks and order; [] when it conforms. */
 export function publicTransitReportProblems(value: unknown): string[] {
   if (!isBag(value) || value.version !== STATISTIKA_V2) return ['report: not a v2 object'];
   const out = reasonProblems('report', value.reasons, TRANSIT_REPORT_REASONS);
+  if (value.partialCollectionDays !== undefined && !isPartialCollectionDays(value.partialCollectionDays))
+    out.push('report: partial collection days malformed');
   if (!Array.isArray(value.rows)) return [...out, 'report: rows must be an array'];
   const kinds: string[] = [];
   const current = new Set<string>();

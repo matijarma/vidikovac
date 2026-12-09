@@ -2,6 +2,8 @@
 
 Spec: [../rework-2026-12.md](../rework-2026-12.md). Constraints: [README.md](README.md).
 
+> **Superseded for early launch, 9 December:** use [launch-coexistence.md](launch-coexistence.md) and the private owner ledgers. The fixed dates, 14 December floor, old-runner shutdown, `main` promotion and whole-host redirect below are not authorised steps for coexistence. Recovery's actual scoring/closure schedule is defined by its current handoff, not this earlier estimate.
+
 The statistics recovery (`docs/statistics-recovery-2026-11.md`) is still running:
 - holdout days 5 to 11 Dec, sealed nightly at 03:30 UTC;
 - one scoring on 12 Dec;

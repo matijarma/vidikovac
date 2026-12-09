@@ -48,10 +48,10 @@ export const POLL_MS = 1_000;
  */
 export function serverCommands(ports) {
   return [
-    { name: 'app', port: ports.app, args: ['wrangler', 'dev', '--local', '--port', String(ports.app), '--inspector-port', String(ports.appInspector), '--var', 'APP_ENV:test'] },
+    { name: 'app', port: ports.app, args: ['wrangler', 'dev', '--local', '--port', String(ports.app), '--inspector-port', String(ports.appInspector), '--var', 'APP_ENV:test', '--var', 'DEPLOYMENT_MODE:live', '--var', 'HISTORY_CANONICAL_FROM:1970-01-01'] },
     {
       name: 'short', port: ports.short,
-      args: ['wrangler', 'dev', '--local', '--port', String(ports.short), '--inspector-port', String(ports.shortInspector), '--var', 'APP_ENV:test', '--var', 'SESSION_MINUTES:0.2', '--persist-to', '.wrangler/state-e2e-short'],
+      args: ['wrangler', 'dev', '--local', '--port', String(ports.short), '--inspector-port', String(ports.shortInspector), '--var', 'APP_ENV:test', '--var', 'DEPLOYMENT_MODE:live', '--var', 'HISTORY_CANONICAL_FROM:1970-01-01', '--var', 'SESSION_MINUTES:0.2', '--persist-to', '.wrangler/state-e2e-short'],
     },
   ];
 }

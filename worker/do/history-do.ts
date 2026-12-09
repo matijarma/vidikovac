@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { DurableObject } from 'cloudflare:workers';
 import { recordMetric } from '../metrics';
 import type { Env } from '../env';
+import { canonicalHistoryDay, producersEnabled } from '../launch-state';
 import { HistoryStore, nextDay, SegmentRow, type PartitionSegment } from '../twin/history-archive';
 import { type HistoryBatch, zagrebHour, zagrebMidnight } from '../twin/history-batch';
 import { HISTORY_DELIVERY_MS, type HistoryDelivery, type HistoryDeliveryAck } from '../twin/history-delivery';
@@ -36,6 +37,14 @@ export class HistoryDO extends DurableObject<Env> {
     this.store = new HistoryStore(ctx.storage);
   }
 
+  /** Every lazily created month inherits the same boundary before its first mutation. */
+  private prepareBoundary(): string {
+    const day = canonicalHistoryDay(this.env);
+    if (day === null) throw new Error('history: canonical boundary not configured');
+    this.store.initialiseFloor(day);
+    return day;
+  }
+
   /** The clock of deliveries and alarms (a test drives the real alarm() through it). */
   now(): number {
     return Date.now();
@@ -45,6 +54,8 @@ export class HistoryDO extends DurableObject<Env> {
    * writes nothing. A well-formed delivery is acknowledged even when nothing in it is kept (items of an
    * exported day or before the floor); only a malformed one, or one for another month, is refused. */
   async deliver(d: HistoryDelivery): Promise<HistoryDeliveryAck> {
+    if (!producersEnabled(this.env)) return { accepted: false, duplicate: false };
+    this.prepareBoundary();
     const nowMs = this.now();
     const { dropped, ...ack } = this.store.deliver(d, nowMs);
     // One counter per reason a delivery lost items to; the exact counts stay in the month's state.
@@ -61,6 +72,8 @@ export class HistoryDO extends DurableObject<Env> {
   /** The cron watchdog's poke (it calls the last four months): re-arms a missing alarm when the month still
    * has work or data to prune. Read-only when the alarm is set. */
   async ensureRunning(): Promise<{ alarmMs: number | null; armed: boolean }> {
+    if (!producersEnabled(this.env)) return { alarmMs: null, armed: false };
+    this.prepareBoundary();
     const at = await this.ctx.storage.getAlarm();
     if (at !== null) return { alarmMs: at, armed: false };
     if (this.store.empty() && !this.store.state().waitHours.length) return { alarmMs: null, armed: false };
@@ -116,7 +129,10 @@ export class HistoryDO extends DurableObject<Env> {
   /** Roll up, seal and export one closed Zagreb day to private/history/<day>.jsonl.gz (history-jsonl-v1).
    * Sealing survives eviction or a lost R2 acknowledgement; a retry can never replace an existing day. */
   async exportDay(day: string, nowMs = Date.now()): Promise<boolean> {
+    if (!producersEnabled(this.env)) throw new Error('history: producers paused');
+    const canonicalFrom = this.prepareBoundary();
     if (!DAY.test(day) || day >= zagrebDate(nowMs - 6 * HOUR_MS)) throw new Error('history: day not closed');
+    if (day < canonicalFrom) throw new Error('history: day belongs to legacy');
     const bucket = this.env.RECORDINGS;
     if (!bucket) throw new Error('history: recordings unavailable');
     if (this.store.waitingFor(day)) throw new Error('history: waiting hours pending');
@@ -159,7 +175,7 @@ export class HistoryDO extends DurableObject<Env> {
     }
     const result = await bucket.put(key, bytes, {
       onlyIf: { etagDoesNotMatch: '*' },
-      customMetadata: { sha256, day, format: 'history-jsonl-v1' },
+      customMetadata: { sha256, day, format: 'history-jsonl-v1', canonicalFrom, partialCollection: String(day === canonicalFrom) },
       httpMetadata: { contentType: 'application/x-ndjson', contentEncoding: 'gzip' },
     });
     if (!result) {
@@ -181,6 +197,8 @@ export class HistoryDO extends DurableObject<Env> {
   /** The alarm's work as of nowMs: due waiting hours, then one closed day's rollup and export, then the
    * daily prune. `more` asks for another turn straight away. */
   async tick(nowMs: number): Promise<{ more: boolean; finalized: number; exported: string[] }> {
+    if (!producersEnabled(this.env)) return { more: false, finalized: 0, exported: [] };
+    this.prepareBoundary();
     const finalized = this.store.finalizeDue(nowMs);
     for (const [, , reason] of finalized.failures.slice(0, 20))
       recordMetric(this.env, 'twin_measurement', 'history-wait', /different service spells/.test(reason) ? 'spell-overlap'
@@ -253,6 +271,8 @@ export class HistoryDO extends DurableObject<Env> {
       [EDGE_TTL_HEADER]: String(TRANSIT_REPORT_TTL_SECONDS) } });
   }
   async alarm() {
+    if (!producersEnabled(this.env)) return;
+    this.prepareBoundary();
     const nowMs = this.now(), state = this.store.state();
     const active = state.waitHours.length > 0 || state.openDays.length > 0
       || (state.lastDeliveryMs !== null && nowMs - state.lastDeliveryMs < 2 * HOUR_MS);
@@ -267,6 +287,7 @@ export class HistoryDO extends DurableObject<Env> {
   /** A legacy day (history-jsonl-v1, gzip) before the floor: its cells and coverage become the day's
    * partitions and rollup; the export object itself is copied to R2 by scripts/migrate-r2.mjs. */
   async import(day: string, exportBody: Uint8Array, nowMs = Date.now()): Promise<{ cells: number; coverage: number }> {
+    this.prepareBoundary();
     if (!DAY.test(day) || day >= zagrebDate(nowMs - 6 * HOUR_MS)) throw new Error('history: day not closed');
     const month = this.store.meta('month');
     if (month && month !== day.slice(0, 7)) throw new TypeError('history: wrong shard');
@@ -324,6 +345,11 @@ export class HistoryDO extends DurableObject<Env> {
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url), nowMs = this.now();
     const months = this.months();
+    if (url.pathname === '/api/admin/history/status') {
+      if (request.method !== 'GET') return json({ error: 'method-not-allowed' }, 405, { allow: 'GET' });
+      return json({ floor: this.store.floor(), configuredFrom: canonicalHistoryDay(this.env),
+        partialDay: this.store.floor(), empty: this.store.empty() }, 200, { 'cache-control': 'no-store' });
+    }
     if (url.pathname === HISTORY_REPORT_PATH || url.pathname === STATISTIKA_V2_TODAY_PATH) {
       if (request.method !== 'GET' && request.method !== 'HEAD') return json({ error: 'method-not-allowed' }, 405, { allow: 'GET, HEAD' });
       if (url.pathname === HISTORY_REPORT_PATH) return (await this.defaultReport(url, nowMs))
@@ -347,8 +373,11 @@ export class HistoryDO extends DurableObject<Env> {
         }
         const month = this.store.meta('month');
         if (month && month !== day.slice(0, 7)) throw new TypeError('history: wrong shard');
-        this.store.setFloor(day);
-        return json({ floor: day }, 200, { 'cache-control': 'no-store' });
+        // ?day selects the month; ?floor may name a later global launch day for legacy shards.
+        const requestedFloor = url.searchParams.get('floor') ?? day;
+        if (requestedFloor !== canonicalHistoryDay(this.env)) throw new Error('history: boundary does not match configuration');
+        this.store.initialiseFloor(requestedFloor);
+        return json({ floor: requestedFloor }, 200, { 'cache-control': 'no-store' });
       } catch (error) {
         const message = error instanceof Error ? error.message : 'error';
         return json({ error: message.replace(/^history: /, '') }, error instanceof TypeError ? 400 : 409, { 'cache-control': 'no-store' });

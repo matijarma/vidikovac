@@ -73,9 +73,9 @@ describe('playwright.config.ts', () => {
     const { baseURL, servers } = await config(undefined);
     expect(baseURL).toBe('http://localhost:8787');
     expect(servers.map((s) => [s.command, s.url])).toEqual([
-      [`npm run build && npm run dev -- --local --port 8787 --inspector-port 9229 --var APP_ENV:test ${NO_ZET}`, 'http://localhost:8787/api/health'],
+      [`npm run build && npm run dev -- --local --port 8787 --inspector-port 9229 --var APP_ENV:test --var DEPLOYMENT_MODE:live --var HISTORY_CANONICAL_FROM:1970-01-01 ${NO_ZET}`, 'http://localhost:8787/api/health'],
       [
-        `node scripts/require-app-build.mjs && npx wrangler dev --local --port 8788 --inspector-port 9230 --var APP_ENV:test ${NO_ZET} --var SESSION_MINUTES:0.2 --persist-to .wrangler/state-e2e-short`,
+        `node scripts/require-app-build.mjs && npx wrangler dev --local --port 8788 --inspector-port 9230 --var APP_ENV:test --var DEPLOYMENT_MODE:live --var HISTORY_CANONICAL_FROM:1970-01-01 ${NO_ZET} --var SESSION_MINUTES:0.2 --persist-to .wrangler/state-e2e-short`,
         'http://localhost:8788/api/health',
       ],
     ]);
@@ -85,9 +85,9 @@ describe('playwright.config.ts', () => {
     const { baseURL, servers } = await config('8797');
     expect(baseURL).toBe('http://localhost:8797');
     expect(servers.map((s) => [s.command, s.url])).toEqual([
-      [`npm run build && npm run dev -- --local --port 8797 --inspector-port 9239 --var APP_ENV:test ${NO_ZET}`, 'http://localhost:8797/api/health'],
+      [`npm run build && npm run dev -- --local --port 8797 --inspector-port 9239 --var APP_ENV:test --var DEPLOYMENT_MODE:live --var HISTORY_CANONICAL_FROM:1970-01-01 ${NO_ZET}`, 'http://localhost:8797/api/health'],
       [
-        `node scripts/require-app-build.mjs && npx wrangler dev --local --port 8798 --inspector-port 9240 --var APP_ENV:test ${NO_ZET} --var SESSION_MINUTES:0.2 --persist-to .wrangler/state-e2e-short`,
+        `node scripts/require-app-build.mjs && npx wrangler dev --local --port 8798 --inspector-port 9240 --var APP_ENV:test --var DEPLOYMENT_MODE:live --var HISTORY_CANONICAL_FROM:1970-01-01 ${NO_ZET} --var SESSION_MINUTES:0.2 --persist-to .wrangler/state-e2e-short`,
         'http://localhost:8798/api/health',
       ],
     ]);

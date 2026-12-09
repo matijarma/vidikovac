@@ -1,6 +1,7 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../../worker/env';
+import { activeTwin } from './active-twin';
 import { TwinDO, twinStub } from '../../worker/do/twin-do';
 import { deserializeState, learnedGraphHash, serializeState } from '../../worker/twin/persist';
 import { readCheckpoint, writeCheckpoint } from '../../worker/twin/checkpoint';
@@ -34,7 +35,7 @@ const T0 = Math.floor(Date.now() / 1000) + 86_400;
 const HOUR_MS = 3_600_000;
 
 let twinSeq = 0;
-const freshTwin = () => twinStub(testEnv, `twin-graph-${++twinSeq}`);
+const freshTwin = () => activeTwin(testEnv, `twin-graph-${++twinSeq}`);
 
 function tram(x: number, at: number): FrameVehicle {
   const { lon, lat } = lonLatOf({ x, y: 0 });
@@ -163,7 +164,7 @@ describe('TwinDO on a rebuilt rail graph', () => {
     const [lon, lat] = toLonLat(oldNet.stops.find(s => s.name === 'Zrinjevac')!.p);
     const upstream = vi.fn(async () => new Response(frame(T0, [{ vehicleId: 'v6', tripId: 't6', routeId: '6', lon, lat, at: T0 }]), { status: 200 }));
     setTwinUpstreamForTest(upstream);
-    const stub = freshTwin();
+    const stub = (await freshTwin());
     await pinClock(stub, T0 * 1000);
     await stub.publish();
     network = newNet;
@@ -178,7 +179,7 @@ describe('TwinDO on a rebuilt rail graph', () => {
   });
 
   it('drops the edge-keyed partitions when the graph hash changes and keeps them when it does not, keeping the stop dwells either way', async () => {
-    const stub = freshTwin();
+    const stub = (await freshTwin());
     await stub.publish();
     expect((await learnedRows(stub)).graph).toBe(NET.graphHash); // learned under the graph it loaded
     await seedLearned(stub);
@@ -213,7 +214,7 @@ describe('TwinDO on a rebuilt rail graph', () => {
   // hold plans indexed by the old artefact's path indices, which name other
   // rails now.
   it('never re-flushes the previous graph unflushed hour into the partitions it just emptied, and drops the published rings', async () => {
-    const stub = freshTwin();
+    const stub = (await freshTwin());
     const start = (T0 + 2) * 1000;
     await pinClock(stub, start);
     await stub.publish();

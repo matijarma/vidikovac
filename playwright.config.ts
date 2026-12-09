@@ -80,7 +80,7 @@ export default defineConfig({
   webServer: MANAGED_SERVERS
     ? [
         {
-          command: `npm run build && npm run dev -- --local --port ${PORTS.app} --inspector-port ${PORTS.appInspector} --var APP_ENV:test --var ZET_RT_URL:${ZET_RT_URL}`,
+          command: `npm run build && npm run dev -- --local --port ${PORTS.app} --inspector-port ${PORTS.appInspector} --var APP_ENV:test --var DEPLOYMENT_MODE:live --var HISTORY_CANONICAL_FROM:1970-01-01 --var ZET_RT_URL:${ZET_RT_URL}`,
           url: `${APP_URL}/api/health`,
           timeout: 240_000,
           reuseExistingServer: !process.env.CI,
@@ -89,7 +89,7 @@ export default defineConfig({
         },
         {
           command:
-            `node scripts/require-app-build.mjs && npx wrangler dev --local --port ${PORTS.short} --inspector-port ${PORTS.shortInspector} --var APP_ENV:test --var ZET_RT_URL:${ZET_RT_URL} --var SESSION_MINUTES:0.2 --persist-to .wrangler/state-e2e-short`,
+            `node scripts/require-app-build.mjs && npx wrangler dev --local --port ${PORTS.short} --inspector-port ${PORTS.shortInspector} --var APP_ENV:test --var DEPLOYMENT_MODE:live --var HISTORY_CANONICAL_FROM:1970-01-01 --var ZET_RT_URL:${ZET_RT_URL} --var SESSION_MINUTES:0.2 --persist-to .wrangler/state-e2e-short`,
           url: `${SHORT_URL}/api/health`,
           timeout: 120_000,
           reuseExistingServer: !process.env.CI,

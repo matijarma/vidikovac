@@ -59,6 +59,12 @@ export default defineConfig({
               bindings: {
                 ENGAGEMENT_SECRET: 'test-engagement-secret',
                 APP_ENV: 'test',
+                // Missing/reset seams and late alarms cannot become a second real ZET collector.
+                ZET_RT_URL: 'http://127.0.0.1:9/gtfs-rt-protobuf',
+                // Active-behaviour fixtures opt in explicitly; bootstrap tests override this per object.
+                DEPLOYMENT_MODE: 'live',
+                // Synthetic active fixtures predate launch; import fixtures supply their own later boundary.
+                HISTORY_CANONICAL_FROM: '1970-01-01',
                 E2E_ADMIN_BYPASS: 'test-admin-bypass-value-0123456789',
                 ...(budgetDay ? { BUDGET_DAY_SPEC: budgetDay.spec } : {}),
               },

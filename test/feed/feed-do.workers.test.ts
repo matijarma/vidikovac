@@ -281,7 +281,9 @@ describe('the twin-fed zet-rt module', () => {
     setTwinUpstreamForTest(async () => new Response(frame(T, [v('a', T - 5, 15.97, 45.81, 't6', '6')]), { status: 200, headers: { etag: 'W/"feed-do"' } }));
     await runInDurableObject(twinStub(testEnv), (instance: TwinDO) => {
       instance.forgetForTest();
-      vi.spyOn(instance, 'now').mockReturnValue(nowMs);
+      const clock = vi.spyOn(instance, 'now').mockReturnValue(nowMs - 10_000);
+      instance.setAcquisition(true);
+      clock.mockReturnValue(nowMs);
     });
     const f = await feed(nowMs);
     const response = await f.get('/api/data/zet-rt');

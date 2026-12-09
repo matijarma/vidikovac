@@ -8,7 +8,12 @@
   "keep_vars": true,
   // LEGACY_ORIGIN (decision OD6): until cutover, CityDO pulls a city chunk missing from R2 MAPS and ASSETS through
   // from the old deployment. A later commit removes it at cutover.
-  "vars": { "LEGACY_ORIGIN": "https://zagreb.aningfilm.hr" },
+  "vars": {
+    "LEGACY_ORIGIN": "https://zagreb.aningfilm.hr",
+    "APP_ENV": "production",
+    // First deployment is deliberately inert while objects and historical state are imported.
+    "DEPLOYMENT_MODE": "bootstrap"
+  },
   "version_metadata": { "binding": "CF_VERSION_METADATA" },
   "main": "worker/index.ts",
   "compatibility_date": "2026-07-01",

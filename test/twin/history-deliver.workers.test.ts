@@ -50,6 +50,10 @@ async function measured<T>(stub: DurableObjectStub<HistoryDO>, call: (instance: 
 describe('HistoryDO.deliver', () => {
   it('accepts a delivery once and answers a duplicate (source, sequence) without writing anything', async () => {
     const h = isolated();
+    // Migration establishes the one-row boundary before collection; account for it separately.
+    const boundary = await measured(h, (i) => i.fetch(new Request('https://h/api/admin/history/floor?day=1970-01-01', { method: 'POST' })));
+    expect(boundary.result.status).toBe(200);
+    expect({ written: boundary.written, alarms: boundary.alarms }).toEqual({ written: 1, alarms: 0 });
     const first = await measured(h, (i) => i.deliver(full()));
     expect(first.result).toEqual({ accepted: true, duplicate: false });
     // A cell hour, a visit slot, an expectation hour, the state and the receipt; the alarm once.
@@ -96,9 +100,14 @@ describe('HistoryDO.deliver', () => {
 
   it('ignores deliveries for days before the floor and keeps the rest of the delivery', async () => {
     const h = isolated();
-    await h.deliver(delivery(1, at - 2 * 86_400_000, { cells: [stopDwell(at - 2 * 86_400_000, 1, 2)] }));
+    await runInDurableObject(h, (instance: HistoryDO) => {
+      const target = instance as unknown as { env: Env };
+      target.env = { ...target.env, HISTORY_CANONICAL_FROM: '2026-11-23' };
+    });
     const response = await h.fetch(new Request('https://h/api/admin/history/floor?day=2026-11-23', { method: 'POST' }));
     expect(await response.json()).toEqual({ floor: '2026-11-23' });
+    // The boundary is established before delivery, never by deleting earlier own observations.
+    await h.deliver(delivery(1, at - 2 * 86_400_000, { cells: [stopDwell(at - 2 * 86_400_000, 1, 2)] }));
     const before = at - 86_400_000 * 2;
     expect((await h.read({ fromMs: before, toMs: before + HOUR_MS, windows: [{ fromMs: before, toMs: before + HOUR_MS }], resolution: 'hour' }))
       .cells).toEqual([]);

@@ -25,6 +25,10 @@ export interface Env {
   LEGACY_ORIGIN?: string;
   /** Unset means production. Test bypasses require exactly "test". */
   APP_ENV?: string;
+  /** Only "live" permits autonomous producers; absent/invalid values keep migration bootstrap closed. */
+  DEPLOYMENT_MODE?: string;
+  /** First canonical NEW Europe/Zagreb civil day; legacy imports own earlier days. Required for live mode. */
+  HISTORY_CANONICAL_FROM?: string;
   /** The twin's phase on its poll grid (epoch % interval === phase), ms (worker/twin/poll.ts pollPhaseMs); default 5000. */
   ZET_POLL_PHASE_MS?: string;
   /** The twin's poll and alarm interval, ms (worker/twin/poll.ts pollIntervalMs): 10000 to 30000 in steps of 5000,

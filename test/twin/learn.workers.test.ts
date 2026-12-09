@@ -1,6 +1,7 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../../worker/env';
+import { activeTwin } from './active-twin';
 import { TwinDO, twinStub } from '../../worker/do/twin-do';
 import { readCheckpoint } from '../../worker/twin/checkpoint';
 import { loadLearnedPartitions } from '../../worker/twin/learned-store';
@@ -33,9 +34,7 @@ const NEXT_HOUR = (Math.floor(Date.now() / 1000 / HOUR_S) + 25) * HOUR_S;
 const T0 = NEXT_HOUR - 480;
 
 let twinSeq = 0;
-function freshTwin(): DurableObjectStub<TwinDO> {
-  return twinStub(testEnv, `twin-learn-${++twinSeq}`);
-}
+const freshTwin = () => activeTwin(testEnv, `twin-learn-${++twinSeq}`);
 
 async function pinClock(stub: DurableObjectStub<TwinDO>, ms: number): Promise<void> {
   await runInDurableObject(stub, (instance: TwinDO) => {
@@ -90,7 +89,7 @@ describe('TwinDO learning', () => {
   it('accumulates evidence, flushes on the first alarm of a new hour, keeps what it learned across an eviction, and plans on it', async () => {
     let i = 0;
     setTwinUpstreamForTest(async () => new Response(bytesOf(sim, sim.frames[Math.min(i++, sim.frames.length - 1)]), { status: 200, headers: { etag: `W/"f${i}"` } }));
-    const stub = freshTwin();
+    const stub = (await freshTwin());
     const flushedAt: number[] = [];
     let learnedEdges = 0;
     // The alarm's path, a tick per frame two seconds after its header.

@@ -1,5 +1,7 @@
 # Kaj ima? rework, December 2026: execution plan
 
+> **Owner update, 9 December:** [early-launch coexistence](launch-coexistence.md) supersedes fixed T0/TC dates and the shutdown/main-promotion sequence below. Launch, recovery and continuing rework retain separate authorities; use their private ledgers for actual state. Do not replay old T0 automation against a live branch.
+
 > **For agentic workers:** the orchestrator runs this plan lane by lane: one agent per lane in its own worktree, the lane's named gate as its gate, the orchestrator's integrated gate per wave (see "Execution model" below). Lane agents follow their lane file task by task; steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Kaj ima? as a free, open, installable web app at `/`. It has no screens, codes or sessions, runs on Cloudflare Workers Free on a new account, is offered by Matija Radeljak personally, and keeps measuring `/statistika`.

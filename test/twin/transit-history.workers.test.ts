@@ -1,6 +1,7 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import type { Env } from '../../worker/env';
+import { activeTwin } from './active-twin';
 import { twinStub } from '../../worker/do/twin-do';
 import type { HistoryDO } from '../../worker/do/history-do';
 import {
@@ -30,7 +31,7 @@ import { corridorSpec, syntheticNetwork } from '../motion/synthetic-network';
 import { corridorIndex } from './engine-fixture';
 
 const e = env as unknown as Env;
-const twin = () => twinStub(e, `history-test-${crypto.randomUUID()}`);
+const twin = () => activeTwin(e, `history-test-${crypto.randomUUID()}`);
 const history = () =>
   e.HISTORY_DO!.get(e.HISTORY_DO!.idFromName(`history-test-${crypto.randomUUID()}`)) as DurableObjectStub<HistoryDO>;
 const options: TransitStoreOptions = {
@@ -121,7 +122,7 @@ describe('Twin extraction and isolated month archive', () => {
     const result = await h.read(query());
     expect(result.cells).toHaveLength(1);
     expect(result.cells[0]).toMatchObject({ samples: 1 });
-    await runInDurableObject(twin(), (_instance, ctx) => {
+    await runInDurableObject((await twin()), (_instance, ctx) => {
       expect(
         ctx.storage.sql.exec("SELECT name FROM sqlite_master WHERE name LIKE 'transit_history_%'").toArray(),
       ).toEqual([]);
@@ -257,7 +258,7 @@ describe('Twin extraction and isolated month archive', () => {
     expect(store.counter('measurement-failures')).toBe(1);
   });
   it('actual Twin advance publishes and saves when all episode measurement throws', async () => {
-    await runInDurableObject(twin(), (instance) => {
+    await runInDurableObject((await twin()), (instance) => {
       const net = syntheticNetwork(corridorSpec()),
         engine = createEngine(net, corridorIndex(net, [{ tripId: 't', pathId: '1_0' }]));
       engine.transitObservation = {
@@ -367,7 +368,7 @@ describe('Twin extraction and isolated month archive', () => {
     expect(store.pendingDeliveries()).toHaveLength(0);
   });
   it('keeps the processing salts across lives and no episode tables in SQLite', async () => {
-    const stub = twin();
+    const stub = (await twin());
     const read = () =>
       runInDurableObject(stub, (instance) =>
         (instance as unknown as { observationSalts: () => ObservationSalts }).observationSalts(),

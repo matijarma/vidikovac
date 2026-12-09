@@ -2,6 +2,7 @@ import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { gunzipSync } from 'node:zlib';
 import type { Env } from '../../worker/env';
+import { activeTwin } from './active-twin';
 import { TwinDO, twinStub } from '../../worker/do/twin-do';
 import { metricsStub, zagrebDayHour } from '../../worker/metrics';
 import { FEED_TICK_MS, TICK_MIN_DELAY_MS } from '../../worker/twin/clock';
@@ -50,9 +51,7 @@ const T0 = Math.floor((Date.now() / 1000 + 86_400) / 10) * 10 + 3;
 // One object per test: the production singleton would carry memory and an
 // alarm from one test into the next.
 let twinSeq = 0;
-function freshTwin(): DurableObjectStub<TwinDO> {
-  return twinStub(testEnv, `twin-test-${++twinSeq}`);
-}
+const freshTwin = () => activeTwin(testEnv, `twin-test-${++twinSeq}`);
 
 /** An upstream that serves a scripted sequence of frames (or 304s, or throws). */
 function scriptedUpstream(script: Array<Uint8Array | 304 | Error>, etag = (i: number) => `W/"frame-${i}"`) {
@@ -115,7 +114,7 @@ describe('TwinDO', () => {
     const bytes = frame(T0, [tram('a', 't1a', '1', 400, T0 - 5), tram('c', 't2', '2', 900, T0 - 2)]);
     const { upstream, seen } = scriptedUpstream([bytes]);
     setTwinUpstreamForTest(upstream);
-    const stub = freshTwin();
+    const stub = (await freshTwin());
     await pinClock(stub, T0 * 1000 + 2_000);
 
     const payload = await stub.publish();
@@ -159,7 +158,7 @@ describe('TwinDO', () => {
     const script = [0, 1, 2, 3].map((k) => frame(T0 + 10 * k, [tram('a', 't1a', '1', 400 + 100 * k, T0 + 10 * k - 3)]));
     const { upstream, seen, calls } = scriptedUpstream(script);
     setTwinUpstreamForTest(upstream);
-    const stub = freshTwin();
+    const stub = (await freshTwin());
     const day = zagrebDayHour(new Date()).day;
     const before = (await metricsStub(testEnv).query(day)).filter((r) => r.event === 'twin_hindsight').reduce((sum, r) => sum + r.count, 0);
     await pinClock(stub, T0 * 1000 + 2_000);
@@ -201,7 +200,7 @@ describe('TwinDO', () => {
     );
     const { upstream } = scriptedUpstream(script);
     setTwinUpstreamForTest(upstream);
-    const stub = freshTwin();
+    const stub = (await freshTwin());
     const day = zagrebDayHour(new Date()).day;
     const orderRows = async () => (await metricsStub(testEnv).query(day)).filter((r) => r.event === 'twin_order');
     const before = (await orderRows()).reduce((sum, r) => sum + r.count, 0);
@@ -226,7 +225,7 @@ describe('TwinDO', () => {
     const first = frame(T0, [tram('a', 't1a', '1', 400, T0 - 5)]);
     const { upstream } = scriptedUpstream([first, 304, first, new Error('upstream 503 Service Unavailable')]);
     setTwinUpstreamForTest(upstream);
-    const stub = freshTwin();
+    const stub = (await freshTwin());
     await pinClock(stub, T0 * 1000 + 2_000);
     await stub.publish();
     await pinClock(stub, T0 * 1000 + 12_000);
@@ -252,7 +251,7 @@ describe('TwinDO', () => {
   it('the alarm arms its next wake as it enters and ticks; ensureRunning arms once and leaves an armed alarm alone', async () => {
     const { upstream } = scriptedUpstream([frame(T0, [tram('a', 't1a', '1', 400, T0 - 5)]), frame(T0 + 10, [tram('a', 't1a', '1', 500, T0 + 4)])]);
     setTwinUpstreamForTest(upstream);
-    const stub = freshTwin();
+    const stub = (await freshTwin());
     await pinClock(stub, T0 * 1000 + 2_000);
     await stub.publish();
     const alarmNow = T0 * 1000 + 2_000 + FEED_TICK_MS;
@@ -263,7 +262,7 @@ describe('TwinDO', () => {
     expect(await armedAlarm(stub)).toBe(alarmNow + AGE_INTERVAL_MS);
     expect((await runInDurableObject(stub, (instance: TwinDO) => instance.lastReportForTest()))?.headerTs).toBe(T0 + 10);
 
-    const idle = freshTwin();
+    const idle = (await freshTwin());
     await pinClock(idle, T0 * 1000);
     expect(await armedAlarm(idle)).toBeNull();
     await idle.ensureRunning();
@@ -278,7 +277,7 @@ describe('TwinDO', () => {
   it('restores the fleet from its R2 checkpoint after losing its memory, rebuilding the plans from the checkpointed tracks; that tick says cold, the next warm', async () => {
     const { upstream } = scriptedUpstream([frame(T0, [tram('a', 't1a', '1', 400, T0 - 5)]), frame(T0 + 10, [tram('a', 't1a', '1', 500, T0 + 4)])]);
     setTwinUpstreamForTest(upstream);
-    const stub = freshTwin();
+    const stub = (await freshTwin());
     await pinClock(stub, T0 * 1000 + 2_000);
     await stub.publish();
     await pinClock(stub, (T0 + 10) * 1000 + 2_000);
@@ -314,7 +313,7 @@ describe('TwinDO', () => {
       frame(T0 + 10, [tram('a', 't9', '9', 500, T0 + 4)]),
     ]);
     setTwinUpstreamForTest(upstream);
-    const stub = freshTwin();
+    const stub = (await freshTwin());
     await pinClock(stub, T0 * 1000 + 2_000);
     await stub.publish();
 
@@ -335,7 +334,7 @@ describe('TwinDO', () => {
       frame(T0 + 320, [tram('a', 't1a', '1', 1400, T0 + 318)]),
     ]);
     setTwinUpstreamForTest(upstream);
-    const stub = freshTwin();
+    const stub = (await freshTwin());
     await pinClock(stub, T0 * 1000 + 2_000);
     let payload = await stub.publish();
     expect(pin(payload, 'b')).toBeDefined();
@@ -347,7 +346,7 @@ describe('TwinDO', () => {
 
   it('gives an unknown trip on a known route a path from the route edges (R-TE22) and flags a mostly-unknown frame; without any network every vehicle rides a free plan', async () => {
     setTwinUpstreamForTest(scriptedUpstream([frame(T0, [tram('a', 'new-1', '1', 400, T0 - 5), tram('b', 'new-2', '1', 800, T0 - 5), tram('c', 't1a', '1', 1200, T0 - 5)])]).upstream);
-    const stub = freshTwin();
+    const stub = (await freshTwin());
     await pinClock(stub, T0 * 1000 + 2_000);
     const payload = await stub.publish();
     expect(await runInDurableObject(stub, (instance: TwinDO) => instance.lastReportForTest())).toMatchObject({ outcome: 'stale_index', unknownTrips: 2, vehicles: 3 });
@@ -358,7 +357,7 @@ describe('TwinDO', () => {
 
     setTwinNetworkSourceForTest(async () => null);
     setTwinUpstreamForTest(scriptedUpstream([frame(T0, [tram('a', 't1a', '1', 400, T0 - 5)]), frame(T0 + 10, [tram('a', 't1a', '1', 500, T0 + 5)])]).upstream);
-    const blind = freshTwin();
+    const blind = (await freshTwin());
     await pinClock(blind, T0 * 1000 + 2_000);
     await blind.publish();
     await pinClock(blind, (T0 + 10) * 1000 + 2_000);
@@ -378,7 +377,7 @@ describe('TwinDO', () => {
   it('logs how big the checkpointed state is on the hourly flush, the number the tick report carries', async () => {
     const script = [0, 1].map((k) => frame(T0 + 10 * k, [tram('a', 't1a', '1', 400 + 100 * k, T0 + 10 * k - 3)]));
     setTwinUpstreamForTest(scriptedUpstream(script).upstream);
-    const stub = freshTwin();
+    const stub = (await freshTwin());
     const logged = vi.spyOn(console, 'log');
     const sizeLines = () => logged.mock.calls.flat().map(String).filter((line) => line.includes('twin_state_size'));
     try {

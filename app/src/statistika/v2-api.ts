@@ -8,6 +8,7 @@
 import {
   STATISTIKA_V2,
   PUBLIC_USAGE_DEFAULT_DAYS,
+  isPartialCollectionDays,
   type PublicArrivals,
   type PublicTransitReport,
   type PublicUsageReport,
@@ -209,6 +210,7 @@ export function isReport(v: unknown): v is PublicTransitReport {
   const w = v.window;
   if (!isObject(w) || typeof w.fromDay !== 'string' || typeof w.throughDay !== 'string' || !isNum(w.days)) return false;
   if (!isObject(v.collected) || !isObject(v.completeness) || !Array.isArray(v.rows)) return false;
+  if (v.partialCollectionDays !== undefined && !isPartialCollectionDays(v.partialCollectionDays)) return false;
   return v.rows.every((r) => isObject(r) && typeof r.kind === 'string' && typeof r.routeId === 'string' && isObject(r.provenance) && isObject(r.collected) && isObject(r.completeness) && isStatus(r.status) && isStrings(r.reasons) && hasRowContract(r));
 }
 

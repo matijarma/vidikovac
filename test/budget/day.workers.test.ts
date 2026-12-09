@@ -379,6 +379,9 @@ describe.skipIf(!SPEC)('a recorded day against the free-plan budget', () => {
     // The twin's tick grid: two seconds after a frame header, every ten seconds.
     const phase = (frames[0].headerSec * 1000 + AVAILABLE_AFTER_MS) % TICK_MS;
     const first = Math.ceil((spec.fromMs - phase) / TICK_MS) * TICK_MS + phase;
+    // Model the operator's explicit activation before this already-active capture window, and count its cost.
+    clock.ms = first - TICK_MS;
+    expect(await call('twin', twin, 'twin', 'activate collector', async (i: TwinDO) => i.setAcquisition(true))).toEqual({ on: true });
     // Every cron slot that starts inside the span runs, the first one included.
     let ticks = 0, crons = 0, lastCron = Math.ceil(spec.fromMs / CRON_MS) - 1, lastLog = first;
     for (let t = first; t < spec.throughMs; t += TICK_MS) {

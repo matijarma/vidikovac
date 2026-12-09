@@ -970,7 +970,19 @@ export class HistoryStore {
       || this.q('SELECT bucket FROM expected WHERE bucket>=? AND bucket<? LIMIT 1', from, to).length > 0;
   }
 
-  /** Days before the floor belong to legacy imports: drop this deployment's own rows for them. */
+  /** Establish the launch boundary without deleting or rewriting any observation or export.
+   * A different existing floor, or uninitialised nonempty shard, needs explicit reconciliation. */
+  initialiseFloor(day: string): void {
+    this.storage.transactionSync(() => {
+      const previous = this.floor();
+      if (previous === day) return;
+      if (previous !== null) throw new Error('history: boundary already set');
+      if (!this.empty()) throw new Error('history: boundary requires empty shard');
+      this.setMeta('floor', day);
+    });
+  }
+
+  /** Legacy destructive operation; launch/admin paths use initialiseFloor instead. */
   setFloor(day: string) {
     this.storage.transactionSync(() => {
       const midnight = zagrebMidnight(day);

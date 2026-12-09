@@ -104,6 +104,8 @@ export interface PublicTransitToday {
   timeZone: 'Europe/Zagreb';
   /** Always true: nothing here is final or part of the period report. */
   provisional: true;
+  /** Collection began partway through this civil day on the new deployment, despite older imported history. */
+  partialCollection?: boolean;
   selection: {
     mode: TransitMode;
     platformId: string;
@@ -142,7 +144,7 @@ function boundsProblems(at: string, v: unknown): string[] {
 }
 
 /** Field allowlist: a public payload must never grow an unreviewed field (ids!). */
-const TOP_KEYS = ['version', 'status', 'reasons', 'generatedAtMs', 'serviceDate', 'timeZone', 'provisional', 'selection', 'observedSinceMs', 'observedThroughMs', 'window', 'passages', 'dwell', 'crossings', 'truncated'];
+const TOP_KEYS = ['version', 'status', 'reasons', 'generatedAtMs', 'serviceDate', 'timeZone', 'provisional', 'partialCollection', 'selection', 'observedSinceMs', 'observedThroughMs', 'window', 'passages', 'dwell', 'crossings', 'truncated'];
 const CROSSING_KEYS = ['crossingId', 'approachId', 'passages', 'stoppedAtLeast', 'standingLowerSec'];
 
 export function publicTransitTodayProblems(value: unknown): string[] {
@@ -154,6 +156,7 @@ export function publicTransitTodayProblems(value: unknown): string[] {
   if (!Array.isArray(reasons) || reasons.some((r) => !(TRANSIT_TODAY_REASONS as readonly unknown[]).includes(r))) out.push('today: reasons must be listed codes');
   else if (new Set(reasons).size !== reasons.length) out.push('today: duplicate reason');
   if (!isMs(value.generatedAtMs)) out.push('today: generatedAtMs malformed');
+  if (value.partialCollection !== undefined && typeof value.partialCollection !== 'boolean') out.push('today: partial collection malformed');
   if (!isDate(value.serviceDate) || value.timeZone !== 'Europe/Zagreb' || value.provisional !== true) out.push('today: date/zone/provisional malformed');
   const s = value.selection;
   if (!isBag(s) || (s.mode !== 'tram' && s.mode !== 'bus') || typeof s.platformId !== 'string' || typeof s.routeId !== 'string'

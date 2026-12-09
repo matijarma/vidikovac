@@ -2,6 +2,7 @@ import { env, SELF, runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { gunzipSync } from 'node:zlib';
 import type { Env } from '../../worker/env';
+import { activeTwin } from './active-twin';
 import { TwinDO, twinStub } from '../../worker/do/twin-do';
 import { setTwinIndexSourceForTest, setTwinNetworkSourceForTest, setTwinUpstreamForTest, setTwinRecordingBucketForTest, setTwinRoutesSourceForTest } from '../../worker/twin/seams';
 import { loadLearnedPartitions } from '../../worker/twin/learned-store';
@@ -25,7 +26,7 @@ const INDEX = corridorIndex(NET, [{ tripId: 'trip', pathId: '1_0' }]);
 const T = (Math.floor((Date.now() / 1000 + 86_400) / 10) * 10 + 5) * 1000;
 const HOUR_MS = 3_600_000;
 let sequence = 0;
-const fresh = () => twinStub(e, `collector-test-${++sequence}`);
+const fresh = () => activeTwin(e, `collector-test-${++sequence}`);
 const pinClock = (stub: DurableObjectStub<TwinDO>, at: number) => runInDurableObject(stub, (instance: TwinDO) => { vi.spyOn(instance, 'now').mockReturnValue(at); });
 const frameAt = (at: number) => frame(Math.floor(at / 1000), [{ vehicleId: 'tram', tripId: 'trip', routeId: '1', ...lonLatOf({ x: 400, y: 0 }), at: Math.floor(at / 1000) }]);
 /** The first 2-minute boundary after `ms`. */
@@ -59,7 +60,7 @@ describe('the durable source collector', () => {
     let calls = 0;
     setTwinUpstreamForTest(async () => ++calls === 1 ? new Response(frameAt(T), { status: 200, headers: { etag: 'good' } })
       : new Response('rate limited', { status: 429, headers: { 'retry-after': '900' } }));
-    const stub = fresh(); await pinClock(stub, T); await stub.publish();
+    const stub = (await fresh()); await pinClock(stub, T); await stub.publish();
     await pinClock(stub, T + 10_000); expect((await stub.tick()).outcome).toBe('error');
     const held = await stub.health();
     expect(held).toMatchObject({ state: 'backoff', lastHttpStatus: 429, consecutiveFailures: 1, nextFetchAtMs: T + 910_000,
@@ -94,7 +95,7 @@ describe('the durable source collector', () => {
     let calls = 0, release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
     setTwinUpstreamForTest(async () => { calls++; await gate; return new Response(frameAt(T), { status: 200 }); });
-    const stub = fresh(); await pinClock(stub, T);
+    const stub = (await fresh()); await pinClock(stub, T);
     expect((await stub.health()).sequence).toBe(0);
     expect(calls).toBe(0);
     const first = stub.tick(), second = stub.tick();
@@ -114,13 +115,13 @@ describe('the durable source collector', () => {
   it('honours an HTTP-date beyond the local backoff cap, and uses the local floor when Retry-After is malformed', async () => {
     const deadline = T + 1_200_000;
     setTwinUpstreamForTest(async () => new Response('', { status: 503, headers: { 'retry-after': new Date(deadline).toUTCString() } }));
-    const long = fresh(); await pinClock(long, T); await long.tick();
+    const long = (await fresh()); await pinClock(long, T); await long.tick();
     expect((await long.health()).nextFetchAtMs).toBe(deadline);
     expect((await long.health()).lastHttpSuccessAtMs).toBeNull();
     expect((await runInDurableObject(long, (instance: TwinDO) => instance.countersForTest())).filter((r) => r.event === 'twin_poll_backoff')
       .map((r) => [r.dim1, r.count])).toEqual([['503', 1]]);
     setTwinUpstreamForTest(async () => new Response('', { status: 429, headers: { 'retry-after': 'not-a-deadline' } }));
-    const local = fresh(); await pinClock(local, T); await local.tick();
+    const local = (await fresh()); await pinClock(local, T); await local.tick();
     expect((await local.health()).nextFetchAtMs).toBe(T + 30_000);
     // No deadline to wait out: nothing counted as ZET's pause.
     expect((await runInDurableObject(local, (instance: TwinDO) => instance.countersForTest())).some((r) => r.event === 'twin_poll_backoff')).toBe(false);
@@ -129,7 +130,7 @@ describe('the durable source collector', () => {
   it('archives undecodable bytes and keeps HTTP success distinct from processing and data freshness', async () => {
     const bytes = new Uint8Array([255, 255, 255, 255]);
     setTwinUpstreamForTest(async () => new Response(bytes, { status: 200 }));
-    const stub = fresh(); await pinClock(stub, T);
+    const stub = (await fresh()); await pinClock(stub, T);
     expect(await stub.tick()).toMatchObject({ outcome: 'error', recorded: 'batched' });
     expect(await stub.health()).toMatchObject({ lastHttpStatus: 200, lastHttpSuccessAtMs: T, lastAcceptedHeaderSec: null,
       lastGoodProcessingAtMs: null, lastProcessingError: 'decode_error' });
@@ -148,7 +149,7 @@ describe('the durable source collector', () => {
   it('captures raw data before a model-processing exception', async () => {
     const bytes = frameAt(T);
     setTwinUpstreamForTest(async () => new Response(bytes, { status: 200 }));
-    const stub = fresh(); await pinClock(stub, T);
+    const stub = (await fresh()); await pinClock(stub, T);
     await runInDurableObject(stub, (instance: TwinDO) => {
       vi.spyOn(instance as unknown as { advance: (...args: unknown[]) => unknown }, 'advance').mockImplementation(() => { throw new Error('injected-model-failure'); });
     });
@@ -164,7 +165,7 @@ describe('the durable source collector', () => {
 
   it('grows backoff across repeated body-read failures instead of treating HTTP headers as success', async () => {
     setTwinUpstreamForTest(async () => new Response(new ReadableStream({ start(controller) { controller.error(new Error('injected-body-read-failure')); } }), { status: 200 }));
-    const stub = fresh(); await pinClock(stub, T); await stub.tick();
+    const stub = (await fresh()); await pinClock(stub, T); await stub.tick();
     expect(await stub.health()).toMatchObject({ consecutiveFailures: 1, lastHttpStatus: 200, lastHttpSuccessAtMs: null, nextFetchAtMs: T + 30_000 });
     await pinClock(stub, T + 30_000); await stub.tick();
     expect(await stub.health()).toMatchObject({ consecutiveFailures: 2, lastHttpSuccessAtMs: null, nextFetchAtMs: T + 90_000 });
@@ -188,7 +189,7 @@ describe('the durable source collector', () => {
     } as unknown as R2Bucket);
     let at = T, calls = 0;
     setTwinUpstreamForTest(async () => { calls++; return new Response(frameAt(at), { status: 200 }); });
-    const stub = fresh();
+    const stub = (await fresh());
     const pin = async (ms: number) => { at = ms; await pinClock(stub, ms); };
     try {
       await pin(T); await stub.tick();
@@ -218,7 +219,7 @@ describe('the durable source collector', () => {
   it('writes the hour\'s pending evidence once when an ageing call runs while the alarm awaits its batch put', async () => {
     let at = T;
     setTwinUpstreamForTest(async () => new Response(frameAt(at), { status: 200 }));
-    const stub = fresh();
+    const stub = (await fresh());
     const bands = zagrebBands(T / 1000), key = stopKey('T600', bands.hourBand, bands.dayType);
     await pinClock(stub, T);
     // The first alarm of a life starts the hour; its fetch opens a recording batch.
@@ -266,7 +267,7 @@ describe('the durable source collector', () => {
   it('does not replace an accepted frame when an older ageing call resumes after a dependency wait', async () => {
     let calls = 0;
     setTwinUpstreamForTest(async () => new Response(frameAt(calls++ === 0 ? T : T + 25_000), { status: 200 }));
-    const stub = fresh(); await pinClock(stub, T); await stub.tick();
+    const stub = (await fresh()); await pinClock(stub, T); await stub.tick();
     await runInDurableObject(stub, async (instance: TwinDO) => {
       let entered!: () => void, release!: () => void, routeReads = 0;
       const blocked = new Promise<void>(resolve => { entered = resolve; });

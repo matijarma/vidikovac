@@ -38,9 +38,9 @@ describe('scripts/e2e-servers.mjs', () => {
   it('runs both servers with --local on the E2E_PORT ports, the short one with its own session length and store', () => {
     const [app, short] = serverCommands(ports);
     expect(app).toMatchObject({ name: 'app', port: ports.app });
-    expect(app.args).toEqual(['wrangler', 'dev', '--local', '--port', String(ports.app), '--inspector-port', String(ports.appInspector), '--var', 'APP_ENV:test']);
+    expect(app.args).toEqual(['wrangler', 'dev', '--local', '--port', String(ports.app), '--inspector-port', String(ports.appInspector), '--var', 'APP_ENV:test', '--var', 'DEPLOYMENT_MODE:live', '--var', 'HISTORY_CANONICAL_FROM:1970-01-01']);
     expect(short).toMatchObject({ name: 'short', port: ports.short });
-    expect(short.args).toEqual(['wrangler', 'dev', '--local', '--port', String(ports.short), '--inspector-port', String(ports.shortInspector), '--var', 'APP_ENV:test', '--var', 'SESSION_MINUTES:0.2', '--persist-to', '.wrangler/state-e2e-short']);
+    expect(short.args).toEqual(['wrangler', 'dev', '--local', '--port', String(ports.short), '--inspector-port', String(ports.shortInspector), '--var', 'APP_ENV:test', '--var', 'DEPLOYMENT_MODE:live', '--var', 'HISTORY_CANONICAL_FROM:1970-01-01', '--var', 'SESSION_MINUTES:0.2', '--persist-to', '.wrangler/state-e2e-short']);
     const moved = serverCommands(e2ePorts({ E2E_PORT: '8797' }));
     expect(moved.map((s) => s.port)).toEqual([8797, 8798]);
   });

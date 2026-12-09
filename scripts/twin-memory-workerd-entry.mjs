@@ -73,6 +73,8 @@ export class MemoryTwin extends TwinDO {
     super(ctx, env);
     this.env = {
       ...env,
+      DEPLOYMENT_MODE: 'live',
+      HISTORY_CANONICAL_FROM: '1970-01-01',
       RECORDINGS: bucket,
       METRICS_DO: namespace(() => ({
         recordBatch: async (rows) => { sent.counterBatches++; sent.counterRows += rows.length; return { stored: rows.length, dropped: 0 }; },
@@ -92,6 +94,8 @@ export class MemoryTwin extends TwinDO {
   }
 
   ping() {
+    // The driver calls this once before its capture window; measure an explicitly active twin.
+    if (!this.setAcquisition(true).on) throw new Error('memory: active replay is not configured');
     return 'ok';
   }
 

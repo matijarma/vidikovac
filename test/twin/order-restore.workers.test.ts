@@ -1,6 +1,7 @@
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../../worker/env';
+import { activeTwin } from './active-twin';
 import { TwinDO, twinStub } from '../../worker/do/twin-do';
 import { metricsStub, zagrebDayHour } from '../../worker/metrics';
 import { readCheckpoint, writeCheckpoint } from '../../worker/twin/checkpoint';
@@ -32,7 +33,7 @@ const INDEX = corridorIndex(NET, [
 const T0 = Math.floor(Date.now() / 1000) + 86_400;
 
 let twinSeq = 0;
-const freshTwin = () => twinStub(testEnv, `twin-order-${++twinSeq}`);
+const freshTwin = () => activeTwin(testEnv, `twin-order-${++twinSeq}`);
 
 /** A tram on the trunk at metre `x`, reported `at`. */
 function tram(vehicleId: string, tripId: string, x: number, at: number): FrameVehicle {
@@ -135,7 +136,7 @@ async function driveUntilEstablished(stub: DurableObjectStub<TwinDO>): Promise<v
 
 describe('TwinDO keeps the ordering register across an eviction', () => {
   it('restores the relation from the checkpoint and still enforces it on a tick with no fresh fix', async () => {
-    const stub = freshTwin();
+    const stub = (await freshTwin());
     await driveUntilEstablished(stub);
     // Established from fixes, and on the wire: the client draws 'b' behind 'a',
     // and the leader is behind nobody.
@@ -171,7 +172,7 @@ describe('TwinDO keeps the ordering register across an eviction', () => {
   });
 
   it('starts the register clean on a checkpoint written before F10, without throwing the fleet away', async () => {
-    const stub = freshTwin();
+    const stub = (await freshTwin());
     await driveUntilEstablished(stub);
     await seedPreF10Checkpoint(stub);
 

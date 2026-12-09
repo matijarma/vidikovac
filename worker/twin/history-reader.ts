@@ -1,4 +1,6 @@
 import type { Env } from '../env';
+import { canonicalHistoryDay } from '../launch-state';
+import { zagrebDate } from '../../shared/motion/episode-learning';
 import { STATISTIKA_V2, type PublicTransitReport, type PublicUsageReport, type TransitCatalogueEnvelope, type TransitReportEnvelope,
   type TransitReportQuery, type TransitReportRow } from '../../shared/statistika-v2';
 import { publicTransitTodayProblems, type PublicTransitToday } from '../../shared/statistika-v2-today';
@@ -137,7 +139,10 @@ export async function transitReportResponse(env: Env, url: URL, now: Date, deps:
       try { rows = namesFromCatalogue(rows, await (deps.catalogue ?? loadTransitCatalogue)(env)); }
       catch { reasons.push('catalogue-names-unavailable'); }
     }
+    const boundary = canonicalHistoryDay(env);
+    const partial = boundary !== null && parsed.window.windows.some((window) => zagrebDate(window.fromMs) === boundary);
     return await reportResponse({
+      ...(partial ? { partialCollectionDays: [boundary!] } : {}),
       version: STATISTIKA_V2, status: history.status, reasons, generatedAtMs: now.getTime(),
       collected: history.collected, completeness: history.completeness, activeProvenance: history.activeProvenance, rows,
       requested: parsed.query, window: parsed.window, selection: parsed.selection,
@@ -175,6 +180,9 @@ export async function transitTodayResponse(env: Env, url: URL, nowMs: number, de
     logError('statistika-v2-today-read-failed', error);
     body = buildTransitToday(selection, nowMs, 'history-unavailable');
   }
+  // Imported history keeps its original observation start. The new collection boundary is separate,
+  // otherwise the page would compare a partial launch day against a timetable counted from midnight.
+  if (body.serviceDate === canonicalHistoryDay(env)) body = { ...body, partialCollection: true };
   const problems = publicTransitTodayProblems(body);
   if (problems.length) {
     logError('statistika-v2-today-invalid', new Error(problems.join('; ')));

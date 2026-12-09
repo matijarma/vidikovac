@@ -1,5 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import type { Env } from '../env';
+import { producersEnabled } from '../launch-state';
 import { CITY_PREFIX, importReference, MANIFEST_KEY, readStoredManifest } from '../city/catalogue';
 import { contentHash } from '../city/normalize';
 import type {ReferenceSource} from '../city/sources';
@@ -31,17 +32,20 @@ export class CatalogueDO extends DurableObject<Env> {
     return loadTransitRelease(this.env);
   }
   async ensureRunning(): Promise<void> {
+    if (!producersEnabled(this.env)) return;
     if (await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(Date.now() + 1000);
     await this.watchStatic().catch((error) => logError('static_watch_failed', error));
   }
   /** Once an hour (its clock in a meta row): has ZET published a static GTFS newer than our artefacts? */
   async watchStatic(): Promise<void> {
+    if (!producersEnabled(this.env)) return;
     if (this.env.APP_ENV === 'test' && !staticWatchHead) return;
     const deps = staticWatchDeps(this.env, this.ctx.storage, this.ctx);
     await watchStaticFeed(staticWatchHead ? { ...deps, head: staticWatchHead } : deps);
   }
   async alarm(): Promise<void> {
-    if (this.running) return;
+    // Before try/finally: a bootstrap alarm must not re-arm itself.
+    if (!producersEnabled(this.env) || this.running) return;
     this.running = true;
     let nextAlarm=Date.now()+60_000;
     try {

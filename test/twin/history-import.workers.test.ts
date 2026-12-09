@@ -9,11 +9,18 @@ import exports from '../fixtures/golden/history/exports.json';
 import { goldenExport, goldenJson } from './history-golden-fixtures';
 import { delivery } from './history-delivery-fixture';
 import { stopDwell } from './history-today-fixture';
+import { HistoryStore } from '../../worker/twin/history-archive';
 
 const ENV = env as unknown as Env;
 const bytes = goldenExport;
-const importDay = (day: string, body = bytes(day)) =>
-  historyStub(ENV, day.slice(0, 7)).fetch(new Request(`https://h/api/admin/history/import?day=${day}`, { method: 'POST', body }));
+const importDay = async (day: string, body = bytes(day)) => {
+  const stub = historyStub(ENV, day.slice(0, 7));
+  await runInDurableObject(stub, (instance: HistoryDO) => {
+    const target = instance as unknown as { env: Env };
+    target.env = { ...target.env, HISTORY_CANONICAL_FROM: '2026-12-01' };
+  });
+  return stub.fetch(new Request(`https://h/api/admin/history/import?day=${day}`, { method: 'POST', body }));
+};
 let golden: Record<string, PublicTransitReport>;
 // The report queries of the golden scenario (test/twin/history-golden-scenario.ts), by name.
 const query = (name: string) => golden[name].requested;
@@ -48,11 +55,20 @@ describe('legacy history import', () => {
     expect(conflicting.status).toBe(409);
     expect(await conflicting.json()).toEqual({ error: 'conflicting import' });
     const own = Date.parse('2026-11-20T08:00:00Z');
-    await historyStub(ENV, '2026-11').deliver(delivery(1, own, { cells: [stopDwell(own, 1, 2)] }));
-    expect(await (await importDay('2026-11-20', other)).json()).toEqual({ error: 'day has own data' });
-    const floor = await historyStub(ENV, '2026-11').fetch(new Request('https://h/api/admin/history/floor?day=2026-11-21', { method: 'POST' }));
-    expect(floor.status).toBe(200);
-    expect(await (await importDay('2026-11-22', other)).json()).toEqual({ error: 'day not before the floor' });
+    const dirty = ENV.HISTORY_DO!.get(ENV.HISTORY_DO!.newUniqueId()) as DurableObjectStub<HistoryDO>;
+    await runInDurableObject(dirty, (instance: HistoryDO, state) => {
+      const target = instance as unknown as { env: Env };
+      target.env = { ...target.env, HISTORY_CANONICAL_FROM: '2026-12-01' };
+      // Simulate an earlier writer before a boundary existed. Imports must not overwrite or delete it.
+      new HistoryStore(state.storage).deliver(delivery(1, own, { cells: [stopDwell(own, 1, 2)] }), own);
+    });
+    const refused = await dirty.fetch(new Request('https://h/api/admin/history/import?day=2026-11-20', { method: 'POST', body: other }));
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toEqual({ error: 'boundary requires empty shard' });
+    const floor = await dirty.fetch(new Request('https://h/api/admin/history/floor?day=2026-11-01&floor=2026-12-01', { method: 'POST' }));
+    expect(floor.status).toBe(409);
+    expect(await runInDurableObject(dirty, (_instance, state) => state.storage.sql.exec<{ n: number }>('SELECT count(*) AS n FROM "partition"').one().n)).toBe(1);
+    expect(await (await importDay('2026-12-01', other)).json()).toEqual({ error: 'day not before the floor' });
     expect((await importDay('2026-11', other)).status).toBe(400);
     expect((await historyStub(ENV, '2026-11').fetch(new Request(`https://h/api/admin/history/import?day=${day}`))).status).toBe(405);
   });
@@ -66,17 +82,17 @@ it('serves the report from the month object with edge headers, and the precomput
   expect(await response.json()).toMatchObject({ version: 2, rows: [] });
   expect((await historyStub(ENV, '2026-12').fetch(new Request('https://h/api/statistika/v2?days=8'))).status).toBe(400);
   expect((await historyStub(ENV, '2026-12').fetch(new Request('https://h/api/statistika/v2/elsewhere'))).status).toBe(404);
-  // The November month object, at 09:00 Zagreb on 29 November: after the night's rollup it precomputes the
-  // default report once, and serves that copy for the default query of the same days.
-  const nov = historyStub(ENV, '2026-11'), now = Date.parse('2026-11-29T08:00:00Z');
-  await nov.deliver(delivery(77, Date.parse('2026-11-29T07:00:00Z'), { cells: [stopDwell(Date.parse('2026-11-29T07:00:00Z'), 1, 2)] }));
-  await nov.tick(now);
+  // A later NEW-owned month, at 09:00 Zagreb: after the night's rollup it precomputes the
+  // default report once. Never mix its own data into the imported November shard.
+  const jan = historyStub(ENV, '2027-01'), now = Date.parse('2027-01-29T08:00:00Z');
+  await jan.deliver(delivery(77, Date.parse('2027-01-29T07:00:00Z'), { cells: [stopDwell(Date.parse('2027-01-29T07:00:00Z'), 1, 2)] }));
+  await jan.tick(now);
   const stored = await ENV.RECORDINGS!.get(DEFAULT_REPORT_KEY);
-  expect(stored?.customMetadata).toMatchObject({ through: '2026-11-28', etag: expect.stringMatching(/^W\//) });
+  expect(stored?.customMetadata).toMatchObject({ through: '2027-01-28', etag: expect.stringMatching(/^W\//) });
   const body = await stored!.text();
   const url = new URL('https://h/api/statistika/v2');
   expect(await (await transitReportResponse(ENV, url, new Date(now), {})).text()).toBe(body);
-  await runInDurableObject(nov, async (instance: HistoryDO) => {
+  await runInDurableObject(jan, async (instance: HistoryDO) => {
     const served = await (instance as unknown as { defaultReport(url: URL, nowMs: number): Promise<Response | null> }).defaultReport(url, now);
     expect(await served!.text()).toBe(body);
     expect(served!.headers.get('etag')).toBe(stored!.customMetadata!.etag);

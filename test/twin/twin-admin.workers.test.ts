@@ -6,7 +6,7 @@
 // profile-3 snapshot fixture).
 
 import { SELF, env, runInDurableObject } from 'cloudflare:test';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import type { Env } from '../../worker/env';
@@ -61,6 +61,7 @@ afterEach(() => {
   setTwinIndexSourceForTest(null);
   setTwinExpectSourceForTest(null);
   setTwinUpstreamForTest(null);
+  vi.restoreAllMocks();
 });
 
 describe('twin admin routes', () => {
@@ -90,6 +91,10 @@ describe('twin admin routes', () => {
     await twinStub(testEnv).tick();
     expect(fetched).toBe(0);
     expect(await (await post('acquisition', '{"on":true}')).json()).toEqual({ on: true });
+    // Enabling is explicit, but its first fetch still waits for the next 5-second phase.
+    await runInDurableObject(twinStub(testEnv), (instance: TwinDO) => {
+      vi.spyOn(instance, 'now').mockReturnValue((Math.floor(Date.now() / 10_000) + 1) * 10_000 + 5_000);
+    });
     await twinStub(testEnv).tick();
     expect(fetched).toBe(1);
   });

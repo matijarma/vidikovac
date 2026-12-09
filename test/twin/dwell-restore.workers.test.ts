@@ -1,6 +1,7 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Env } from '../../worker/env';
+import { activeTwin } from './active-twin';
 import { TwinDO, twinStub } from '../../worker/do/twin-do';
 import {
   setTwinIndexSourceForTest, setTwinNetworkSourceForTest, setTwinOverridesSourceForTest, setTwinRecordingBucketForTest, setTwinUpstreamForTest,
@@ -29,7 +30,7 @@ const OTHER_GRAPH = { ...NET, graphHash: 'ffffffffffffffff' };
 const INDEX = corridorIndex(NET, [{ tripId: 't1a', pathId: '1_0' }]);
 
 let twinSeq = 0;
-const freshTwin = () => twinStub(testEnv, `twin-dwell-${++twinSeq}`);
+const freshTwin = () => activeTwin(testEnv, `twin-dwell-${++twinSeq}`);
 
 function tram(x: number, at: number): FrameVehicle {
   const { lon, lat } = lonLatOf({ x, y: 0 });
@@ -104,7 +105,7 @@ describe('TwinDO keeps the F11 tables across an eviction', () => {
   });
 
   it('restores the recent dwell window inside its own window, loads the junction cells, reads the overrides, and drops the junction cells on a rebuilt graph', async () => {
-    const stub = freshTwin();
+    const stub = (await freshTwin());
     await stub.publish();
     const nowSec = await runInDurableObject(stub, (instance: TwinDO) => Math.floor(instance.now() / 1000));
     await seedF11(stub, nowSec);
@@ -148,7 +149,7 @@ describe('TwinDO keeps the F11 tables across an eviction', () => {
     };
     setTwinOverridesSourceForTest(() => fetchDwellOverrides({ ASSETS: assets } as unknown as Env));
 
-    const stub = freshTwin();
+    const stub = (await freshTwin());
     const payload = await stub.publish();
     const tables = await stub.tables();
     expect(tables.overrides).toBe(0);
@@ -165,7 +166,7 @@ describe('TwinDO keeps the F11 tables across an eviction', () => {
 
   it('reports no error for a file that simply is not there', async () => {
     setTwinOverridesSourceForTest(() => fetchDwellOverrides({ ASSETS: { fetch: async () => new Response('', { status: 404 }) } } as unknown as Env));
-    const stub = freshTwin();
+    const stub = (await freshTwin());
     await stub.publish();
     const tables = await stub.tables();
     expect(tables.overrides).toBe(0);

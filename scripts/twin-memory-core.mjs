@@ -199,7 +199,8 @@ export async function runDay(options) {
 
   const phase = (frames[0][0] * 1000 + AVAILABLE_AFTER_MS) % TICK_MS;
   const env = {
-    APP_ENV: 'production', ASSETS, RECORDINGS, METRICS_DO, HISTORY_DO,
+    APP_ENV: 'production', DEPLOYMENT_MODE: 'live', HISTORY_CANONICAL_FROM: '1970-01-01',
+    ASSETS, RECORDINGS, METRICS_DO, HISTORY_DO,
     CF_VERSION_METADATA: { id: 'f9-twin-memory', tag: '', timestamp: '' },
     ZET_POLL_PHASE_MS: String(phase),
   };
@@ -209,6 +210,7 @@ export async function runDay(options) {
   let twin = new TwinDO(ctx, env);
   twin.now = () => clock.ms;
   await settle();
+  if (!twin.setAcquisition(true).on) throw new Error('memory: active replay is not configured');
   // --evict-at HH:MM (Zagreb, on the service date or, before 04:00, the next day): the object is evicted (its memory
   // gone, SQLite and the last checkpoint kept) and a fresh one carries on from the checkpoint, as after a reset.
   let evictMs = null;

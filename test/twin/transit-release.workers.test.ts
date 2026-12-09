@@ -1,6 +1,7 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../../worker/env';
+import { activeTwin } from './active-twin';
 import { TwinDO, twinStub } from '../../worker/do/twin-do';
 import type { TransitReleaseState } from '../../worker/city/transit-release';
 import { setTwinIndexSourceForTest, setTwinNetworkSourceForTest, setTwinTransitReleaseForTest, setTwinUpstreamForTest } from '../../worker/twin/seams';
@@ -18,7 +19,7 @@ const INDEX = corridorIndex(NET, [{ tripId: 't1a', pathId: '1_0' }]);
 const RELEASE_ID = 'corridor-0123456789abcdef';
 const T0 = Math.floor(Date.now() / 1000) + 86_400;
 let seq = 0;
-const fresh = () => twinStub(testEnv, `transit-release-test-${++seq}`);
+const fresh = () => activeTwin(testEnv, `transit-release-test-${++seq}`);
 const releaseState = (feedVersion: string): TransitReleaseState => ({ mode: 'release', release: { releaseId: RELEASE_ID, feedVersion, graphHash: NET.graphHash } as TransitRelease });
 
 async function published(state: TransitReleaseState | null) {
@@ -26,7 +27,7 @@ async function published(state: TransitReleaseState | null) {
   setTwinTransitReleaseForTest(async () => state ?? { mode: 'legacy' });
   const { lon, lat } = lonLatOf({ x: 400, y: 0 });
   setTwinUpstreamForTest(async () => new Response(frame(T0, [{ vehicleId: 'a', tripId: 't1a', routeId: '1', lon, lat, at: T0 - 5 }]), { status: 200, headers: { etag: 'x' } }));
-  const stub = fresh();
+  const stub = (await fresh());
   await runInDurableObject(stub, (instance: TwinDO) => { vi.spyOn(instance, 'now').mockReturnValue(T0 * 1000 + 2000); });
   const payload = await stub.publish();
   const item = payload.items.find((i) => i.id === 'vehicle:a') as { data?: Record<string, unknown> } | undefined;

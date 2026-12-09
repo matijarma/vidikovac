@@ -32,6 +32,7 @@ import {
 import { foldUsage, type UsageCells } from './stats/engagement';
 import type { LegacyEngagementRow } from './stats/legacy-import';
 import { serveMetrics } from './stats/serve';
+import { producersEnabled } from './launch-state';
 import type { ServerEvent } from '../shared/metric-events';
 export type { UsageCells } from './stats/engagement';
 
@@ -750,7 +751,7 @@ export class MetricsDO extends DurableObject<Env> {
    * Ordinary live constructors rearm existing transient rows on restart.
    */
   private engagementInert(): boolean {
-    return this.engagementInertSeam();
+    return !producersEnabled(this.env) || this.engagementInertSeam();
   }
 
   /**

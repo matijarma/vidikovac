@@ -6,6 +6,7 @@ import { historyStub } from './do/history-do';
 import { HISTORY_WATCHDOG_MONTHS, recentZagrebMonths } from './do/names';
 import { twinStub } from './do/twin-do';
 import { logError } from './log';
+import { producersEnabled } from './launch-state';
 import { handleFetch } from './router';
 
 export { MetricsDO } from './metrics-do';
@@ -19,6 +20,7 @@ export type { RouteHandler } from './router';
 export default {
   fetch: (request: Request, env: Env, ctx: ExecutionContext): Promise<Response> => handleFetch(request, env, ctx),
   async scheduled(controller: ScheduledController, env: Env): Promise<void> {
+    if (!producersEnabled(env)) return;
     // The twin's alarm chain re-arms itself; this cron is only its watchdog, restarting a chain an isolate reset or a
     // day's exhausted write limit may have dropped (read-only unless the alarm is missing). The catalogue's daily
     // import and timetable watch, and the history months' alarms, need a nudge once an hour: the first run of each

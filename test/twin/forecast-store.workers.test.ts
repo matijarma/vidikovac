@@ -42,7 +42,13 @@ it('issues on the processing clock, grades later raw GPS in metres and keeps bus
   setTwinRoutesSourceForTest(async () => { clock += 2_300; return routes; });
   setTwinUpstreamForTest(async () => fetchStatus === 304 ? new Response(null, { status: 304 }) : new Response(reply));
   const stub = twinStub(bindings, 'forecast-clock');
-  await runInDurableObject(stub, (instance: TwinDO) => { vi.spyOn(instance, 'now').mockImplementation(() => clock); });
+  await runInDurableObject(stub, (instance: TwinDO) => {
+    vi.spyOn(instance, 'now').mockImplementation(() => clock);
+    // The forecast capture starts after activation, not at the deployment's first partial poll slot.
+    clock -= 10_000;
+    instance.setAcquisition(true);
+    clock += 10_000;
+  });
   const payload = await stub.publish();
   const motion = payload.items.find(item => item.id === 'vehicle:rail')!.motion as PathMotion;
   const issued = t0 + 2_300;

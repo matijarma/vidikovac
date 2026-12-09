@@ -39,6 +39,7 @@ import type { ExpectIndex } from '../../shared/motion/expect';
 import type { GraphNetwork } from '../../shared/motion/network';
 import type { TripIndex } from '../../shared/motion/trips';
 import type { Env } from '../env';
+import { producersEnabled } from '../launch-state';
 import type { ServerEvent, TwinTickDim } from '../../shared/metric-events';
 import type { FeedPayload } from '../feed/payload';
 import { type ZetRoutes } from '../feed/modules/zet-routes';
@@ -61,7 +62,7 @@ import { RECORDING_PUT_TIMEOUT_MS, RecordingBatch } from '../twin/recording-batc
 import { UpstreamError, makeFetchContext, parseRetryAfter } from '../feed/http';
 import { moduleSpec } from '../feed/registry';
 import type { ModuleSnapshot } from '../feed/schema';
-import { beginPoll, nextCollectorWakeAt, pollDue, pollFailed, pollIntervalMs, pollPhaseMs, pollSucceeded } from '../twin/poll';
+import { beginPoll, nextCollectorWakeAt, phaseAlignUp, pollDue, pollFailed, pollIntervalMs, pollPhaseMs, pollSucceeded } from '../twin/poll';
 import { collectorHealth, emptyCollectorState, parseCollectorState, type CollectorState, type ProcessingOutcome } from '../twin/collector-state';
 import type { CollectorHealth } from '../../shared/collector-health';
 import { FEED_VERSION } from '../../app/src/motion/network-meta';
@@ -353,7 +354,9 @@ export class TwinDO extends DurableObject<Env> {
   private storageFailure: { sinceMs: number; reason: 'alarm' | 'sql'; error: string } | null = null;
   private lastAlarmAtMs = 0;
   private armedAtMs: number | null = null;
-  private acquisitionOn = true;
+  private acquisitionOn = false;
+  /** First permitted poll of this enabled/cold life; checkpoint restoration cannot move it earlier. */
+  private acquisitionNotBeforeMs = 0;
   /** The last hourly flush, as `meta` holds it. */
   private flushMark: FlushMark = { learnedAtMs: 0, forecastAtMs: 0, counters: null };
   /** Whether MetricsDO takes `recordBatch`: unknown until the first send of a life. */
@@ -364,7 +367,8 @@ export class TwinDO extends DurableObject<Env> {
     this.forecast = new ForecastStore(ctx.storage.sql);
     ctx.blockConcurrencyWhile(async () => {
       ensureSchema(ctx.storage.sql);
-      this.acquisitionOn = metaGet(ctx.storage.sql, ACQUISITION_KEY) !== 'off';
+      this.acquisitionOn = metaGet(ctx.storage.sql, ACQUISITION_KEY) === 'on';
+      if (this.acquisitionOn) this.acquisitionNotBeforeMs = phaseAlignUp(this.now(), this.phaseMs, this.intervalMs);
       this.flushMark = readFlushMark(ctx.storage.sql);
     });
   }
@@ -699,6 +703,10 @@ export class TwinDO extends DurableObject<Env> {
    *  for one inline tick; every later reader gets what the alarm produced.
    *  While the twin cannot write, it keeps its last vehicles, marked stale. */
   async publish(): Promise<FeedPayload> {
+    if (!producersEnabled(this.env)) {
+      this.emptyPayload();
+      return this.decoratePayload(this.payload!);
+    }
     await this.ensureRunning();
     if (!this.payload) await this.tick();
     else if (!this.storageFailure && this.now() - (this.collector.lastPublishedAtMs ?? 0) >= this.intervalMs) await this.ageSafely();
@@ -758,10 +766,13 @@ export class TwinDO extends DurableObject<Env> {
 
   /** POST /api/admin/twin/acquisition: stop or resume polling ZET. The alarm keeps ageing what the twin holds. */
   setAcquisition(on: boolean): { on: boolean } {
-    metaSet(this.ctx.storage.sql, ACQUISITION_KEY, on ? 'on' : 'off');
-    this.acquisitionOn = on;
-    logInfo('twin_acquisition', { on });
-    return { on };
+    // Do not leave a queued enable behind during migration: the later live build still needs an explicit enable.
+    const enabled = on && producersEnabled(this.env);
+    metaSet(this.ctx.storage.sql, ACQUISITION_KEY, enabled ? 'on' : 'off');
+    this.acquisitionOn = enabled;
+    this.acquisitionNotBeforeMs = enabled ? phaseAlignUp(this.now(), this.phaseMs, this.intervalMs) : 0;
+    logInfo('twin_acquisition', { on: enabled });
+    return { on: enabled };
   }
 
   /** POST /api/admin/twin/import: the learned state of the old twin (scripts/export-learned-state.mjs), once. */
@@ -812,6 +823,7 @@ export class TwinDO extends DurableObject<Env> {
 
   /** The cron watchdog: arms the alarm when none is armed. The persisted poll deadline remains authoritative. */
   async ensureRunning(): Promise<void> {
+    if (!producersEnabled(this.env)) return;
     await this.loadCheckpointOnce();
     const now = this.now();
     if (!this.storageFailure && now - this.lastAlarmAtMs < 3 * this.intervalMs) return;
@@ -824,6 +836,7 @@ export class TwinDO extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
+    if (!producersEnabled(this.env)) return;
     await this.loadCheckpointOnce();
     const entry = this.now();
     this.lastAlarmAtMs = entry;
@@ -849,6 +862,7 @@ export class TwinDO extends DurableObject<Env> {
 
   /** All acquisition entrypoints share one in-flight request. */
   async tick(): Promise<TickReport> {
+    if (!producersEnabled(this.env)) return this.baseline('deferred', !this.warm);
     if (this.tickInFlight) return this.tickInFlight;
     const work = this.tickOnce();
     this.tickInFlight = work;
@@ -937,7 +951,7 @@ export class TwinDO extends DurableObject<Env> {
     await this.loadCheckpointOnce();
     const cold = !this.warm;
     this.warm = true;
-    if (!this.acquisitionOn || !pollDue(this.collector.poll, this.now())) {
+    if (!this.acquisitionOn || this.now() < this.acquisitionNotBeforeMs || !pollDue(this.collector.poll, this.now())) {
       const aged = await this.ageSafely();
       return this.finish({ ...this.baseline('deferred', cold), ...(aged ? { evicted: aged.evicted, vehicles: Object.keys(aged.state.tracks).length } : {}) });
     }

@@ -386,6 +386,8 @@ export function renderPeriodAnswer(root: HTMLElement, ctx: PeriodContext): Perio
     facts.push(collectedFact(headline.collected, since));
   }
 
+  if (report.partialCollectionDays?.length)
+    facts.push(fact('Djelomični dani', report.partialCollectionDays.map(dayLong).join(', '), ' — početak prikupljanja na novoj adresi'));
   facts.push(bucketsFact(headline?.completeness ?? report.completeness), coverageFact(headline));
   const pub = headline?.publication ?? null;
   if (pub) {
@@ -510,8 +512,9 @@ export function renderToday(slot: HTMLElement, ctx: TodayContext | null): void {
   const what = arrival ? 'prolazak' : 'polazak';
   const line = `linije ${ctx.names.route}${ctx.names.headsign ? ` (smjer ${ctx.names.headsign})` : ''}`;
   // On the day measurement began, the timetable count runs from midnight while observation began later: no comparison then.
-  const partial = t.observedSinceMs !== null && t.observedSinceMs > t.window.fromMs;
-  const from = partial ? `Od početka mjerenja u ${clock(t.observedSinceMs!)}` : null;
+  const migrated = t.partialCollection === true;
+  const partial = migrated || (t.observedSinceMs !== null && t.observedSinceMs > t.window.fromMs);
+  const from = migrated ? 'Od početka prikupljanja na novoj adresi' : partial ? `Od početka mjerenja u ${clock(t.observedSinceMs!)}` : null;
   if (t.reasons.includes('no-observation-yet')) {
     parts.push(h('p', { class: 'state', 'data-sv': 'today-lead' }, sentence(reasonText('no-observation-yet'))));
   } else if (p.observed === 0) {
