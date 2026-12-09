@@ -8,7 +8,9 @@ import { HistoryArchive } from '../../worker/twin/history-archive';
 import { HistoryExporter, historyDayWindow } from '../../worker/twin/history-export';
 import { type HistoryBatch, zagrebMidnight } from '../../worker/twin/history-batch';
 import { HOUR_MS, durationCell } from '../../shared/motion/transit-history';
-import { gatePassengerWaitSummary } from '../../shared/passenger-wait';
+import { gatePassengerWaitSummary, PassengerWaitInputError } from '../../shared/passenger-wait';
+import { arrivalPartition } from '../../shared/motion/arrival-opportunities';
+import { emptyEpisodeCheckpoint, extractEpisodeStep } from '../../shared/motion/episodes';
 import { handleAdmin } from '../../worker/routes/admin';
 import { context, extract, report, START, stopContext, lookupOf } from '../motion/episode-fixture';
 
@@ -31,6 +33,45 @@ function batch(ambiguous=true): HistoryBatch {
 afterEach(()=>vi.restoreAllMocks());
 
 describe('old finalizer failure isolation',()=>{
+  it('drains the real evidence-stage overlap from two extracted boardings across a service-date boundary',async()=>{
+    const fromMs=zagrebMidnight(DAY),shift=(fromMs-START)/1000;
+    const visits=[['night-old','2026-11-22',0],['day-new',DAY,5]].map(([stream,date,offset])=>{
+      const ctx=stopContext({runKey:String(stream),serviceSpellId:String(stream),serviceDate:String(date)});
+      let checkpoint=emptyEpisodeCheckpoint();
+      const finalized=[];
+      for(const [seconds,position] of [[0,80],[10,140],[20,220]]) {
+        const step=extractEpisodeStep(checkpoint,report(shift+Number(offset)+seconds,position,ctx),lookupOf([]),String(stream));
+        checkpoint=step.checkpoint;finalized.push(...step.finalized);
+      }
+      const visit=finalized[0].episode;if(visit.kind!=='stop')throw new Error('invalid stop fixture');return visit;
+    });
+    const expected=visits.map((v,n)=>({...batch(false).expected[0],key:'boundary-'+n,serviceSpellId:v.serviceSpellId,
+      serviceDate:v.serviceDate!,epoch:v.epoch,originalScheduledMs:fromMs+10_000+n*5000,eventId:v.eventId,observedService:true}));
+    const input={scope,methodVersion:visits[0].epoch.methodVersion,compatibilityKey:visits[0].epoch.compatibilityKey!,
+      query:{fromMs,toMs:fromMs+HOUR_MS},episodes:visits,expected,coverage:[],scheduleComplete:false,
+      exposure:[{fromMs,toMs:fromMs+HOUR_MS,serviceSpellId:expected[0].serviceSpellId,epoch:expected[0].epoch}]};
+    // This exercises arrivalPartition -> prepareHeadwayEvidence in the frozen
+    // implementation, not a manually thrown replacement error.
+    let refusal:unknown;
+    try { arrivalPartition(input); } catch(error) { refusal=error; }
+    expect(refusal).toBeInstanceOf(PassengerWaitInputError);
+    expect((refusal as Error).message).toBe('evidence: evidence of different service spells overlaps in time');
+    await runInDurableObject(stub(),(_i,ctx)=>{
+      const a=new HistoryArchive(ctx.storage);a.ingest({...batch(false),visits,expected});
+      const oldVisits=ctx.storage.sql.exec('SELECT body FROM history_visits ORDER BY event').toArray();
+      const oldExpected=ctx.storage.sql.exec('SELECT body FROM history_expected ORDER BY id').toArray();
+      expect(()=>a.finalizeHours(NOW,32)).not.toThrow();
+      expect(ctx.storage.sql.exec('SELECT * FROM history_wait_jobs').toArray()).toEqual([]);
+      const cells=a.readCells({fromMs,toMs:fromMs+HOUR_MS,windows:[{fromMs,toMs:fromMs+HOUR_MS}],resolution:'hour'}).cells;
+      expect(cells).toHaveLength(1);const c=cells[0];if(c.kind!=='passenger-wait')throw new Error('wrong cell');
+      expect(gatePassengerWaitSummary(c.summary).status).toBe('insufficient');
+      expect(c.summary.whole).toMatchObject({meanLowerSec:0,meanUpperSec:null,unknownMs:HOUR_MS,freshJoinedMs:0});
+      expect(c.summary.accounting).toMatchObject({qualifiedHeadways:0,relevantExpected:2,observed:0,supportedNonOperation:0});
+      expect(ctx.storage.sql.exec('SELECT body FROM history_visits ORDER BY event').toArray()).toEqual(oldVisits);
+      expect(ctx.storage.sql.exec('SELECT body FROM history_expected ORDER BY id').toArray()).toEqual(oldExpected);
+      expect(a.finalizeHours(NOW,32)).toBe(0);
+    });
+  });
   it('records an ambiguous service-spell hour as unknown, preserves evidence, and drains the next job exactly once',async()=>{
     const h=stub();await h.ingest(batch());
     await runInDurableObject(h,(_i,ctx)=>{

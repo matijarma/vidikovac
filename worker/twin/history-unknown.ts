@@ -7,7 +7,8 @@ import type { BoardingScope } from '../../shared/transit-observations';
 export const OVERLAPPING_SERVICE_SPELLS = 'overlapping-service-spells';
 export function knownHistoryRefusal(error: unknown): boolean {
   return error instanceof PassengerWaitInputError
-    && error.message === 'input: evidence of different service spells overlaps in time';
+    && (error.message === 'input: evidence of different service spells overlaps in time'
+      || error.message === 'evidence: evidence of different service spells overlaps in time');
 }
 
 /** Whole-hour non-assertion: no guaranteed boarding, no positive coverage and
