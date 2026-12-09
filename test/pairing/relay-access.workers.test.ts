@@ -18,7 +18,8 @@ beforeAll(async () => {
   const pair = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048,
     publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']) as CryptoKeyPair;
   privateKey = pair.privateKey;
-  jwks = { keys: [{ ...await crypto.subtle.exportKey('jwk', pair.publicKey), kid: 'relay-scope-key' }] };
+  const jwk = await crypto.subtle.exportKey('jwk', pair.publicKey) as JsonWebKey;
+  jwks = { keys: [{ ...jwk, kid: 'relay-scope-key' }] };
 });
 beforeEach(() => {
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
@@ -34,7 +35,7 @@ async function token(aud: string | string[], override: Record<string, unknown> =
   const signature = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', privateKey, new TextEncoder().encode(input));
   return `${input}.${b64(new Uint8Array(signature))}`;
 }
-function bindings(relay: string | undefined = RELAY) {
+function bindings(relay: string | undefined = RELAY): Env {
   return { ...E, APP_ENV: 'production', CF_ACCESS_TEAM_DOMAIN: TEAM, CF_ACCESS_AUD: OWNER,
     CF_ACCESS_RELAY_AUD: relay, RECORDINGS: undefined };
 }
