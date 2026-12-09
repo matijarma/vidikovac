@@ -2,7 +2,7 @@
 // Lets the app state the network artefact's age and size without fetching
 // or parsing app/public/data/zet-network.json.
 export const FEED_VERSION = "000399";
-export const BUILT_AT = "2026-12-09T08:37:57.000Z";
+export const BUILT_AT = "2026-12-09T15:06:57.000Z";
 export const ROUTE_COUNT = 155;
 export const EDGE_COUNT = 379;
-export const BYTE_SIZE = 577662;
+export const BYTE_SIZE = 579021;
