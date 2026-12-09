@@ -420,6 +420,24 @@ describe('migrate-r2 CLI', () => {
     expect(has(NEW, 'kajima-maps', root)).toBe(true);
   });
 
+  it('copies the original synthetic release-0 manifest only under its content-derived key', () => {
+    const data = '{"hello":"world"}';
+    const hash = createHash('sha256').update(data).digest('hex');
+    const body = JSON.stringify({ schema: 1, kind: 'legacy-catalogue-zet', zet: { id: 'zet-schedule', chunks: [{ hash, bytes: data.length, part: '00' }] } });
+    const manifestHash = createHash('sha256').update(body).digest('hex');
+    const key = `transit/releases/manifests/legacy-${manifestHash.slice(0, 16)}.json`;
+    const bogus = `transit/releases/manifests/legacy-${'0'.repeat(16)}.json`;
+    put(OLD, 'vidikovac-maps', `city/v1/chunks/${hash}.json`, data);
+    put(OLD, 'vidikovac-maps', key, body);
+    put(OLD, 'vidikovac-maps', bogus, body);
+    const args = [...accounts(), '--coexistence', '--prefix', 'transit/', '--prefix', 'city/v1/'];
+    const result = run(args);
+    expect(result.status).toBe(1);
+    expect(result.json.find((r) => r.prefix === 'transit/').failed).toMatchObject([{ key: bogus }]);
+    expect(object(NEW, 'kajima-maps', key).toString()).toBe(body);
+    expect(has(NEW, 'kajima-maps', bogus)).toBe(false);
+  });
+
   it('a key gone between list and get is a failure with the 10007 reason, not a crash', () => {
     put(OLD, 'vidikovac-maps', 'transit/gone.json', 'gone');
     put(OLD, 'vidikovac-maps', 'transit/kept.json', 'kept');

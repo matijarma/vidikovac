@@ -546,7 +546,8 @@ function checkReferences(key, file, verified) {
   const release = /^transit\/releases\/manifests\/([A-Za-z0-9_-]+)\.json$/.exec(key);
   if (!release && key !== CATALOGUE) return;
   if (statSync(file).size > 2 * 1024 * 1024) throw new Error('unexpected manifest size');
-  const manifest = JSON.parse(readFileSync(file, 'utf8'));
+  const manifestBytes = readFileSync(file);
+  const manifest = JSON.parse(manifestBytes.toString('utf8'));
   const checkChunks = (chunks) => {
     if (!Array.isArray(chunks)) throw new Error('invalid catalogue chunk inventory');
     for (const chunk of chunks) {
@@ -562,7 +563,12 @@ function checkReferences(key, file, verified) {
     return;
   }
   const id = release[1];
-  if (manifest.releaseId !== id && !(id.startsWith('legacy-') && manifest.kind === 'legacy')) throw new Error('release manifest identity differs from key');
+  if (id.startsWith('legacy-')) {
+    // Runner release0(): there is no releaseId field; the exact stored JSON bytes name the release.
+    const synthetic = 'legacy-' + createHash('sha256').update(manifestBytes).digest('hex').slice(0, 16);
+    if (manifest.kind !== 'legacy-catalogue-zet' || manifest.releaseId !== undefined || manifest.zet?.id !== 'zet-schedule' || synthetic !== id)
+      throw new Error('release manifest identity differs from key');
+  } else if (manifest.releaseId !== id) throw new Error('release manifest identity differs from key');
   checkChunks(manifest.zet?.chunks);
   if (manifest.builderVersion === undefined) return;
   for (const [field, name] of Object.entries({ networkSha256: 'zet-network.json', tripsSha256: 'zet-trips.json',
