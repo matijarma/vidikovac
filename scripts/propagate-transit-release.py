@@ -308,7 +308,8 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def fetch_manifest(origin):
-    request = urllib.request.Request(origin + '/data/transit-release.json', headers={'Cache-Control': 'no-cache'})
+    request = urllib.request.Request(origin + '/data/transit-release.json',
+                                     headers={'Cache-Control': 'no-cache', 'User-Agent': 'Kajima-Release-Check/1.0'})
     try:
         with urllib.request.build_opener(NoRedirect).open(request, timeout=15) as response:
             data = response.read(RECEIPT_LIMIT + 1)

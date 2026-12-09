@@ -87,6 +87,19 @@ class PackageTest(unittest.TestCase):
         self.assertEqual(list(package.objects)[-1].key, f'transit/releases/manifests/{self.release}.json')
         self.assertEqual(set(o.key for o in package.objects[:-1]), set(self.artefacts))
 
+    def test_direct_manifest_probe_uses_a_generic_identity_without_credentials(self):
+        from unittest.mock import Mock, patch
+        opener = Mock()
+        with patch.object(prop.urllib.request, 'build_opener', return_value=opener) as build:
+            opener.open.return_value = io.BytesIO(b'{}')
+            self.assertEqual(prop.fetch_manifest(prop.OLD_ORIGIN), b'{}')
+        self.assertIs(build.call_args.args[0], prop.NoRedirect)
+        request = opener.open.call_args.args[0]
+        self.assertEqual(request.full_url, prop.OLD_ORIGIN + '/data/transit-release.json')
+        self.assertEqual(request.get_header('User-agent'), 'Kajima-Release-Check/1.0')
+        self.assertNotIn('Authorization', request.headers)
+        self.assertNotIn('Cf-access-client-id', request.headers)
+
     def test_apply_refuses_to_skip_cloud_dependency_verification(self):
         from unittest.mock import patch
         argv = ['propagate-transit-release.py', '--package', str(self.root), '--receipt-sha256', 'a' * 64, '--apply-assets']
