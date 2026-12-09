@@ -99,6 +99,10 @@ describe('bounded operator history maintenance',()=>{
     expect(body.receipt).toMatchObject({format:'history-jsonl-v1',day:DAY,key:`private/history/${DAY}.jsonl.gz`,
       fromMs:zagrebMidnight(DAY),toMs:zagrebMidnight('2026-11-24'),rows:{cell:2,visit:1,expected:2,coverage:0}});
     const obj=await E.RECORDINGS!.get(body.receipt.key);const bytes=new Uint8Array(await obj!.arrayBuffer());
+    expect(obj!.httpMetadata?.contentType).toBe('application/gzip');
+    expect(obj!.httpMetadata?.contentEncoding).toBeUndefined();
+    expect(obj!.customMetadata).toMatchObject({format:'history-jsonl-v1',day:DAY,sha256:body.receipt.sha256});
+    expect([...bytes.subarray(0,3)]).toEqual([31,139,8]);
     expect(createHash('sha256').update(bytes).digest('hex')).toBe(body.receipt.sha256);
     expect(bytes.length).toBe(body.receipt.bytes);
     const plain=await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
@@ -115,6 +119,22 @@ describe('bounded operator history maintenance',()=>{
   });
 });
 
+
+it('HEADs an orphan R2 day object even when the SQL export marker was lost',async()=>{
+  const h=stub();const key=`private/history/${DAY}.jsonl.gz`;await E.RECORDINGS!.delete(key);
+  await runInDurableObject(h,async(_i,ctx)=>{
+    const archive=new HistoryArchive(ctx.storage);archive.ingest(batch(false));
+    const exporter=new HistoryExporter(ctx.storage,archive,E.RECORDINGS);
+    const done=await exporter.step(DAY,NOW);expect(done.state).toBe('complete');
+    if(done.state!=='complete')throw new Error('fixture not exported');
+    ctx.storage.sql.exec('DELETE FROM history_exports WHERE day=?',DAY);
+    const status=await exporter.status('2026-11',NOW);
+    const day=status.days.find(d=>d.day===DAY)!;
+    expect(day.state).toBe('not-started');
+    expect(day.object).toEqual({state:'present',bytes:done.receipt.bytes,sha256:done.receipt.sha256});
+    expect(ctx.storage.sql.exec('SELECT * FROM history_exports').toArray()).toEqual([]);
+  });
+});
 
 describe('archival bounds and immutable daily evidence',()=>{
   it('refuses unclosed/other-month/invalid days; civil windows cover DST23/25 hours',async()=>{

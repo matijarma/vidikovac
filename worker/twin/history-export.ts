@@ -76,13 +76,13 @@ export class HistoryExporter {
       if(new Date(day+'T12:00:00Z').toISOString().slice(0,10)!==day)break;
       const counts=this.counts(day), state=seals.get(day) ?? 'not-started';
       if(!Object.values(counts).some(Boolean)&&state==='not-started')continue;
-      let object:{state:string;bytes?:number;sha256?:string}={state:'not-written'};
-      if(state!=='not-started') {
-        try {
-          const head=await this.bucket?.head(PREFIX+day+'.jsonl.gz');
-          object=!this.bucket?{state:'unavailable'}:head?{state:'present',bytes:head.size,sha256:head.customMetadata?.sha256}:{state:'missing'};
-        } catch { object={state:'unavailable'}; }
-      }
+      // A restored SQL marker may be absent while the immutable R2 day still
+      // exists. Observe every populated/sealed day; never infer R2 absence.
+      let object:{state:string;bytes?:number;sha256?:string};
+      try {
+        const head=await this.bucket?.head(PREFIX+day+'.jsonl.gz');
+        object=!this.bucket?{state:'unavailable'}:head?{state:'present',bytes:head.size,sha256:head.customMetadata?.sha256}:{state:'missing'};
+      } catch { object={state:'unavailable'}; }
       const w=historyDayWindow(day);
       days.push({day,fromMs:w.fromMs,toMs:w.toMs,closed:day<zagrebDate(nowMs-6*HOUR_MS),rows:counts,state,object,
         pendingWaitJobs:sql.exec<{n:number}>('SELECT count(*) AS n FROM history_wait_jobs WHERE bucket>=? AND bucket<?',w.fromMs,w.toMs).one().n,
@@ -180,7 +180,7 @@ export class HistoryExporter {
       })();
       try {
         const [put]=await Promise.all([this.bucket!.put(key,fixed.readable,{onlyIf:{etagDoesNotMatch:'*'},
-          customMetadata:{sha256,day,format:'history-jsonl-v1'},httpMetadata:{contentType:'application/x-ndjson',contentEncoding:'gzip'}}),pumping]);
+          customMetadata:{sha256,day,format:'history-jsonl-v1'},httpMetadata:{contentType:'application/gzip'}}),pumping]);
         created=put!==null;
       } catch(error) { void writer.abort().catch(()=>{});throw error; }
     }

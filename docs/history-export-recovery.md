@@ -24,9 +24,9 @@ Returns version 1, requested/bound month, `state: empty|present`, sample/alarm t
 - original row counts (`cell`, `visit`, `expected`, `coverage`);
 - pending waiting jobs and bounded diagnostic refusal counts;
 - SQL export state, rollup progress and staged compressed size;
-- R2 object status (`not-written`, `present`, `missing`, `unavailable`). `present` is a HEAD observation, not full verification.
+- R2 object status (`present`, `missing`, `unavailable`). Every populated or SQL-sealed day gets an actual HEAD, including when its SQL export marker is absent after recovery. `present` is a HEAD observation, not full verification.
 
-A SQL `complete` marker with no object is reported as `object.state: missing`. It is never silently treated as an archive. An empty shard is explicitly empty, not a successful empty export.
+A SQL `complete` marker with no object is reported as `object.state: missing`. It is never silently treated as an archive. An empty shard is explicitly SQL-empty, not a successful empty export or a bucket inventory; days with neither retained SQL rows nor a seal are not enumerated.
 
 ### One export step
 
@@ -41,7 +41,7 @@ The handler selects the corresponding `history:YYYY-MM` shard itself. It rejects
 
 A step finalizes at most 32 queued hours, rolls up at most 32 cell identities, or compresses at most 256 records/about 256 KiB of JSONL (a single larger row is capped at 2 MiB). Rollups hold one cell's at most 25 hours rather than the whole day's cells. Indexed cursors persist between steps. Final upload/readback is streamed, bounded to 128 MiB compressed and 1 GiB uncompressed; exceeding either limit is an explicit archival blocker, not a partial success.
 
-The archive is a **single gzip member** carrying unchanged `history-jsonl-v1` rows (`version:1`, `kind`, `value`; kinds cell/visit/expected/coverage). Resumable pages use independent, byte-aligned nonfinal DEFLATE blocks with a carried CRC/size; the final page writes one trailer. Plain concatenated gzip members are not used: the runtime `DecompressionStream` rejects them. SQLite staging chunks are at most 64 KiB, and no live SQL cursor crosses an I/O await.
+The archive is stored as **opaque `application/gzip` with no HTTP `Content-Encoding`**, so HTTP/CLI migration readers retain the exact compressed size/hash and `.gz` body instead of transparently decoding it. Its custom metadata remains `format: history-jsonl-v1`, day and compressed SHA-256. The archive is a **single gzip member** carrying unchanged `history-jsonl-v1` rows (`version:1`, `kind`, `value`; kinds cell/visit/expected/coverage). Resumable pages use independent, byte-aligned nonfinal DEFLATE blocks with a carried CRC/size; the final page writes one trailer. Plain concatenated gzip members are not used: the runtime `DecompressionStream` rejects them. SQLite staging chunks are at most 64 KiB, and no live SQL cursor crosses an I/O await.
 
 The day is durably sealed before paging its immutable input. Late visits are retained under their own evidence day but cannot alter a sealed prior day's expectation through an association. Existing R2 objects are never overwritten: a conditional put and full byte/digest/row-count readback must agree with the staged result. A completed object that disappeared is blocked rather than automatically reconstructed from potentially pruned rows.
 
