@@ -95,7 +95,13 @@ const REVOKE_PATH = /^\/api\/admin\/beacons\/([^/]+)\/revoke$/;
 export const handleAdmin: RouteHandler = async (request, env, _ctx, url) => {
   if (url.pathname !== '/api/admin' && !url.pathname.startsWith('/api/admin/')) return null;
   try {
-    // The gate comes before the path, so an unauthenticated caller learns nothing about the routes.
+    // A dedicated relay credential cannot enter the owner-only admin dispatcher.
+    // The exact GET branch returns directly; the existing owner audience stays unchanged.
+    if (request.method === 'GET' && url.pathname === '/api/admin/transit/raw/latest' && env.CF_ACCESS_RELAY_AUD
+      && await verifyAccess({ ...env, CF_ACCESS_AUD: env.CF_ACCESS_RELAY_AUD }, request)) {
+      return await handleAuthorizedTransitRaw(request, env, url);
+    }
+    // The owner gate still precedes every other path and all administrative mutations.
     if (!(await verifyAccess(env, request))) return notFound();
     const raw = await handleAuthorizedTransitRaw(request, env, url);
     if (raw !== null) return raw;

@@ -38,6 +38,8 @@ export interface Env {
   SCAN_TURNSTILE?: string; // on | off
   CF_ACCESS_TEAM_DOMAIN?: string;
   CF_ACCESS_AUD?: string;
+  /** Separate Access app audience: accepted only for GET of the exact raw-relay path. Never an operator/admin audience. */
+  CF_ACCESS_RELAY_AUD?: string;
   /**
    * Test-only admin bypass: verifyAccess accepts a request carrying header
    * `x-e2e-admin-bypass` equal to this value, and ONLY when networkCheck(env)
