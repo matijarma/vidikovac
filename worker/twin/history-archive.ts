@@ -22,6 +22,7 @@ import {
 import { validateHistoryQuery } from './transit-history-store';
 import { TRANSIT_BAND_HOURS, type TransitTimeBand } from '../../shared/statistika-v2';
 import type { TransitReportQuery } from '../../shared/statistika-v2';
+import { knownHistoryRefusal, unknownHistoryWait, OVERLAPPING_SERVICE_SPELLS } from './history-unknown';
 
 export function ensureHistoryArchive(sql: SqlStorage) {
   sql.exec('CREATE TABLE IF NOT EXISTS history_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
@@ -40,6 +41,8 @@ export function ensureHistoryArchive(sql: SqlStorage) {
     date: 'service_date,bucket',
   }))
     sql.exec(`CREATE INDEX IF NOT EXISTS history_${name} ON history_cells (${columns})`);
+  sql.exec('CREATE INDEX IF NOT EXISTS history_cell_rollup ON history_cells(service_date,cell,bucket)');
+  sql.exec('CREATE INDEX IF NOT EXISTS history_cell_export ON history_cells(service_date,bucket,cell)');
   sql.exec(`CREATE TABLE IF NOT EXISTS history_rollups (cell TEXT NOT NULL,service_date TEXT NOT NULL,band TEXT NOT NULL,
     kind TEXT NOT NULL,entity TEXT NOT NULL,route TEXT NOT NULL,direction INTEGER NOT NULL,mode TEXT NOT NULL,proxy TEXT NOT NULL,body TEXT NOT NULL,
     PRIMARY KEY(cell,service_date,band))`);
@@ -69,6 +72,8 @@ export function ensureHistoryArchive(sql: SqlStorage) {
   sql.exec(
     'CREATE TABLE IF NOT EXISTS history_wait_jobs (scope TEXT NOT NULL,bucket INTEGER NOT NULL,versions TEXT NOT NULL,PRIMARY KEY(scope,bucket))',
   );
+  sql.exec('CREATE INDEX IF NOT EXISTS history_wait_jobs_bucket ON history_wait_jobs(bucket,scope)');
+  sql.exec('CREATE INDEX IF NOT EXISTS history_coverage_start ON history_coverage(start)');
   sql.exec(
     'CREATE TABLE IF NOT EXISTS history_export_chunks (day TEXT NOT NULL,part INTEGER NOT NULL,body BLOB NOT NULL,PRIMARY KEY(day,part))',
   );
@@ -154,12 +159,14 @@ export class HistoryArchive {
           visit.evidenceThroughMs,
           JSON.stringify(visit),
         );
-        if (visit.expectedKey)
-          sql.exec(
-            "UPDATE history_expected SET body=json_set(body,'$.eventId',?,'$.observedService',json('true')) WHERE id=?",
-            visit.eventId,
-            visit.expectedKey,
-          );
+        if (visit.expectedKey) {
+          const target = sql.exec<{ at: number }>('SELECT at FROM history_expected WHERE id=?', visit.expectedKey).toArray()[0];
+          // A delayed/new-day visit is retained, but cannot mutate an already
+          // sealed prior day's expected row while its archive is being paged.
+          if (target && !sql.exec('SELECT day FROM history_exports WHERE day=?', zagrebDate(target.at)).toArray().length)
+            sql.exec("UPDATE history_expected SET body=json_set(body,'$.eventId',?,'$.observedService',json('true')) WHERE id=?",
+              visit.eventId, visit.expectedKey);
+        }
       }
       for (const original of batch.expected) {
         const link = sql
@@ -371,43 +378,49 @@ export class HistoryArchive {
     }
     return { cells: [...groups.values()], rowsRead };
   }
-  rollupDay(date: string) {
-    if (this.storage.sql.exec('SELECT key FROM history_meta WHERE key=?', 'rollup:' + date).toArray().length) return;
-    const next = new Date(Date.parse(date + 'T12:00:00Z') + DAY_MS).toISOString().slice(0, 10),
-      fromMs = zagrebMidnight(date),
-      toMs = zagrebMidnight(next);
-    const hourly = this.readHourly({ fromMs, toMs, windows: [{ fromMs, toMs }], resolution: 'day' }).cells;
+  /** Bounded rollup over immutable/sealed inputs: one cell's at most25 hours
+   * in memory, and a durable key cursor. Public reads use hourly rows until the
+   * final marker exists. No whole-day array of all route/platform cells. */
+  rollupDay(date: string, limit = 32): boolean {
+    const sql = this.storage.sql;
+    if (sql.exec('SELECT key FROM history_meta WHERE key=?', 'rollup:' + date).toArray().length) return true;
+    const progressKey = 'rollup-cursor:' + date;
+    const after = sql.exec<{ value: string }>('SELECT value FROM history_meta WHERE key=?', progressKey).toArray()[0]?.value ?? '';
+    const keys = sql.exec<{ cell: string }>('SELECT DISTINCT cell FROM history_cells WHERE service_date=? AND cell>? ORDER BY cell LIMIT ?', date, after, limit + 1).toArray();
     this.storage.transactionSync(() => {
-      for (const band of Object.keys(TRANSIT_BAND_HOURS) as TransitTimeBand[]) {
-        const groups = new Map<string, HistoryCell>();
-        for (const cell of hourly) {
-          if (
-            !TRANSIT_BAND_HOURS[band].some(
-              ([a, b]) => zagrebHour(cell.bucketStartMs) >= a && zagrebHour(cell.bucketStartMs) < b,
-            )
-          )
-            continue;
-          const key = historyCellKey(cell),
-            prior = groups.get(key);
-          groups.set(key, prior ? mergeHistoryCells(prior, cell) : cell);
+      for (const { cell: key } of keys.slice(0, limit)) {
+        const groups = new Map<TransitTimeBand, HistoryCell>();
+        const rows = sql.exec<{ body: string; fresh: number | null; joined: number | null; joint: number | null }>(
+          `SELECT c.body,coalesce(hr.fresh,h.fresh) AS fresh,coalesce(hr.joined,h.joined) AS joined,coalesce(hr.joint,h.joint) AS joint
+          FROM history_cells c LEFT JOIN history_coverage_hours h ON h.bucket=c.bucket AND h.route=''
+          LEFT JOIN history_coverage_hours hr ON hr.bucket=c.bucket AND hr.route=c.route
+          WHERE c.service_date=? AND c.cell=? ORDER BY c.bucket`, date, key).toArray();
+        for (const row of rows) {
+          const cell = JSON.parse(row.body) as HistoryCell;
+          if (cell.kind !== 'passenger-wait') cell.coverage = { exposureMs: cell.bucketEndMs - cell.bucketStartMs,
+            freshMs: row.fresh ?? 0, joinedMs: row.joined ?? 0, freshJoinedMs: row.joint ?? 0 };
+          cell.observedBuckets = [cell.bucketStartMs];
+          cell.availableBuckets = (cell.kind === 'passenger-wait'
+            ? cell.summary.whole.freshJoinedMs >= cell.summary.whole.exposureMs
+            : cell.coverage!.freshJoinedMs >= cell.coverage!.exposureMs) ? [cell.bucketStartMs] : [];
+          const hour = zagrebHour(cell.bucketStartMs);
+          for (const band of Object.keys(TRANSIT_BAND_HOURS) as TransitTimeBand[]) {
+            if (!TRANSIT_BAND_HOURS[band].some(([a,b]) => hour >= a && hour < b)) continue;
+            const previous = groups.get(band);
+            groups.set(band, previous ? mergeHistoryCells(previous, cell) : cell);
+          }
         }
-        for (const [key, cell] of groups)
-          this.storage.sql.exec(
-            'INSERT OR REPLACE INTO history_rollups VALUES (?,?,?,?,?,?,?,?,?,?)',
-            key,
-            date,
-            band,
-            cell.kind,
-            cell.kind === 'passenger-wait' ? cell.summary.scope.platformId : cell.entityId,
-            cell.routeId,
-            cell.direction,
-            cell.mode,
-            cell.kind === 'passenger-wait' ? cell.summary.scope.proxy : '',
-            JSON.stringify(cell),
-          );
+        for (const [band, cell] of groups) sql.exec('INSERT OR REPLACE INTO history_rollups VALUES (?,?,?,?,?,?,?,?,?,?)',
+          key, date, band, cell.kind, cell.kind === 'passenger-wait' ? cell.summary.scope.platformId : cell.entityId,
+          cell.routeId, cell.direction, cell.mode, cell.kind === 'passenger-wait' ? cell.summary.scope.proxy : '', JSON.stringify(cell));
+        sql.exec('INSERT OR REPLACE INTO history_meta VALUES (?,?)', progressKey, key);
       }
-      this.storage.sql.exec('INSERT INTO history_meta VALUES (?,?)', 'rollup:' + date, 'complete');
+      if (keys.length <= limit) {
+        sql.exec('INSERT INTO history_meta VALUES (?,?)', 'rollup:' + date, 'complete');
+        sql.exec('DELETE FROM history_meta WHERE key=?', progressKey);
+      }
     });
+    return keys.length <= limit;
   }
   bounds() {
     const sql = this.storage.sql;
@@ -459,33 +472,52 @@ export class HistoryArchive {
       status: c.fresh && c.joined ? ('qualified' as const) : ('unknown' as const),
       reason: 'feed-and-trip-join',
     }));
-    const input = arrivalPartition({
-      scope,
-      methodVersion: first.epoch.methodVersion,
-      compatibilityKey: first.epoch.compatibilityKey!,
-      query: { fromMs, toMs },
-      episodes,
-      expected,
-      exposure: [{ fromMs, toMs, serviceSpellId: first.serviceSpellId, epoch: first.epoch }],
-      coverage,
-      scheduleComplete: false,
-    });
-    const cell = passengerWaitCell(input, versions, Math.max(toMs, ...episodes.map((e) => e.evidenceThroughMs)));
+    let cell: HistoryCell;
+    let refused = false;
+    try {
+      const input = arrivalPartition({
+        scope,
+        methodVersion: first.epoch.methodVersion,
+        compatibilityKey: first.epoch.compatibilityKey!,
+        query: { fromMs, toMs },
+        episodes,
+        expected,
+        exposure: [{ fromMs, toMs, serviceSpellId: first.serviceSpellId, epoch: first.epoch }],
+        coverage,
+        scheduleComplete: false,
+      });
+      cell = passengerWaitCell(input, versions, Math.max(toMs, ...episodes.map((e) => e.evidenceThroughMs)));
+    } catch (error) {
+      // Only the independently reproduced, understood evidence refusal is
+      // projected as unknown. Storage/programming errors remain retryable.
+      if (!knownHistoryRefusal(error)) throw error;
+      cell = unknownHistoryWait(scope, fromMs, versions, expected);
+      refused = true;
+    }
     if (
       sql.exec('SELECT cell FROM history_cells WHERE cell=? AND bucket=?', historyCellKey(cell), fromMs).toArray()
         .length
     )
       return false;
     this.add(cell);
+    if (refused) {
+      // One bounded diagnostic row per civil day, updated in the same job
+      // transaction. It contains no trip/vehicle/visit identities.
+      const key = `finalization-refusal:${zagrebDate(fromMs)}`;
+      const value = sql.exec<{ value: string }>('SELECT value FROM history_meta WHERE key=?', key).toArray()[0]?.value;
+      const previous = value ? JSON.parse(value) as { count: number; firstHourMs: number } : null;
+      sql.exec('INSERT OR REPLACE INTO history_meta VALUES (?,?)', key, JSON.stringify({ reason: OVERLAPPING_SERVICE_SPELLS,
+        count: (previous?.count ?? 0) + 1, firstHourMs: previous?.firstHourMs ?? fromMs, lastHourMs: fromMs }));
+    }
     return true;
   }
-  finalizeHours(nowMs: number, limit = 128): number {
+  finalizeHours(nowMs: number, limit = 128, beforeMs = nowMs - 2 * HOUR_MS): number {
     const jobs = this.storage.sql
       .exec<{
         scope: string;
         bucket: number;
         versions: string;
-      }>('SELECT * FROM history_wait_jobs WHERE bucket<? ORDER BY bucket LIMIT ?', nowMs - 2 * HOUR_MS, limit)
+      }>('SELECT * FROM history_wait_jobs WHERE bucket<? ORDER BY bucket LIMIT ?', Math.min(nowMs - 2 * HOUR_MS, beforeMs), limit)
       .toArray();
     for (const job of jobs)
       this.storage.transactionSync(() => {

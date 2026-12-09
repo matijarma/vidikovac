@@ -1,0 +1,222 @@
+import { env, runInDurableObject, createExecutionContext } from 'cloudflare:test';
+import { createHash } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Env } from '../../worker/env';
+import type { HistoryDO } from '../../worker/do/history-do';
+import { HistoryArchive } from '../../worker/twin/history-archive';
+import { HistoryExporter, historyDayWindow } from '../../worker/twin/history-export';
+import { type HistoryBatch, zagrebMidnight } from '../../worker/twin/history-batch';
+import { HOUR_MS, durationCell } from '../../shared/motion/transit-history';
+import { gatePassengerWaitSummary } from '../../shared/passenger-wait';
+import { handleAdmin } from '../../worker/routes/admin';
+import { context, extract, report, START, stopContext, lookupOf } from '../motion/episode-fixture';
+
+const E = env as unknown as Env;
+const NOW = Date.parse('2026-11-26T12:00:00Z');
+const DAY = '2026-11-23';
+const scope = { platformId:'platform', routeId:'3', direction:0 as const, mode:'tram' as const, proxy:'arrival' as const };
+const versions = { learningVersion:'restored', catalogueVersion:'catalogue' };
+function stub() { return E.HISTORY_DO!.get(E.HISTORY_DO!.idFromName('history-export-test-'+crypto.randomUUID())) as DurableObjectStub<HistoryDO>; }
+function batch(ambiguous=true): HistoryBatch {
+  const c=stopContext();
+  const visits = extract([report(0,80,c),report(10,140,c),report(20,220,c)],lookupOf([])).map(x=>x.episode).filter(x=>x.kind==='stop');
+  // A report at the service-day boundary uses a different spell from the scheduled exposure.
+  const visit={...visits[0], serviceSpellId:'other-service-spell', expectedKey:undefined};
+  return { version:1, source:'d'.repeat(64),sequence:1,month:'2026-11',cells:[],visits:ambiguous?[visit]:[],coverage:[],
+    expected:[0,1].map(h=>({key:'expected-'+h,scope,serviceSpellId:'scheduled-spell',serviceDate:DAY,
+      epoch:context().epoch,originalScheduledMs:START+h*HOUR_MS+10_000,eventId:null,eligibility:'eligible' as const,
+      observedService:false,trustedActiveTripNoService:false,genericCanceled:false})) };
+}
+afterEach(()=>vi.restoreAllMocks());
+
+describe('old finalizer failure isolation',()=>{
+  it('records an ambiguous service-spell hour as unknown, preserves evidence, and drains the next job exactly once',async()=>{
+    const h=stub();await h.ingest(batch());
+    await runInDurableObject(h,(_i,ctx)=>{
+      const archive=new HistoryArchive(ctx.storage);
+      const before=ctx.storage.sql.exec('SELECT body FROM history_visits ORDER BY event').toArray();
+      expect(()=>archive.finalizeHours(NOW,32)).not.toThrow();
+      expect(ctx.storage.sql.exec('SELECT * FROM history_wait_jobs').toArray()).toEqual([]);
+      const cells=archive.readCells({fromMs:START,toMs:START+2*HOUR_MS,windows:[{fromMs:START,toMs:START+2*HOUR_MS}],resolution:'hour'}).cells;
+      expect(cells).toHaveLength(1);
+      expect(cells[0].kind).toBe('passenger-wait');
+      if(cells[0].kind!=='passenger-wait')throw new Error('wrong kind');
+      expect(cells[0].summary.whole.meanUpperSec).toBeNull();
+      expect(gatePassengerWaitSummary(cells[0].summary).status).toBe('insufficient');
+      expect(cells[0].summary.whole.unknownMs).toBe(2*HOUR_MS);
+      expect(cells[0].summary.whole.freshJoinedMs).toBe(0);
+      expect(cells[0].summary.accounting?.observed).toBe(0);
+      expect(cells[0].summary.accounting?.relevantExpected).toBe(2);
+      expect(ctx.storage.sql.exec('SELECT body FROM history_visits ORDER BY event').toArray()).toEqual(before);
+      expect(archive.finalizeHours(NOW,32)).toBe(0);
+      const audit=ctx.storage.sql.exec<{value:string}>("SELECT value FROM history_meta WHERE key LIKE 'finalization-refusal:%'").toArray();
+      expect(audit).toHaveLength(1);expect(JSON.parse(audit[0].value)).toMatchObject({reason:'overlapping-service-spells',count:1});
+    });
+  });
+});
+
+function admin(path:string, method='GET', auth=true, origin?:string) {
+  const req=new Request('https://vidikovac.test'+path,{method,headers:{
+    ...(auth?{'x-e2e-admin-bypass':String(E.E2E_ADMIN_BYPASS)}:{}),...(origin?{origin}:{}) }});
+  return handleAdmin(req,E,createExecutionContext(),new URL(req.url));
+}
+describe('bounded operator history maintenance',()=>{
+  it('gates before shard access, rejects arbitrary dates/months/methods and cross-origin POST',async()=>{
+    for(const p of ['/api/admin/history/status?month=2026-11','/api/admin/history/export?day=2026-11-23'])
+      expect((await admin(p,'GET',false))!.status).toBe(404);
+    for(const p of ['/api/admin/history/status?month=2026-99','/api/admin/history/status?month=2026-11&sql=DELETE',
+      '/api/admin/history/export?day=2026-02-30','/api/admin/history/export?day=../../../secret'])
+      expect((await admin(p,p.includes('/export')?'POST':'GET'))!.status).toBe(400);
+    expect((await admin('/api/admin/history/status?month=2026-11','POST'))!.status).toBe(405);
+    expect((await admin('/api/admin/history/export?day=2026-11-23','GET'))!.status).toBe(405);
+    expect((await admin('/api/admin/history/export?day=2026-11-23','POST',true,'https://elsewhere.test'))!.status).toBe(403);
+  });
+  it('reports empty months without inventing a complete empty export',async()=>{
+    vi.spyOn(Date,'now').mockReturnValue(NOW);
+    const r=(await admin('/api/admin/history/status?month=2026-10'))!;
+    expect(r.status).toBe(200);
+    expect(await r.json()).toMatchObject({version:1,month:'2026-10',state:'empty',days:[]});
+    const absent=(await admin('/api/admin/history/export?day=2026-10-12','POST'))!;
+    expect(absent.status).toBe(409);expect(await absent.json()).toMatchObject({error:'history-day-absent'});
+  });
+  it('exports via authenticated step, verifies digest/counts, and marks a missing completed R2 object as blocked',async()=>{
+    vi.spyOn(Date,'now').mockReturnValue(NOW);
+    const h=E.HISTORY_DO!.get(E.HISTORY_DO!.idFromName('history:2026-11')) as DurableObjectStub<HistoryDO>;
+    // Seed storage without arming a real-time alarm in the synthetic past.
+    await runInDurableObject(h,(_i,ctx)=>{ new HistoryArchive(ctx.storage).ingest(batch()); });
+    const before=await runInDurableObject(h,async(_i,ctx)=>({alarm:await ctx.storage.getAlarm(),states:ctx.storage.sql.exec('SELECT * FROM history_exports').toArray()}));
+    const status=(await admin('/api/admin/history/status?month=2026-11'))!;
+    expect(status.status).toBe(200);expect(await status.json()).toMatchObject({version:1,month:'2026-11',state:'present'});
+    const after=await runInDurableObject(h,async(_i,ctx)=>({alarm:await ctx.storage.getAlarm(),states:ctx.storage.sql.exec('SELECT * FROM history_exports').toArray()}));
+    expect(after).toEqual(before);
+    let body:any;
+    for(let n=0;n<12;n++) {
+      const r=(await admin('/api/admin/history/export?day='+DAY,'POST'))!;
+      expect([200,202]).toContain(r.status); body=await r.json();if(body.state==='complete')break;
+    }
+    expect(body.state).toBe('complete');
+    expect(body.receipt).toMatchObject({format:'history-jsonl-v1',day:DAY,key:`private/history/${DAY}.jsonl.gz`,
+      fromMs:zagrebMidnight(DAY),toMs:zagrebMidnight('2026-11-24'),rows:{cell:2,visit:1,expected:2,coverage:0}});
+    const obj=await E.RECORDINGS!.get(body.receipt.key);const bytes=new Uint8Array(await obj!.arrayBuffer());
+    expect(createHash('sha256').update(bytes).digest('hex')).toBe(body.receipt.sha256);
+    expect(bytes.length).toBe(body.receipt.bytes);
+    const plain=await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+    const rows=plain.trim().split('\n').map(x=>JSON.parse(x));expect(rows).toHaveLength(5);
+    expect(rows.filter(x=>x.kind==='visit')[0].value).toEqual(batch().visits[0]);
+    expect(rows.filter(x=>x.kind==='cell').every(x=>x.value.summary.whole.meanUpperSec===null)).toBe(true);
+    const again=(await admin('/api/admin/history/export?day='+DAY,'POST'))!;expect(again.status).toBe(200);
+    expect((await again.json() as any).receipt).toEqual(body.receipt);
+    await E.RECORDINGS!.delete(body.receipt.key);
+    const missing=(await admin('/api/admin/history/status?month=2026-11'))!;
+    expect((await missing.json() as any).days.find((d:any)=>d.day===DAY).object.state).toBe('missing');
+    const blocked=(await admin('/api/admin/history/export?day='+DAY,'POST'))!;expect(blocked.status).toBe(409);
+    expect(await blocked.json()).toMatchObject({error:'history-complete-object-missing'});
+  });
+});
+
+
+describe('archival bounds and immutable daily evidence',()=>{
+  it('refuses unclosed/other-month/invalid days; civil windows cover DST23/25 hours',async()=>{
+    const h=stub();await runInDurableObject(h,(_i,ctx)=>{new HistoryArchive(ctx.storage).ingest(batch(false));});
+    await expect(Promise.resolve(h.exportDay('2026-11-26',NOW))).rejects.toThrow('not closed');
+    await expect(Promise.resolve(h.exportDay('2026-10-23',NOW))).rejects.toThrow('wrong shard');
+    await expect(Promise.resolve(h.exportDay('2026-11-31',NOW))).rejects.toThrow('history-invalid-day');
+    for(const [day,hours] of [['2026-03-29',23],['2026-10-25',25]] as const) {
+      const w=historyDayWindow(day);expect(w.toMs-w.fromMs).toBe(hours*HOUR_MS);
+    }
+  });
+  it('does not swallow storage or unrelated evidence faults, and leaves the failed job retryable',async()=>{
+    await runInDurableObject(stub(),(_i,ctx)=>{
+      const a=new HistoryArchive(ctx.storage);a.ingest(batch(false));
+      const n=ctx.storage.sql.exec<{n:number}>('SELECT count(*) AS n FROM history_wait_jobs').one().n;
+      const fn=vi.spyOn(a,'finalizeWait').mockImplementation(()=>{throw new Error('storage unavailable');});
+      expect(()=>a.finalizeHours(NOW,32)).toThrow('storage unavailable');
+      expect(ctx.storage.sql.exec<{n:number}>('SELECT count(*) AS n FROM history_wait_jobs').one().n).toBe(n);
+      expect(ctx.storage.sql.exec("SELECT value FROM history_meta WHERE key LIKE 'finalization-refusal:%'").toArray()).toEqual([]);
+      fn.mockRestore();expect(a.finalizeHours(NOW,32)).toBe(n);
+    });
+  });
+  it('never changes an expected row of a sealed day through a later visit association',async()=>{
+    await runInDurableObject(stub(),(_i,ctx)=>{
+      const a=new HistoryArchive(ctx.storage);a.ingest(batch(false));
+      const before=ctx.storage.sql.exec<{body:string}>("SELECT body FROM history_expected WHERE id='expected-0'").one().body;
+      ctx.storage.sql.exec("INSERT INTO history_exports VALUES (?,'sealed')",DAY);
+      const c=stopContext();const late=extract([report(86400,80,c),report(86410,140,c),report(86420,220,c)],lookupOf([]))[0].episode;
+      if(late.kind!=='stop')throw new Error('wrong fixture');
+      const v={...late,expectedKey:'expected-0'};
+      a.ingest({...batch(false),sequence:2,expected:[],visits:[v]});
+      expect(ctx.storage.sql.exec<{body:string}>("SELECT body FROM history_expected WHERE id='expected-0'").one().body).toBe(before);
+      expect(ctx.storage.sql.exec<{n:number}>('SELECT count(*) AS n FROM history_visits').one().n).toBe(1);
+    });
+  });
+  it('runs the real alarm-to-export chain past an ambiguous job',async()=>{
+    const h=stub();vi.spyOn(Date,'now').mockReturnValue(NOW);
+    await E.RECORDINGS!.delete(`private/history/${DAY}.jsonl.gz`);
+    await runInDurableObject(h,async(i,ctx)=>{
+      new HistoryArchive(ctx.storage).ingest(batch());
+      await i.alarm();await ctx.storage.deleteAlarm();
+      expect(ctx.storage.sql.exec('SELECT * FROM history_wait_jobs').toArray()).toEqual([]);
+      expect(ctx.storage.sql.exec<{state:string}>('SELECT state FROM history_exports WHERE day=?',DAY).one().state).toBe('complete');
+    });
+    expect(await E.RECORDINGS!.head(`private/history/${DAY}.jsonl.gz`)).not.toBeNull();
+  });
+  it('resumes a multi-scope export across rollup/compression turns with exact gzip rows and no live SQL cursor',async()=>{
+    const h=stub();const day='2026-11-24';const start=zagrebMidnight(day);await E.RECORDINGS!.delete(`private/history/${day}.jsonl.gz`);
+    await runInDurableObject(h,(_i,ctx)=>{
+      const a=new HistoryArchive(ctx.storage);a.ingest({...batch(false),expected:[]});
+      const d=durationCell(batch().visits[0],versions)!;
+      ctx.storage.transactionSync(()=>{
+        for(let n=0;n<65;n++) for(let hour=0;hour<24;hour++) a.add({...d,entityId:'many-'+n,
+          bucketStartMs:start+hour*HOUR_MS,bucketEndMs:start+(hour+1)*HOUR_MS,persistedThroughMs:start+(hour+1)*HOUR_MS});
+      });
+    });
+    let receipt:any,turns=0;
+    for(;turns<30;turns++) {
+      const r=await runInDurableObject(h,(_i,ctx)=>new HistoryExporter(ctx.storage,new HistoryArchive(ctx.storage),E.RECORDINGS).step(day,NOW));
+      if(r.state==='complete'){receipt=r.receipt;break;}
+    }
+    expect(turns).toBeGreaterThan(2);expect(receipt.rows.cell).toBe(65*24);
+    const o=await E.RECORDINGS!.get(receipt.key);const bytes=await o!.arrayBuffer();
+    const text=await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+    expect(text.trim().split('\n')).toHaveLength(65*24);
+    expect(createHash('sha256').update(new Uint8Array(bytes)).digest('hex')).toBe(receipt.sha256);
+    await runInDurableObject(h,(_i,ctx)=>{
+      expect(ctx.storage.sql.exec<{n:number}>('SELECT count(*) AS n FROM history_export_chunks WHERE day=?',day).one().n).toBe(0);
+      expect(ctx.storage.sql.exec('SELECT * FROM history_meta WHERE key=?','rollup:'+day).toArray()).toHaveLength(1);
+    });
+  });
+});
+
+it('keeps a different valid immutable object untouched while the alarm exports the next eligible date',async()=>{
+  const h=stub(),day2='2026-11-24';vi.spyOn(Date,'now').mockReturnValue(NOW);
+  const key1=`private/history/${DAY}.jsonl.gz`,key2=`private/history/${day2}.jsonl.gz`;
+  await E.RECORDINGS!.delete([key1,key2]);
+  const foreign=gzipSync('{"version":1,"kind":"cell","value":{"foreign":true}}\n');
+  await E.RECORDINGS!.put(key1,foreign,{customMetadata:{format:'history-jsonl-v1',day:DAY,sha256:createHash('sha256').update(foreign).digest('hex')}});
+  await runInDurableObject(h,async(i,ctx)=>{
+    const a=new HistoryArchive(ctx.storage);a.ingest(batch());
+    const d=durationCell(batch().visits[0],versions)!;const start=zagrebMidnight(day2);
+    a.add({...d,bucketStartMs:start,bucketEndMs:start+HOUR_MS,persistedThroughMs:start+HOUR_MS});
+    await expect(i.alarm()).rejects.toThrow('conflicting immutable export');await ctx.storage.deleteAlarm();
+    expect(ctx.storage.sql.exec<{state:string}>('SELECT state FROM history_exports WHERE day=?',day2).one().state).toBe('complete');
+    expect(ctx.storage.sql.exec<{state:string}>('SELECT state FROM history_exports WHERE day=?',DAY).one().state).toBe('sealed');
+  });
+  const original=await E.RECORDINGS!.get(key1);expect(new Uint8Array(await original!.arrayBuffer())).toEqual(new Uint8Array(foreign));
+  expect(await E.RECORDINGS!.head(key2)).not.toBeNull();
+});
+
+
+it('a maintenance step drains no more than32 waiting jobs before returning pending',async()=>{
+  const h=stub();await E.RECORDINGS!.delete(`private/history/${DAY}.jsonl.gz`);
+  await runInDurableObject(h,async(_i,ctx)=>{
+    const a=new HistoryArchive(ctx.storage),base=batch(false).expected[0];
+    a.ingest({...batch(false),expected:Array.from({length:100},(_,n)=>({...base,key:'bounded-'+n,
+      scope:{...scope,platformId:'bounded-platform-'+n}}))});
+    const x=new HistoryExporter(ctx.storage,a,E.RECORDINGS);
+    const r=await x.step(DAY,NOW);expect(r).toMatchObject({state:'pending',phase:'finalizing',processed:32});
+    expect(ctx.storage.sql.exec<{n:number}>('SELECT count(*) AS n FROM history_wait_jobs').one().n).toBe(68);
+    expect(ctx.storage.sql.exec('SELECT * FROM history_exports').toArray()).toEqual([]);
+    expect(await E.RECORDINGS!.head(`private/history/${DAY}.jsonl.gz`)).toBeNull();
+  });
+});
