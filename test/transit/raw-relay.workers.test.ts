@@ -20,9 +20,9 @@ function request(method = 'GET', auth = true, headers: Record<string,string> = {
   return new Request(`https://vidikovac.test${PATH}${search}`, { method, headers: { ...(auth ? { 'x-e2e-admin-bypass': String(E.E2E_ADMIN_BYPASS) } : {}), ...headers } });
 }
 function admin(req: Request, bindings: Env = E) { return handleAdmin(req, bindings, createExecutionContext(), new URL(req.url)); }
-async function seed(age = 10_000, sequence = 7, withRaw = true) {
+async function seed(age = 10_000, sequence = 7, withRaw = true, sourceAge = 20_000) {
   const at = NOW - age, id = `zet-rt/capture/${new Date(at).toISOString().slice(0,10).replaceAll('-','/')}/${at}-${sequence}-${SOURCE}`;
-  const raw = Gtfs.transit_realtime.FeedMessage.encode({ header: { gtfsRealtimeVersion: '2.0', timestamp: (NOW - 20_000) / 1000 }, entity: [] }).finish();
+  const raw = Gtfs.transit_realtime.FeedMessage.encode({ header: { gtfsRealtimeVersion: '2.0', timestamp: (NOW - sourceAge) / 1000 }, entity: [] }).finish();
   const receipt = { version: 1, sourceObjectId: SOURCE, sequence, attemptedAtMs: at, responseAtMs: at + 1, receivedAtMs: at + 2,
     httpStatus: 200, outcome: 'http_success', nextFetchAtMs: at + 10_000, retryAfterAtMs: null, artifactFeedVersion: '000399',
     rawKey: `${id}.pb`, rawBytes: raw.length, rawSha256: sha(raw), rawRecording: 'stored', forecastMethod: 'original-method', extra: { keep: true } };
@@ -99,6 +99,42 @@ describe('Access-protected old raw relay', () => {
     for (const validator of ['"other"',etag.slice(1,-1),`"${etag.slice(1,-2)}"`, `garbage${etag}`]) {
       const r = (await admin(request('GET',true,{'if-none-match':validator})))!; expect(r.status).toBe(200); await r.arrayBuffer();
     }
+  });
+
+  it('uses response time in200 and304 headers when R2 reads cross the30s freshness boundary', async () => {
+    const p = await seed(29_000, 7, true, 29_000), initial = (await admin(request()))!;
+    const etag = initial.headers.get('etag')!; await initial.arrayBuffer();
+    const recordings = new Proxy(E.RECORDINGS!, { get(target, prop) {
+      if (prop === 'get') return async (key: string) => {
+        const value = await target.get(key);
+        if (key.endsWith('.pb')) vi.spyOn(Date,'now').mockReturnValue(NOW + 2000);
+        return value;
+      };
+      const value = Reflect.get(target,prop,target); return typeof value === 'function' ? value.bind(target) : value;
+    } });
+    for (const validator of [null, etag]) {
+      vi.spyOn(Date,'now').mockReturnValue(NOW);
+      const r = (await admin(request('GET',true,validator ? {'if-none-match':validator} : {}),{...E,RECORDINGS:recordings}))!;
+      expect(r.status).toBe(validator ? 304 : 200); expect(r.headers.get('etag')).toBe(etag);
+      expect(r.headers.get('x-kajima-served-at-ms')).toBe(String(NOW + 2000));
+      expect(r.headers.get('x-kajima-received-at-ms')).toBe(String(p.receipt.receivedAtMs));
+      expect(r.headers.get('x-kajima-source-header-sec')).toBe(String((NOW - 29_000) / 1000));
+      expect(r.headers.get('x-kajima-source-age-ms')).toBe('31000'); expect(r.headers.get('x-kajima-receipt-age-ms')).toBe('30998');
+      expect(r.headers.get('x-kajima-frame-stale')).toBe('true');
+      if (validator) expect(await r.text()).toBe('');
+      else expect(await r.json()).toMatchObject({ servedAtMs: NOW + 2000, receipt: p.receipt, freshness: { stale: true, sourceAgeMs: 31_000, receiptAgeMs: 30_998 } });
+    }
+  });
+
+  it('timestamps a503 at the budget expiry rather than at request admission', async () => {
+    const recordings = new Proxy(E.RECORDINGS!, { get(target, prop) {
+      if (prop === 'list') return async (options: R2ListOptions) => {
+        const value = await target.list(options); vi.spyOn(Date,'now').mockReturnValue(NOW + 3100); return value;
+      };
+      const value = Reflect.get(target,prop,target); return typeof value === 'function' ? value.bind(target) : value;
+    } });
+    const r = (await admin(request(), {...E,RECORDINGS:recordings}))!;
+    expect(r.status).toBe(503);expect(await r.json()).toEqual({version:1,error:'relay-unavailable',servedAtMs:NOW+3100});
   });
 
   it('returns200 for a newer acquisition even if protobuf bytes are identical', async () => {

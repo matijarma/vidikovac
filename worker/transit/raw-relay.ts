@@ -40,7 +40,7 @@ function check(budget: Budget): void {
   if (budget.expired || Date.now() >= budget.until) throw new Unavailable();
 }
 function utcDay(ms: number): string { return new Date(ms).toISOString().slice(0, 10).replaceAll('-', '/'); }
-function failure(error: RawRelayError, servedAtMs: number): RawRelayRead { return { ok: false, error, servedAtMs }; }
+function failure(error: RawRelayError): RawRelayRead { return { ok: false, error, servedAtMs: Date.now() }; }
 
 /** Reads at most the declared capped size. No arrayBuffer/text allocation on untrusted metadata. */
 async function readObject(bucket: R2Bucket, key: string, maxBytes: number, budget: Budget): Promise<Uint8Array> {
@@ -97,7 +97,7 @@ async function readExisting(bucket: R2Bucket, nowMs: number, budget: Budget): Pr
   check(budget);
   const listing = await bucket.list({ prefix: PREFIX, startAfter: `${PREFIX}${utcDay(cutoff)}/${cutoff}`, limit: LIST_LIMIT });
   check(budget);
-  if (listing.truncated || listing.objects.length > LIST_LIMIT) return failure('relay-window-overflow', nowMs);
+  if (listing.truncated || listing.objects.length > LIST_LIMIT) return failure('relay-window-overflow');
   const candidates = listing.objects.flatMap(o => {
     const match = RECEIPT_KEY.exec(o.key), at = match ? Number(match[2]) : NaN;
     return stamp(at) && at >= cutoff && at <= nowMs ? [{ key: o.key, at }] : [];
@@ -117,31 +117,37 @@ async function readExisting(bucket: R2Bucket, nowMs: number, budget: Budget): Pr
       let header: number | null;
       try { header = decodeFeed(raw).headerTs; } catch { throw new InvalidPair(); }
       if (!stamp(header) || header === 0 || !Number.isSafeInteger(header * 1000) || header * 1000 > nowMs) throw new InvalidPair();
-      const receiptSha256 = digest(receiptBytes), receiptAgeMs = nowMs - receipt.receivedAtMs, sourceAgeMs = nowMs - header * 1000;
+      const receiptSha256 = digest(receiptBytes), data = Buffer.from(raw).toString('base64');
+      const etag = `"${digest(`zet-raw-relay-v1\n${id}\n${receiptSha256}\n${receipt.rawSha256}`)}"`;
+      // The admission clock bounds the LIST; response freshness must include the R2 work.
+      const servedAtMs = Date.now();
+      validateReceipt(receipt, id, servedAtMs);
+      if (header * 1000 > servedAtMs) throw new InvalidPair();
+      const receiptAgeMs = servedAtMs - receipt.receivedAtMs, sourceAgeMs = servedAtMs - header * 1000;
       const envelope: RawRelayEnvelope = { version: 1, kind: 'zet-raw-relay', acquisitionId: id, receipt, receiptSha256,
-        frame: { encoding: 'base64', data: Buffer.from(raw).toString('base64'), rawBytes: raw.byteLength, rawSha256: receipt.rawSha256, sourceHeaderSec: header },
-        servedAtMs: nowMs, freshness: { receiptAgeMs, sourceAgeMs, stale: receiptAgeMs > FRESH_MS || sourceAgeMs > FRESH_MS } };
+        frame: { encoding: 'base64', data, rawBytes: raw.byteLength, rawSha256: receipt.rawSha256, sourceHeaderSec: header },
+        servedAtMs, freshness: { receiptAgeMs, sourceAgeMs, stale: receiptAgeMs > FRESH_MS || sourceAgeMs > FRESH_MS } };
       if (Buffer.byteLength(JSON.stringify(envelope), 'utf8') > WIRE_LIMIT) throw new InvalidPair();
       check(budget);
-      return { ok: true, envelope, etag: `"${digest(`zet-raw-relay-v1\n${id}\n${receiptSha256}\n${receipt.rawSha256}`)}"` };
+      return { ok: true, envelope, etag };
     } catch (error) {
       check(budget);
       if (!(error instanceof InvalidPair)) storageError = true;
     }
   }
-  return failure(storageError ? 'relay-unavailable' : 'relay-no-complete-frame', nowMs);
+  return failure(storageError ? 'relay-unavailable' : 'relay-no-complete-frame');
 }
 
 /** R2 evidence reader only. Timed-out underlying I/O retains its slot until settled; never starts acquisition. */
 export async function readRawRelay(bucket: R2Bucket | undefined, nowMs: number): Promise<RawRelayRead> {
-  if (!bucket || !stamp(nowMs) || pending >= MAX_PENDING) return failure('relay-unavailable', nowMs);
+  if (!bucket || !stamp(nowMs) || pending >= MAX_PENDING) return failure('relay-unavailable');
   pending++;
   const budget: Budget = { until: Date.now() + BUDGET_MS, expired: false };
   let timer: ReturnType<typeof setTimeout> | undefined;
   const work = Promise.resolve().then(() => readExisting(bucket, nowMs, budget))
-    .catch(() => failure('relay-unavailable', nowMs)).finally(() => { pending--; });
+    .catch(() => failure('relay-unavailable')).finally(() => { pending--; });
   const timeout = new Promise<RawRelayRead>(resolve => {
-    timer = setTimeout(() => { budget.expired = true; resolve(failure('relay-unavailable', nowMs)); }, BUDGET_MS);
+    timer = setTimeout(() => { budget.expired = true; resolve(failure('relay-unavailable')); }, BUDGET_MS);
   });
   try { return await Promise.race([work, timeout]); }
   finally { if (timer !== undefined) clearTimeout(timer); }

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Gtfs from 'gtfs-realtime-bindings';
 import type { R2Bucket } from '@cloudflare/workers-types';
 import { readRawRelay } from '../../worker/transit/raw-relay';
@@ -35,6 +35,7 @@ function fakeBucket(pairs: Pair[] = []) {
   const del = vi.fn(() => { throw new Error('relay must never delete'); });
   return { bucket: { list, get, put, delete: del } as unknown as R2Bucket, list, get, put, del, bodies };
 }
+beforeEach(() => { vi.useFakeTimers({ now: NOW }); });
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe('existing R2 acquisitions, never another collection', () => {
@@ -71,7 +72,9 @@ describe('existing R2 acquisitions, never another collection', () => {
 
   it('does not refresh old source time when a new200 receipt carries old source bytes', async () => {
     const p = pair(5000, 7, (NOW - 120_000) / 1000), b = fakeBucket([p]);
-    const a = await readRawRelay(b.bucket, NOW), later = await readRawRelay(b.bucket, NOW + 10_000);
+    const a = await readRawRelay(b.bucket, NOW);
+    await vi.advanceTimersByTimeAsync(10_000);
+    const later = await readRawRelay(b.bucket, NOW + 10_000);
     expect(a.ok && a.envelope.freshness).toEqual({ receiptAgeMs: 4998, sourceAgeMs: 120_000, stale: true });
     expect(later.ok && later.envelope.freshness).toEqual({ receiptAgeMs: 14998, sourceAgeMs: 130_000, stale: true });
     expect(a.ok && later.ok && a.etag === later.etag).toBe(true);
@@ -80,6 +83,7 @@ describe('existing R2 acquisitions, never another collection', () => {
   it('falls back from an unfinished raw write and is unavailable after the 180s lookback', async () => {
     const newest = pair(1000, 9), previous = pair(10_000, 8), b = fakeBucket([newest, previous]); b.bodies.delete(`${newest.id}.pb`);
     expect((await readRawRelay(b.bucket, NOW))).toMatchObject({ ok: true, envelope: { acquisitionId: previous.id } });
+    await vi.advanceTimersByTimeAsync(181_000);
     expect(await readRawRelay(b.bucket, NOW + 181_000)).toEqual({ ok: false, error: 'relay-no-complete-frame', servedAtMs: NOW + 181_000 });
   });
 
@@ -152,14 +156,49 @@ describe('existing R2 acquisitions, never another collection', () => {
     expect(await readRawRelay(b.bucket, NOW)).toEqual({ ok: false, error: 'relay-unavailable', servedAtMs: NOW });
   });
 
-  it('times out in 3s, caps stalled calls at two, and late resolution starts no further I/O', async () => {
-    vi.useFakeTimers(); const b = fakeBucket([pair()]);
+  it('ages a frame across the30s boundary during R2 reads without changing its receipt, source clock or ETag', async () => {
+    const p = pair(29_000), b = fakeBucket([p]), initial = await readRawRelay(b.bucket, NOW);
+    b.get.mockImplementation(async key => {
+      if (key.endsWith('.pb')) await new Promise(resolve => setTimeout(resolve, 2000));
+      return b.bodies.get(key)?.() ?? null;
+    });
+    const pending = readRawRelay(b.bucket, NOW);
+    await vi.advanceTimersByTimeAsync(2000);
+    const result = await pending;
+    expect(result).toMatchObject({ ok: true, envelope: { servedAtMs: NOW + 2000, receipt: p.receipt,
+      frame: { sourceHeaderSec: (NOW - 29_000) / 1000 }, freshness: { receiptAgeMs: 30_998, sourceAgeMs: 31_000, stale: true } } });
+    expect(result.ok && initial.ok && result.etag === initial.etag).toBe(true);
+    expect(b.list.mock.calls[1]?.[0]).toEqual({ prefix: 'zet-rt/capture/', startAfter: `zet-rt/capture/2026/12/09/${NOW - 180_000}`, limit: 128 });
+  });
+
+  it('refuses a pair that ages outside the180s window while its raw bytes are read', async () => {
+    const b = fakeBucket([pair(179_000)]);
+    b.get.mockImplementation(async key => {
+      if (key.endsWith('.pb')) await new Promise(resolve => setTimeout(resolve, 2000));
+      return b.bodies.get(key)?.() ?? null;
+    });
+    const result = readRawRelay(b.bucket, NOW);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(await result).toEqual({ ok: false, error: 'relay-no-complete-frame', servedAtMs: NOW + 2000 });
+  });
+
+  it('rechecks future clocks against response time if the wall clock moves backwards during a read', async () => {
+    const b = fakeBucket([pair(1000)]);
+    b.get.mockImplementation(async key => {
+      if (key.endsWith('.pb')) vi.setSystemTime(NOW - 2000);
+      return b.bodies.get(key)?.() ?? null;
+    });
+    expect(await readRawRelay(b.bucket, NOW)).toEqual({ ok: false, error: 'relay-no-complete-frame', servedAtMs: NOW - 2000 });
+  });
+
+  it('times out in 3s, stamps the actual failure time, caps stalled calls at two, and late resolution starts no further I/O', async () => {
+    const b = fakeBucket([pair()]);
     let resolve!: (v: { objects: { key: string; size: number }[]; truncated: boolean }) => void;
     const stuck = new Promise<{ objects: { key: string; size: number }[]; truncated: boolean }>(r => { resolve = r; });
     b.list.mockImplementation(() => stuck);
     const a = readRawRelay(b.bucket, NOW), c = readRawRelay(b.bucket, NOW);
     await vi.advanceTimersByTimeAsync(3000);
-    expect(await a).toMatchObject({ ok: false, error: 'relay-unavailable' }); expect(await c).toMatchObject({ ok: false });
+    expect(await a).toEqual({ ok: false, error: 'relay-unavailable', servedAtMs: NOW + 3000 }); expect(await c).toMatchObject({ ok: false });
     expect(await readRawRelay(b.bucket, NOW)).toMatchObject({ ok: false }); expect(b.list).toHaveBeenCalledTimes(2);
     resolve({ objects: [{ key: `${pair().id}.json`, size: 1 }], truncated: false });
     await vi.advanceTimersByTimeAsync(1); expect(b.get).not.toHaveBeenCalled();
