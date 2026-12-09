@@ -20,6 +20,7 @@ import { handleAuthorizedRecovery } from './recovery';
 import { handleAuthorizedBaseline } from './learning-baseline';
 import { transitHealthResponse } from './transit-health';
 import { handleAuthorizedTransitRaw } from './transit-raw';
+import { handleAuthorizedHistoryMaintenance } from './history-maintenance';
 
 /** The kiosk URL is minted for production; e2e rebases the fragment onto its own origin. */
 export const PROVISION_ORIGIN = 'https://zagreb.aningfilm.hr';
@@ -97,6 +98,8 @@ export const handleAdmin: RouteHandler = async (request, env, _ctx, url) => {
   try {
     // The gate comes before the path, so an unauthenticated caller learns nothing about the routes.
     if (!(await verifyAccess(env, request))) return notFound();
+    const history = await handleAuthorizedHistoryMaintenance(request, env, url);
+    if (history !== null) return history;
     const raw = await handleAuthorizedTransitRaw(request, env, url);
     if (raw !== null) return raw;
     const recovery = await handleAuthorizedRecovery(request, env, url);
