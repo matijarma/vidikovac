@@ -11,6 +11,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { STATISTIKA_V2, type TransitCatalogueEnvelope } from '../../shared/statistika-v2';
 import { SITE } from '../../shared/site';
 import type { Env } from '../env';
+import { producersEnabled } from '../launch-state';
 import { json } from '../http';
 import { logError } from '../log';
 import { CITY_PREFIX, readManifest } from '../city/catalogue';
@@ -97,6 +98,7 @@ async function readCapped(body: ReadableStream<Uint8Array> | null, maxBytes: num
 async function legacyChunk(env: Env, hash: string, deps: CityDeps): Promise<Response> {
   const local = await storedChunk(env, hash);
   if (local) return local;
+  if (!producersEnabled(env)) return notFound();
   const origin = env.LEGACY_ORIGIN;
   if (!origin || !/^https:\/\/[a-z0-9.-]+$/.test(origin)) return notFound();
   const maxBytes = deps.legacyMaxBytes ?? LEGACY_CHUNK_MAX_BYTES;

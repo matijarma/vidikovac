@@ -390,6 +390,20 @@ export async function mirrorDay({ cf, root, day, role, reconcile = false, log = 
   }
 }
 
+/** Preserve the launch-day boundary beyond R2 retention, without rewriting immutable gzip bytes. */
+function preservePartialMetadata(path, day, metadata) {
+  if (metadata?.partialCollection !== 'true') return;
+  if (metadata.canonicalFrom !== day || metadata.day !== day || metadata.format !== 'history-jsonl-v1'
+    || !/^[a-f0-9]{64}$/.test(metadata.sha256 ?? '')) throw new Error('invalid partial history provenance');
+  const sidecar = `${path}.metadata.json`;
+  const body = JSON.stringify({ schema: 1, day, sha256: metadata.sha256, format: metadata.format, canonicalFrom: day, partialCollection: true }) + '\n';
+  if (existsSync(sidecar)) {
+    if (readFileSync(sidecar, 'utf8') !== body) throw new Error('conflicting partial history provenance; kept existing sidecar');
+    return;
+  }
+  writeFileSync(sidecar, body, { flag: 'wx', mode: 0o600 });
+}
+
 /** Archives the window's history exports that are not archived yet. */
 export async function mirrorHistory({ cf, root, window, log = console.log, perPage = PER_PAGE }) {
   const result = { from: window.from, to: window.to, /** @type {string[]} */ archived: [], present: 0, /** @type {{ day: string | null, reason: string }[]} */ failed: [] };
@@ -409,7 +423,10 @@ export async function mirrorHistory({ cf, root, window, log = console.log, perPa
       const size = statSync(path).size;
       if (size !== item.size) result.failed.push({ day, reason: `archived ${size} bytes, the bucket has ${item.size}; the archive is kept` });
       else if (sha && (await sha256File(path)) !== sha) result.failed.push({ day, reason: 'archived SHA-256 differs from the bucket; the archive is kept' });
-      else result.present++;
+      else {
+        try { preservePartialMetadata(path, day, item.custom_metadata); result.present++; }
+        catch (error) { result.failed.push({ day, reason: message(error) }); }
+      }
       continue;
     }
     const tmp = join(dir, `.${day}.jsonl.gz.${process.pid}.tmp`);
@@ -421,6 +438,7 @@ export async function mirrorHistory({ cf, root, window, log = console.log, perPa
       if (sha && (await sha256File(tmp)) !== sha) throw new Error('SHA-256 differs from custom_metadata.sha256');
       chmodSync(tmp, 0o600);
       linkSync(tmp, path); // never replaces: EEXIST if another run won
+      preservePartialMetadata(path, day, item.custom_metadata);
       result.archived.push(day);
       log(`pull-recordings: history ${day} archived, ${size} bytes`);
     } catch (error) {

@@ -208,8 +208,10 @@ def load_package(root, expected_sha, *, now=None):
         digest = chunk.get('hash')
         size = chunk.get('bytes')
         key = f'city/v1/chunks/{digest}.json'
-        if not identity(SHA, digest) or type(size) is not int or not 0 < size <= FILE_LIMIT or key in expected:
-            raise ValueError('invalid or duplicate manifest chunk')
+        if not identity(SHA, digest) or type(size) is not int or not 0 < size <= FILE_LIMIT:
+            raise ValueError('invalid manifest chunk')
+        if key in expected and expected[key] != (size, digest):
+            raise ValueError('conflicting manifest chunk sizes')
         expected[key] = (size, digest)
     if object_index.keys() != expected.keys():
         raise ValueError('release object closure mismatch')
@@ -356,7 +358,7 @@ def stage_to_cloud(package):
     copied = stage_objects(package, lambda key: get('cf', OLD_BUCKET, key), lambda key: get('cfa', NEW_BUCKET, key, True), put)
     if sha(fetch_manifest(OLD_ORIGIN)) != package.manifest_sha:
         raise ValueError('OLD release moved during staging; immutable bytes kept, no new release adoption')
-    return copied;
+    return copied
 
 
 def watch():
@@ -382,6 +384,8 @@ def main():
     parser.add_argument('--stage-r2', action='store_true', help='native OLD GET + isolated NEW cfa verified immutable writes')
     parser.add_argument('--apply-assets', action='store_true', help='write only allowlisted assets in this isolated worktree')
     args = parser.parse_args()
+    if args.apply_assets and not args.stage_r2:
+        parser.error('--apply-assets requires --stage-r2 to verify all destination dependencies in the same lock window')
     try:
         if args.watch:
             if any((args.package, args.receipt_sha256, args.stage_r2, args.apply_assets, args.expected_head, args.expected_remote_head)):

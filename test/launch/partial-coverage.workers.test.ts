@@ -31,6 +31,18 @@ describe('public partial-day annotation', () => {
     expect(await response.json()).toMatchObject({ serviceDate: '2026-11-28', partialCollection: true });
   });
 
+  it('recognizes D inside a merged all-day window but not an excluded weekend', async () => {
+    const scoped = { ...BASE, HISTORY_CANONICAL_FROM: '2026-11-26' };
+    const fixture = reportFixture('ready');
+    for (const [params, marked] of [['days=7&band=all', true], ['days=7&band=all&day=weekend', false]] as const) {
+      const response = await transitReportResponse(scoped, new URL(`https://site.test/api/statistika/v2?${params}`), new Date(FIXTURE_NOW),
+        { catalogue, history: async () => fixture });
+      const body = await response.json<Record<string, unknown>>();
+      if (marked) expect(body.partialCollectionDays).toEqual(['2026-11-26']);
+      else expect(body).not.toHaveProperty('partialCollectionDays');
+    }
+  });
+
   it.each([
     { boundary: '2026-11-26', included: true },
     { boundary: '2026-11-27', included: false },

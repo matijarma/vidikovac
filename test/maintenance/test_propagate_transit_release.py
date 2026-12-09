@@ -87,6 +87,22 @@ class PackageTest(unittest.TestCase):
         self.assertEqual(list(package.objects)[-1].key, f'transit/releases/manifests/{self.release}.json')
         self.assertEqual(set(o.key for o in package.objects[:-1]), set(self.artefacts))
 
+    def test_apply_refuses_to_skip_cloud_dependency_verification(self):
+        from unittest.mock import patch
+        argv = ['propagate-transit-release.py', '--package', str(self.root), '--receipt-sha256', 'a' * 64, '--apply-assets']
+        with patch.object(sys, 'argv', argv), patch.object(prop, 'RELEASE_LOCK', self.root / 'test-release.lock'), \
+             patch.object(prop, 'load_package') as load:
+            with self.assertRaises(SystemExit) as err:
+                prop.main()
+            self.assertEqual(err.exception.code, 2)
+            load.assert_not_called()
+
+    def test_content_addressed_equal_partitions_use_one_object(self):
+        self.manifest['zet']['chunks'].append({**self.manifest['zet']['chunks'][0], 'part': 'another'})
+        self.generated[prop.MANIFEST_PATH] = json.dumps(self.manifest).encode()
+        package = self.package()
+        self.assertEqual(sum(o.key == self.chunk_key for o in package.objects), 1)
+
     def test_requires_closure_over_departure_references(self):
         with self.assertRaisesRegex(ValueError, 'object closure'):
             self.package(missing_key=self.chunk_key)

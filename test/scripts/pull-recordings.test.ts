@@ -136,6 +136,19 @@ describe('pull-recordings helpers', () => {
 });
 
 describe('pull-recordings CLI', () => {
+  it('keeps a hash-bound partial-day provenance sidecar next to the immutable export', () => {
+    seedBatches();
+    const day = '2026-12-13', bytes = gzipSync('{"test":1}\n');
+    put(`private/history/${day}.jsonl.gz`, bytes, { custom_metadata: {
+      sha256: sha(bytes), format: 'history-jsonl-v1', day, canonicalFrom: day, partialCollection: 'true', ignore: 'not provenance',
+    } });
+    expect(run(args('--catch-up', '0')).status).toBe(0);
+    const side = join(root, 'history-archive', `${day}.jsonl.gz.metadata.json`);
+    expect(JSON.parse(readFileSync(side, 'utf8'))).toEqual({ schema: 1, day, sha256: sha(bytes), format: 'history-jsonl-v1', canonicalFrom: day, partialCollection: true });
+    expect(statSync(side).mode & 0o077).toBe(0);
+    expect(run(args('--catch-up', '0')).status).toBe(0);
+  });
+
   it('mirrors the previous UTC day and the history window, then a second run fetches nothing', () => {
     const keys = seedBatches();
     const e13 = gzipSync('{"day":"2026-12-13"}\n');

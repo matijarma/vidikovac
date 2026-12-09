@@ -17,6 +17,7 @@
 // by an alarm at the top of the next hour.
 import { DurableObject } from 'cloudflare:workers';
 import type { Env } from '../env';
+import { producersEnabled } from '../launch-state';
 import type { AirStation } from '../../shared/city/types';
 import type { FeedPayload } from '../feed/payload';
 import type { FetchContext, ModuleId, ModuleSpec } from '../feed/schema';
@@ -117,6 +118,7 @@ export class FeedDO extends DurableObject<Env> {
 
   async fetch(request: Request): Promise<Response> {
     if (request.method !== 'GET' && request.method !== 'HEAD') return json({ error: 'method-not-allowed' }, 405, { allow: 'GET' });
+    if (!producersEnabled(this.env)) return json({ error: 'unavailable' }, 503, { 'cache-control': 'no-store', 'retry-after': '60', [TTL_HEADER]: '0' });
     const url = new URL(request.url);
     const path = url.pathname;
     try {
@@ -135,6 +137,7 @@ export class FeedDO extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     this.alarmAt = null;
+    if (!producersEnabled(this.env)) return;
     await this.counters.flushIfHourChanged(this.now().getTime(), (rows) => this.sendCounters(rows));
     this.saveCounters();
     const left = this.counters.toJSON();

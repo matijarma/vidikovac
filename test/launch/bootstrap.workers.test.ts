@@ -4,6 +4,8 @@ import type { Env } from '../../worker/env';
 import worker from '../../worker/index';
 import { twinStub, TwinDO } from '../../worker/do/twin-do';
 import { catalogueStub } from '../../worker/do/catalogue-do';
+import { cityResponse } from '../../worker/do/city-do';
+import type { FeedDO } from '../../worker/do/feed-do';
 import { historyStub, type HistoryDO } from '../../worker/do/history-do';
 import { setTwinUpstreamForTest } from '../../worker/twin/seams';
 import { emptyManifest, MANIFEST_KEY } from '../../worker/city/catalogue';
@@ -155,6 +157,42 @@ describe('production bootstrap barrier', () => {
       vi.spyOn(restoredOff, 'now').mockReturnValue(Date.parse('2030-01-01T00:00:15Z'));
       await restoredOff.tick();
       expect(requests).toBe(1);
+    });
+  });
+
+  it('serves staged city chunks without pulling through and writing a missing chunk in bootstrap', async () => {
+    const body = '{"reference":[1]}';
+    const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(body)))].map(b => b.toString(16).padStart(2, '0')).join('');
+    const staged = 'd'.repeat(64);
+    await BASE.MAPS!.put(`city/v1/chunks/${staged}.json`, 'staged bytes');
+    const scoped = { ...BASE, DEPLOYMENT_MODE: 'bootstrap', LEGACY_ORIGIN: 'https://old.example.test' };
+    const fetch = vi.fn(async () => new Response(body));
+    const read = (id: string) => cityResponse(new Request(`https://new.example.test/api/city/chunks/${id}.json`), scoped, { fetch });
+    expect(await (await read(staged)).text()).toBe('staged bytes');
+    expect((await read(hash)).status).toBe(404);
+    expect(await BASE.MAPS!.head(`city/v1/chunks/${hash}.json`)).toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('blocks cold feed fetches and alarm writes in bootstrap', async () => {
+    const ns = BASE.FEED_DO as DurableObjectNamespace<FeedDO>;
+    const feed = ns.get(ns.idFromName(`bootstrap-feed-${++seq}`));
+    const get = vi.fn(async () => { throw Error('external source must not be fetched'); });
+    await runInDurableObject(feed, async (instance: FeedDO, state) => {
+      mode(instance, 'bootstrap');
+      instance.cityFetch = get;
+      instance.moduleContext = () => ({ now: () => new Date(), fetch: get });
+      instance.radarContext = () => ({ now: () => new Date(), fetch: get });
+      const before = instance.rowsWritten;
+      for (const path of ['/api/data/dhmz-radar', '/api/radar/zagreb.png', '/api/city/live', '/api/city/air?station=9', '/open/']) {
+        const response = await instance.fetch(new Request(`https://new.example.test${path}`));
+        expect(response.status).toBe(503);
+        expect(response.headers.get('cache-control')).toBe('no-store');
+      }
+      await instance.alarm();
+      expect(instance.rowsWritten).toBe(before);
+      expect(await state.storage.getAlarm()).toBeNull();
+      expect(get).not.toHaveBeenCalled();
     });
   });
 

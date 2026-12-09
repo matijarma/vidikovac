@@ -1,6 +1,6 @@
 import type { Env } from '../env';
 import { canonicalHistoryDay } from '../launch-state';
-import { zagrebDate } from '../../shared/motion/episode-learning';
+import { addCivilDays } from '../open/time';
 import { STATISTIKA_V2, type PublicTransitReport, type PublicUsageReport, type TransitCatalogueEnvelope, type TransitReportEnvelope,
   type TransitReportQuery, type TransitReportRow } from '../../shared/statistika-v2';
 import { publicTransitTodayProblems, type PublicTransitToday } from '../../shared/statistika-v2-today';
@@ -14,7 +14,7 @@ import { loadTransitCatalogue } from '../stats/transit-catalogue';
 import { emptyTransitReport, parseTransitQuery, TransitQueryError } from '../stats/transit-query';
 import { buildTransitToday, parseTransitToday, transitTodayCivilWindow } from '../stats/transit-today';
 import { transitDigest } from '../stats/transit-timetable';
-import { historyMonths } from './history-batch';
+import { historyMonths, zagrebMidnight } from './history-batch';
 import { HISTORY_TODAY_FLOOR_MONTH, type HistoryTodayQuery, type readHistoryToday } from './history-today';
 import { buildTransitReport, type TransitNames } from './transit-report';
 import { validateHistoryQuery } from './transit-history-store';
@@ -140,9 +140,13 @@ export async function transitReportResponse(env: Env, url: URL, now: Date, deps:
       catch { reasons.push('catalogue-names-unavailable'); }
     }
     const boundary = canonicalHistoryDay(env);
-    const partial = boundary !== null && parsed.window.windows.some((window) => zagrebDate(window.fromMs) === boundary);
+    const partialCollectionDays: string[] = [];
+    if (boundary !== null && boundary >= parsed.window.fromDay && boundary <= parsed.window.throughDay) {
+      const from = zagrebMidnight(boundary), to = zagrebMidnight(addCivilDays(boundary, 1));
+      if (parsed.window.windows.some(window => window.fromMs < to && window.toMs > from)) partialCollectionDays.push(boundary);
+    }
     return await reportResponse({
-      ...(partial ? { partialCollectionDays: [boundary!] } : {}),
+      ...(partialCollectionDays.length ? { partialCollectionDays } : {}),
       version: STATISTIKA_V2, status: history.status, reasons, generatedAtMs: now.getTime(),
       collected: history.collected, completeness: history.completeness, activeProvenance: history.activeProvenance, rows,
       requested: parsed.query, window: parsed.window, selection: parsed.selection,
