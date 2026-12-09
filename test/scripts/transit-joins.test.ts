@@ -101,7 +101,7 @@ describe('transit release join gate outcomes', () => {
     quiet();
     const mismatch = await run([...now, '--report', 'r.json'], { root: candidate({ motion: { tripsSha256: 'f'.repeat(64) } }), cf: () => [] });
     expect(mismatch).toMatchObject({ code: 1, report: { outcome: 'candidate-inconsistent', reason: 'candidate-trip-index-hash-mismatch' } });
-    const otherFeed = await run([...now, '--report', 'r.json'], { root: candidate({ feedVersion: '000399' }), cf: () => [] });
+    const otherFeed = await run([...now, '--report', 'r.json'], { root: candidate({ feedVersion: 'different-feed' }), cf: () => [] });
     expect(otherFeed).toMatchObject({ code: 1, report: { outcome: 'candidate-inconsistent', reason: 'candidate-feed-version-mismatch' } });
     expect(await run(['--bogus', 'x'], { root: candidate(), cf: () => [] })).toMatchObject({ code: 2, report: { outcome: 'usage' } });
   });
@@ -218,7 +218,8 @@ describe('source-unscheduled reports and the deployed release (D11)', () => {
       sourceZipSha256: createHash('sha256').update(zip).digest('hex'), motion: { tripsSha256: createHash('sha256').update(readFileSync(committed)).digest('hex') } };
     writeFileSync(join(root, 'app/public/data/transit-release.json'), JSON.stringify(manifest));
     const framesDir = join(root, 'frames'); mkdirSync(framesDir);
-    const nowIso = '2026-11-28T04:00:00.000Z', end = Date.parse(nowIso) / 1000;
+    const end = Date.parse(index.builtAt) / 1000 + 86_400;
+    const nowIso = new Date(end * 1000).toISOString();
     for (let k = 0; k < 12; k++) {
       const at = end - 5 - (11 - k) * 60;
       const entity = [...known.flatMap((trip, t) => Array.from({ length: 4 }, (_, i) => vehicle(`v${t}-${i}`, trip, String(6 + t), at - 3))),
