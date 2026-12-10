@@ -105,6 +105,31 @@ describe('transit release loader',()=>{
     await loadTransitRelease({ASSETS:deployed.binding});
     expect(deployed.calls).toEqual(['/data/transit-release.json','/data/zet-network.json','/data/zet-trips.json','/data/zet-expect.json']);
   });
+  it('verifies the immutable motion artefacts only once for concurrent cold manifest and departure reads',async()=>{
+    const stop='106_1';
+    const own=await shard(stop,RELEASE_ID);
+    const deployed=assets(JSON.stringify(release('1',[own])));
+    const scoped={...testEnv,ASSETS:deployed.binding} as Env;
+    const [manifest,departures]=await Promise.all([
+      cityResponse(new Request('https://city.test/api/city/manifest'),scoped),
+      board(deployed.binding,'zet',stop),
+    ]);
+    expect(manifest?.status).toBe(200);
+    expect((await manifest!.json<CatalogueManifest>()).sources.find(s=>s.id==='zet-schedule')?.chunks).toContainEqual({hash:own.hash,part:own.part,bytes:own.bytes});
+    expect(departures).toMatchObject({status:'live',releaseId:RELEASE_ID,stopId:stop});
+    expect(deployed.calls.filter(path=>path!=='/data/city/manifest.json')).toEqual(['/data/transit-release.json','/data/zet-network.json','/data/zet-trips.json','/data/zet-expect.json']);
+  });
+  it('does not remember a transient failure shared by concurrent cold readers',async()=>{
+    let busy=true;
+    const deployed=assets(()=>busy?new Response('busy',{status:503}):new Response(JSON.stringify(release('1'))));
+    const load=()=>loadTransitRelease({ASSETS:deployed.binding});
+    const results=await Promise.all([load(),load()]);
+    expect(results).toEqual(Array(2).fill({mode:'invalid',error:'transit-release-http-503',transient:true}));
+    expect(deployed.calls).toEqual(['/data/transit-release.json']);
+    busy=false;
+    expect((await load()).mode).toBe('release');
+    expect(deployed.calls.filter(path=>path==='/data/transit-release.json')).toHaveLength(2);
+  });
   it('refuses a release whose motion artefacts are missing or not the ones it was built with',async()=>{
     const load=async(motion:Record<string,Body>,over:typeof MOTION=MOTION)=>loadTransitRelease({ASSETS:assets(JSON.stringify(release('e',[],over)),motion).binding});
     expect(await load({'/data/zet-trips.json':null})).toEqual({mode:'invalid',error:'transit-release-motion-trips-missing'});

@@ -44,6 +44,9 @@ type TransitReleaseEnv = Pick<Env, 'ASSETS'>;
  *  kept per ASSETS binding. A failed fetch is not, so a transient error never
  *  outlives the request it hit. */
 const settled = new WeakMap<object, TransitReleaseState>();
+/** A cold manifest and board can arrive together. Share only their small verified result, not the
+ *  large artifact buffers or streams; otherwise both requests parse every artifact in one isolate. */
+const verifying = new WeakMap<object, Promise<TransitReleaseState>>();
 async function sha256Hex(bytes: ArrayBuffer): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', bytes);
   return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
@@ -88,6 +91,15 @@ export async function loadTransitRelease(env: TransitReleaseEnv): Promise<Transi
   if (!assets) return LEGACY;
   const known = settled.get(assets);
   if (known) return known;
+  const active = verifying.get(assets);
+  if (active) return active;
+  const work = verifyDeployedRelease(assets);
+  verifying.set(assets, work);
+  try { return await work; }
+  finally { verifying.delete(assets); } // Transient failures can be retried by the next request.
+}
+
+async function verifyDeployedRelease(assets: Fetcher): Promise<TransitReleaseState> {
   let response: Response;
   try { response = await assets.fetch(new Request(TRANSIT_RELEASE_URL)); }
   catch { return { mode: 'invalid', error: 'transit-release-unreachable', transient: true }; }

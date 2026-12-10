@@ -113,11 +113,13 @@ async function legacyChunk(env: Env, hash: string, deps: CityDeps): Promise<Resp
   deadline.catch(() => undefined);
   let bytes: Uint8Array;
   try {
-    const upstream = await Promise.race([(deps.fetch ?? fetch)(`${origin}/api/city/chunks/${hash}.json`, {
-      headers: { accept: 'application/json', 'user-agent': SITE.userAgent }, redirect: 'error', signal: abort.signal,
+    const target = `${origin}/api/city/chunks/${hash}.json`;
+    const upstream = await Promise.race([(deps.fetch ?? fetch)(target, {
+      headers: { accept: 'application/json', 'user-agent': SITE.userAgent }, redirect: 'manual', signal: abort.signal,
     }), deadline]);
     const declared = upstream.headers.get('content-length');
-    if (!upstream.ok || (declared !== null && !(Number(declared) <= maxBytes))) {
+    if (!upstream.ok || upstream.redirected || (upstream.url && upstream.url !== target)
+      || (declared !== null && !(Number(declared) <= maxBytes))) {
       await upstream.body?.cancel().catch(() => undefined);
       return notFound();
     }
