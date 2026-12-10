@@ -147,7 +147,9 @@ export class RawRelay {
     let responseAtMs: number;
     let pair: Verified & Pick<RelayRead, 'bytes' | 'decoded'>;
     try {
-      response = await get(ENDPOINT, { method: 'GET', redirect: 'error', cache: 'no-store', headers: requestHeaders, signal });
+      // Workers only supports 'follow' and 'manual'. Never follow with the scoped OLD identity:
+      // handle redirects as unsuccessful HTTP statuses below without reading their Location.
+      response = await get(ENDPOINT, { method: 'GET', redirect: 'manual', cache: 'no-store', headers: requestHeaders, signal });
       responseAtMs = now();
       if (response.redirected || (response.url && response.url !== ENDPOINT)) fail('unexpected origin');
       if (response.status !== 200 && response.status !== 304) {

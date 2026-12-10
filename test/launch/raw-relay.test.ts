@@ -52,7 +52,7 @@ describe('the production raw relay client', () => {
     expect(get).toHaveBeenCalledOnce();
     const [target, init] = (get.mock.calls as unknown as [string, RequestInit][])[0]!;
     expect(target).toBe(url);
-    expect(init).toMatchObject({ method: 'GET', redirect: 'error' });
+    expect(init).toMatchObject({ method: 'GET', redirect: 'manual' });
     const headers = new Headers(init.headers);
     expect(headers.get('cf-access-client-id')).toBe('synthetic.access');
     expect(headers.get('cf-access-client-secret')).toBe('synthetic-secret');
@@ -105,7 +105,7 @@ describe('the production raw relay client', () => {
   });
 
   it('rejects redirects and never follows or retries after an Access or relay failure', async () => {
-    for (const status of [301, 302, 307, 401, 403, 503]) {
+    for (const status of [301, 302, 303, 307, 308, 401, 403, 503]) {
       const get = vi.fn(async () => new Response(null, { status, headers: { location: 'https://elsewhere.test/', 'retry-after': '10' } }));
       await expect(new RawRelay().read(creds, null, () => time, get)).rejects.toMatchObject({ status, retryAfterAtMs: time + 10_000 });
       expect(get).toHaveBeenCalledOnce();

@@ -70,7 +70,8 @@ it('keeps the live input relay-only, preserves source time on 304, and archives 
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = typeof input === 'string' ? input : input.toString();
     requests.push({ url, tag: new Headers(init?.headers).get('if-none-match') });
-    expect(init?.redirect).toBe('error');
+    // Use workerd's Request parser, not only a mocked fetch. The edge runtime does not implement 'error'.
+    expect(new Request(url, init).redirect).toBe('manual');
     if (requests.length > now.length) return new Response(null, { status: 503 });
     return relayResponse(requests.length === 1 ? 200 : 304, now[requests.length - 1]!);
   });
