@@ -84,7 +84,7 @@ export const PAGE_SECURITY_HEADERS: Readonly<Record<string, string>> = {
 };
 
 /** A header set that lets a page of this origin frame the page: frame-ancestors 'self', X-Frame-Options SAMEORIGIN.
- *  `/` and `/statistika/*` carry sameOriginFramed(APP_SECURITY_HEADERS) through app/public/_headers. */
+ *  `/` applies it in the Worker; static `/statistika/*` applies it through app/public/_headers. */
 export function sameOriginFramed(set: Readonly<Record<string, string>>): Readonly<Record<string, string>> {
   const csp = set['Content-Security-Policy'];
   return {

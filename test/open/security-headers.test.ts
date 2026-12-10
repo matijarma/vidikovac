@@ -135,8 +135,8 @@ describe('security header policy', () => {
 describe('app/public/_headers agrees with the Worker', () => {
   const rules = parseHeadersFile(HEADERS_FILE);
 
-  it('declares the site-wide set, the two same-origin frames, the service worker and the fonts, in that order', () => {
-    expect(rules.map((rule) => rule.pattern)).toEqual(['/*', '/', '/statistika/*', '/sw.js', '/fonts/*']);
+  it('declares the site-wide set, the same-origin statistics frames, the service worker and the fonts, in that order', () => {
+    expect(rules.map((rule) => rule.pattern)).toEqual(['/*', '/statistika/*', '/sw.js', '/fonts/*']);
   });
 
   it('gives every static page exactly APP_SECURITY_HEADERS', () => {
@@ -145,12 +145,12 @@ describe('app/public/_headers agrees with the Worker', () => {
     }
   });
 
-  it('lets this origin frame / (the /dev/ grid) and /statistika/ (the /prijava/ dialog), nothing wider', () => {
+  it('lets this origin frame static /statistika/ and leaves the home asset fail-closed before the Worker', () => {
     const framed = sameOriginFramed(APP_SECURITY_HEADERS);
-    for (const path of ['/', '/statistika/', '/statistika/index.html']) {
+    for (const path of ['/statistika/', '/statistika/index.html']) {
       expect(effectiveHeaders(rules, path), path).toEqual(framed);
     }
-    for (const path of ['/d/', '/s/', '/kiosk/', '/hitno']) {
+    for (const path of ['/', '/d/', '/s/', '/kiosk/', '/hitno']) {
       expect(effectiveHeaders(rules, path)['X-Frame-Options'], path).toBe('DENY');
     }
   });

@@ -23,11 +23,9 @@
   "assets": {
     "directory": "app/dist",
     "binding": "ASSETS",
-    // Only these paths reach the Worker; every other GET, every HTML page included, is served straight from the
-    // static-asset store (free and off the request meter), with its headers from app/public/_headers and the old
-    // screen-era addresses redirected by app/public/_redirects. /open/* is derived data, /stats the Access-gated
-    // operator page.
-    "run_worker_first": ["/api/*", "/maps/*", "/open", "/open/*", "/stats", "/stats/*"],
+    // Other GETs stay asset-first and unmetered. The exact home path is Worker-first so the live asset layer's
+    // conflicting framing headers can be replaced without affecting redirects, asset cache policy or other pages.
+    "run_worker_first": ["/", "/api/*", "/maps/*", "/open", "/open/*", "/stats", "/stats/*"],
     "not_found_handling": "404-page",
     "html_handling": "auto-trailing-slash"
   },

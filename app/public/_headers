@@ -1,8 +1,8 @@
 # Static-asset headers. Applied by the Workers static-asset layer to everything it serves, every HTML page included
 # (never to Worker-generated responses: /api/*, /maps/*, /open, /open/*, /stats and /stats/* are routed to the Worker
-# first and get their headers from worker/security-headers.ts). Every matching rule applies in file order; "! Name"
-# detaches what an earlier rule set. test/open/security-headers.test.ts fails when this file and the Worker's
-# APP_SECURITY_HEADERS (and its sameOriginFramed form for / and /statistika/*) drift.
+# first and get their headers from worker/security-headers.ts). The exact home path also replaces its framing policy
+# in the Worker: the deployed asset layer combined competing rules at `/`, blocking the same-origin /dev/ frames.
+# test/open/security-headers.test.ts checks agreement with APP_SECURITY_HEADERS and its framed form for /statistika/*.
 /*
   Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://tile.openstreetmap.org; connect-src 'self' https://tile.openstreetmap.org; worker-src 'self' blob:; child-src 'self' blob:; font-src 'self'; manifest-src 'self'; media-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'
   Strict-Transport-Security: max-age=31536000
@@ -10,13 +10,6 @@
   X-Content-Type-Options: nosniff
   X-Frame-Options: DENY
   Permissions-Policy: camera=(), geolocation=(self), microphone=(), payment=(), usb=(), browsing-topics=()
-
-# The app, frameable by this origin only: the /dev/ grid shows / at phone and desk widths.
-/
-  ! Content-Security-Policy
-  ! X-Frame-Options
-  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://tile.openstreetmap.org; connect-src 'self' https://tile.openstreetmap.org; worker-src 'self' blob:; child-src 'self' blob:; font-src 'self'; manifest-src 'self'; media-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'
-  X-Frame-Options: SAMEORIGIN
 
 # The public report, frameable by this origin only: /prijava/ opens it in a dialog.
 /statistika/*

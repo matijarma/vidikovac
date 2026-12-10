@@ -4,7 +4,7 @@ import type { Env } from '../../worker/env';
 import type { ModuleSnapshot } from '../../worker/feed/schema';
 import { clearFetcherOverrides, setFetcherForTest } from '../../worker/feed/registry';
 import worker from '../../worker/index';
-import { DATA_SECURITY_HEADERS, PAGE_SECURITY_HEADERS, STATS_SECURITY_HEADERS } from '../../worker/security-headers';
+import { APP_SECURITY_HEADERS, DATA_SECURITY_HEADERS, PAGE_SECURITY_HEADERS, STATS_SECURITY_HEADERS, sameOriginFramed } from '../../worker/security-headers';
 
 const testEnv = { ...(env as unknown as Env), RL_OPEN: { limit: async () => ({ success: true }) } } as Env;
 
@@ -33,6 +33,34 @@ function expectHeaders(response: Response, set: Readonly<Record<string, string>>
 }
 
 describe('security headers on Worker responses', () => {
+  it('replaces competing home frame policies and preserves asset validation for GET, HEAD and 304', async () => {
+    const declared = sameOriginFramed(APP_SECURITY_HEADERS);
+    const seen: string[] = [];
+    const assets = { fetch: async (request: Request) => {
+      const url = new URL(request.url);
+      seen.push(request.method + ' ' + url.pathname + url.search);
+      const headers = new Headers({ 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=0, must-revalidate', etag: '"home-v1"' });
+      headers.append('x-frame-options', 'SAMEORIGIN');
+      headers.append('x-frame-options', 'DENY');
+      headers.append('content-security-policy', declared['Content-Security-Policy']);
+      headers.append('content-security-policy', APP_SECURITY_HEADERS['Content-Security-Policy']);
+      const status = request.headers.has('if-none-match') ? 304 : 200;
+      return new Response(request.method === 'HEAD' || status === 304 ? null : '<!doctype html><title>fixture</title>', { status, headers });
+    } } as Fetcher;
+    const ctx = createExecutionContext();
+    const scoped = { ...testEnv, ASSETS: assets };
+    for (const [method, conditional, status] of [['GET', false, 200], ['HEAD', false, 200], ['GET', true, 304]] as const) {
+      const response = await worker.fetch(new Request('https://root.test/?DEV', { method, headers: conditional ? { 'if-none-match': '"home-v1"' } : {} }), scoped, ctx);
+      expect(response.status).toBe(status);
+      expectHeaders(response, declared);
+      expect(response.headers.get('etag')).toBe('"home-v1"');
+      expect(response.headers.get('cache-control')).toBe('public, max-age=0, must-revalidate, no-transform');
+      expect(await response.text()).toBe(method === 'GET' && !conditional ? '<!doctype html><title>fixture</title>' : '');
+    }
+    expect(seen).toEqual(['GET /?DEV', 'HEAD /?DEV', 'GET /?DEV']);
+    await waitOnExecutionContext(ctx);
+  });
+
   it('the /open/ index carries the page set, DENY and frame-ancestors none', async () => {
     const response = await open('sec-open.test', '/open/');
     expect(response.status).toBe(200);

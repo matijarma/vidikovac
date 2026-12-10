@@ -20,7 +20,7 @@ import { CITY_DO_NAME, FEED_DO_NAME, historyDoName, zagrebMonth } from './do/nam
 import { clientIp, json } from './http';
 import { logError } from './log';
 import { METRICS_DO_NAME } from './metrics-do-name';
-import { STATS_SECURITY_HEADERS, securityHeadersFor, withSecurityHeaders, withoutEdgeTransforms } from './security-headers';
+import { APP_SECURITY_HEADERS, STATS_SECURITY_HEADERS, sameOriginFramed, securityHeadersFor, withSecurityHeaders, withoutEdgeTransforms } from './security-headers';
 import { TRANSIT_QUERY_PARAMS } from './stats/transit-query';
 import { TWIN_DO_NAME } from './twin/twin-name';
 import { handleAuthorizedAdmin } from './routes/admin';
@@ -50,6 +50,8 @@ export interface Route {
   /** Cloudflare Access (verifyAccess) before anything else; never cached. */
   access?: 'stats' | 'admin';
 }
+
+const HOME_SECURITY_HEADERS = sameOriginFramed(APP_SECURITY_HEADERS);
 
 export { zagrebMonth };
 
@@ -326,6 +328,13 @@ export async function handleFetch(request: Request, env: Env, ctx: ExecutionCont
 
 async function dispatch(request: Request, env: Env, ctx: ExecutionContext, deps: RouterDeps): Promise<Response> {
   const url = new URL(request.url);
+  if (url.pathname === '/' && (request.method === 'GET' || request.method === 'HEAD')) {
+    const asset = await env.ASSETS.fetch(request);
+    // The exact root's asset rule can coalesce with the global DENY rule and block /dev/.
+    // Replace (not append) its framing policy, keeping asset validation and cache semantics.
+    const home = asset.ok || asset.status === 304 ? withSecurityHeaders(asset, HOME_SECURITY_HEADERS) : asset;
+    return withoutEdgeTransforms(home);
+  }
   const table = deps.now ? routes(deps.now) : ROUTES;
   const route = table.find((r) => r.match(url));
   if (!route) {

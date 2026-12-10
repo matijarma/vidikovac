@@ -42,7 +42,7 @@ describe('wrangler.jsonc for the rework', () => {
   });
 
   it('sends only the API, maps, /open and /stats to the Worker first', () => {
-    expect(config.assets.run_worker_first).toEqual(['/api/*', '/maps/*', '/open', '/open/*', '/stats', '/stats/*']);
+    expect(config.assets.run_worker_first).toEqual(['/', '/api/*', '/maps/*', '/open', '/open/*', '/stats', '/stats/*']);
   });
 
   it('binds the new buckets, the two rate limiters, a ten-minute watchdog cron and 20% sampling', () => {
