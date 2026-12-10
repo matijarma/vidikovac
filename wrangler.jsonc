@@ -11,8 +11,9 @@
   "vars": {
     "LEGACY_ORIGIN": "https://zagreb.aningfilm.hr",
     "APP_ENV": "production",
-    // Keep producers disabled while importing the verified OLD days before the launch boundary.
-    "DEPLOYMENT_MODE": "bootstrap",
+    // The verified OLD archives cover every retained day before this Zagreb civil day.
+    // Realtime acquisition still requires a separate authenticated enable on the relay-only path.
+    "DEPLOYMENT_MODE": "live",
     "HISTORY_CANONICAL_FROM": "2026-12-10"
   },
   "version_metadata": { "binding": "CF_VERSION_METADATA" },
