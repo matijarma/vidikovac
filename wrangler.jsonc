@@ -11,8 +11,9 @@
   "vars": {
     "LEGACY_ORIGIN": "https://zagreb.aningfilm.hr",
     "APP_ENV": "production",
-    // First deployment is deliberately inert while objects and historical state are imported.
-    "DEPLOYMENT_MODE": "bootstrap"
+    // Keep producers disabled while importing the verified OLD days before the launch boundary.
+    "DEPLOYMENT_MODE": "bootstrap",
+    "HISTORY_CANONICAL_FROM": "2026-12-10"
   },
   "version_metadata": { "binding": "CF_VERSION_METADATA" },
   "main": "worker/index.ts",
