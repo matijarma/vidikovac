@@ -43,8 +43,10 @@ export function denseTramSnapshot(time: number): ModuleSnapshot {
     const match = matchSchemaPath(schema, net, pathIndex);
     if (!match.placeable) return;
     seen.add(key);
+    // This is an artwork-density fixture: use the printed span, not the geographic path's undrawn ends.
+    const from = match.stops[0]!.s, to = match.stops.at(-1)!.s;
     for (let n = 0; n < 6; n++) items.push(tramItem(`vehicle:dense-${key}-${n}`, path.route, pathIndex,
-      path.len * ((n + .2 + (pathIndex % 7) / 10) / 6), 0, match.stops.at(-1)?.name ?? path.route, stamp));
+      from + (to - from) * ((n + .2 + (pathIndex % 7) / 10) / 6), 0, match.stops.at(-1)?.name ?? path.route, stamp));
   });
   return snapshotOf(stamp, items);
 }
