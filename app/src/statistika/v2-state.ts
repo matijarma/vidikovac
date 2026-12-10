@@ -50,7 +50,7 @@ export interface PageState {
 }
 
 /** Parameters that belong to the page's other features and are carried along as they are. */
-const PASS_THROUGH = ['lagano', 'ugradeno'] as const;
+const PASS_THROUGH = ['lagano', 'ugradeno', 'DEV'] as const;
 /** Longest identity the address may carry; the catalogue decides whether it names anything. */
 const MAX_ID = 200;
 
@@ -84,7 +84,7 @@ export function parseState(search: string): PageState {
   };
 }
 
-/** The address for a state, keeping lagano/ugradeno from the current one. */
+/** The address for a state, keeping lightweight, embedded and DEV review flags. */
 export function stateSearch(state: PageState, current: string): string {
   const from = new URLSearchParams(current);
   const q = new URLSearchParams();

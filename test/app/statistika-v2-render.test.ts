@@ -176,6 +176,17 @@ describe('the address and the catalogue', () => {
     expect(q.get('dani')).toBeNull();
     expect(q.get('platform')).toBe(DEFAULT_PLATFORM);
   });
+  it.each(['?DEV', '?DEV=1', '?DEV=0'])('preserves the review exclusion when normalising %s', (search) => {
+    const q = new URLSearchParams(stateSearch(parseState(search), search));
+    expect(q.has('DEV')).toBe(true);
+    expect(q.get('DEV')).toBe(new URLSearchParams(search).get('DEV'));
+  });
+  it('does not introduce DEV or carry unrelated parameters into ordinary report links', () => {
+    const q = new URLSearchParams(stateSearch(parseState(''), '?dev=1&unrelated=1'));
+    expect(q.has('DEV')).toBe(false);
+    expect(q.has('dev')).toBe(false);
+    expect(q.has('unrelated')).toBe(false);
+  });
   it('takes a valid address as it is', () => {
     const r = resolveSelection(parseState('?platform=p-dubrava&route=12&direction=0&proxy=terminal-departure'), catalogue);
     expect(r).toMatchObject({ adjusted: false, choice: { platform: 'p-dubrava', route: '12', direction: 0, proxy: 'terminal-departure' } });
@@ -802,6 +813,27 @@ describe('the controller', () => {
     expect(document.querySelector('#detalji')!.hasAttribute('hidden')).toBe(false);
     expect(text(document.querySelector('[data-sv="announce"]'))).toContain('Prosječno čekanje od 3 do 4 min');
     expect(h.calls.filter((c) => c.startsWith('/api/statistika/v2?'))).toHaveLength(1);
+  });
+
+  it('keeps DEV after catalogue resolution, filter submission and switching report views', async () => {
+    history.replaceState(null, '', '/statistika/?DEV');
+    const h = harness(fixtureAnswer());
+    page = startStatistikaPage({ fetch: h.fetch });
+    await page.idle();
+    expect(new URLSearchParams(location.search).has('DEV')).toBe(true);
+    for (const link of document.querySelectorAll<HTMLAnchorElement>('[data-sv="views"] a[data-view]')) {
+      expect(new URL(link.href).searchParams.has('DEV')).toBe(true);
+    }
+    document.querySelector<HTMLInputElement>('input[name="days"][value="30"]')!.checked = true;
+    document.querySelector<HTMLFormElement>('form[data-sv="form"]')!.requestSubmit();
+    await page.idle();
+    expect(new URLSearchParams(location.search).get('days')).toBe('30');
+    expect(new URLSearchParams(location.search).has('DEV')).toBe(true);
+    document.querySelector<HTMLAnchorElement>('[data-sv="views"] a[data-view="sada"]')!.click();
+    await page.idle();
+    expect(new URLSearchParams(location.search).get('prikaz')).toBe('sada');
+    expect(new URLSearchParams(location.search).has('DEV')).toBe(true);
+    expect(h.calls.some((url) => new URL(url, 'https://example.test').searchParams.has('DEV'))).toBe(false);
   });
 
   it('rapid submits answered in reverse order: the newest view wins and the late answer is ignored', async () => {
