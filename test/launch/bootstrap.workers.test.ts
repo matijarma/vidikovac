@@ -166,12 +166,10 @@ describe('production bootstrap barrier', () => {
     const staged = 'd'.repeat(64);
     await BASE.MAPS!.put(`city/v1/chunks/${staged}.json`, 'staged bytes');
     const scoped = { ...BASE, DEPLOYMENT_MODE: 'bootstrap', LEGACY_ORIGIN: 'https://old.example.test' };
-    const fetch = vi.fn(async () => new Response(body));
-    const read = (id: string) => cityResponse(new Request(`https://new.example.test/api/city/chunks/${id}.json`), scoped, { fetch });
+    const read = (id: string) => cityResponse(new Request(`https://new.example.test/api/city/chunks/${id}.json`), scoped);
     expect(await (await read(staged)).text()).toBe('staged bytes');
     expect((await read(hash)).status).toBe(404);
     expect(await BASE.MAPS!.head(`city/v1/chunks/${hash}.json`)).toBeNull();
-    expect(fetch).not.toHaveBeenCalled();
   });
 
   it('blocks cold feed fetches and alarm writes in bootstrap', async () => {

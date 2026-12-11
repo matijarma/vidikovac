@@ -11,6 +11,8 @@ import type { GraphNetwork } from '../../shared/motion/network';
 import type { TripIndex } from '../../shared/motion/trips';
 import type { Env } from '../env';
 import { upstreamFetchConditional } from '../feed/http';
+import { ZET_RT_URL } from '../feed/modules/zet-rt';
+import { acquisitionSource } from './acquisition-source';
 import { loadZetRoutes, type ZetRoutes } from '../feed/modules/zet-routes';
 import { fetchDwellOverrides, fetchExpectIndex, fetchNetwork, fetchTripIndex, type DwellOverridesResult } from './assets';
 import { loadTransitRelease, type TransitReleaseState } from '../city/transit-release';
@@ -69,10 +71,13 @@ export function setTwinExpectSourceForTest(source: TwinExpectSource | null): voi
   expectOverride = source;
 }
 
-/** Direct frames are a fixture-only seam; production goes exclusively through RawRelay. */
-export function twinUpstream(env: Pick<Env, 'APP_ENV'> & { ZET_RT_URL?: string }): TwinUpstream {
-  if (env.APP_ENV !== 'test') throw new Error('direct realtime acquisition is disabled');
-  return upstreamOverride ?? ((etag) => upstreamFetchConditional(env.ZET_RT_URL?.trim() || 'http://127.0.0.1:9/gtfs-rt-protobuf', etag));
+/** Fixture overrides never influence production. The explicit production source uses only ZET. */
+export function twinUpstream(env: Pick<Env, 'APP_ENV' | 'ZET_ACQUISITION_SOURCE'> & { ZET_RT_URL?: string }): TwinUpstream {
+  if (env.APP_ENV === 'test') {
+    return upstreamOverride ?? ((etag) => upstreamFetchConditional(env.ZET_RT_URL?.trim() || 'http://127.0.0.1:9/gtfs-rt-protobuf', etag));
+  }
+  if (acquisitionSource(env) !== 'direct-zet') throw new Error('direct realtime acquisition is disabled');
+  return (etag) => upstreamFetchConditional(ZET_RT_URL, etag, { redirect: 'manual' });
 }
 
 export function twinIndexSource(env: Env): TwinIndexSource {

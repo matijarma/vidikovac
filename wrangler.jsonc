@@ -6,14 +6,12 @@
   // Runtime values (secrets such as ENGAGEMENT_SECRET, the Access team and audience) live in the Cloudflare
   // dashboard, not in git. Without keep_vars a Git-connected build would wipe them.
   "keep_vars": true,
-  // LEGACY_ORIGIN (decision OD6): until cutover, CityDO pulls a city chunk missing from R2 MAPS and ASSETS through
-  // from the old deployment. A later commit removes it at cutover.
   "vars": {
-    "LEGACY_ORIGIN": "https://zagreb.aningfilm.hr",
     "APP_ENV": "production",
     // The verified OLD archives cover every retained day before this Zagreb civil day.
-    // Realtime acquisition still requires a separate authenticated enable on the relay-only path.
+    // A relay grant cannot start this source. Direct polling needs a new operator grant.
     "DEPLOYMENT_MODE": "live",
+    "ZET_ACQUISITION_SOURCE": "direct-zet",
     "HISTORY_CANONICAL_FROM": "2026-12-10"
   },
   "version_metadata": { "binding": "CF_VERSION_METADATA" },

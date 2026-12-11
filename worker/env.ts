@@ -20,13 +20,12 @@ export interface Env {
   MAPS?: R2Bucket;
   /** Raw ZET realtime frames for replay (worker/twin/record.ts); absent in a worktree without the bucket. */
   RECORDINGS?: R2Bucket;
-  /** Before cutover only (decision OD6): the old deployment's origin, from which CityDO pulls a city chunk that is
-   *  neither in R2 MAPS nor in ASSETS. Removed at cutover; unset means no pull-through. */
-  LEGACY_ORIGIN?: string;
   /** Unset means production. Test bypasses require exactly "test". */
   APP_ENV?: string;
   /** Only "live" permits autonomous producers; absent/invalid values keep migration bootstrap closed. */
   DEPLOYMENT_MODE?: string;
+  /** Production source: off, old-raw-relay, or direct-zet. Unknown means off. */
+  ZET_ACQUISITION_SOURCE?: string;
   /** First canonical NEW Europe/Zagreb civil day; legacy imports own earlier days. Required for live mode. */
   HISTORY_CANONICAL_FROM?: string;
   /** OLD Access service credentials, sent solely to the fixed private raw relay. Never use NEW admin credentials here. */

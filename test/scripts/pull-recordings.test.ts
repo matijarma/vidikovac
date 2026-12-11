@@ -10,7 +10,7 @@ import { dirname, join } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { batchKey, encodeRecord, type RecordingEntry } from '../../worker/twin/recording-format';
-import { historyWindow, mirrorDays, parseArgs, selectHistory, UsageError, zagrebDay } from '../../scripts/pull-recordings.mjs';
+import { historyWindow, lock, mirrorDays, mirrorHistory, parseArgs, selectHistory, UsageError, zagrebDay } from '../../scripts/pull-recordings.mjs';
 
 const ROOT = join(import.meta.dirname, '..', '..');
 const SCRIPT = join(ROOT, 'scripts/pull-recordings.mjs');
@@ -136,6 +136,41 @@ describe('pull-recordings helpers', () => {
 });
 
 describe('pull-recordings CLI', () => {
+  it.each([false, true])('verifies a metadata-less pre-floor import against existing provenance (initial partial: %s)', async (initialPartial) => {
+    const day = '2026-12-09', key = `private/history/${day}.jsonl.gz`;
+    const bytes = gzipSync('original\n');
+    const archive = join(root, 'history-archive', `${day}.jsonl.gz`);
+    mkdirSync(dirname(archive), { recursive: true });
+    writeFileSync(archive, bytes);
+    writeFileSync(`${archive}.source-receipt.json`, JSON.stringify({ schema: 1, day, compressedBytes: bytes.length, sha256: sha(bytes),
+      ...(initialPartial ? { partialSourceObservation: true, eligibleWaitsClaimed: false } : { sourceKey: key, closedSourceDay: true }) }));
+    const options = { root, canonicalFrom: '2026-12-10', window: { from: day, to: day },
+      cf: async () => JSON.stringify([{ key, size: bytes.length }]), getHistory: async () => { throw new Error('unexpected download'); } };
+    expect(await mirrorHistory(options)).toMatchObject({ present: 1, failed: [] });
+    const altered = Buffer.from(bytes); altered[altered.length - 1] ^= 1;
+    writeFileSync(archive, altered);
+    expect(await mirrorHistory(options)).toMatchObject({ present: 0, failed: [{ day, reason: expect.stringContaining('SHA-256') }] });
+  });
+
+  it('does not overlap two live mirrors for the same root', async () => {
+    mkdirSync(root);
+    const release = await lock(root);
+    try { await expect(lock(root)).rejects.toThrow('another mirror holds the archive lock'); }
+    finally { await release(); }
+    await (await lock(root))();
+  });
+
+  it('does not install gzip bytes when partial-day provenance is invalid', () => {
+    seedBatches();
+    const day = '2026-12-13', bytes = gzipSync('{"test":1}\n');
+    put(`private/history/${day}.jsonl.gz`, bytes, { custom_metadata: {
+      sha256: sha(bytes), format: 'history-jsonl-v1', day, canonicalFrom: '2026-12-12', partialCollection: 'true',
+    } });
+    const result = run(args('--catch-up', '0'));
+    expect(result.status).toBe(1);
+    expect(result.json.history.failed).toEqual([{ day, reason: 'invalid partial history provenance' }]);
+    expect(files(join(root, 'history-archive'))).toEqual([]);
+  });
   it('keeps a hash-bound partial-day provenance sidecar next to the immutable export', () => {
     seedBatches();
     const day = '2026-12-13', bytes = gzipSync('{"test":1}\n');
@@ -235,6 +270,19 @@ describe('pull-recordings CLI', () => {
     rmSync(join(cfRoot, 'calls.ndjson'));
     run(args('--catch-up', '4'));
     expect(calls().some((c) => c.argv[2] === 'list' && c.argv.includes('zet-rt/v2/2026/12/10/'))).toBe(false);
+  });
+
+  it('preserves an expired local batch when a late batch causes a rebuild', () => {
+    const [expired] = seedBatches();
+    expect(run(args('--catch-up', '0')).status).toBe(0);
+    rmSync(join(cfRoot, ACCOUNT, BUCKET, expired));
+    const at = Date.parse(`${DAY}T23:58:00Z`);
+    const late = record(99, at, true);
+    put(batchKey(at, 99), gzipSync(Buffer.from(encodeRecord(late.entry, late.raw))));
+    const rebuilt = run(args('--catch-up', '0'));
+    expect(rebuilt.status).toBe(0);
+    expect(rebuilt.json.days[0]).toMatchObject({ status: 'rebuilt', batches: 3 });
+    expect(files(join(root, 'corpus-v2', DAY, 'batches'))).toContain(expired.split('/').at(-1));
   });
 
   it('a history export whose bytes miss custom_metadata.sha256 fails and is not written', () => {

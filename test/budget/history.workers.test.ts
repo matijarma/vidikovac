@@ -65,6 +65,12 @@ it('a day of deliveries, alarms, one export and one report stays within the hist
       for (let t = day + DAY_MS + 60_000; t <= day + DAY_MS + 8 * HOUR_MS; t += HOUR_MS / 4) await alarm(t);
       expect(await ENV.RECORDINGS!.head('private/history/2027-03-03.jsonl.gz')).not.toBeNull();
       const now = day + DAY_MS + 8 * HOUR_MS;
+      // Completed days must not rescan the already archived payload, even if
+      // invoked repeatedly after an alarm retry.
+      const afterExport = totals.read;
+      for (let retry = 0; retry < 3; retry++) expect(await instance.exportDay('2027-03-03', now)).toBe(false);
+      settle();
+      expect(totals.read - afterExport, 'closed-day retry reads').toBeLessThanOrEqual(9);
       const report = await readTransitHistory(ENV, parseTransitQuery(new URL('https://h/api/statistika/v2'), new Date(now)).query, now);
       expect(report.rows.length).toBeGreaterThan(0);
       settle();

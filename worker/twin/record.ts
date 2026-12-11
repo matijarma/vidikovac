@@ -42,8 +42,8 @@ export interface AcquisitionReceipt {
   nextFetchAtMs: number;
   retryAfterAtMs: number | null;
   artifactFeedVersion: string;
-  /** Fixed label distinguishes even failed relay reads from direct upstream acquisitions. */
-  acquisitionSource?: 'old-raw-relay';
+  /** Distinguishes even failed production relay reads from direct upstream acquisitions. */
+  acquisitionSource?: 'old-raw-relay' | 'direct-zet';
   relay?: RelayProvenance;
 }
 

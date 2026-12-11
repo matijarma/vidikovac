@@ -58,6 +58,7 @@ import {
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cfCallEnv, isAuthFailure, isolatedInstance, resolveCfBin } from './cf-instance.mjs';
+import { downloadHistoryWire } from './history-wire.mjs';
 
 export const BUCKET = 'kajima-recordings';
 export const DEFAULT_ROOT = '/data/projects/kajima/rework-private';
@@ -73,7 +74,7 @@ const SCRIPT = fileURLToPath(import.meta.url);
 const UNPACK = join(dirname(SCRIPT), 'unpack-recordings.mjs');
 
 export class UsageError extends Error {}
-export const USAGE = 'usage: node scripts/pull-recordings.mjs [--account <id>] [--cf <bin>] [--root <dir>] [--day YYYY-MM-DD] [--catch-up N] [--history-days N] [--now ISO] [--print-units]';
+export const USAGE = 'usage: node scripts/pull-recordings.mjs [--account <id>] [--cf <bin>] [--root <dir>] [--day YYYY-MM-DD] [--catch-up N] [--history-days N] [--now ISO] [--history-wire] [--print-units]';
 
 /** @param {string} s */
 export function isDay(s) {
@@ -94,13 +95,14 @@ export const zagrebDay = (ms) => ZAGREB.format(new Date(ms));
 
 /** @param {string[]} argv @param {Record<string, string | undefined>} env */
 export function parseArgs(argv, env = process.env) {
-  /** @type {{ account: string | null, cf: string, root: string, day: string | null, catchUp: number, historyDays: number, nowMs: number, printUnits: boolean }} */
-  const options = { account: null, cf: 'cf', root: DEFAULT_ROOT, day: null, catchUp: 3, historyDays: 14, nowMs: Date.now(), printUnits: false };
+  /** @type {{ account: string | null, cf: string, root: string, day: string | null, catchUp: number, historyDays: number, nowMs: number, printUnits: boolean, historyWire: boolean }} */
+  const options = { account: null, cf: 'cf', root: DEFAULT_ROOT, day: null, catchUp: 3, historyDays: 14, nowMs: Date.now(), printUnits: false, historyWire: false };
   /** @type {string | null} */
   let cfFlag = null;
   for (let i = 0; i < argv.length; i++) {
     const name = argv[i];
     if (name === '--print-units') { options.printUnits = true; continue; }
+    if (name === '--history-wire') { options.historyWire = true; continue; }
     if (!['--account', '--cf', '--root', '--day', '--catch-up', '--history-days', '--now'].includes(name)) throw new UsageError(`unknown argument ${name}`);
     const value = argv[++i];
     if (value === undefined || value.startsWith('--')) throw new UsageError(`${name} needs a value`);
@@ -340,6 +342,12 @@ export async function mirrorDay({ cf, root, day, role, reconcile = false, log = 
   const final = join(corpus, day);
   const base = { day, role, batches: 0, bytes: 0 };
   const markerPath = join(final, '.complete.json');
+  const aside = join(corpus, '.staging', `${day}.replaced`);
+  if (!existsSync(final) && existsSync(join(aside, '.complete.json'))) {
+    const saved = JSON.parse(readFileSync(join(aside, '.complete.json'), 'utf8'));
+    if (saved.day !== day) throw new Error('interrupted mirror backup has wrong day');
+    renameSync(aside, final);
+  }
   const complete = existsSync(markerPath);
   if (complete && !reconcile) return { ...base, status: 'complete' };
   if (!complete && existsSync(final)) return { ...base, status: 'failed', reason: `${final} exists without .complete.json; left alone, move it away to mirror the day again` };
@@ -348,14 +356,21 @@ export async function mirrorDay({ cf, root, day, role, reconcile = false, log = 
   try {
     items = (await listAll(cf, prefix, perPage)).filter((item) => BATCH_NAME.test(item.key.slice(prefix.length)));
   } catch (error) {
-    return { ...base, status: complete ? 'complete' : 'failed', ...(complete ? { note: `not reconciled: ${message(error)}` } : { reason: message(error) }) };
+    return { ...base, status: 'failed', reason: complete ? `existing mirror kept but not reconciled: ${message(error)}` : message(error) };
   }
-  const listing = listingOf(items, prefix);
+  let listing = listingOf(items, prefix);
+  const localOnly = new Map();
   if (complete) {
     let marker = null;
     try { marker = JSON.parse(readFileSync(markerPath, 'utf8')); } catch { /* unreadable: rebuilt below */ }
     if (marker && !listingGrew(marker, listing)) return { ...base, status: 'complete', batches: marker.batches ?? 0, bytes: marker.bytes ?? 0 };
     if (items.length === 0) return { ...base, status: 'complete' };
+    if (!Array.isArray(marker?.listing) || marker.listing.some(([name, size]) => !BATCH_NAME.test(name) || !Number.isSafeInteger(size) || size <= 0)) {
+      return { ...base, status: 'failed', reason: 'cannot safely rebuild without an intact local inventory' };
+    }
+    const remote = new Map(listing);
+    for (const [name, size] of marker.listing) if (!remote.has(name)) localOnly.set(name, size);
+    listing = [...listing, ...localOnly].sort(([a], [b]) => a.localeCompare(b));
   }
   if (items.length === 0) return { ...base, status: 'empty' };
   const staging = join(corpus, '.staging', day);
@@ -368,13 +383,17 @@ export async function mirrorDay({ cf, root, day, role, reconcile = false, log = 
       const size = statSync(out).size;
       if (size !== item.size) throw new Error(`${item.key} is ${size} bytes, the listing says ${item.size}`);
     });
+    for (const [name, size] of localOnly) {
+      const existing = join(final, 'batches', name);
+      if (statSync(existing).size !== size) throw new Error(`local-only batch ${name} does not match prior inventory`);
+      linkSync(existing, join(staging, 'batches', name));
+    }
     const unpack = spawnSync(process.execPath, [UNPACK, '--in', join(staging, 'batches'), '--out', staging], { encoding: 'utf8' });
     if (unpack.status !== 0) throw new Error(`unpack-recordings failed: ${redact(unpack.stderr || unpack.stdout || String(unpack.error))}`);
-    const bytes = items.reduce((n, i) => n + i.size, 0);
-    writeFileSync(join(staging, '.complete.json'), JSON.stringify({ day, batches: items.length, bytes, listing, mirroredAt: new Date().toISOString() }) + '\n', { mode: 0o600 });
+    const bytes = listing.reduce((n, [, size]) => n + size, 0);
+    writeFileSync(join(staging, '.complete.json'), JSON.stringify({ day, batches: listing.length, bytes, listing, mirroredAt: new Date().toISOString() }) + '\n', { mode: 0o600 });
     if (complete) {
       // The rebuilt day replaces the old one only now, whole: the old copy is set aside, then removed.
-      const aside = join(corpus, '.staging', `${day}.replaced`);
       rmSync(aside, { recursive: true, force: true });
       renameSync(final, aside);
       renameSync(staging, final);
@@ -382,8 +401,8 @@ export async function mirrorDay({ cf, root, day, role, reconcile = false, log = 
     } else {
       renameSync(staging, final);
     }
-    log(`pull-recordings: ${day} ${complete ? 'rebuilt (a late batch)' : 'mirrored'}, ${items.length} batches, ${bytes} bytes; ${unpack.stdout.trim()}`);
-    return { ...base, status: complete ? 'rebuilt' : 'mirrored', batches: items.length, bytes };
+    log(`pull-recordings: ${day} ${complete ? 'rebuilt (a late batch)' : 'mirrored'}, ${listing.length} batches, ${bytes} bytes; ${unpack.stdout.trim()}`);
+    return { ...base, status: complete ? 'rebuilt' : 'mirrored', batches: listing.length, bytes };
   } catch (error) {
     rmSync(staging, { recursive: true, force: true });
     return { ...base, status: 'failed', reason: message(error) };
@@ -401,11 +420,15 @@ function preservePartialMetadata(path, day, metadata) {
     if (readFileSync(sidecar, 'utf8') !== body) throw new Error('conflicting partial history provenance; kept existing sidecar');
     return;
   }
-  writeFileSync(sidecar, body, { flag: 'wx', mode: 0o600 });
+  const tmp = `${sidecar}.${process.pid}.tmp`;
+  writeFileSync(tmp, body, { flag: 'wx', mode: 0o600 });
+  try { linkSync(tmp, sidecar); }
+  finally { unlinkSync(tmp); }
 }
 
-/** Archives the window's history exports that are not archived yet. */
-export async function mirrorHistory({ cf, root, window, log = console.log, perPage = PER_PAGE }) {
+/** Archives the window's history exports that are not archived yet.
+ * @param {{cf: ReturnType<typeof createCf>, getHistory?: null | ((object: {key:string, out:string, size:number, sha256:string})=>Promise<void>), canonicalFrom?: string | null, expectedThrough?: string | null, root:string, window:{from:string,to:string}, log?:typeof console.log, perPage?:number}} options */
+export async function mirrorHistory({ cf, getHistory = null, canonicalFrom = null, expectedThrough = null, root, window, log = console.log, perPage = PER_PAGE }) {
   const result = { from: window.from, to: window.to, /** @type {string[]} */ archived: [], present: 0, /** @type {{ day: string | null, reason: string }[]} */ failed: [] };
   let wanted;
   try {
@@ -416,9 +439,39 @@ export async function mirrorHistory({ cf, root, window, log = console.log, perPa
   }
   const dir = join(root, 'history-archive');
   mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (canonicalFrom && expectedThrough) {
+    const returned = new Set(wanted.map(({day}) => day));
+    for (let day = window.from > canonicalFrom ? window.from : canonicalFrom; day <= expectedThrough; day = addDays(day, 1)) {
+      if (!returned.has(day) && !existsSync(join(dir, `${day}.jsonl.gz`))) result.failed.push({ day, reason: 'canonical export absent after the close grace period' });
+    }
+  }
   for (const { day, item } of wanted) {
     const path = join(dir, `${day}.jsonl.gz`);
-    const sha = item.custom_metadata?.sha256 ?? null;
+    let sha = item.custom_metadata?.sha256 ?? null;
+    if (getHistory && canonicalFrom && day < canonicalFrom && !sha && existsSync(path)) {
+      // Migrated pre-floor objects can lack R2 metadata. They are never fetched
+      // unverified: verify the existing private copy against its import receipt.
+      try {
+        const receipt = JSON.parse(readFileSync(`${path}.source-receipt.json`, 'utf8'));
+        const closed = receipt.sourceKey === item.key && receipt.closedSourceDay === true;
+        // The earliest preserved day used a pre-closedSourceDay receipt.
+        const initialPartial = receipt.schema === 1 && receipt.sourceKey === undefined
+          && receipt.partialSourceObservation === true && receipt.eligibleWaitsClaimed === false;
+        if (receipt.day !== day || receipt.compressedBytes !== item.size || (!closed && !initialPartial)
+          || !/^[a-f0-9]{64}$/.test(receipt.sha256 ?? '')) throw new Error('legacy history receipt does not match');
+        sha = receipt.sha256;
+      } catch (error) { result.failed.push({ day, reason: `missing or invalid legacy history receipt: ${message(error)}` }); continue; }
+    }
+    if ((getHistory || item.custom_metadata?.canonicalFrom) && !/^[a-f0-9]{64}$/.test(sha ?? '')) {
+      result.failed.push({ day, reason: 'missing or invalid history SHA-256' });
+      continue;
+    }
+    if (getHistory && canonicalFrom && day >= canonicalFrom && (item.custom_metadata?.canonicalFrom !== canonicalFrom
+      || item.custom_metadata?.day !== day || item.custom_metadata?.format !== 'history-jsonl-v1'
+      || item.custom_metadata?.partialCollection !== String(day === canonicalFrom))) {
+      result.failed.push({ day, reason: 'invalid canonical history provenance' });
+      continue;
+    }
     if (existsSync(path)) {
       const size = statSync(path).size;
       if (size !== item.size) result.failed.push({ day, reason: `archived ${size} bytes, the bucket has ${item.size}; the archive is kept` });
@@ -432,13 +485,14 @@ export async function mirrorHistory({ cf, root, window, log = console.log, perPa
     const tmp = join(dir, `.${day}.jsonl.gz.${process.pid}.tmp`);
     rmSync(tmp, { force: true });
     try {
-      await cf('get', { key: item.key, out: tmp });
+      if (getHistory) await getHistory({ key: item.key, out: tmp, size: item.size, sha256: sha });
+      else await cf('get', { key: item.key, out: tmp });
       const size = statSync(tmp).size;
       if (size !== item.size) throw new Error(`downloaded ${size} bytes, the listing says ${item.size}`);
       if (sha && (await sha256File(tmp)) !== sha) throw new Error('SHA-256 differs from custom_metadata.sha256');
       chmodSync(tmp, 0o600);
-      linkSync(tmp, path); // never replaces: EEXIST if another run won
       preservePartialMetadata(path, day, item.custom_metadata);
+      linkSync(tmp, path); // never replaces; matching provenance is already installed
       result.archived.push(day);
       log(`pull-recordings: history ${day} archived, ${size} bytes`);
     } catch (error) {
@@ -450,23 +504,25 @@ export async function mirrorHistory({ cf, root, window, log = console.log, perPa
   return result;
 }
 
-/** One run at a time per root; a lock left by a dead process is taken over. */
-function lock(root) {
-  const path = join(root, '.pull-recordings.lock');
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      writeFileSync(path, `${process.pid}\n`, { flag: 'wx', mode: 0o600 });
-      return () => rmSync(path, { force: true });
-    } catch (error) {
-      if (error?.code !== 'EEXIST') throw error;
-      const pid = Number(readFileSync(path, 'utf8').trim());
-      let alive = false;
-      try { if (pid > 0) { process.kill(pid, 0); alive = true; } } catch (e) { alive = e?.code === 'EPERM'; }
-      if (alive) throw new Error(`another run (pid ${pid}) holds ${path}`);
-      unlinkSync(path);
-    }
-  }
-  throw new Error(`could not take ${path}`);
+/** The OS owns the lock; EOF on the child's private pipe releases it, even after a parent crash. */
+export async function lock(root) {
+  const path = join(root, '.pull-recordings.flock');
+  closeSync(openSync(path, 'a', 0o600));
+  const child = spawn('/usr/bin/flock', ['-n', '-E', '73', '--no-fork', path, process.execPath,
+    '-e', "process.stdout.write('locked\\n'); process.stdin.resume();"], { stdio: ['pipe', 'pipe', 'ignore'] });
+  const closed = new Promise((resolve) => child.once('close', resolve));
+  child.stdin.on('error', () => {});
+  await new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => { child.stdin.end(); child.kill(); reject(new Error('mirror lock handshake timed out')); }, 5000);
+    child.once('error', (error) => { clearTimeout(timeout); reject(error); });
+    child.once('close', (code) => { clearTimeout(timeout); reject(new Error(code === 73 ? 'another mirror holds the archive lock' : 'mirror lock exited before acquisition')); });
+    let text = '';
+    child.stdout.on('data', (chunk) => {
+      text += chunk.toString('utf8');
+      if (text === 'locked\n') { clearTimeout(timeout); resolve(undefined); }
+    });
+  });
+  return async () => { child.stdin.end(); await closed; };
 }
 
 /** @param {string[]} argv */
@@ -481,15 +537,23 @@ export async function main(argv) {
     return 2;
   }
   if (options.printUnits) {
+    if (options.historyWire) throw new Error('wire mode uses the pinned NEW systemd bundle; plain generated units do not handle its credentials');
     const { service, timer } = units({ node: process.execPath, script: SCRIPT, root: options.root, account: options.account,
       cf: options.cf, cfPath: options.cf.startsWith('/') ? options.cf : which(options.cf), nativeCfPath: which('cf') });
     process.stdout.write(`${service}\n${timer}`);
     return 0;
   }
   const account = /** @type {string} */ (options.account);
+  const token = process.env.CF_NEW_API_TOKEN;
+  const canonicalFrom = process.env.KAJIMA_CANONICAL_HISTORY_FROM ?? null;
+  if (options.historyWire && (!isolatedInstance(options.cf) || !token || process.env.CF_NEW_ACCOUNT_ID !== account
+    || !canonicalFrom || !isDay(canonicalFrom))) {
+    throw new Error('--history-wire requires the matching isolated NEW account wrapper and history floor');
+  }
+  const getHistory = options.historyWire ? (item) => downloadHistoryWire({ ...item, account, token }) : null;
   const cf = createCf({ account, bin: options.cf });
   mkdirSync(join(options.root, 'corpus-v2'), { recursive: true, mode: 0o700 });
-  const unlock = lock(options.root);
+  const unlock = await lock(options.root);
   try {
     const days = [];
     for (const [i, { day, role }] of mirrorDays(options).entries()) {
@@ -498,7 +562,9 @@ export async function main(argv) {
       if (result.status === 'failed') console.log(`pull-recordings: ${day} (${role}) failed: ${result.reason}`);
       days.push(result);
     }
-    const history = await mirrorHistory({ cf, root: options.root, window: historyWindow(options.nowMs, options.historyDays) });
+    const history = await mirrorHistory({ cf, getHistory, canonicalFrom,
+      expectedThrough: options.historyWire ? historyWindow(options.nowMs - 3_600_000, options.historyDays).to : null,
+      root: options.root, window: historyWindow(options.nowMs, options.historyDays) });
     for (const f of history.failed) console.log(`pull-recordings: history ${f.day ?? '(listing)'} failed: ${f.reason}`);
     const ok = days.every((d) => d.status !== 'failed' && !(d.role === 'target' && d.status === 'empty')) && history.failed.length === 0;
     const count = (status) => days.filter((d) => d.status === status).length;
@@ -506,7 +572,7 @@ export async function main(argv) {
     console.log(JSON.stringify({ bucket: BUCKET, account, root: options.root, days, history, ok }));
     return ok ? 0 : 1;
   } finally {
-    unlock();
+    await unlock();
   }
 }
 

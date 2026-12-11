@@ -5,13 +5,9 @@
 // the arrivals route (worker/city/arrivals.ts), the catalogue part of worker/routes/statistika-v2.ts and the
 // transit health route (worker/routes/transit-health.ts), unchanged in what they compute.
 //
-// Before cutover only (decision OD6): a city chunk the router found in neither R2 MAPS nor ASSETS is pulled through
-// from LEGACY_ORIGIN, accepted only when its bytes hash to its name, and stored in MAPS so it is pulled once.
 import { DurableObject } from 'cloudflare:workers';
 import { STATISTIKA_V2, type TransitCatalogueEnvelope } from '../../shared/statistika-v2';
-import { SITE } from '../../shared/site';
 import type { Env } from '../env';
-import { producersEnabled } from '../launch-state';
 import { json } from '../http';
 import { logError } from '../log';
 import { CITY_PREFIX, readManifest } from '../city/catalogue';
@@ -30,18 +26,9 @@ const CATALOGUE_API = '/api/statistika/v2/catalogue';
 const CATALOGUE_TTL_SECONDS = 300;
 const CATALOGUE_CORS = { 'access-control-allow-origin': '*', 'access-control-expose-headers': 'etag' };
 const CHUNK = /^\/api\/city\/chunks\/([a-f0-9]{64})(?:\.json)?$/;
-/** Larger than any city chunk the catalogue writes; a bigger legacy answer is not one. */
-const LEGACY_CHUNK_MAX_BYTES = 8 * 1024 * 1024;
-/** One deadline over the legacy answer's headers and body together. */
-const LEGACY_DEADLINE_MS = 10_000;
 
 export interface CityDeps {
   now?: () => number;
-  /** The outbound fetch of the LEGACY_ORIGIN pull-through. */
-  fetch?: typeof fetch;
-  /** Test seams: the pull-through's deadline and byte cap. */
-  legacyDeadlineMs?: number;
-  legacyMaxBytes?: number;
   arrivals?: ArrivalsDeps;
   catalogue?: (env: Env) => ReturnType<typeof loadTransitCatalogue>;
 }
@@ -57,92 +44,6 @@ async function storedChunk(env: Env, hash: string): Promise<Response | null> {
   const headers = new Headers(response.headers);
   headers.set('cache-control', IMMUTABLE);
   return new Response(response.body, { status: 200, headers });
-}
-
-async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
-}
-
-class TooLarge extends Error {}
-
-/** The body, counted while it streams: the stream is cancelled the moment it passes `maxBytes` (TooLarge), and every
- *  read races the same deadline as the request. Nothing is buffered past the cap, declared length or not. */
-async function readCapped(body: ReadableStream<Uint8Array> | null, maxBytes: number, deadline: Promise<never>): Promise<Uint8Array> {
-  if (body === null) return new Uint8Array(0);
-  const reader = body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    for (;;) {
-      const { done, value } = await Promise.race([reader.read(), deadline]);
-      if (done) break;
-      total += value.byteLength;
-      if (total > maxBytes) throw new TooLarge('legacy chunk over the cap');
-      chunks.push(value);
-    }
-  } catch (error) {
-    await reader.cancel().catch(() => undefined);
-    throw error;
-  }
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    out.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return out;
-}
-
-/** OD6, removed at cutover: the old deployment's copy of a chunk this one does not have, verified by its hash. */
-async function legacyChunk(env: Env, hash: string, deps: CityDeps): Promise<Response> {
-  const local = await storedChunk(env, hash);
-  if (local) return local;
-  if (!producersEnabled(env)) return notFound();
-  const origin = env.LEGACY_ORIGIN;
-  if (!origin || !/^https:\/\/[a-z0-9.-]+$/.test(origin)) return notFound();
-  const maxBytes = deps.legacyMaxBytes ?? LEGACY_CHUNK_MAX_BYTES;
-  const abort = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      abort.abort();
-      reject(new Error('legacy chunk deadline'));
-    }, deps.legacyDeadlineMs ?? LEGACY_DEADLINE_MS);
-  });
-  deadline.catch(() => undefined);
-  let bytes: Uint8Array;
-  try {
-    const target = `${origin}/api/city/chunks/${hash}.json`;
-    const upstream = await Promise.race([(deps.fetch ?? fetch)(target, {
-      headers: { accept: 'application/json', 'user-agent': SITE.userAgent }, redirect: 'manual', signal: abort.signal,
-    }), deadline]);
-    const declared = upstream.headers.get('content-length');
-    if (!upstream.ok || upstream.redirected || (upstream.url && upstream.url !== target)
-      || (declared !== null && !(Number(declared) <= maxBytes))) {
-      await upstream.body?.cancel().catch(() => undefined);
-      return notFound();
-    }
-    bytes = await readCapped(upstream.body, maxBytes, deadline);
-  } catch (error) {
-    if (error instanceof TooLarge) return notFound();
-    logError('city-legacy-chunk-failed', error);
-    return json({ error: 'unavailable' }, 503, { 'retry-after': '60' });
-  } finally {
-    clearTimeout(timer);
-  }
-  if ((await sha256Hex(bytes)) !== hash) {
-    logError('city-legacy-chunk-mismatch', new Error('legacy chunk does not hash to its name'));
-    return notFound();
-  }
-  if (env.MAPS) {
-    try {
-      await env.MAPS.put(`${CITY_PREFIX}chunks/${hash}.json`, bytes, { httpMetadata: { contentType: 'application/json' } });
-    } catch (error) {
-      logError('city-legacy-chunk-store-failed', error);
-    }
-  }
-  return new Response(bytes, { headers: { 'content-type': 'application/json', 'cache-control': IMMUTABLE } });
 }
 
 async function departures(env: Env, url: URL, nowMs: number): Promise<Response> {
@@ -208,7 +109,7 @@ export async function cityResponse(request: Request, env: Env, deps: CityDeps = 
   else if (url.pathname === CATALOGUE_API) response = await catalogue(env, nowMs, deps);
   else {
     const chunk = CHUNK.exec(url.pathname);
-    response = chunk ? await legacyChunk(env, chunk[1]!, deps) : notFound();
+    response = (chunk ? await storedChunk(env, chunk[1]!) : null) ?? notFound();
   }
   return request.method === 'HEAD' ? new Response(null, response) : response;
 }

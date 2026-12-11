@@ -46,7 +46,7 @@ afterEach(() => {
   setTwinTransitReleaseForTest(null);
 });
 
-async function configure(name: string, feedVersion = 'corridor') {
+async function configure(name: string, feedVersion = 'corridor', source = 'old-raw-relay') {
   const graph = syntheticNetwork(corridorSpec());
   const index = corridorIndex(graph, [{ tripId: 't1a', pathId: '1_0' }]);
   setTwinIndexSourceForTest(async () => index);
@@ -57,9 +57,10 @@ async function configure(name: string, feedVersion = 'corridor') {
   const stub = twinStub(base, name);
   await runInDurableObject(stub, (instance: TwinDO) => {
     const object = instance as unknown as { env: Env };
-    object.env = { ...object.env, APP_ENV: 'production', ZET_RELAY_ACCESS_CLIENT_ID: 'fixture.access', ZET_RELAY_ACCESS_CLIENT_SECRET: 'synthetic-secret' };
+    object.env = { ...object.env, APP_ENV: 'production', ZET_ACQUISITION_SOURCE: source,
+      ZET_RELAY_ACCESS_CLIENT_ID: 'fixture.access', ZET_RELAY_ACCESS_CLIENT_SECRET: 'synthetic-secret' } as Env;
     vi.spyOn(instance, 'now').mockImplementation(() => now);
-    expect(instance.setAcquisition(true)).toEqual({ on: true });
+    expect(instance.setAcquisition(true, source === 'old-raw-relay' ? source : undefined)).toEqual({ on: source === 'old-raw-relay' });
   });
   return { stub, clock: (next: number) => { now = next; } };
 }
@@ -93,6 +94,35 @@ it('keeps the live input relay-only, preserves source time on 304, and archives 
   expect([...records[0]!.raw]).toEqual([...proto]);
   expect(requests.slice(0, 3)).toEqual([{ url: relayURL, tag: null }, { url: relayURL, tag: etag }, { url: relayURL, tag: etag }]);
   expect(requests.every(({ url }) => url === relayURL)).toBe(true);
+});
+
+it('requires explicit direct-source enable and uses only fixed ZET with no Access headers', async () => {
+  const captured: Request[] = [];
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const request = new Request(input, init);
+    captured.push(request);
+    return new Response(proto, { headers: { etag: '"direct-1"' } });
+  });
+  const { stub, clock } = await configure('production-direct-source', 'corridor', 'direct-zet');
+  expect((await stub.tick()).outcome).toBe('deferred');
+  expect(captured).toHaveLength(0);
+  await runInDurableObject(stub, (instance) => {
+    const object = instance as unknown as { env: Env };
+    object.env = { ...object.env, ZET_RT_URL: 'https://invalid.example/replay' } as Env;
+    const set = instance.setAcquisition.bind(instance) as (on: boolean, source: string) => { on: boolean };
+    expect(set(true, 'old-raw-relay')).toEqual({ on: false });
+    expect(set(true, 'direct-zet')).toEqual({ on: true });
+  });
+  expect((await stub.tick()).outcome).toBe('ok');
+  expect(await stub.health()).toMatchObject({ acquisitionSource: 'direct-zet', acquisitionEnabled: true, lastAcceptedHeaderSec: header });
+  expect(captured[0]!.url).toBe('https://www.zet.hr/gtfs-rt-protobuf');
+  expect(captured[0]!.redirect).toBe('manual');
+  expect(captured[0]!.headers.get('if-none-match')).toBeNull();
+  expect(captured[0]!.headers.has('cf-access-client-id')).toBe(false);
+  expect(captured[0]!.headers.has('cf-access-client-secret')).toBe(false);
+  clock(at + 10_000);
+  expect((await stub.tick()).outcome).toBe('unchanged');
+  expect(captured[1]!.headers.get('if-none-match')).toBe('"direct-1"');
 });
 
 it('will not accept a raw frame under a different deployed schedule release', async () => {
