@@ -33,6 +33,31 @@ afterEach(() => {
 });
 
 describe('the durable source collector', () => {
+  it('persists an OLD-only pause and drains the last request with its final Retry-After', async () => {
+    let calls = 0, release!: () => void;
+    const signal = new Promise<void>(resolve => { release = resolve; });
+    setTwinUpstreamForTest(async () => {
+      calls++;
+      await signal;
+      return new Response('wait', { status: 429, headers: { 'retry-after': '900' } });
+    });
+    const stub = fresh();
+    await pinClock(stub, T);
+    const inflight = stub.tick();
+    expect((await stub.health()).requestInFlight).toBe(true);
+    const pending = (stub as unknown as { pauseCollectionForCutover(): Promise<unknown> }).pauseCollectionForCutover();
+    release();
+    await inflight;
+    expect(await pending).toMatchObject({ paused: true, requestInFlight: false, lastAttemptAtMs: T, retryAfterAtMs: T + 900_000 });
+    await runInDurableObject(stub, async (_active, ctx) => {
+      const restored = new TwinDO(ctx, e);
+      await restored.ensureRunning();
+      await restored.alarm();
+      await restored.publish();
+      expect(await ctx.storage.getAlarm()).toBeNull();
+    });
+    expect(calls).toBe(1);
+  });
   it('honours a15-minute429 pause through cold restore while holding and evicting silent vehicles', async () => {
     let calls = 0;
     setTwinUpstreamForTest(async () => ++calls === 1 ? new Response(frameAt(T), { status: 200, headers: { etag: 'good' } })

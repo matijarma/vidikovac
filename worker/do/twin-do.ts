@@ -244,6 +244,8 @@ export class TwinDO extends DurableObject<Env> {
   private collectorLoaded = false;
   private tickInFlight: Promise<TickReport> | null = null;
   private requestActive = false;
+  private cutoverPaused = false;
+  private readonly initialized: Promise<void>;
   private readonly recordingBudget = new RecordingBudget();
   private restoreInFlight: Promise<void> | null = null;
   private ageInFlight: Promise<ReturnType<TwinDO['advance']> | null> | null = null;
@@ -284,7 +286,8 @@ export class TwinDO extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.recovery = new RecoveryMaintenance(ctx, env, 'twin');
-    ctx.blockConcurrencyWhile(async () => {
+    this.initialized = ctx.blockConcurrencyWhile(async () => {
+      this.cutoverPaused = (await ctx.storage.get<boolean>('old-cutover-acquisition-paused')) === true;
       if (this.recovery.preserveImportedStorage) return;
       ensureSchema(ctx.storage.sql);
       // Before anything reads the learned tables: tables restored from an
@@ -304,6 +307,10 @@ export class TwinDO extends DurableObject<Env> {
   async publish(): Promise<FeedPayload> {
     this.recovery.assertRuntimeActive();
     await this.ensureRunning();
+    if (this.cutoverPaused) {
+      if (!this.payload) this.emptyPayload();
+      return this.decoratePayload(this.payload!);
+    }
     if (!this.payload) await this.tick();
     else if (this.now() - (this.collector.lastPublishedAtMs ?? 0) >= AGE_INTERVAL_MS) await this.ageSafely();
     if (!this.payload) this.emptyPayload();
@@ -462,14 +469,16 @@ export class TwinDO extends DurableObject<Env> {
 
   /** The watchdog only restores the ageing alarm; the persisted poll deadline remains authoritative. */
   async ensureRunning(): Promise<void> {
+    await this.initialized;
+    if (this.cutoverPaused) return;
     this.recovery.assertRuntimeActive();
     this.loadCollector();
     this.persistCollector();
-    if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(nextCollectorWakeAt(this.collector.poll, this.now()));
+    if ((await this.ctx.storage.getAlarm()) === null && !this.cutoverPaused) await this.ctx.storage.setAlarm(nextCollectorWakeAt(this.collector.poll, this.now()));
   }
 
   async alarm(): Promise<void> {
-    if (this.recovery.inert) return;
+    if (this.recovery.inert || this.cutoverPaused) return;
     this.loadCollector();
     await this.ctx.storage.setAlarm(this.now() + AGE_INTERVAL_MS);
     try {
@@ -484,8 +493,22 @@ export class TwinDO extends DurableObject<Env> {
     }
   }
 
+  /** OLD-only operator cutover. No automatic re-enable. Read the cooldown only after the last request settles. */
+  async pauseCollectionForCutover() {
+    await this.initialized;
+    this.cutoverPaused = true;
+    const pending = this.tickInFlight;
+    await this.ctx.storage.put('old-cutover-acquisition-paused', true);
+    await pending;
+    await this.ctx.storage.deleteAlarm();
+    const health = this.health();
+    return { ...health, paused: true as const };
+  }
+
   /** All acquisition entrypoints share one in-flight request and one persisted reservation. */
   async tick(): Promise<TickReport> {
+    await this.initialized;
+    if (this.cutoverPaused) return this.baseline('deferred', !this.state);
     this.recovery.assertRuntimeActive();
     if (this.tickInFlight) return this.tickInFlight;
     const work = this.tickOnce();
@@ -506,7 +529,7 @@ export class TwinDO extends DurableObject<Env> {
     this.lastReport = report;
     this.persistCollector();
     if (this.payload) this.payload = this.decoratePayload(this.payload);
-    await this.ctx.storage.setAlarm(nextCollectorWakeAt(this.collector.poll, this.now()));
+    if (!this.cutoverPaused) await this.ctx.storage.setAlarm(nextCollectorWakeAt(this.collector.poll, this.now()));
     recordMetric(this.env, 'twin_tick', report.outcome, report.cold ? 'cold' : 'warm');
     return report;
   }

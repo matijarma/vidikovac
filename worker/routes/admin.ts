@@ -6,6 +6,7 @@
 // unauthorised request — and every unexpected error — is the same 404.
 import { beaconStub, BEACON_ID_SHAPE } from '../do/beacon-do';
 import { indexStub } from '../do/index-do';
+import { twinStub } from '../do/twin-do';
 import type { Env } from '../env';
 import { json } from '../http';
 import type { RouteHandler } from '../index';
@@ -104,6 +105,10 @@ export const handleAdmin: RouteHandler = async (request, env, _ctx, url) => {
     }
     // The owner gate still precedes every other path and all administrative mutations.
     if (!(await verifyAccess(env, request))) return notFound();
+    if (url.pathname === '/api/admin/transit/cutover-pause') {
+      if (request.method !== 'POST') return json({ error: 'method-not-allowed' }, 405, { allow: 'POST', 'cache-control': 'no-store' });
+      return json(await twinStub(env).pauseCollectionForCutover(), 200, { 'cache-control': 'no-store' });
+    }
     const history = await handleAuthorizedHistoryMaintenance(request, env, url);
     if (history !== null) return history;
     const raw = await handleAuthorizedTransitRaw(request, env, url);
