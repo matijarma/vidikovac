@@ -8,7 +8,7 @@
   "keep_vars": true,
   "vars": { "OLD_HISTORY_EXPORTS_PAUSED": "true" },
   "version_metadata": { "binding": "CF_VERSION_METADATA" },
-  "main": "worker/index.ts",
+  "main": "worker/cutover-standby.ts",
   "compatibility_date": "2026-07-01",
   "compatibility_flags": ["nodejs_compat"],
   "routes": [{ "pattern": "zagreb.aningfilm.hr", "custom_domain": true }],
@@ -23,7 +23,7 @@
     // the DEV grid, worker/routes/dev.ts). The HTML pages pass through the Worker too, only
     // so their response can carry Cache-Control: no-transform (the edge would
     // otherwise inject the zone's Web Analytics beacon, which the CSP blocks).
-    "run_worker_first": ["/api/*", "/ws/*", "/maps/*", "/hitno", "/hitno/*", "/open", "/open/*", "/stats", "/stats/*", "/", "/d", "/d/", "/s", "/s/", "/kiosk", "/kiosk/", "/izvori", "/izvori/", "/privatnost", "/privatnost/", "/pristupacnost", "/pristupacnost/", "/prijava", "/prijava/", "/statistika", "/statistika/", "/snimka", "/snimka/", "/dev", "/dev/"],
+    "run_worker_first": true,
     "not_found_handling": "404-page",
     "html_handling": "auto-trailing-slash"
   },
@@ -59,7 +59,7 @@
     { "name": "RL_DATA", "namespace_id": "2002", "simple": { "limit": 240, "period": 60 } }, // /api/data per data token
     { "name": "RL_OPEN", "namespace_id": "2003", "simple": { "limit": 120, "period": 60 } } // open routes per IP
   ],
-  "triggers": { "crons": ["*/5 * * * *"] }, // warms the slow feed modules into KV
+  "triggers": { "crons": [] }, // OLD workers stay quiescent during cutover
   "observability": { "enabled": true, "head_sampling_rate": 0.05 },
   "build": {
     "command": "npm run build",
