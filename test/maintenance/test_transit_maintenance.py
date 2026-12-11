@@ -1281,7 +1281,9 @@ class GateOutcomes(Run):
         self.assertEqual((code, result['status']['errors']), (1, ['gate-acceptance']))
         code, result = self.later(6 * 3600)
         self.assertEqual(result['outcome'], 'blocked-failed-candidate')
-        (self.state / 'config.json').write_text(json.dumps({'acceptanceCommand': ['npm', 'run', 'accept:fixed']}))
+        config = json.loads((self.state / 'config.json').read_text())
+        config['acceptanceCommand'] = ['npm', 'run', 'accept:fixed']
+        (self.state / 'config.json').write_text(json.dumps(config))
         code, result = self.later(6 * 3600)
         self.assertEqual((code, result['outcome']), (0, 'candidate-ready'), result['status']['errors'])
 
@@ -1841,6 +1843,24 @@ class Configuration(Run):
 
     def configure(self, **doc):
         (self.state / 'config.json').write_text(json.dumps({'acceptanceCommand': ['npm', 'run', 'accept'], 'accountId': ACCOUNT, **doc}))
+
+    def test_release_branch_controls_clone_fetch_push_and_resume_identity(self):
+        branch = 'rework/2026-12'
+        lock = self.state.parent / 'kajima-release.lock'
+        self.configure(releaseBranch=branch, releaseLock=str(lock))
+        code, result = self.main('--publish')
+        self.assertEqual((code, result['outcome']), (0, 'published'), result['status']['errors'])
+        calls = self.world.calls
+        self.assertTrue(any('clone' in cmd and '--branch' in cmd and cmd[cmd.index('--branch') + 1] == branch for cmd in calls))
+        self.assertTrue(any(f'+refs/heads/{branch}:refs/remotes/origin/{branch}' in cmd for cmd in calls))
+        self.assertTrue(any(f'HEAD:refs/heads/{branch}' in cmd for cmd in calls))
+        self.assertFalse(any('HEAD:refs/heads/main' in cmd for cmd in calls))
+        self.world.calls.clear()
+        self.configure(releaseBranch='another/2026-12', releaseLock=str(lock))
+        code, result = self.main('--publish')
+        self.assertEqual((code, result['outcome']), (1, 'failed'))
+        self.assertIn('clone-unmanaged', result['status']['errors'])
+        self.assertFalse(any('push' in cmd for cmd in self.world.calls))
 
     def test_the_configured_app_bucket_and_check_name_are_what_the_runner_uses(self):
         self.configure(app='https://kajima.924732.xyz', bucket='kajima-maps', checkName='Workers Builds: kajima')

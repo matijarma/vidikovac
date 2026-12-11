@@ -104,8 +104,10 @@ SITE_JSON = Path(__file__).resolve().parents[1] / 'shared' / 'site.json'  # app 
 BUCKET = 'kajima-maps'                  # wrangler.jsonc r2_buckets MAPS
 CHECK_NAME = 'Workers Builds: kajima'   # the Workers Builds check of the Worker wrangler.jsonc names
 CF_BINARY = 'cf'                        # the native cf CLI; config.json cfBinary names another (cfa)
-CONFIG_KEYS = frozenset({'acceptanceCommand', 'app', 'bucket', 'checkName', 'userAgent', 'accountId', 'cfBinary'})
+CONFIG_KEYS = frozenset({'acceptanceCommand', 'app', 'bucket', 'checkName', 'userAgent', 'accountId', 'cfBinary', 'releaseBranch', 'releaseLock'})
 CONFIG_FORMS = {
+    'releaseBranch': re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]*(?:/[A-Za-z0-9][A-Za-z0-9_-]*)*'),
+    'releaseLock': re.compile(r'/[A-Za-z0-9_./-]+/kajima-release\.lock'),
     'app': re.compile(r'^https://[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$'),  # an origin, no path
     'bucket': re.compile(r'^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$'),
     'checkName': re.compile(r'^[\x20-\x7e]{1,100}$'),
@@ -122,7 +124,7 @@ STAGING_MARKER = 'vidikovac-transit-maintenance-staging.json'
 MANIFEST_PATH = 'app/public/data/transit-release.json'
 STAGING_DIR = '.cache/transit-releases'
 BUILDER = 'scripts/build-transit-release.mjs'
-BUILDER_VERSION = 2  # scripts/transit-builder-version.json; bump and reinstall the frozen runner together
+BUILDER_VERSION = 3  # scripts/transit-builder-version.json; bump and reinstall the frozen runner together
 JOIN_VALIDATOR = 'scripts/check-transit-joins.mjs'
 MOTION = {'networkSha256': 'app/public/data/zet-network.json', 'tripsSha256': 'app/public/data/zet-trips.json',
           'expectSha256': 'app/public/data/zet-expect.json',
@@ -284,10 +286,10 @@ def load_config(state: Path) -> dict:
 def resolve_config(doc) -> dict:
     if not isinstance(doc, dict) or set(doc) - CONFIG_KEYS:
         raise Abort('config-invalid', f'config.json: an object with keys among {", ".join(sorted(CONFIG_KEYS))}')
-    config = {'bucket': BUCKET, 'checkName': CHECK_NAME, 'cfBinary': CF_BINARY, **site_defaults(SITE_JSON), **doc}
+    config = {'bucket': BUCKET, 'checkName': CHECK_NAME, 'cfBinary': CF_BINARY, 'releaseBranch': 'main', **site_defaults(SITE_JSON), **doc}
     for key, form in CONFIG_FORMS.items():
         value = config.get(key)
-        if value is None and key == 'accountId':
+        if value is None and key in ('accountId', 'releaseLock'):
             continue
         if value is None:
             raise Abort('config-incomplete', f'{key}: name it in config.json (the installer writes it from shared/site.json)')
@@ -308,6 +310,8 @@ class Target:
         self.app, self.origin, self.source_url, self.bucket = config['app'], ORIGIN, SOURCE_URL, config['bucket']
         self.check_name, self.user_agent, self.account_id = config['checkName'], config['userAgent'], config.get('accountId')
         self.cf_binary = config['cfBinary']
+        self.release_branch = config.get('releaseBranch', 'main')
+        self.release_lock = config.get('releaseLock')
         self.git_config = list(GIT)
         self.gates = list(GATES)
         self.join = ['node', JOIN_VALIDATOR]
@@ -315,6 +319,10 @@ class Target:
         self.access_env = None
         self.check_template = self.r2_get_template = self.r2_put_template = None
         self.fault = None
+
+    def identity(self) -> dict:
+        return {'origin': self.origin, 'branch': self.release_branch, 'account': self.account_id,
+                'app': self.app, 'bucket': self.bucket, 'checkName': self.check_name}
 
     def check_argv(self, sha: str) -> list:
         if self.check_template is None:
@@ -1342,6 +1350,10 @@ class Maintenance:
             self.inflight = decode_inflight(raw)
         except ValueError:
             raise Abort('inflight-unresolved', 'inflight.json is not a schema 2 record; inspect, then remove it')
+        identity = self.inflight.get('target')
+        if identity != self.target.identity() and (identity is not None or self.target.release_branch != 'main'):
+            self.inflight = None
+            raise Abort('inflight-unresolved', 'release target differs from the in-flight owner')
         self.status.update(inflight=self.inflight['state'], commit=self.inflight['commit'], candidate=self.inflight.get('releaseId'))
         if self.inflight['state'] == 'manual':
             self.status['errors'] = [self.inflight.get('code') or 'manual']
@@ -1430,7 +1442,7 @@ class Maintenance:
         private directory of this user holding our staging marker; anything else is refused, never deleted."""
         staging = self.state / CLONE_STAGING
         owner = staging / STAGING_MARKER
-        stamp = {'schema': 1, 'origin': self.target.origin, 'purpose': 'clone-staging'}
+        stamp = {'schema': 2, 'target': self.target.identity(), 'purpose': 'clone-staging'}
         if os.path.lexists(staging):
             st = os.lstat(staging)
             try:
@@ -1445,11 +1457,11 @@ class Maintenance:
         staging.mkdir(mode=0o700)
         write_private(owner, json.dumps(stamp).encode())
         target = staging / 'repo'
-        self.sh('git-clone', ['git', *self.target.git_config, 'clone', '--no-tags', '--single-branch', '--branch', 'main', self.target.origin, str(target)],
+        self.sh('git-clone', ['git', *self.target.git_config, 'clone', '--no-tags', '--single-branch', '--branch', self.target.release_branch, self.target.origin, str(target)],
                 cwd=staging, timeout=1200, code='clone-failed')
         if not (target / '.git').is_dir():
             raise Abort('clone-failed', 'no .git in the clone')
-        write_private(target / '.git' / CLONE_MARKER, json.dumps({'schema': 1, 'origin': self.target.origin}).encode())
+        write_private(target / '.git' / CLONE_MARKER, json.dumps({'schema': 2, 'target': self.target.identity()}).encode())
         os.rename(target, self.repo)
         fsync_dir(self.state)
         owner.unlink()
@@ -1459,7 +1471,10 @@ class Maintenance:
         """The existing clone is used only when it is ours: marker, origin and top level."""
         marker = self.repo / '.git' / CLONE_MARKER
         try:
-            managed = (self.repo / '.git').is_dir() and not self.repo.is_symlink() and read_json(marker, {}).get('origin') == self.target.origin
+            recorded = read_json(marker, {})
+            pinned = recorded == {'schema': 2, 'target': self.target.identity()}
+            old_main = self.target.release_branch == 'main' and recorded == {'schema': 1, 'origin': self.target.origin}
+            managed = (self.repo / '.git').is_dir() and not self.repo.is_symlink() and (pinned or old_main)
         except (OSError, ValueError, AttributeError):
             managed = False
         if not managed:
@@ -1483,8 +1498,10 @@ class Maintenance:
         return base
 
     def fetch_main(self) -> str:
-        self.git('fetch', 'fetch', '--no-tags', 'origin', '+refs/heads/main:refs/remotes/origin/main', code='fetch-failed', timeout=120)
-        _, out, _ = self.git('main', 'rev-parse', '--verify', 'refs/remotes/origin/main^{commit}', timeout=30)
+        branch = self.target.release_branch
+        remote = f'refs/remotes/origin/{branch}'
+        self.git('fetch', 'fetch', '--no-tags', 'origin', f'+refs/heads/{branch}:{remote}', code='fetch-failed', timeout=120)
+        _, out, _ = self.git('main', 'rev-parse', '--verify', remote + '^{commit}', timeout=30)
         head = out.decode().strip()
         if not SHA1.match(head):
             raise Abort('fetch-failed', 'main head')
@@ -1858,7 +1875,7 @@ class Maintenance:
 
     def push_and_activate(self) -> str:
         inflight = self.inflight
-        rc, _, _ = self.git('push', 'push', 'origin', 'HEAD:refs/heads/main', ok=False, timeout=120)
+        rc, _, _ = self.git('push', 'push', 'origin', f'HEAD:refs/heads/{self.target.release_branch}', ok=False, timeout=120)
         if rc == 0:
             self.rehearsal_fault('crash-after-push')
         if rc != 0:
@@ -1979,7 +1996,7 @@ class Maintenance:
         if not SHA1.match(revert):
             raise Abort('revert-failed', 'head')
         self.save_inflight(state='reverting', revert=revert, revertBuildOkAt=None)
-        rc, _, _ = self.git('push', 'push', 'origin', 'HEAD:refs/heads/main', ok=False, timeout=120)
+        rc, _, _ = self.git('push', 'push', 'origin', f'HEAD:refs/heads/{self.target.release_branch}', ok=False, timeout=120)
         if rc != 0:
             head = self.fetch_main()
             if head == sha:  # the revert did not land and main is still ours: the next run tries again
@@ -2022,6 +2039,8 @@ class Maintenance:
         resumed = self.resume()
         if resumed is not None:
             return resumed
+        if self.target.release_branch != 'main' and os.path.lexists(self.repo):
+            self.attach_clone()
         self.phase('source')
         deployed = self.served_release()
         if deployed and not deployed.get('invalid'):
@@ -2071,7 +2090,7 @@ class Maintenance:
         expect = {'releaseId': candidate['releaseId'], 'manifestSha256': sha256(candidate['bytes']),
                   'catalogue': {'releaseId': candidate['releaseId'], 'status': 'live',
                                 'chunks': chunk_list(candidate['manifest']['zet']['chunks'])}}
-        self.inflight = {'schema': 2, 'state': 'pushing', 'commit': sha, 'base': base, 'revert': None,
+        self.inflight = {'schema': 2, 'state': 'pushing', 'target': self.target.identity(), 'commit': sha, 'base': base, 'revert': None,
                          'releaseId': candidate['releaseId'], 'sourceSha256': source['sha256'], 'fingerprint': fp,
                          'candidate': expect, 'previous': previous, 'createdAt': iso(self.now()), 'code': None}
         self.save_inflight()  # written before the push: whatever happens next, the next run knows
@@ -2114,6 +2133,8 @@ def main(argv=None, commands=None, http=None, clock=None, environ=None) -> int:
         state = check_state_root(Path(args.state_dir))
         config = load_config(state)
         target = rehearsal_target(Path(args.rehearsal), config) if args.rehearsal else Target(config)
+        if args.publish and not target.rehearsal and target.release_branch != 'main' and not target.release_lock:
+            raise Abort('config-incomplete', 'non-main publishing requires the shared releaseLock')
         if args.publish and not target.rehearsal and target.account_id is None:
             # Before the first R2 call (the heartbeat, a resume): cf's default account is never written to.
             raise Abort('config-account-missing', 'a publishing run names its Cloudflare account: accountId in config.json')
@@ -2126,6 +2147,17 @@ def main(argv=None, commands=None, http=None, clock=None, environ=None) -> int:
     except BlockingIOError:
         print('transit-maintenance: another run holds the lock', file=sys.stderr)
         return EXIT['locked']
+    shared = None
+    if args.publish and target.release_lock:
+        try:
+            shared = os.open(target.release_lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+            fcntl.flock(shared, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            if shared is not None:
+                os.close(shared)
+            lock.close()
+            print('transit-maintenance: shared release lock unavailable', file=sys.stderr)
+            return EXIT['locked']
     previous_handler = None
     _TERM['seen'] = False
     if threading.current_thread() is threading.main_thread():
@@ -2167,6 +2199,8 @@ def main(argv=None, commands=None, http=None, clock=None, environ=None) -> int:
     finally:
         if previous_handler is not None:
             signal.signal(signal.SIGTERM, previous_handler)
+        if shared is not None:
+            os.close(shared)
         fcntl.flock(lock, fcntl.LOCK_UN)
         lock.close()
 

@@ -185,6 +185,9 @@ def config_problems(state: Path, account_id: str | None, written: dict | None = 
         problems.append(f'{path}: accountId differs from --account-id; fix or remove it')
     if config.get('cfBinary') != cf_binary:
         problems.append(f'{path}: cfBinary {config.get("cfBinary")!r} differs from --cf-binary {cf_binary!r}; fix or remove it')
+    for key in ('releaseBranch', 'releaseLock'):
+        if written and key in written and config.get(key) != written[key]:
+            problems.append(f'{path}: {key} differs from the requested release target; use fresh state')
     return problems
 
 
@@ -332,6 +335,8 @@ def main(argv=None, run=run_command, which=shutil.which, home: Path | None = Non
     parser.add_argument('--cf-binary', default=CF_BINARY,
                         help='the cf CLI of the runner\'s R2 and recordings calls (config.json cfBinary): cfa (default), the new '
                              'account\'s own login, checked with `cfa auth whoami`; or cf, the native instance')
+    parser.add_argument('--release-branch', help='the only Git release branch the publisher may use')
+    parser.add_argument('--release-lock', help='absolute shared kajima-release.lock path')
     parser.add_argument('--enable', action='store_true', help='write the frozen runner and units and enable the timer')
     args = parser.parse_args(argv)
     if args.account_id is not None and not ACCOUNT_ID.match(args.account_id):
@@ -358,6 +363,18 @@ def main(argv=None, run=run_command, which=shutil.which, home: Path | None = Non
     service = render_service(sys.executable, frozen, state, path_env, args.publish, access_env, digest)
     timer = render_timer()
     config_doc = target_config(args.account_id, args.cf_binary)
+    if args.release_branch is not None:
+        config_doc['releaseBranch'] = args.release_branch
+    if args.release_lock is not None:
+        config_doc['releaseLock'] = args.release_lock
+    if args.release_branch and args.release_branch != 'main' and args.publish and not args.release_lock:
+        print('A NEW branch publisher requires --release-lock.', file=sys.stderr)
+        return 2
+    try:
+        load_runner_module().resolve_config(config_doc)
+    except Exception as error:
+        print(f'Invalid target configuration: {error}', file=sys.stderr)
+        return 2
     actions = [
         f'systemd-analyze --user verify <tmp>/{NAME}.service <tmp>/{NAME}.timer (before anything is written)',
         f'copy {RUNNER} -> {frozen} (0400, sha256 {digest})',

@@ -1802,8 +1802,10 @@ export async function buildNetwork(zipBuf, opts = {}) {
    * and then all of this has to follow.
    */
   function deriveFromGraph(graph) {
-    // Edge interiors simplified at 5 m, endpoints kept (the graph's nodes).
+    // Preserve the surveyed via point of explicit connectors even if it lies
+    // within the normal simplification tolerance.
     const edgeUnits = graph.edges.map((e) => {
+      if (e.owners.size === 0) return e.units;
       const plane = e.units.map(unitsToMetres);
       const keep = dpIndices(plane, SIMPLIFY_METRES);
       return keep.map((i) => e.units[i]);

@@ -1374,10 +1374,11 @@ function makeConnectorZip(): Uint8Array {
 }
 
 describe('a connector the overrides file names', () => {
-  it('uses a feed-specific connector endpoint without accepting an incorrect one on another feed', async () => {
-    const connectors = [{ ...CN_CONNECTOR, from: cnPoint([150, 40]), byFeed: { '000123': { from: CN_CONNECTOR.from } } }];
+  it('uses a feed-specific connector endpoint and preserves its shallow measured via', async () => {
+    const connectors = [{ ...CN_CONNECTOR, from: cnPoint([150, 40]), via: cnPoint([303, 0]), byFeed: { '000123': { from: CN_CONNECTOR.from } } }];
     const net = await buildNetwork(makeConnectorZip(), { diagramBusCount: 0, overrides: { connectors } });
     expect(net.report.connectors[0]).toMatchObject({ from: CN_CONNECTOR.from, edge: 4 });
+    expect(edgePoints(net, 4)).toHaveLength(3);
     const foreign = [{ ...connectors[0], byFeed: { '000124': { from: CN_CONNECTOR.from } } }];
     await expect(buildNetwork(makeConnectorZip(), { diagramBusCount: 0, overrides: { connectors: foreign } }))
       .rejects.toThrow(/no node\(s\) where an edge ends/);
