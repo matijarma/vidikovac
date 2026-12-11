@@ -324,6 +324,27 @@ describe('archival bounds and immutable daily evidence',()=>{
       expect(ctx.storage.sql.exec<{n:number}>('SELECT count(*) AS n FROM history_visits').one().n).toBe(1);
     });
   });
+  it('pauses scheduled and manual exports without blocking ordinary finalization',async()=>{
+    // Workerd clamps alarms in the past to its actual clock.
+    const now=Date.now()+60_000;
+    vi.spyOn(Date,'now').mockReturnValue(now);
+    const { HistoryDO } = await import('../../worker/do/history-do');
+    const key=`private/history/${DAY}.jsonl.gz`;
+    await E.RECORDINGS!.delete(key);
+    await runInDurableObject(stub(),async(_i,ctx)=>{
+      const paused=new HistoryDO(ctx,{...E,OLD_HISTORY_EXPORTS_PAUSED:'true'} as Env);
+      await paused.ingest(batch());
+      expect(await paused.maintenanceExport(DAY)).toEqual({ok:false,error:'history-export-paused'});
+      expect(await paused.exportDay(DAY,NOW)).toBe(false);
+      await paused.alarm();
+      expect(await ctx.storage.getAlarm()).toBe(now+HOUR_MS);
+      await ctx.storage.deleteAlarm();
+      expect(ctx.storage.sql.exec('SELECT * FROM history_wait_jobs').toArray()).toEqual([]);
+      expect(ctx.storage.sql.exec('SELECT * FROM history_exports').toArray()).toEqual([]);
+      expect(ctx.storage.sql.exec('SELECT * FROM history_export_chunks').toArray()).toEqual([]);
+    });
+    expect(await E.RECORDINGS!.head(key)).toBeNull();
+  });
   it('runs the real alarm-to-export chain past an ambiguous job',async()=>{
     const h=stub();vi.spyOn(Date,'now').mockReturnValue(NOW);
     await E.RECORDINGS!.delete(`private/history/${DAY}.jsonl.gz`);

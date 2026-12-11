@@ -79,9 +79,12 @@ export class HistoryDO extends DurableObject<Env> {
     await storage.put(HISTORY_TODAY_SINCE_KEY, first);
     return first;
   }
+  private get exportsPaused(): boolean { return this.env.OLD_HISTORY_EXPORTS_PAUSED === 'true'; }
+
   /** One bounded/resumable archival step. false also means pending: operator
    * callers use maintenanceExport, not this historical boolean interface. */
   async exportDay(day: string, nowMs = Date.now()): Promise<boolean> {
+    if (this.exportsPaused) return false;
     const result = await this.exporter.step(day, nowMs, false);
     return result.state === 'complete' && result.created;
   }
@@ -93,6 +96,7 @@ export class HistoryDO extends DurableObject<Env> {
     }
   }
   async maintenanceExport(day: string) {
+    if (this.exportsPaused) return { ok: false as const, error: 'history-export-paused' };
     try { return { ok: true as const, value: await this.exporter.step(day, Date.now()) }; }
     catch (error) {
       if (error instanceof HistoryMaintenanceError) return { ok: false as const, error: error.code };
@@ -106,6 +110,9 @@ export class HistoryDO extends DurableObject<Env> {
         await this.ctx.storage.setAlarm(Date.now() + 1000);
         return;
       }
+      // Keep raw collection and hourly finalization, but do not enumerate,
+      // roll up, archive or prune days on the retiring backend.
+      if (this.exportsPaused) return;
       const days = this.ctx.storage.sql.exec<{day:string}>(`SELECT DISTINCT service_date AS day FROM history_cells
         WHERE service_date<? AND service_date NOT IN (SELECT day FROM history_exports WHERE state='complete') ORDER BY day LIMIT 2`,
         zagrebDate(Date.now() - 6 * HOUR_MS)).toArray();

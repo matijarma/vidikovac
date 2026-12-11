@@ -6,6 +6,7 @@
   // Runtime values (SESSION_MINUTES, NETWORK_CHECK, ...) live in the Cloudflare
   // dashboard, not in git. Without keep_vars a Git-connected build would wipe them.
   "keep_vars": true,
+  "vars": { "OLD_HISTORY_EXPORTS_PAUSED": "true" },
   "version_metadata": { "binding": "CF_VERSION_METADATA" },
   "main": "worker/index.ts",
   "compatibility_date": "2026-07-01",

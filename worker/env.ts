@@ -12,6 +12,8 @@ export interface Env {
   METRICS_DO: DurableObjectNamespace;
   TWIN_DO: DurableObjectNamespace;
   HISTORY_DO?: DurableObjectNamespace;
+  /** OLD-only cutover guard; leaves ingestion and hourly waiting estimates intact. */
+  OLD_HISTORY_EXPORTS_PAUSED?: string;
   CATALOGUE_DO?: DurableObjectNamespace;
   RL_SCAN: RateLimiter;
   RL_DATA: RateLimiter;

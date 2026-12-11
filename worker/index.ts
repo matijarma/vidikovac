@@ -53,6 +53,7 @@ export default {
         ok: true,
         version: VERSION,
         deploymentId: env.CF_VERSION_METADATA?.id ?? null,
+        historyExportsPaused: env.OLD_HISTORY_EXPORTS_PAUSED === 'true',
         networkCheck: networkCheck(env),
         time: new Date().toISOString(),
       });
