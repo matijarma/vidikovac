@@ -2,6 +2,7 @@ node_modules/
 dist/
 .dev.vars
 .wrangler/
+.cloudflare/
 test-results/
 playwright-report/
 *.local

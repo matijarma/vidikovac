@@ -173,9 +173,9 @@ node scripts/free-plan-usage.mjs --account <id> --since <YYYY-MM-DD>   # The liv
 
 Run build and browser work one at a time: browser tests manage local servers that share the built app. The tram-path grader (`replay:grade`, exit code 1 while a row misses its target) and the frame sampler are described with their thresholds and measured values in the [verification record](docs/history/kaj-verification.md).
 
-Deployment is **`git push` of the deployed branch → Cloudflare Workers Builds**, never `wrangler deploy`. Unset `APP_ENV` means production; `E2E_ADMIN_BYPASS` works only with `APP_ENV=test`. The operator page `/stats` and the operator routes under `/api/admin/*` require Cloudflare Access; unauthorised requests receive 404. Workers.dev and preview URLs are disabled.
+Deployment is **`git push` to `main` → Cloudflare Workers Builds → `kajima.924732.xyz`**, never a direct `wrangler deploy`. The [timetable publisher](docs/maintenance/transit-maintenance.md) targets the same branch. Unset `APP_ENV` means production; `E2E_ADMIN_BYPASS` works only with `APP_ENV=test`. The operator page `/stats` and the operator routes under `/api/admin/*` require Cloudflare Access; unauthorised requests receive 404. Workers.dev and preview URLs are disabled.
 
-The repository keeps its original technical name **`vidikovac`**. The product is **Kaj ima?**
+The repository keeps its original technical name **`vidikovac`**. The product is **Kaj ima?**. Dated recovery and rework plans are historical records, not current deployment instructions.
 
 ## History
 
