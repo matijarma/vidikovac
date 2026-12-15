@@ -82,6 +82,42 @@ function makeZip(files: ZipInput[]): Uint8Array<ArrayBuffer> {
   }
   return out;
 }
+it.each([
+  ['000399', ['day8', 'night35Out', 'night35Back']],
+  ['000398', ['day8']],
+  [undefined, ['day8']],
+] as const)('selects observation trips using archive feed %s, not the supplied output stamp', async (archiveFeed, expectedTrips) => {
+  const zip = makeZip([
+    ...(archiveFeed ? [{ name: 'feed_info.txt', method: 8 as const, data: `feed_version\n${archiveFeed}\n` }] : []),
+    { name: 'routes.txt', method: 8, data: 'route_id,route_short_name,route_long_name,route_type\n8,8,Mihaljevac-Zapruđe,0\n35,35,Kvatern.trg - Hrelić,3\n101,101,Brit.trg-Šestine,3\n' },
+    { name: 'trips.txt', method: 8, data: 'route_id,service_id,trip_id,trip_headsign,direction_id\n8,wd,day8,Mihaljevac,1\n35,wd,night35Out,Hrelić,0\n35,wd,night35Back,Kvat. trg,1\n101,wd,bus101,Šestine,0\n' },
+    { name: 'calendar_dates.txt', method: 8, data: 'service_id,date,exception_type\nwd,20261215,1\n' },
+    {
+      name: 'stop_times.txt',
+      method: 8,
+      data: 'trip_id,arrival_time,departure_time,stop_id,stop_sequence\n' +
+        'night35Out,25:00:00,25:00:00,185_4,1\nnight35Out,25:05:00,25:05:00,2118_4,2\n' +
+        'night35Back,25:15:00,25:15:00,2118_3,1\nnight35Back,25:40:00,25:40:00,236_13,2\n',
+    },
+  ]);
+  const table = await buildObservationTimetable(zip, '000399');
+  expect(Object.keys(table.trips)).toEqual(expectedTrips);
+  if (archiveFeed === '000399') {
+    expect(table.trips.night35Out.stops.map(([id]) => id)).toEqual(['185_4', '2118_4']);
+    expect(table.trips.night35Back.stops.map(([id]) => id)).toEqual(['2118_3', '236_13']);
+  }
+});
+
+it.each(['', '   '])('rejects a blank route type (%j) rather than including it as a tram', async (type) => {
+  const zip = makeZip([
+    { name: 'routes.txt', method: 8, data: `route_id,route_type\n35,${type}\n` },
+    { name: 'trips.txt', method: 8, data: 'route_id,service_id,trip_id\n35,wd,t\n' },
+    { name: 'calendar_dates.txt', method: 8, data: 'service_id,date,exception_type\nwd,20261215,1\n' },
+    { name: 'stop_times.txt', method: 8, data: 'trip_id,arrival_time,departure_time,stop_id,stop_sequence\nt,25:00:00,25:00:00,2118_4,1\n' },
+  ]);
+  await expect(buildObservationTimetable(zip, 'test')).rejects.toThrow(/route 35 has a non-integer route_type/);
+});
+
 it('resolves GTFS default/conditional/no pickup in the source and preserves original times/calendar', async () => {
   const zip = makeZip([
     { name: 'routes.txt', method: 8, data: 'route_id,route_type\n3,0\n109,3\n' },

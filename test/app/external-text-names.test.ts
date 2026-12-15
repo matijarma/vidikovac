@@ -52,7 +52,16 @@ describe('every committed place name passes the name check on both surfaces', ()
     expect(stopNames.length).toBeGreaterThan(1_000);
     expect(unique(appStops.map(stop => stop.name))).toEqual(unique(workerStops.map(stop => stop.name)));
     expect(streetNames).toHaveLength(4_774);
-    expect(schemaLabels).toHaveLength(118);
+    expect(schemaLabels).toHaveLength(122);
+  });
+
+  it('keeps the four mapped extension labels and Kamenarka as the canonical stop name', () => {
+    expect(schema.stops.map(({ name, label }) => [name, label?.text])).toEqual(expect.arrayContaining([
+      ['Ukrajinska', 'Ukrajinska'],
+      ['Murati', 'Murati'],
+      ['Kamenarka', 'Kamenarka/Hrelić'],
+      ['Držićeva-petlja', 'Držićeva-petlja'],
+    ]));
   });
 
   it('refuses none of the stop names (the stop table of the phone and the Worker)', () => {

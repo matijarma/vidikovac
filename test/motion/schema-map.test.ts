@@ -72,7 +72,7 @@ it('vets the Sada preview’s accessible vehicle text even though the legacy dia
   expect(h.container.querySelector('[data-testid=vehicle-card]')).toBeNull();
 });
 
-function harness(extra: Partial<CityMapOptions> = {}, pending?: Promise<unknown>) {
+function harness(extra: Partial<CityMapOptions> = {}, artwork: Promise<unknown> | 'fetch' = Promise.resolve(ART)) {
   let time = NOW;
   let size = { width: 390, height: 400 };
   let id = 0;
@@ -108,7 +108,7 @@ function harness(extra: Partial<CityMapOptions> = {}, pending?: Promise<unknown>
   const onStatus = vi.fn();
   const onNetwork = vi.fn();
   const frames: SchemaFrame[] = [];
-  const loadSchema = vi.fn((_signal: AbortSignal) => pending ?? Promise.resolve(ART));
+  const loadSchema = vi.fn((_signal: AbortSignal) => Promise.resolve(artwork));
   const handle = createSchemaMap({
     container, ariaLabel: 'Shema', points: POINTS, loadNetwork: async () => NET,
     onSelect, onUserMove, onStatus, onNetwork, ...extra,
@@ -116,7 +116,7 @@ function harness(extra: Partial<CityMapOptions> = {}, pending?: Promise<unknown>
     now: () => time,
     raf: (cb) => { queue.set(++id, cb); return id; },
     cancel: (h) => { queue.delete(h); },
-    loadSchema,
+    ...(artwork === 'fetch' ? {} : { loadSchema }),
     onFrame: (frame) => frames.push(frame),
   });
   handles.push(handle);
@@ -133,6 +133,7 @@ function harness(extra: Partial<CityMapOptions> = {}, pending?: Promise<unknown>
   return {
     handle, container, onSelect, onUserMove, onStatus, onNetwork, loadSchema, frames,
     frame, canvas, staticCalls, vehicleCalls, buttons, pendingFrames: () => queue.size,
+    setMeasuredSize: (width: number, height: number) => { size = { width, height }; },
     resize: (width: number, height: number) => { size = { width, height }; handle.resize!(); },
   };
 }
@@ -315,6 +316,35 @@ it('shares the accessible scene contract while drawing only placeable plan motio
   expect(bootFit.frames.at(-1)!.viewport.scale).toBeGreaterThanOrEqual(LABEL_MIN_PX_PER_UNIT);
 });
 
+it('fetches fresh artwork on first open even if the worker has older artwork for the same feed, then reuses it', async () => {
+  const stale = {
+    ...ART, builtAt: '2026-09-15',
+    lines: [{ ...ART.lines[0], pts: [[100, 400], [600, 400]], stops: ART.lines[0].stops.slice(0, 2) }],
+    stops: ART.stops.slice(0, 2),
+  };
+  // Mirror the service worker boundary: an ordinary request gets the cached
+  // artwork first, whereas a reload request waits for the current artwork.
+  const fetchArtwork = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+    const fresh = init?.cache === 'reload' || init?.cache === 'no-cache';
+    return new Response(JSON.stringify(fresh ? ART : stale));
+  });
+  const tram: MapPoint = { ...TRAM, speed: 0, plan: { on: 'path', knots: [[NOW, 2550], [NOW + 60_000, 2550]] } };
+  const openMap = () => harness({ points: [tram] }, 'fetch');
+  const first = openMap();
+  await vi.waitFor(() => expect(first.handle.status!()).toBe('ready'));
+  first.frame();
+  expect.soft(fetchArtwork).toHaveBeenCalledWith('/data/zet-schema.json', expect.objectContaining({ cache: 'reload' }));
+  expect.soft(first.frames.at(-1)?.marks.map((mark) => mark.id)).toEqual(['tram']);
+  expect.soft(first.buttons().map((button) => button.dataset.vehicle)).toEqual(['tram']);
+  first.handle.destroy();
+
+  const reopened = openMap();
+  await vi.waitFor(() => expect(reopened.handle.status!()).toBe('ready'));
+  reopened.frame();
+  expect(fetchArtwork).toHaveBeenCalledTimes(1);
+  expect(reopened.frames.at(-1)?.marks.map((mark) => mark.id)).toEqual(['tram']);
+});
+
 it('keeps neighbouring trams on their own parallel lines, with one accessible entry each', async () => {
   const h = harness({ points: [{ ...TRAM, id: 'a' }, { ...TRAM, id: 'b', routeId: '2', path: '2_0' }] }, Promise.resolve(TWO_LINE_ART));
   await flush(); h.frame();
@@ -419,6 +449,73 @@ it('restores a transferred follow as diagram focus, then releases the dimming wh
   const after = h.staticCalls().length;
   h.handle.setTheme!('dark');
   expect(dims(after)).toBe(false);
+});
+
+async function southEdgeHarness() {
+  const art = {
+    ...ART, box: [1190, 960], water: [],
+    lines: [
+      { ...ART.lines[0], pts: [[600, 100], [600, 900]],
+        stops: ART.lines[0].stops.map((stop, index) => ({ ...stop, u: index * 400 })) },
+      { ...TWO_LINE_ART.lines[1], pts: [[600, 840], [800, 900]], stops: [] },
+    ],
+    stops: ART.stops.map((stop, index) => ({ ...stop, x: 600, y: 100 + index * 400, label: null })),
+  };
+  const tram: MapPoint = { ...TRAM, speed: 0, plan: { on: 'path', knots: [[NOW, 2680], [NOW + 60_000, 2680]] } };
+  const h = harness({ points: [tram] }, Promise.resolve(art));
+  h.setMeasuredSize(760, 517);
+  await flush();
+  h.frame();
+  return h;
+}
+
+it.each(['vehicle', 'stop'] as const)('keeps the fitted south edge visible when opening a %s detail shortens the canvas', async (kind) => {
+  const h = await southEdgeHarness();
+  const selection = { kind, id: kind === 'vehicle' ? 'tram' : 'C1200' } as const;
+  expect(h.frames.at(-1)?.marks.map((mark) => mark.id)).toEqual(['tram']);
+  h.handle.select!(selection, { fit: true });
+  // Like the host, request the fit before rendering the larger detail sheet.
+  // The measured box changes before ResizeObserver delivers the notification.
+  h.setMeasuredSize(760, 286);
+  await flush();
+  h.handle.resize!();
+  h.frame();
+  const after = h.frames.at(-1)!;
+  expect(after.viewport.height).toBe(286);
+  expect(after.marks.map((mark) => mark.id)).toEqual(['tram']);
+  if (kind === 'vehicle') expect(h.buttons()[0]?.getAttribute('aria-pressed')).toBe('true');
+
+  // Deliberate panning is not a new selection fit, even on a later resize.
+  for (let i = 0; i < 4; i++) key(h.canvas(), 'ArrowUp', true);
+  h.resize(760, 290);
+  h.frame();
+  expect(h.frames.at(-1)?.marks).toHaveLength(0);
+  expect(h.handle.selection!()).toEqual(selection);
+});
+
+it('fits a southern route in the canvas left by its newly opened detail sheet', async () => {
+  const h = await southEdgeHarness();
+  h.handle.select!({ kind: 'route', id: '2' }, { fit: true });
+  h.setMeasuredSize(760, 286);
+  await flush();
+  h.handle.resize!();
+  h.frame();
+  const { y, scale, height } = h.frames.at(-1)!.viewport;
+  expect(y + 840 * scale).toBeGreaterThan(0);
+  expect(y + 900 * scale).toBeLessThan(height);
+});
+
+it.each(['keyboard', 'explicit fit'] as const)('does not overwrite a newer %s camera reset with a pending selection fit', async (source) => {
+  const h = await southEdgeHarness();
+  h.handle.select!({ kind: 'vehicle', id: 'tram' }, { fit: true });
+  h.setMeasuredSize(760, 286);
+  if (source === 'keyboard') key(h.canvas(), '0');
+  else h.handle.fit!('city');
+  await flush();
+  h.handle.resize!();
+  h.frame();
+  const { scale, fit } = h.frames.at(-1)!.viewport;
+  expect(scale).toBe(fit);
 });
 
 it('keeps the selection while the model still draws the vehicle, even after its mark leaves the canvas', async () => {

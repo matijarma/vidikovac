@@ -49,7 +49,7 @@ import { Readable } from 'node:stream';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { GTFS_URL, ZET_ATTRIBUTION, compareRouteIds, extractEntry, localFileDataOffset, parseCsv, readZipEntries } from './gtfs-routes.mjs';
+import { GTFS_URL, ZET_ATTRIBUTION, buildRoutesIndex, compareRouteIds, extractEntry, feedVersionFromZip, localFileDataOffset, parseCsv, readZipEntries } from './gtfs-routes.mjs';
 import { parseGtfsTime, servicesByDate } from './gtfs-lastrun.mjs';
 
 export { GTFS_URL, ZET_ATTRIBUTION };
@@ -211,13 +211,6 @@ export function mergeRuns(spans, gapSec) {
   return runs;
 }
 
-function feedVersionOf(text) {
-  const rows = parseCsv(text);
-  const idx = rows[0]?.indexOf('feed_version') ?? -1;
-  const value = idx === -1 ? '' : (rows[1]?.[idx] ?? '').trim();
-  return value === '' ? null : value;
-}
-
 /**
  * The artefact from a fully loaded GTFS zip buffer.
  * @param {Uint8Array} zipBuf
@@ -231,16 +224,11 @@ export async function buildExpectIndex(zipBuf, { builtAt, log = () => {} }) {
     return entry ? new TextDecoder('utf-8').decode(extractEntry(zipBuf, entry)) : '';
   };
   for (const name of ['routes.txt', 'trips.txt', 'stop_times.txt']) if (!entryOf(name)) throw new Error(`${name} not in archive`);
-  const feedVersion = feedVersionOf(textOf('feed_info.txt'));
+  const feedVersion = feedVersionFromZip(zipBuf, entries);
   if (!feedVersion) throw new Error('feed_info.txt names no feed_version');
 
-  const routeRows = parseCsv(textOf('routes.txt'));
-  const routeCol = columnIndexer(routeRows[0] ?? [], 'routes.txt');
-  const routeIdIdx = routeCol('route_id');
-  const routeTypeIdx = routeCol('route_type');
-  const typeOf = new Map();
-  for (const row of routeRows.slice(1)) if (row[routeIdIdx]) typeOf.set(row[routeIdIdx], Number(row[routeTypeIdx]));
-  const routeIds = [...typeOf.keys()].sort(compareRouteIds);
+  const routes = buildRoutesIndex(parseCsv(textOf('routes.txt')), { feedVersion, requiredNameColumns: [] });
+  const routeIds = Object.keys(routes).sort(compareRouteIds);
 
   const tripRows = parseCsv(textOf('trips.txt'));
   const tripCol = columnIndexer(tripRows[0] ?? [], 'trips.txt');
@@ -251,7 +239,7 @@ export async function buildExpectIndex(zipBuf, { builtAt, log = () => {} }) {
     const tripId = row[tIdx.trip];
     if (!tripId) continue;
     const route = row[tIdx.route];
-    if (!typeOf.has(route)) throw new Error(`trip ${tripId} names route ${route}, which routes.txt lacks`);
+    if (!Object.hasOwn(routes, route)) throw new Error(`trip ${tripId} names route ${route}, which routes.txt lacks`);
     const block = blockIdx === -1 ? '' : (row[blockIdx] ?? '').trim();
     trips.push({ tripId, route, service: row[tIdx.service], block: block === '' ? `trip:${tripId}` : block });
   }
@@ -276,10 +264,10 @@ export async function buildExpectIndex(zipBuf, { builtAt, log = () => {} }) {
     let byBlock = blockSpans.get(trip.service);
     if (!byBlock) blockSpans.set(trip.service, (byBlock = new Map()));
     const block = byBlock.get(trip.block);
-    if (!block) byBlock.set(trip.block, { spans: [{ start: span.start, end: span.end }], types: new Set([typeOf.get(trip.route)]) });
+    if (!block) byBlock.set(trip.block, { spans: [{ start: span.start, end: span.end }], types: new Set([routes[trip.route].type]) });
     else {
       block.spans.push({ start: span.start, end: span.end });
-      block.types.add(typeOf.get(trip.route));
+      block.types.add(routes[trip.route].type);
     }
     let byRoute = tripSlots.get(trip.service);
     if (!byRoute) tripSlots.set(trip.service, (byRoute = new Map()));
@@ -333,7 +321,7 @@ export async function buildExpectIndex(zipBuf, { builtAt, log = () => {} }) {
     slots: SLOTS,
     services: serviceIds,
     calendar: Object.fromEntries([...calendar].map(([day, set]) => [day, [...set].map((id) => serviceIndex.get(id)).sort((a, b) => a - b)])),
-    routes: { id: routeIds, type: routeIds.map((id) => typeOf.get(id)) },
+    routes: { id: routeIds, type: routeIds.map((id) => routes[id].type) },
     blocks,
     trips: tripsOut,
   };

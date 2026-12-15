@@ -11,6 +11,7 @@ import {
   readZipEntries,
   routesFromZip,
 } from '../../scripts/gtfs-routes.mjs';
+import { externalText, vetExternal } from '../../shared/kiosk/external-text';
 
 interface ZipInput {
   name: string;
@@ -102,6 +103,10 @@ const ROUTES_TXT =
   '17,0,"17","Prečko - Borongaj, ""Dubrava""",,0,,"ffffff","000000"\r\n';
 
 const AGENCY_TXT = 'agency_id,agency_name,agency_url,agency_timezone\n0,ZET,https://www.zet.hr,Europe/Zagreb\n';
+const EXTENSION_ROUTES_TXT =
+  'route_id,route_short_name,route_long_name,route_type\n' +
+  '8,8,Mihaljevac-Zapruđe,0\n35,35,Kvatern.trg - Hrelić,3\n101,101,Brit.trg-Šestine,3\n' +
+  '36,36,Mihaljevac-Zapruđe,3\n37,37,Kvatern.trg - Hrelić,3\n';
 
 describe('readZipEntries', () => {
   it('lists entries from the central directory with method and sizes', () => {
@@ -159,6 +164,50 @@ describe('buildRoutesIndex', () => {
     expect(index['1']).toEqual({ shortName: '1', longName: 'Zap.kol. - Borongaj', type: 0 });
   });
 
+  it('corrects the verified stale 000399 long name of 8 without changing its type', () => {
+    expect(buildRoutesIndex(parseCsv(EXTENSION_ROUTES_TXT), { feedVersion: '000399' })['8'])
+      .toEqual({ shortName: '8', longName: 'Mihaljevac-Hrelić', type: 0 });
+  });
+
+  it.each(['3', '0'])('emits the official 000399 line 35 name with tram type (input type %s)', (rawType) => {
+    const input = EXTENSION_ROUTES_TXT.replace('35,35,Kvatern.trg - Hrelić,3', `35,35,Kvatern.trg - Hrelić,${rawType}`);
+    expect(buildRoutesIndex(parseCsv(input), { feedVersion: '000399' })['35'])
+      .toEqual({ shortName: '35', longName: 'Kvaternikov trg-Hrelić', type: 0 });
+  });
+
+  it('provides a line 35 name that the existing vehicle summary policy accepts', () => {
+    const suffix = ', smjer Kvat. trg, kašnjenje linije nepoznato';
+    expect(externalText('summary', `35 · Kvatern.trg - Hrelić${suffix}`, { surface: 'row' }))
+      .toEqual({ ok: false, reason: 'link' });
+    const line = buildRoutesIndex(parseCsv(EXTENSION_ROUTES_TXT), { feedVersion: '000399' })['35'];
+    expect(vetExternal('summary', `35 · ${line.longName}${suffix}`, 'row')).toBe(`35 · Kvaternikov trg-Hrelić${suffix}`);
+  });
+
+  it('does not extend the 000399 corrections to other route IDs', () => {
+    const index = buildRoutesIndex(parseCsv(EXTENSION_ROUTES_TXT), { feedVersion: '000399' });
+    expect(index['101']).toEqual({ shortName: '101', longName: 'Brit.trg-Šestine', type: 3 });
+    expect(index['36']).toEqual({ shortName: '36', longName: 'Mihaljevac-Zapruđe', type: 3 });
+    expect(index['37']).toEqual({ shortName: '37', longName: 'Kvatern.trg - Hrelić', type: 3 });
+  });
+
+  it.each(['000398', '000400', undefined])('leaves the original data intact without a matching feed version (%s)', (feedVersion) => {
+    const index = buildRoutesIndex(parseCsv(EXTENSION_ROUTES_TXT), feedVersion ? { feedVersion } : undefined);
+    expect(index['8'].longName).toBe('Mihaljevac-Zapruđe');
+    expect(index['35']).toEqual({ shortName: '35', longName: 'Kvatern.trg - Hrelić', type: 3 });
+  });
+
+  it.each([
+    ['Mihaljevac-Hrelić', 'Kvaternikov trg-Hrelić', '0', 0],
+    ['Mihaljevac-Novi Zagreb', 'Kvaternikov trg-Sopot', '2', 2],
+    ['Mihaljevac - Zapruđe', 'Kvatern. trg - Hrelić', '03', 3],
+  ] as const)('preserves nonmatching input in 000399 (%s, %s, type %s)', (name8, name35, rawType, type) => {
+    const input = EXTENSION_ROUTES_TXT.replace('8,8,Mihaljevac-Zapruđe,0', `8,8,${name8},0`)
+      .replace('35,35,Kvatern.trg - Hrelić,3', `35,35,${name35},${rawType}`);
+    const index = buildRoutesIndex(parseCsv(input), { feedVersion: '000399' });
+    expect(index['8'].longName).toBe(name8);
+    expect(index['35']).toEqual({ shortName: '35', longName: name35, type });
+  });
+
   it('fails loudly when a required column is missing', () => {
     expect(() => buildRoutesIndex([['route_id', 'route_short_name'], ['1', '1']])).toThrow(/route_long_name/);
   });
@@ -171,6 +220,34 @@ describe('routesFromZip and main', () => {
       { name: 'routes.txt', data: ROUTES_TXT, method: 8 },
     ]);
     expect(Object.keys(routesFromZip(zip))).toHaveLength(3);
+  });
+
+  it('uses the feed_version from the routes archive when applying corrections', () => {
+    const zip = makeZip([
+      { name: 'zet/feed_info.txt', data: '﻿feed_publisher_name,feed_version\r\nZET,"000399"\r\n', method: 8 },
+      { name: 'zet/routes.txt', data: EXTENSION_ROUTES_TXT, method: 8 },
+    ]);
+    expect(routesFromZip(zip)).toMatchObject({ '8': { longName: 'Mihaljevac-Hrelić' }, '35': { type: 0 }, '101': { type: 3 } });
+  });
+
+  it.each([
+    ['routes.txt', 'feed_info.txt'],
+    ['zet/routes.txt', 'zet/feed_info.txt'],
+    ['routes.txt', undefined],
+  ] as const)('does not borrow feed metadata from another directory (%s, %s)', (routesName, colocatedFeed) => {
+    const zip = makeZip([
+      { name: 'backup/feed_info.txt', data: 'feed_version\n000399\n', method: 8 },
+      { name: routesName, data: EXTENSION_ROUTES_TXT, method: 8 },
+      ...(colocatedFeed ? [{ name: colocatedFeed, data: 'feed_version\n000398\n', method: 8 as const }] : []),
+    ]);
+    expect(routesFromZip(zip)).toMatchObject({ '8': { longName: 'Mihaljevac-Zapruđe' }, '35': { type: 3 } });
+  });
+
+  it('preserves __proto__ as a literal, enumerable route ID in the index and serialized output', () => {
+    const zip = makeZip([{ name: 'routes.txt', data: EXTENSION_ROUTES_TXT + '__proto__,P,Literal ID,3\n', method: 8 }]);
+    const index = routesFromZip(zip);
+    expect(Object.hasOwn(index, '__proto__')).toBe(true);
+    expect(JSON.parse(JSON.stringify(index))['__proto__']).toEqual({ shortName: 'P', longName: 'Literal ID', type: 3 });
   });
 
   it('throws when routes.txt is absent', () => {

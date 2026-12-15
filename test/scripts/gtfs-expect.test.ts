@@ -120,6 +120,22 @@ const zagrebOffset = (date: string): string => {
 };
 
 describe('the expectation builder on a mini feed', () => {
+  it('counts the 000399 line 35 block as tram, while 101 still counts as bus', async () => {
+    const zip = makeZip([
+      { name: 'routes.txt', data: 'route_id,route_short_name,route_long_name,route_type\n35,35,Kvatern.trg - Hrelić,3\n101,101,Brit.trg-Šestine,3\n' },
+      { name: 'trips.txt', data: 'route_id,service_id,trip_id,block_id\n35,wd,n1,night\n101,wd,b1,bus\n' },
+      { name: 'stop_times.txt', data: 'trip_id,arrival_time,departure_time,stop_id,stop_sequence\n' +
+        row('n1', '24:30:00', '24:30:00', 'A', 1) + row('n1', '25:10:00', '25:10:00', 'Z', 2) +
+        row('b1', '07:02:00', '07:02:00', 'P', 1) + row('b1', '07:12:00', '07:12:00', 'Q', 2) },
+      { name: 'calendar.txt', data: CALENDAR_TXT },
+      { name: 'feed_info.txt', data: FEED_INFO_TXT.replace('000777', '000399') },
+    ]);
+    const { artefact } = await buildExpectIndex(zip, { builtAt: '2026-12-09T15:06:57.000Z' });
+    expect(artefact.routes).toEqual({ id: ['35', '101'], type: [0, 3] });
+    const { all, tram, bus } = artefact.blocks.wd;
+    expect([all[slot(25)], tram[slot(25)], bus[slot(25)]]).toEqual([1, 1, 0]);
+    expect([all[slot(7, 5)], tram[slot(7, 5)], bus[slot(7, 5)]]).toEqual([1, 0, 1]);
+  });
   it('writes the documented shape: version, feed, slots, services, calendar, routes, blocks by mode, trips by route', async () => {
     const { artefact, report } = await buildExpectIndex(miniZip(), { builtAt: '2026-10-01T00:00:00.000Z' });
     expect(artefact).toMatchObject({ version: 1, feedVersion: '000777', builtAt: '2026-10-01T00:00:00.000Z', slotSec: 300, slots: 372 });

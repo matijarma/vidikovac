@@ -58,12 +58,17 @@ describe('heatmapModel', () => {
   const model = heatmapModel(routes);
   it('has 112 hour columns, the 19 trams, the three strike buses and the aggregate of the other ten', () => {
     expect(model.hours).toBe(112);
-    expect(model.trams).toHaveLength(19);
+    expect(model.trams.map((r) => r.id)).toEqual(['1', '2', '3', '4', '5', '6', '7', '8', '9', '11', '12', '13', '14', '15', '17', '31', '32', '33', '34']);
     expect(model.trams.every((r) => r.kind === 'tram')).toBe(true);
     expect(model.strike.map((r) => r.id).sort()).toEqual(['116', '217', '228']);
-    expect(model.others).toHaveLength(10);
+    expect(model.others.map((r) => r.id)).toEqual(['101', '102', '103', '104', '105', '106', '107', '108', '109', '110']);
     expect(model.aggregate!.label).toBe('Ostale autobusne linije (10), zajedno');
     expect(model.aggregate!.cells).toHaveLength(112);
+  });
+  it('keeps an archived tram row when the recording has no observations for it', () => {
+    const missing = encodeBase64(new Uint8Array(routes.n).fill(ROUTES_MISSING));
+    const seen = routes.seen.map((row, i) => routes.routes[i]!.id === '31' ? missing : row);
+    expect(heatmapModel({ ...routes, seen }).trams.find((r) => r.id === '31')?.cells).toEqual(Array(112).fill(null));
   });
   it('the frame gap of Tuesday 03:00 is not a zero, and the night is hatched for the day trams', () => {
     const h = (sec: number): number => Math.floor((sec - model.t0) / 3600);

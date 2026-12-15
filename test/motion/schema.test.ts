@@ -1,4 +1,7 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { expect, it, vi } from 'vitest';
+import { decodeNetwork } from '../../shared/motion/network';
 import {
   createSchemaPlacer, decodeSchema, matchSchemaPath, pointAt, tangentAt,
   type RawSchema,
@@ -47,6 +50,73 @@ it('does not pin a tram to a drawn stop while it is on an undrawn served extensi
   expect(placer.place(0, 900)).toBeNull();
   expect(placer.place(0, 1200)).toBeNull();
   expect(net.toPathPoint(0, 1200)).toEqual({ x: 1200, y: 0 }); // Geographic placement still exists.
+});
+
+it('keeps 8 and 35 on their own Kamenarka circles throughout synthetic terminal loops', () => {
+  const raw = artwork();
+  raw.lines = ['8', '35'].map((route, i) => ({
+    route, night: route === '35', colour: i ? '#2f2483' : '#a7d3ae', width: 2.38,
+    pts: [[100 + i * 6.5, 20], [100 + i * 6.5, 140]],
+    stops: ['Zapruđe', 'Ukrajinska', 'Murati', 'Kamenarka'].map((name, k) => ({ name, u: k * 40, ownCircle: true })),
+  }));
+  raw.stops = ['Zapruđe', 'Ukrajinska', 'Murati', 'Kamenarka'].map((name, i) => ({
+    name, x: 103.25, y: 20 + i * 40, r: 2.21, half: null, terminal: i === 3, label: null,
+  }));
+  const spec: SynthSpec = {
+    edges: [{ from: 0, to: 0, pts: [{ x: 0, y: 0 }, { x: 50, y: 50 }, { x: 0, y: 0 }] }],
+    stops: [{ id: 'arrive', name: 'Kamenarka', edge: 0, s: 0 }, { id: 'depart', name: 'Kamenarka', edge: 0, s: 100 }],
+    routes: ['8', '35'].map(id => ({ id, type: 0, paths: [{ id: `loop:${id}`, direction: -1, edges: [0], served: ['arrive', 'depart'], synthetic: true }] })),
+  };
+  const net = syntheticNetwork(spec), schema = decodeSchema(raw), placer = createSchemaPlacer(schema, net);
+  for (let i = 0; i < 2; i++) {
+    expect(matchSchemaPath(schema, net, i).reason).toBe('loop-path');
+    for (const arc of [0, 25, 70, net.paths[i].len]) {
+      expect(placer.place(i, arc)).toMatchObject({ x: 100 + i * 6.5, y: 140, line: i ? '35' : '8', chord: false });
+      expect(placer.place(i, arc)).not.toHaveProperty('track');
+    }
+  }
+});
+
+it('places both real directions of 8 and 35 continuously beyond Zapruđe, including station dwell', () => {
+  const read = (name: string) => JSON.parse(readFileSync(resolve(import.meta.dirname, '../../app/public/data', name), 'utf8'));
+  const net = decodeNetwork(read('zet-network.json')), schema = decodeSchema(read('zet-schema.json'));
+  const placer = createSchemaPlacer(schema, net);
+  const southern = ['Zapruđe', 'Ukrajinska', 'Murati', 'Kamenarka'];
+  for (const route of ['8', '35']) {
+    const line = schema.lines.find(l => l.route === route);
+    expect(line, route).toBeDefined();
+    const seen = new Set<number>();
+    for (const [idx, path] of net.paths.entries()) {
+      if (path.route !== route || path.direction === -1) continue;
+      // Real served extension paths, not historical Zapruđe short turns or depot paths.
+      const served = path.served?.map(s => net.stops[s.stop].name) ?? [];
+      if (!southern.every(name => served.includes(name))) continue;
+      const match = matchSchemaPath(schema, net, idx);
+      expect(match.placeable, path.id).toBe(true);
+      const stops = match.stops.filter(s => southern.includes(s.name));
+      expect(new Set(stops.map(s => s.name)), path.id).toEqual(new Set(southern));
+      seen.add(path.direction);
+      // Each station arc is exactly its own circle, unchanged while dwelling.
+      for (const stop of stops) {
+        const circle = pointAt(line!, stop.u);
+        expect(placer.place(idx, stop.s), `${path.id}: ${stop.name}`).toMatchObject(circle);
+      }
+      for (let k = 1; k < stops.length; k++) {
+        const a = stops[k - 1], b = stops[k];
+        if (a.name === b.name) continue; // Two Zapruđe platforms on the same diagram circle.
+        const points = [.01, .25, .5, .75, .99].map(t => placer.place(idx, a.s + (b.s - a.s) * t));
+        for (const p of points) {
+          expect(p, path.id).not.toBeNull();
+          expect(p).toMatchObject({ line: route, chord: false, sign: b.u > a.u ? 1 : -1 });
+          expect(p!.track).toBeDefined();
+        }
+        for (let j = 1; j < points.length; j++) {
+          expect(Math.hypot(points[j]!.x - points[j - 1]!.x, points[j]!.y - points[j - 1]!.y), path.id).toBeGreaterThan(0);
+        }
+      }
+    }
+    expect(seen, route).toEqual(new Set([0, 1]));
+  }
 });
 
 it('places stop occurrences on forward/reverse legs, clamps termini, uses trackless chords and rejects unplaceable motion', () => {

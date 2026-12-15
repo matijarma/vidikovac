@@ -456,18 +456,23 @@ async function ownArtefacts(out, cwd) {
 }
 
 /**
- * The original window and unfiltered counts cannot be recovered from filtered
- * frames. Keep that provenance from the generated README, but measure everything
- * else again. Refuse a missing/malformed record instead of fabricating cut data.
+ * The original window, unfiltered counts and tram-only filter cannot be recovered
+ * from filtered frames. Keep that provenance from the generated README, but
+ * measure everything else again. Refuse incomplete cut data rather than guessing.
  */
 async function cutProvenance(out) {
   const readme = await readFile(resolve(out, 'README.md'), 'utf8');
   const window = /\| window \(UTC, from the file names, inclusive\) \| (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})–(\d{2}:\d{2}:\d{2}) \|/.exec(readme);
   const entities = /\| entities kept \| [\d,]+ of ([\d,]+);/.exec(readme);
   const bytes = /\(the unfiltered frames: ([\d,]+) B\)/.exec(readme);
-  const allModes = readme.includes('| filter | none:');
+  const filter = /^\| filter \| (.+) \|$/m.exec(readme)?.[1] ?? '';
+  const allModes = filter.startsWith('none:');
+  const tramFilter = /^tram only\b.*?, (\d+) ids: ([^)]+)\)/.exec(filter);
+  const tramRoutes = tramFilter?.[2].split(', ');
+  const validTramFilter = tramRoutes && tramRoutes.length === Number(tramFilter[1])
+    && tramRoutes.every((id) => id.trim() !== '') && new Set(tramRoutes).size === tramRoutes.length;
   const command = /^node scripts\/frames-sample\.mjs <recordings>\/\S+ --from \d{6} --to \d{6} --out \S+(.*)$/m.exec(readme);
-  if (!window || !entities || !bytes || !command || (!allModes && !readme.includes('| filter | tram only'))) {
+  if (!window || !entities || !bytes || !command || (!allModes && !validTramFilter)) {
     throw new SampleRefusal('README.md has no complete cut provenance; --readme-only cannot recover the unfiltered recording');
   }
   const from = parseClock(window[2].replaceAll(':', ''));
@@ -480,7 +485,7 @@ async function cutProvenance(out) {
     throw new SampleRefusal('README.md names an --every cut without its step or the window it thinned');
   }
   return {
-    day: window[1], from, to, allModes,
+    day: window[1], from, to, allModes, tramRoutes,
     keepAlerts: / --keep-alerts\b/.test(flags),
     every,
     windowFrames: windowFrames === undefined ? null : Number(windowFrames.replaceAll(',', '')),
@@ -514,8 +519,11 @@ export async function main({
   // A fixture's frames were thinned when it was cut; README-only reads them as they are.
   const names = args.readmeOnly ? windowNames : everyNth(windowNames, args.every);
 
-  const routes = JSON.parse(await readFile(resolve(cwd, routesPath), 'utf8'));
-  const trams = tramRouteIds(routes);
+  // Only a tram-only cut recorded a filter list. Use it for both the README
+  // and the counts; the live catalogue may have changed since the cut.
+  const trams = provenance?.tramRoutes
+    ? new Set(provenance.tramRoutes)
+    : tramRouteIds(JSON.parse(await readFile(resolve(cwd, routesPath), 'utf8')));
   if (trams.size === 0) throw new Error(`${routesPath} lists no tram route`);
   const artefacts = await ownArtefacts(out, cwd);
   if (artefacts !== null) {

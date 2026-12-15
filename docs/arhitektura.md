@@ -290,8 +290,9 @@ legende, logotipa, popisa brojeva na krajevima i bijelih oznaka koje prekrivaju
 linije. Krivulje vode se uzorkuju i pojednostavljuju, polilinije linija ostaju
 izvorni vrhovi.
 
-Artefakt verzije 1 ima 19 linija (15 dnevnih i četiri noćne) te istu oznaku
-`feedVersion` kao mreža i indeks vožnji. Ponovna gradnja istih ulaza daje iste
+Artefakt ostaje verzije 1; skup linija mora biti točno jednak skupu tramvajskih
+ruta normaliziranog GTFS-a. Ispravljeni feed 000399 ima 20 linija (15 dnevnih i
+pet noćnih, uključujući 35) te istu oznaku `feedVersion` kao mreža i indeks vožnji. Ponovna gradnja istih ulaza daje iste
 bajtove; `builtAt` je datum ugrađene mreže, ne trenutno vrijeme naredbe.
 `npm run build:schema` ispisuje dokaze identiteta, pokrivenost stajališta i
 staza i uz shemu emitira tablicu boja
@@ -299,15 +300,54 @@ staza i uz shemu emitira tablicu boja
 ugrađeni artefakt zastario. `--verbose` daje svaku pojedinačnu poveznicu.
 
 **Identitet i iznimke.** Boja nije identifikator: dvije linije imaju istu boju,
-a četiri noćne linije istu tamnoplavu. Svaka linija ima glasove obojenih brojčanih
-oznaka i provjerene krajnje točke uz terminalne kružiće. Povijesni nacrt i
+a pet noćnih linija istu tamnoplavu. Svaka linija iz izvornog SVG-a mora imati
+glasove obojenih brojčanih oznaka i provjerene krajnje točke uz terminalne kružiće. Povijesni nacrt i
 GTFS 000395 nemaju uvijek iste krajnje stanice; svaka takva odluka imenovana je
 u `scripts/zet-schema-overrides.json`. Kratka linija 15 u izvorniku ima samo
 jednu obojenu oznaku: ta je iznimka zapisana uz obje krajnje točke, bez
 pretvaranja crnih popisa u dodatne glasove. Nazivi zadržavaju dijakritike;
 skraćenice se spajaju samo prema pravilima iz skripte ili imenovanom aliasu.
-Od 122 GTFS naziva 114 se spaja, osam kojih u starijoj shemi nema izričito je
-popisano. Pet naziva koje nacrt ima, a ugrađena mreža nema, ostaje kao kontekst.
+Gradnja ispisuje pokrivenost svih naziva i preostala imenovana izuzeća; nazivi
+koje nacrt ima, a ugrađena mreža nema, ostaju kao kontekst.
+
+**Autorska dopuna od 10. prosinca 2026.** Izvorni SVG ostaje nepromijenjen.
+`scripts/zet-schema-extensions.json` nosi provjerene izvore i datum početka
+prometa, autorske točke u koordinatama stranice, kružiće/sidra po liniji te
+kanonske nazive i prikazne oznake. Geometrija nije preuzeta iz ZET-ova PDF-a:
+redoslijed stajališta provjeren je službenim voznim redovima, a razmaci i zavoj
+prema jugoistoku su odluke shematskog rasporeda. Linija 8 zadržava sve izvorne
+vrhove od Mihaljevca do stvarnog spoja na Zapruđu, zatim ide preko Ukrajinske
+i Murata do Kamenarke. Zapruđe za 8 postaje međustanica, ali ostaje okretište
+drugih linija. Zaseban plavi potez 35 polazi s Kvaternikova trga preko Tržnice
+Kvatrić, Šubićeve, Trga Petra Krešimira IV., Autobusnog kolodvora, Držićeve i
+Držićeve-petlje, Folnegovićeva, Borovja i Mosta mladosti do istog novog koridora;
+ne kopira sjeverni krak linije 8. Na novom koridoru potezi i vlastiti kružići
+razmaknuti su 6,5 jedinica. Kanonski ključ ostaje `Kamenarka`, oznaka je
+`Kamenarka/Hrelić`; zasebno stajalište „Hrelić” ne postoji. Visina stranice
+povećana je na 970 jedinica kako završna oznaka i brojevi 8/35 imaju mjesta.
+Postojeći renderer izvodi brojeve okretišta iz prvog/zadnjeg stajališta linije.
+
+Dopuna se spaja prije projekcije stajališta i provjere staza. Izvorni potezi
+zadržavaju dokaz `svg`, produžetak ima vlastito podrijetlo, a novi potez 35
+izričito je `authored`, bez izmišljenih SVG oznaka. Ta podjela živi u izvještaju
+gradnje, ne mijenja runtime format. Gradnja odbija nepoznate ili dvostruke
+rute, netočne kanonske nazive, neispravnu geometriju, odvojeni spoj, sidra izvan
+poteza i nemonotoni redoslijed. Kod novog autorskog poteza dodatno se provjerava
+redoslijed kanonskih naziva prema stvarno posluženim stajalištima svake
+nepetljaste staze normaliziranog feeda, u oba smjera. Zamjena dvaju naziva na
+inače rastućim sidrima ruši gradnju. Ta provjera ne mijenja valjane kružne staze
+izvornog SVG-a niti geometrijske asocijacije perona na spremišnom prilazu.
+Između redova stajališta Borovje i Most mladosti linija 35 prelazi na y=654
+u vanjski istočni potez (x=691,5); vlastiti kružić Mosta mladosti nalazi se na
+toj istočnoj okomici, na y=679,12. Prijelaz ne prolazi kroz susjedne kružiće
+niti njihove redove naziva. Zatim prati novi koridor 6,5 jedinica istočno od
+nepromijenjene linije 8 (x=748,25). Time zaobilazi cijeli postojeći terminalni
+skup na Zapruđu, ne samo središte kružića: minimalni zaslonski disk u kadru
+cijele mreže te naziv i neprozirni čip linije 14 pri čitljivim i kiosk skalama.
+Regresije mjere stvarne operacije postojećeg renderera bez preglednika.
+Kružići dopune vezani su uz vlastitu liniju,
+ne šire toleranciju pridruživanja susjednim potezima. Granice ostaju 65 KB
+nekomprimirano / 20 KB gzip; dopunjeni artefakt mjeri 59.354 / 10.879 bajtova.
 
 **Smještaj vozila.** Integrator izlaže postojeći indeks staze `Drawn.path` i luk
 `Drawn.s`, poslije vlastitog ograničenja reda vozila. Ni plan, ni brzina, ni
@@ -316,11 +356,14 @@ po pojavljivanju stajališta na stazi, ne po samom nazivu; lokalne višestruke
 projekcije istog perona sažimaju se, stvarni kasniji prolazak ostaje zaseban.
 Između dvaju susjednih podudarnih stajališta interpolira se luk nacrtane linije;
 preskočene stanice daju ravnu spojnicu bez tangente. Prije prvog i poslije
-zadnjeg podudarnog stajališta položaj se zadržava na kraju. Predznak smjera
-dolazi iz tablice, nikad iz `direction_id`. Nema bočnog pomaka po smjeru.
+zadnjeg podudarnog stajališta položaj se zadržava na kraju, osim ako posluženi
+popis izričito nastavlja na nenacrtano stajalište: tada vozilo ostaje samo na
+geografskoj karti, ne lijepi se na lažno okretište. Predznak smjera dolazi iz
+tablice, nikad iz `direction_id`. Nema bočnog pomaka po smjeru.
 Autobusi, slobodna ravnina i staze s manje od dva podudarna stajališta nisu
-iscrtani. Za ugrađenu mrežu 133 od 141 staze ima smještaj; osam kratkih ili
-spremišnih staza linija 1, 14 i 15 ima na nacrtu manje od dva podudarna stajališta.
+iscrtani. U feedu 000399 smještaj imaju 114 od 120 nepetljastih staza;
+šest kratkih ili spremišnih staza ima manje od dva podudarna stajališta i
+imenovano je u izuzećima, bez novih izuzeća za 8 ili 35.
 Svaka monotona dionica provjerava se zasebno, pa povratni prolazak ostaje
 valjan umjesto da se briše drugi dio staze.
 
@@ -428,8 +471,8 @@ naziv prekidača je stalan, a stanje nosi `aria-checked`. Odabir je preferencija
 (`kajima:line-focus:v1`, zadano uključeno) i ne napušta uređaj.
 
 **Tablica boja.** `scripts/zet-schema.mjs` uz shemu emitira i `app/src/data/zet-line-colours.json`:
-jedna boja po liniji, izvučena iz ZET-ova kartografskog djela (19 linija, s istom oznakom `feedVersion`
-kao mreža i shema). Boja nije identifikator -- linije 5 i 9 dijele istu, a četiri noćne istu tamnoplavu --
+jedna boja po liniji, iz ZET-ova kartografskog djela i dokumentirane dopune (20 linija na feedu 000399, s istom oznakom `feedVersion`
+kao mreža i shema). Dopuna zadržava postojeću noćnu plavu za 35. Boja nije identifikator -- linije 5 i 9 dijele istu, a pet noćnih istu tamnoplavu --
 pa se koristi samo za crtanje (linija u fokusu, čipovi okretišta), nikad za prepoznavanje linije.
 
 ### Autobusi: predaja

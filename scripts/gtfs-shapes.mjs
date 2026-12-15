@@ -57,7 +57,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
-import { compareRouteIds, extractEntry, localFileDataOffset, parseCsv, readZipEntries } from './gtfs-routes.mjs';
+import { buildRoutesIndex, compareRouteIds, extractEntry, feedVersionFromZip, localFileDataOffset, parseCsv, readZipEntries } from './gtfs-routes.mjs';
 
 export const GTFS_URL = 'https://www.zet.hr/gtfs-scheduled/latest';
 export const OUTPUT_PATH = 'app/public/data/zet-network.json';
@@ -1306,21 +1306,9 @@ function columnIndexer(header, fileName) {
   };
 }
 
-export function parseRoutesTxt(rows) {
-  if (rows.length === 0) throw new Error('routes.txt is empty');
-  const col = columnIndexer(rows[0], 'routes.txt');
-  const idIdx = col('route_id');
-  const shortIdx = col('route_short_name');
-  const typeIdx = col('route_type');
-  const map = new Map();
-  for (const r of rows.slice(1)) {
-    const id = (r[idIdx] ?? '').trim();
-    if (id === '') continue;
-    const type = Number(r[typeIdx]);
-    if (!Number.isInteger(type)) throw new Error(`route ${id} has a non-integer route_type "${r[typeIdx]}"`);
-    map.set(id, { short: (r[shortIdx] ?? '').trim(), type });
-  }
-  return map;
+export function parseRoutesTxt(rows, { feedVersion } = {}) {
+  const routes = buildRoutesIndex(rows, { feedVersion, requiredNameColumns: ['route_short_name'] });
+  return new Map(Object.entries(routes).map(([id, { shortName, type }]) => [id, { short: shortName, type }]));
 }
 
 /** trips.txt: which route each shape belongs to (first trip wins, no shape is
@@ -1491,14 +1479,6 @@ export function parseStopsTxt(rows) {
     .filter((s) => s.id !== '' && Number.isFinite(s.lat) && Number.isFinite(s.lon));
 }
 
-function feedInfoField(rows, field) {
-  if (rows.length < 2) return null;
-  const idx = rows[0].indexOf(field);
-  if (idx === -1) return null;
-  const v = (rows[1][idx] ?? '').trim();
-  return v === '' ? null : v;
-}
-
 // ---------------------------------------------------------------------------
 // stop_times.txt: 92 MB uncompressed, never held in memory as one string.
 // Streamed as inflate -> line reader, once, keeping two things: every trip's
@@ -1643,7 +1623,19 @@ export async function buildNetwork(zipBuf, opts = {}) {
   };
   const textOf = (name) => new TextDecoder('utf-8').decode(extractEntry(zipBuf, findEntry(name)));
 
-  const routesMeta = parseRoutesTxt(parseCsv(textOf('routes.txt')));
+  let archiveFeedVersion = null;
+  try {
+    archiveFeedVersion = feedVersionFromZip(zipBuf, entries);
+  } catch {
+    // feed_info.txt is optional in GTFS; fall through to fallbackMtime.
+  }
+  const feedVersion = archiveFeedVersion ?? fallbackMtime;
+  if (!feedVersion) {
+    throw new Error('No feedVersion available: feed_info.txt lacks feed_version and no fallback mtime was supplied');
+  }
+
+  // Only the version declared by the archive can activate metadata corrections.
+  const routesMeta = parseRoutesTxt(parseCsv(textOf('routes.txt')), { feedVersion: archiveFeedVersion });
   const rawShapesByShapeId = parseShapesTxt(parseCsv(textOf('shapes.txt')));
   const invalidShapes = repeatedSequences(rawShapesByShapeId);
   for (const id of invalidShapes.keys()) rawShapesByShapeId.delete(id);
@@ -1657,17 +1649,6 @@ export async function buildNetwork(zipBuf, opts = {}) {
     log(`Shape ${shapeId} dropped: ${invalidShapes.get(shapeId)} of its shape_pt_sequence values repeat, so it is no polyline; its trips are built as trips without a shape_id`);
   }
   for (const m of movedStops) log(`Stop ${m.id} "${m.name}" placed at ${m.to[1]},${m.to[0]} by ${OVERRIDES_PATH} (the feed says ${m.from[1]},${m.from[0]}): ${m.reason}`);
-
-  let feedVersion = fallbackMtime;
-  try {
-    const fv = feedInfoField(parseCsv(textOf('feed_info.txt')), 'feed_version');
-    if (fv) feedVersion = fv;
-  } catch {
-    // feed_info.txt is optional in GTFS; fall through to fallbackMtime.
-  }
-  if (!feedVersion) {
-    throw new Error('No feedVersion available: feed_info.txt lacks feed_version and no fallback mtime was supplied');
-  }
 
   const isTramRoute = (routeId) => routesMeta.get(routeId)?.type === 0;
   const shapelessTramTrips = new Set([...shapelessTrips].filter(([, t]) => isTramRoute(t.route)).map(([id]) => id));

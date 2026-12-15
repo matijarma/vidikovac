@@ -219,16 +219,25 @@ const FULL_OVERRIDES = {
   servedGaps: [{ path: 'T2_shape', stop: 'S_close', reason: 'Test: T2 calls at a platform a kilometre off its rails.' }],
 };
 
-function makeFullZip(opts: { withFeedInfo?: boolean; stopTimes?: string } = {}): Uint8Array {
+function makeFullZip(opts: { withFeedInfo?: boolean; feedVersion?: string; routes?: string; trips?: string; stopTimes?: string } = {}): Uint8Array {
   const files: ZipInput[] = [
-    { name: 'routes.txt', data: ROUTES_TXT, method: 8 },
-    { name: 'trips.txt', data: TRIPS_TXT, method: 8 },
+    { name: 'routes.txt', data: opts.routes ?? ROUTES_TXT, method: 8 },
+    { name: 'trips.txt', data: opts.trips ?? TRIPS_TXT, method: 8 },
     { name: 'shapes.txt', data: SHAPES_TXT, method: 8 },
     { name: 'stops.txt', data: STOPS_TXT, method: 8 },
     { name: 'stop_times.txt', data: opts.stopTimes ?? STOP_TIMES_TXT, method: 8 },
   ];
-  if (opts.withFeedInfo !== false) files.push({ name: 'feed_info.txt', data: FEED_INFO_TXT, method: 8 });
+  if (opts.withFeedInfo !== false) files.push({ name: 'feed_info.txt', data: FEED_INFO_TXT.replace('000123', opts.feedVersion ?? '000123'), method: 8 });
   return makeZip(files);
+}
+
+function extensionNetworkZip(feedVersion?: string) {
+  return makeFullZip({
+    withFeedInfo: feedVersion !== undefined,
+    feedVersion,
+    routes: ROUTES_TXT.replace('B2,0,"102","Bus sto dva",,3', '35,0,"35","Kvatern.trg - Hrelić",,3'),
+    trips: TRIPS_TXT.replace('B2,wd,b2_trip_1,,,0,,B2_shape', '35,wd,b2_trip_1,Hrelić,,0,,B2_shape'),
+  });
 }
 
 // Shapes come in as integer units (1e-5 deg); near ORIGIN one y unit is
@@ -285,6 +294,22 @@ describe('the rail graph', () => {
 });
 
 describe('buildNetwork', () => {
+  it.each([
+    ['000399', 0],
+    ['000398', 3],
+    [undefined, 3],
+  ] as const)('builds route 35 with the normalized mode for archive feed %s', async (feedVersion, type) => {
+    const net = await buildNetwork(extensionNetworkZip(feedVersion), { fallbackMtime: '000399', diagramBusCount: 0, overrides: FULL_OVERRIDES });
+    expect(routesOf(net).find((r: any) => r.id === '35')).toMatchObject({ short: '35', type });
+    const shape = shapesOf(net).find((s: any) => s.route === '35');
+    if (type === 0) {
+      expect(shape).toMatchObject({ dir: 0, d: [] });
+      expect(shape.e.length).toBeGreaterThan(0);
+    } else {
+      expect(shape).toMatchObject({ dir: -1, e: [] });
+    }
+  });
+
   it('cuts a synthetic feed into the version 3 artefact: trams on the graph, buses as polylines, stops at exact arcs and terminal flags, a synthetic path through its stops, a served list per path, a decodable superset, and it refuses a path it cannot route', async () => {
     const net = await buildNetwork(makeFullZip(), { diagramBusCount: 1, overrides: FULL_OVERRIDES });
     expect(net.version).toBe(3);

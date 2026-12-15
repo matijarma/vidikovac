@@ -303,14 +303,16 @@ export function buildComparisonSeries(comparison: Comparison = SNIMKA_COMPARISON
 
 // ---- the routes (per line, every five minutes) ----------------------------------
 
-const ZET_ROUTES = JSON.parse(readFileSync(join(ROOT, 'app/src/data/zet-routes.json'), 'utf8')) as Record<string, { shortName: string; longName: string; type: 0 | 3 }>;
+// The frozen catalogue matches the September fixture's original route source.
+// Keep its route universe and modes independent of later timetable updates.
+const SEPTEMBER_ROUTES = JSON.parse(readFileSync(join(ROOT, 'test/fixtures/golden/twin/zet-routes.json'), 'utf8')) as Record<string, { shortName: string; type: 0 | 3 }>;
 /** The 19 tram ids, the three strike buses and ten more bus lines: the fixture's route list, in file order. */
 export const FIXTURE_ROUTES: RoutesFile['routes'] = ((): RoutesFile['routes'] => {
-  const ids = Object.keys(ZET_ROUTES);
-  const trams = ids.filter((id) => ZET_ROUTES[id]!.type === 0);
+  const ids = Object.keys(SEPTEMBER_ROUTES);
+  const trams = ids.filter((id) => SEPTEMBER_ROUTES[id]!.type === 0);
   const strikeBuses = ['228', '116', '217'];
-  const moreBuses = ids.filter((id) => ZET_ROUTES[id]!.type === 3 && !strikeBuses.includes(id)).slice(0, 10);
-  return [...trams, ...strikeBuses, ...moreBuses].map((id) => ({ id, shortName: ZET_ROUTES[id]!.shortName, type: ZET_ROUTES[id]!.type }));
+  const moreBuses = ids.filter((id) => SEPTEMBER_ROUTES[id]!.type === 3 && !strikeBuses.includes(id)).slice(0, 10);
+  return [...trams, ...strikeBuses, ...moreBuses].map((id) => ({ id, shortName: SEPTEMBER_ROUTES[id]!.shortName, type: SEPTEMBER_ROUTES[id]!.type }));
 })();
 const NIGHT_TRAMS = new Set(['31', '32', '33', '34']);
 const STRIKE_BUSES_FROM_TUESDAY = new Set(['228', '116', '217']);

@@ -58,6 +58,15 @@ describe('searchTransport', () => {
     expect(trg.stops.map((s) => s.name)).toContain('Kvaternikov trg');
     expect(searchTransport('trg bana', routes, STOPS).stops.map((s) => s.name)).toEqual(['Trg bana Jelačića']);
   });
+  it.each(['Hrelić', 'hrelic'])('finds line 8 by its new destination %s', (query) => {
+    const hits = searchTransport(query, routes, STOPS);
+    expect(hits.routes.map((r) => r.short)).toContain('8');
+  });
+  it('classifies line 35 as a tram, keeping a real bus and an unknown route distinct', () => {
+    expect(searchTransport('35', routes, STOPS).routes[0]).toMatchObject({ id: '35', short: '35', type: 0 });
+    expect(routeEntry('101').type).toBe(3);
+    expect(routeEntry('E2E35').type).toBe(-1);
+  });
   it('answers nothing for an empty or unmatched query', () => {
     expect(searchTransport('   ', routes, STOPS)).toEqual({ routes: [], stops: [] });
     expect(searchTransport('xyzzy', routes, STOPS)).toEqual({ routes: [], stops: [] });

@@ -166,8 +166,11 @@ export function compareRouteIds(a, b) {
 }
 
 /** routes.txt rows (header first) -> { [route_id]: { shortName, longName, type } }, keys sorted.
+ * Builders that don't use route names can accept feeds without those columns.
+ * @param {string[][]} rows
+ * @param {{ feedVersion?: string | null; requiredNameColumns?: string[] }} [options]
  * @returns {Record<string, { shortName: string, longName: string, type: number }>} */
-export function buildRoutesIndex(rows) {
+export function buildRoutesIndex(rows, { feedVersion, requiredNameColumns = ['route_short_name', 'route_long_name'] } = {}) {
   if (rows.length === 0) throw new Error('routes.txt is empty');
   const header = rows[0];
   const column = (name) => {
@@ -176,34 +179,62 @@ export function buildRoutesIndex(rows) {
     return i;
   };
   const idIdx = column('route_id');
-  const shortIdx = column('route_short_name');
-  const longIdx = column('route_long_name');
+  for (const name of requiredNameColumns) column(name);
+  const shortIdx = header.indexOf('route_short_name');
+  const longIdx = header.indexOf('route_long_name');
   const typeIdx = column('route_type');
-  const unsorted = {};
+  const unsorted = new Map();
   for (const r of rows.slice(1)) {
     const id = (r[idIdx] ?? '').trim();
     if (id === '') continue;
-    const type = Number(r[typeIdx]);
-    if (!Number.isInteger(type)) throw new Error(`route ${id} has a non-integer route_type "${r[typeIdx]}"`);
-    unsorted[id] = {
-      shortName: (r[shortIdx] ?? '').trim(),
-      longName: (r[longIdx] ?? '').trim(),
-      type,
-    };
+    const rawType = r[typeIdx];
+    let type = Number(rawType);
+    if (!rawType?.trim() || !Number.isInteger(type)) throw new Error(`route ${id} has a non-integer route_type "${rawType}"`);
+    let longName = (r[longIdx] ?? '').trim();
+    // ZET's 10 Dec 2026 Hrelić extension (https://www.zet.hr/default.aspx?id=10246):
+    // feed 000399 still names 8's old endpoint and lists night tram 35 as a bus.
+    // Match only the verified input fields; leave other feeds and trip headsigns alone.
+    if (feedVersion === '000399') {
+      if (id === '8' && r[longIdx] === 'Mihaljevac-Zapruđe') longName = 'Mihaljevac-Hrelić';
+      if (id === '35') {
+        if (rawType === '3') type = 0;
+        // Use the full timetable name: the dotted abbreviation reads as a link in accessible summaries.
+        if (r[longIdx] === 'Kvatern.trg - Hrelić') longName = 'Kvaternikov trg-Hrelić';
+      }
+    }
+    unsorted.set(id, { shortName: (r[shortIdx] ?? '').trim(), longName, type });
   }
-  const sorted = {};
-  for (const key of Object.keys(unsorted).sort(compareRouteIds)) sorted[key] = unsorted[key];
-  return sorted;
+  // Define route IDs as own properties, including a literal "__proto__".
+  return Object.fromEntries([...unsorted].sort(([a], [b]) => compareRouteIds(a, b)));
 }
 
-export function routesFromZip(buf) {
-  const entries = readZipEntries(buf);
-  const routes = entries.find((e) => e.name === 'routes.txt' || e.name.endsWith('/routes.txt'));
+function routesEntryOf(entries) {
+  return entries.find((e) => e.name === 'routes.txt' || e.name.endsWith('/routes.txt'));
+}
+
+/** The version declared alongside the selected routes.txt, or null if absent. */
+export function feedVersionFromZip(buf, entries = readZipEntries(buf)) {
+  const routes = routesEntryOf(entries);
+  if (!routes) return null;
+  const directory = routes.name.slice(0, routes.name.lastIndexOf('/') + 1);
+  const entry = entries.find((e) => e.name === `${directory}feed_info.txt`);
+  if (!entry) return null;
+  const rows = parseCsv(new TextDecoder('utf-8').decode(extractEntry(buf, entry)));
+  const idx = rows[0]?.indexOf('feed_version') ?? -1;
+  return idx === -1 ? null : (rows[1]?.[idx] ?? '').trim() || null;
+}
+
+/**
+ * @param {Uint8Array} buf
+ * @param {{ entries?: ZipEntry[]; requiredNameColumns?: string[] }} [options]
+ */
+export function routesFromZip(buf, { entries = readZipEntries(buf), requiredNameColumns } = {}) {
+  const routes = routesEntryOf(entries);
   if (!routes) {
     throw new Error(`routes.txt not in archive (entries: ${entries.map((e) => e.name).join(', ')})`);
   }
   const text = new TextDecoder('utf-8').decode(extractEntry(buf, routes));
-  return buildRoutesIndex(parseCsv(text));
+  return buildRoutesIndex(parseCsv(text), { feedVersion: feedVersionFromZip(buf, entries), requiredNameColumns });
 }
 
 export async function main({

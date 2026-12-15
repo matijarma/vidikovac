@@ -1,8 +1,12 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Locator } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
+import type { ModuleSnapshot } from '../worker/feed/schema';
 import { FIXTURE_NOW } from '../test/feed/fixture-contexts';
 import { appReady, experienceSnapshots, fixtureUrl, installExperienceFixture } from './experience-fixtures';
-import { coincidentTramSnapshot, denseTramSnapshot, schemaSnapshot, TWO_TRAM_PATH_ROUTE, twoTramSnapshot } from './schema-fixtures';
+import {
+  coincidentTramSnapshot, denseTramSnapshot, HRELIC_RUN_SECONDS, HRELIC_STOPS, hrelicExtensionFixture,
+  schemaSnapshot, TWO_TRAM_PATH_ROUTE, twoTramSnapshot,
+} from './schema-fixtures';
 
 test('the transport switch draws moving trams on the SVG diagram and restores the city map', async ({ page }) => {
   const snapshots = await experienceSnapshots();
@@ -172,6 +176,151 @@ test('dense schema keeps all 180 vehicles at full-network fit', async ({ page })
   await page.keyboard.press('ArrowRight');
   await expect(page.getByTestId('transport-detail')).toBeVisible();
 });
+
+for (const route of ['8', '35'] as const) for (const outbound of [true, false]) {
+  test(`line ${route} moves ${outbound ? 'towards' : 'away from'} Kamenarka on the Hrelić extension`, async ({ page }) => {
+    const fixture = hrelicExtensionFixture(route, outbound);
+    expect(fixture.night).toBe(route === '35');
+    const app = await installExperienceFixture(page, await experienceSnapshots());
+    // Stamp at first receipt, not before app startup. Return the same dated
+    // plan on subsequent polls so a refresh cannot move the tram backwards.
+    let extension: ModuleSnapshot | undefined;
+    await page.route('**/api/data/zet-rt', (request) => request.fulfill({ json: extension ??= fixture.snapshot(app.now()) }));
+    await page.addInitScript(() => localStorage.setItem('kajima:map-mode:v1', 'schema'));
+    await page.goto(fixtureUrl('', 'layer=u-pokretu'));
+    const diagram = page.getByTestId('schema-map');
+    const canvas = page.getByTestId('schema-vehicles');
+    const rails = page.getByTestId('schema-routes');
+    await expect(diagram).toHaveAttribute('data-markers', '1');
+    await expect(diagram).toHaveAttribute('data-labels', 'false');
+    const vehicleList = diagram.getByTestId('vehicle-list');
+    const accessibleTram = vehicleList.locator(`button[data-vehicle="vehicle:hrelic-${route}"]`);
+    await expect(accessibleTram).toContainText(`smjer ${fixture.headsign}`);
+    if (route === '35' && outbound) await expect(vehicleList.getByRole('button', { includeHidden: true })).toHaveCount(1);
+
+    // Exactly one moving mark. Measure its actual ink, not frame counts or
+    // image changes that could be caused by fading a stationary marker.
+    const before = await singleMarkCentre(canvas);
+    await page.clock.runFor(8_000);
+    const after = await singleMarkCentre(canvas);
+    const advance = (after.x - before.x) * fixture.course.x + (after.y - before.y) * fixture.course.y;
+    expect(advance, 'the tram advances along the extension in its own direction').toBeGreaterThan(1);
+
+    await canvas.focus();
+    await page.keyboard.press('ArrowRight');
+    const title = page.getByTestId('vehicle-title');
+    await expect(title.locator('[data-kind=tram]')).toHaveText(route);
+    await expect(diagram).toHaveAttribute('data-markers', '1');
+    await expect(accessibleTram).toHaveAttribute('aria-pressed', 'true');
+    await expect(title.locator('[data-kind=bus]')).toHaveCount(0);
+    await expect(page.getByTestId('vehicle-direction')).toHaveText(`Smjer ${fixture.headsign}`);
+    if (!outbound) return;
+
+    await expect(page.getByTestId('vehicle-next-stop')).toContainText('Kamenarka');
+    const arrivedAt = Date.parse(extension!.sourceUpdatedAt!) + (HRELIC_RUN_SECONDS + 4) * 1000;
+    await page.clock.runFor(Math.max(200, arrivedAt - await page.evaluate(() => Date.now())));
+
+    await page.getByTestId('transport-search').fill(route === '8' ? 'Hrelić' : route);
+    await page.getByTestId('transport-results').locator(`[data-action=select-route][data-id="${route}"]`).click();
+    const routeTitle = page.getByTestId('route-title');
+    await expect(routeTitle.locator('[data-kind=tram]')).toHaveText(route);
+    await expect(routeTitle).toContainText(route === '8' ? /Mihaljevac\s*[-–]\s*Hrelić/ : /Kvaternikov trg\s*[-–]\s*Hrelić/);
+    const focus = page.getByTestId('line-focus');
+    // The device's default is line focus on. Measure the paint change when
+    // switching back on from the all-lines state, with the route still selected.
+    await expect(focus).toHaveAttribute('aria-checked', 'true');
+    await focus.click();
+    await expect(focus).toHaveAttribute('aria-checked', 'false');
+    const allLines = await rails.evaluate((c: HTMLCanvasElement) => c.toDataURL());
+    await focus.click();
+    await expect(focus).toHaveAttribute('aria-checked', 'true');
+    await expect.poll(() => rails.evaluate((c: HTMLCanvasElement) => c.toDataURL())).not.toBe(allLines);
+
+    await page.getByTestId('toggle-stops').click();
+    const stops = page.getByTestId('route-stops');
+    const names = await stops.getByRole('button').allTextContents();
+    const extensionNames = [...new Set(names.map((name) => name.trim()).filter((name) => HRELIC_STOPS.some((s) => s === name)))];
+    if (extensionNames[0] === 'Kamenarka') extensionNames.reverse();
+    expect(extensionNames).toEqual([...HRELIC_STOPS]);
+    await collectCanvasText(rails);
+    await stops.getByRole('button', { name: /\bKamenarka$/ }).first().click();
+    await expect(page.getByTestId('stop-title')).toHaveText('Kamenarka');
+    // Fit the actual stop, not the vehicle: a tram still clamped at Zapruđe
+    // must fail the proximity check even if the canvas draws it somewhere.
+    await page.getByTestId('transport-detail').locator('[data-action=fit-selection]').click();
+    await expect(diagram).toHaveAttribute('data-labels', 'true');
+    await expect(diagram).toHaveAttribute('data-markers', '1');
+    const isTerminal = ({ text }: { text: string }): boolean => /\bKamenarka\b/i.test(text);
+    await expect.poll(async () => (await visibleCanvasText(rails)).some(isTerminal), {
+      message: 'Kamenarka is painted inside the uncovered map',
+    }).toBe(true);
+    const mark = await singleMarkCentre(canvas);
+    const words = await visibleCanvasText(rails);
+    const terminal = words.find(isTerminal)!;
+    expect(words.some(({ text, x, y }) => /Hrelić/i.test(text) && Math.abs(x - terminal.x) < 50
+      && Math.abs(y - terminal.y) < 40), 'Hrelić is the destination branding at Kamenarka').toBe(true);
+    expect(Math.abs(terminal.x - mark.x), 'the vehicle arrives at the terminal, not Zapruđe').toBeLessThan(30);
+    expect(terminal.y - mark.y).toBeGreaterThan(0);
+    expect(terminal.y - mark.y).toBeLessThan(55);
+    for (const short of ['8', '35']) {
+      expect(words.some(({ text, x, y }) => text === short && Math.abs(x - terminal.x) < 50
+        && y > terminal.y && y - terminal.y < 65), `number ${short} is printed at the Kamenarka terminal`).toBe(true);
+    }
+    if (route === '35') {
+      await page.getByTestId('transport-search').fill('101');
+      await page.getByTestId('transport-results').locator('[data-action=select-route][data-id="101"]').click();
+      const bus = page.getByTestId('route-vehicles').locator('button[data-id="vehicle:hrelic-bus"]');
+      await expect(bus.locator('[data-kind=bus]')).toHaveText('101');
+      await expect(bus.locator('[data-kind=tram]')).toHaveCount(0);
+    }
+    expect(app.forbidden).toEqual([]);
+  });
+}
+
+/** Centre of the single painted mark, in CSS pixels. */
+async function singleMarkCentre(canvas: Locator): Promise<{ x: number; y: number }> {
+  return canvas.evaluate((c: HTMLCanvasElement) => {
+    const rgba = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data;
+    let sx = 0, sy = 0, weight = 0;
+    for (let i = 3; i < rgba.length; i += 4) {
+      const alpha = rgba[i]!;
+      if (!alpha) continue;
+      const pixel = (i - 3) / 4;
+      sx += (pixel % c.width) * alpha;
+      sy += Math.floor(pixel / c.width) * alpha;
+      weight += alpha;
+    }
+    if (!weight) throw new Error('The extension vehicle layer has no painted mark');
+    const rect = c.getBoundingClientRect();
+    return { x: sx / weight * rect.width / c.width, y: sy / weight * rect.height / c.height };
+  });
+}
+
+type TextCanvas = HTMLCanvasElement & { testText: { text: string; x: number; y: number }[] };
+
+/** Observe text passed to the real canvas on its next paint; no app test hooks. */
+async function collectCanvasText(canvas: Locator): Promise<void> {
+  await canvas.evaluate((c: TextCanvas) => {
+    const ctx = c.getContext('2d')!;
+    const fillText = ctx.fillText.bind(ctx), clearRect = ctx.clearRect.bind(ctx);
+    c.testText = [];
+    ctx.clearRect = (...args) => { c.testText.length = 0; clearRect(...args); };
+    ctx.fillText = (text, x, y, maxWidth) => {
+      c.testText.push({ text, x, y });
+      if (maxWidth === undefined) fillText(text, x, y);
+      else fillText(text, x, y, maxWidth);
+    };
+  });
+}
+
+function visibleCanvasText(canvas: Locator): Promise<TextCanvas['testText']> {
+  return canvas.evaluate((c: TextCanvas) => {
+    const rect = c.getBoundingClientRect();
+    const covered = parseFloat((c.closest<HTMLElement>('.schema-map')?.style.getPropertyValue('--schema-bottom-pad') || '0'));
+    return c.testText.map(({ text, x, y }) => ({ text, x: x * rect.width / c.width, y: y * rect.height / c.height }))
+      .filter(({ x, y }) => x > 0 && x < rect.width && y > 0 && y < rect.height - covered);
+  });
+}
 
 for (const fallback of [false, true]) test(`overlapping trams open a dismissible chooser at maximum zoom (${fallback ? 'fallback' : 'native'})`, async ({ page }) => {
   const snapshots = await experienceSnapshots();

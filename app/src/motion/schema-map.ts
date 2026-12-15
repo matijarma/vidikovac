@@ -52,7 +52,9 @@ const CROWDED_ZOOM_STEP = 2;
 let cachedArtwork: unknown;
 async function loadArtwork(signal: AbortSignal): Promise<unknown> {
   if (cachedArtwork) return cachedArtwork;
-  const response = await fetch('/data/zet-schema.json', { signal });
+  // Artwork can change without a new GTFS feed version. Ask past the worker's
+  // stale-while-revalidate cache on first load; its offline fallback still applies.
+  const response = await fetch('/data/zet-schema.json', { signal, cache: 'reload' });
   if (!response.ok) throw new Error(`Schema HTTP ${response.status}`);
   const raw: unknown = await response.json();
   decodeSchema(raw); // never memoise a malformed or obsolete payload
@@ -114,6 +116,7 @@ export function createSchemaMap(options: CityMapOptions, deps: SchemaMapDeps = {
   let listMembership = '';
   let lastViewport = '';
   let pendingFit: 'city' | 'selection' | 'stop' | null = null;
+  let fitRevision = 0;
   const onSelectionKey = (event: KeyboardEvent): void => {
     if (!interactive || event.key !== 'Escape' || !selection || selection.kind === 'vehicle') return;
     event.preventDefault();
@@ -162,6 +165,7 @@ export function createSchemaMap(options: CityMapOptions, deps: SchemaMapDeps = {
     if (route !== focusedPainted) paintStatic(route);
   }
   function endFollow(): void {
+    fitRevision++; // manual camera input wins over a pending fit
     following = null;
     syncFocus();
     options.onUserMove?.(null);
@@ -379,22 +383,41 @@ export function createSchemaMap(options: CityMapOptions, deps: SchemaMapDeps = {
     if (at) centreOn(at, PREVIEW_LABEL_SCALE);
     else pan.fit();
   }
-  function fit(target: 'city' | 'selection' | 'stop'): void {
-    if (!pan) { pendingFit = target; return; }
-    if (!interactive) { fitPreview(); return; }
+  function applyFit(target: 'city' | 'selection' | 'stop', view: PanZoom, requested: MapSelection | null): void {
     const selected = target === 'stop' ? screenStop()
-      : selection?.kind === 'stop' ? stopForId(selection.id)
-      : selection?.kind === 'vehicle' ? (() => { const v = lastDrawn.find(v => v.id === selection!.id); return v ? placeVehicle(v) : null; })()
+      : requested?.kind === 'stop' ? stopForId(requested.id)
+      : requested?.kind === 'vehicle' ? (() => { const v = lastDrawn.find(v => v.id === requested.id); return v ? placeVehicle(v) : null; })()
       : null;
-    if (target !== 'city' && selected) centreOn(selected, Math.max(pan.snapshot().scale, LABEL_MIN_PX_PER_UNIT));
-    else if (target === 'selection' && selection?.kind === 'route') {
-      const line = schema?.lines.find(l => l.route === selection!.id);
+    if (selected) centreOn(selected, Math.max(view.snapshot().scale, LABEL_MIN_PX_PER_UNIT));
+    else if (requested?.kind === 'route') {
+      const line = schema?.lines.find(l => l.route === requested.id);
       if (line) {
         const xs = line.pts.map(p => p.x), ys = line.pts.map(p => p.y);
-        pan.fit();
+        view.fit();
         centreOn({ x: (Math.min(...xs) + Math.max(...xs)) / 2, y: (Math.min(...ys) + Math.max(...ys)) / 2 }, LABEL_MIN_PX_PER_UNIT);
       }
-    } else pan.fit();
+    } else view.fit();
+  }
+
+  function fit(target: 'city' | 'selection' | 'stop'): void {
+    const revision = ++fitRevision;
+    if (!pan) { pendingFit = target; return; }
+    if (!interactive) { fitPreview(); return; }
+    const requested = target === 'selection' ? selection : null;
+    const before = pan.snapshot();
+    applyFit(target, pan, requested);
+    // The desktop host renders its detail after asking for the fit. Reuse
+    // that explicit fit once against changed bounds after layout; subsequent
+    // resizes still preserve the camera rather than repeating this fit.
+    queueMicrotask(() => {
+      if (destroyed || !pan || fitRevision !== revision) return;
+      if (target === 'selection' && (selection?.kind !== requested?.kind || selection?.id !== requested?.id)) return;
+      const { width, height } = vehicleCanvas.getBoundingClientRect();
+      if (!width || !height || (width === before.width && height === before.height)) return;
+      const viewport = pan.snapshot();
+      if (width !== viewport.width || height !== viewport.height) resize();
+      applyFit(target, pan, requested);
+    });
   }
   function select(next: MapSelection | null, move = false): void {
     chooser?.close();
@@ -538,6 +561,7 @@ export function createSchemaMap(options: CityMapOptions, deps: SchemaMapDeps = {
     selection: () => selection,
     follow(target) {
       if (destroyed) return;
+      if (target && target !== following) fitRevision++;
       following = target;
       if (lineFocus !== null && typeof target === 'string') select({ kind: 'vehicle', id: target });
       else syncFocus();

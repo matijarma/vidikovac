@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { createInflateRaw } from 'node:zlib';
 import { Readable } from 'node:stream';
 import { createInterface } from 'node:readline';
-import { readZipEntries, extractEntry, parseCsv, localFileDataOffset } from './gtfs-routes.mjs';
+import { readZipEntries, extractEntry, parseCsv, localFileDataOffset, routesFromZip } from './gtfs-routes.mjs';
 import { parseGtfsTime } from './gtfs-trips.mjs';
 export async function buildObservationTimetable(zip, feedVersion) {
   const entries = readZipEntries(zip),
@@ -20,11 +20,7 @@ export async function buildObservationTimetable(zip, feedVersion) {
       .map((r) => Object.fromEntries(rows[0].map((h, i) => [h, r[i] ?? ''])));
   };
   const date = (s) => `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
-  const routes = new Set(
-    records('routes.txt')
-      .filter((r) => r.route_type === '0')
-      .map((r) => r.route_id),
-  );
+  const routes = routesFromZip(zip, { entries, requiredNameColumns: [] });
   const services = {},
     trips = {};
   for (const r of records('calendar.txt'))
@@ -41,7 +37,7 @@ export async function buildObservationTimetable(zip, feedVersion) {
     s.exceptions[date(r.date)] = r.exception_type === '1';
   }
   for (const r of records('trips.txt'))
-    if (routes.has(r.route_id)) trips[r.trip_id] = { service: r.service_id, stops: [] };
+    if (routes[r.route_id]?.type === 0) trips[r.trip_id] = { service: r.service_id, stops: [] };
   const e = entry('stop_times.txt');
   if (!e) throw new Error('missing stop_times');
   const start = localFileDataOffset(zip, e),

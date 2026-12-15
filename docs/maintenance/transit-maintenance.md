@@ -4,6 +4,16 @@
 
 `scripts/transit-maintenance.py` runs from a frozen copy and never touches a working checkout. It uses the Python standard library and the existing `git`, `node`/`npm`, `cfa` and `gh` CLIs. The sections on release 0 and the gates for feed 000398 describe the historical rollout, not instructions for starting or switching today's publisher.
 
+## Builder 4: Sarajevska tram extension
+
+Builder 4 corrects the verified feed `000399` metadata for line 8 (Mihaljevac–Hrelić) and night tram 35, and incorporates the authored schematic extension. The source archive itself is unchanged. All motion assets, the observation timetable, departure shards and the release manifest must be rebuilt together; a route-table-only patch is not a valid release.
+
+**Coordinated cutover:** Before builder 4 reaches `main`, pause the maintenance timer, let any active run finish and resolve any pending activation. Do not start a manual maintenance run during the version change. Land the reviewed builder and matching runner sources together, then reinstall the frozen runner from that reviewed `main` using the installation procedure below. The installer starts the timer with `--enable`, so confirm the new runner's `BUILDER_VERSION` matches `scripts/transit-builder-version.json` on `main` before enabling it.
+
+If the frozen v3 runner reached candidate validation with builder 4, it rejects the candidate with `candidate-builder-version` and blocks that `(archive SHA-256, base tree)` in `failed.json`. Reinstalling the runner does not clear the block. With the versions matched and no other run active, use the newly installed frozen runner and the existing state directory with `--retry-failed` for one deliberate retry. This bypasses only the fingerprint block, not the build or activation gates.
+
+A locally built candidate is not published: stage and verify all its immutable objects before activating its manifest through the existing gated publisher. Do not deploy a newly generated manifest alone.
+
 ## What one run does
 
 0. **Resume.** If `inflight.json` records a pushed activation, the run finishes that activation first, through the same gates a fresh activation uses (step 7). It builds nothing new in that run.

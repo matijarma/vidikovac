@@ -8,10 +8,12 @@ import { createDefaultI18n } from '../../app/src/i18n/create-default-i18n';
 import hr from '../../app/src/i18n/hr.json';
 import type { VehicleInfo } from '../../app/src/map/city-map';
 import { decodeNetwork } from '../../shared/motion/network';
-import { fullestShape } from '../../app/src/transport/catalogue';
+import { decodeTripIndex } from '../../shared/motion/trips';
+import { fullestShape, routeEntry } from '../../app/src/transport/catalogue';
 import type { ArrivalRow, ArrivalsStatus } from '../../shared/city/arrivals';
 import { parsePrometnice } from '../../worker/feed/modules/prometnice';
-import { closureDetailMarkup, departureRow, stopDetailMarkup } from '../../app/src/transport/view';
+import { closureDetailMarkup, departureRow, routeDetailMarkup, stopDetailMarkup, vehicleDetailMarkup } from '../../app/src/transport/view';
+import { createIntegrator } from '../../app/src/motion/integrator';
 import { closureItems, countByRoute, headingFromBearing, runningRoutes, terminusName, depotVia, vehicleAhead, vehicleDirection, vehiclesAtStop, vehiclesOfModes, vehiclesOnRoute, zetNotices } from '../../app/src/transport/detail';
 
 const i18n = createDefaultI18n('hr');
@@ -32,6 +34,51 @@ describe('what runs now', () => {
     expect(vehiclesOnRoute(FLEET, '6').map((x) => x.id)).toEqual(['a', 'b']);
     expect(vehiclesAtStop(FLEET, { id: 's', ids: ['s'], name: 'S', lon: 0, lat: 0, routes: ['11', '109'] }).map((x) => x.id)).toEqual(['c', 'd']);
     expect([...countByRoute(FLEET)]).toEqual([['6', 2], ['11', 1], ['109', 1]]);
+  });
+});
+
+describe('the Hrelić extension', () => {
+  const net = decodeNetwork(JSON.parse(readFileSync(resolve(import.meta.dirname, '../../app/public/data/zet-network.json'), 'utf8')));
+
+  it('shows Mihaljevac–Hrelić as line 8’s endpoints, not the intermediate stop Zapruđe', () => {
+    const html = routeDetailMarkup(i18n, {
+      route: routeEntry('8'), vehicles: [], directions: new Map(), delay: undefined,
+      stops: [], stopsStatus: 'loading', stopsOpen: false, lineFocus: null,
+    });
+    expect(html).toMatch(/<span>Mihaljevac\s*[-–]\s*Hrelić<\/span><\/h3>/);
+  });
+
+  it.each([
+    ['Mihaljevac', 'Kamenarka', 'Hrelić'],
+    ['Kamenarka', 'Mihaljevac', 'Mihaljevac'],
+  ])('preserves the actual line 8 headsign from %s to %s', (first, last, headsign) => {
+    const trips = decodeTripIndex(JSON.parse(readFileSync(resolve(import.meta.dirname, '../../app/public/data/zet-trips.json'), 'utf8')));
+    const names = new Map(net.stops.map((stop) => [stop.id, stop.name]));
+    const pattern = trips.patterns.find((p) => p.route === '8' && names.get(p.stops[0]!) === first && names.get(p.stops.at(-1)!) === last);
+    expect(pattern?.headsign).toBe(headsign);
+    expect(vehicleDirection(i18n, net, v('8', '8', 0, { headsign: pattern?.headsign }))).toBe(`smjer ${headsign}`);
+  });
+
+  it('uses a numbered tram badge for line 35 before the network loads', () => {
+    const html = routeDetailMarkup(i18n, {
+      route: routeEntry('35'), vehicles: [], directions: new Map(), delay: undefined,
+      stops: [], stopsStatus: 'loading', stopsOpen: false, lineFocus: null,
+    });
+    expect(html).toMatch(/data-kind="tram"[^>]*>35<\/span>/);
+  });
+
+  it('uses the loaded network’s route types for vehicle badges, leaving real buses and unknown routes alone', () => {
+    const model = createIntegrator(net);
+    const at = ROLLING_COPY_AT;
+    // No wire type: this specifically exercises the graph's own route metadata.
+    model.update(['35', '101', 'E2E35'].map((routeId) => ({ id: routeId, routeId, lon: 15.97, lat: 45.81, at, confidence: .9 })), at);
+    const fleet = new Map(model.step(at).map((p) => [p.id, p]));
+    for (const [id, type, kind] of [['35', 0, 'tram'], ['101', 3, 'bus'], ['E2E35', -1, 'other']] as const) {
+      const pin = fleet.get(id)!;
+      expect.soft(pin.type, `line ${id}`).toBe(type);
+      const html = vehicleDetailMarkup(i18n, { vehicle: v(id, pin.routeId, pin.type), route: routeEntry(id), direction: 'smjer nepoznat', delay: undefined, following: false, lineFocus: null });
+      expect.soft(html).toMatch(new RegExp(`data-kind="${kind}"[^>]*>${id}</span>`));
+    }
   });
 });
 

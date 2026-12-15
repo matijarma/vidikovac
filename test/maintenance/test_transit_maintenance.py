@@ -571,6 +571,10 @@ class PureDecisions(unittest.TestCase):
         rolling = {**deployed, 'validUntil': NOW + dt.timedelta(days=7) - dt.timedelta(minutes=1)}
         self.assertEqual(tm.rebuild_reason(rolling, ZIP_SHA, NOW), 'horizon')
 
+    def test_rebuilds_pre_extension_release_even_when_source_and_horizon_are_current(self):
+        deployed = {'builderVersion': 3, 'sourceZipSha256': ZIP_SHA, 'validUntil': NOW + dt.timedelta(days=8)}
+        self.assertEqual(tm.rebuild_reason(deployed, ZIP_SHA, NOW), 'builder-changed')
+
     def test_coverage_is_read_from_the_shards_not_the_calendar(self):
         manifest = json.loads(DEPLOYED_BYTES)
         manifest['departures']['validUntil'] = tm.iso(NOW + dt.timedelta(days=3))

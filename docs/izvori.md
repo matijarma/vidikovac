@@ -89,35 +89,43 @@ Indeks ulica za polje „Adresa ili stajalište” na javnom zaslonu (`app/publi
 | Skup | Izvor | Osnova i ograničenje | Izvedeni artefakt | Atribucija |
 |---|---|---|---|---|
 | Nacrt mreže tramvajskih linija | ZET, izvorni `zet-zagreb-tram-lines-map.svg` u repozitoriju | Izvorno ZET-ovo kartografsko djelo. Datoteka ne navodi posebnu dozvolu; Otvorena dozvola za GTFS ne proglašava se automatski dozvolom za nacrt. Potvrda osnove ponovne uporabe / obavijest ZET-u ostaje vlasnički zadatak uz M2. | `scripts/zet-schema.mjs` → `app/public/data/zet-schema.json`; ponovno iscrtane polilinije, stajališta i nazivi, bez logotipa, zaglavlja i legende; izvorni SVG nije javna imovina aplikacije | Shema linija prema nacrtu ZET-a; prikaz geometrije i naziva prilagođen aplikaciji Kaj ima?. |
-| Tablica boja linija | isti nacrt: boje poteza i brojčanih oznaka u `zet-zagreb-tram-lines-map.svg` | Ista osnova i ista ograničenja kao redak iznad. Boja nije identifikator linije: linije 5 i 9 dijele istu, a četiri noćne istu tamnoplavu, pa tablica služi samo za crtanje (linija u fokusu, čipovi okretišta), nikad za prepoznavanje linije. | ista gradnja, `scripts/zet-schema.mjs` → `app/src/data/zet-line-colours.json` (19 linija, uz `feedVersion` koji se mora slagati s mrežom i shemom); izvedeno iz nacrta, ne prepisano ručno | Boje linija prema nacrtu ZET-a. |
+| Dopuna sheme 8/35 od 10. prosinca 2026. | [ZET-ova objava otvorenja](https://www.zet.hr/default.aspx?id=10246), [vozni red 8](https://www.zet.hr/UserDocsImages/Tramvajske%20linije%20-%20vozni%20red/8%20od%2010%2012%2026.pdf?vel=133286), [vozni red 35](https://www.zet.hr/UserDocsImages/Tramvajske%20linije%20-%20vozni%20red/35.pdf?vel=127996) | Izvori potvrđuju uslugu i redoslijed stvarnih stajališta; stranica i PDF-ovi nisu izvor autorskih koordinata dopune. Hrelić je odredišna oznaka, Kamenarka stvarno krajnje stajalište. Povijesni SVG ostaje nepromijenjen. | `scripts/zet-schema-extensions.json` → ista gradnja i isti runtime format verzije 1; nova sidra po liniji, nastavak 8 i cijeli potez 35 od Kvaternikova trga, proširena visina stranice | Autorska prilagodba sheme prema službenim ZET-ovim voznim redovima, na osnovi povijesnog nacrta. |
+| Tablica boja linija | isti nacrt: boje poteza i brojčanih oznaka u `zet-zagreb-tram-lines-map.svg`; dopuna za 35 koristi istu noćnu plavu | Ista osnova i ista ograničenja kao redci iznad. Boja nije identifikator linije: linije 5 i 9 dijele istu, a pet noćnih istu tamnoplavu, pa tablica služi samo za crtanje (linija u fokusu, čipovi okretišta), nikad za prepoznavanje linije. | ista gradnja, `scripts/zet-schema.mjs` → `app/src/data/zet-line-colours.json` (20 linija na normaliziranom feedu 000399, uz `feedVersion` koji se mora slagati s mrežom i shemom); izvodi se iz objedinjenih poteza | Boje linija prema nacrtu ZET-a i dokumentiranoj dopuni. |
 
 Nacrt je povijesna shema, a ne tvrdnja o današnjim privremenim trasama.
 Spajanje sa stajalištima i identitetom linija provjerava se prema ugrađenom
-GTFS-u; imenovane razlike stoje u `scripts/zet-schema-overrides.json`, bez
-izmišljenih lokacija za stanice kojih u nacrtu nema. Koraci osvježavanja su
+GTFS-u; imenovane razlike stoje u `scripts/zet-schema-overrides.json`. Autorska
+dopuna `scripts/zet-schema-extensions.json` izričito razlikuje službeno potvrđeni
+redoslijed stajališta od shematskih, negeografskih koordinata. Dopuna nosi datum
+primjene i izvore, ne izmišljene brojčane oznake iz SVG-a. Izvorna identifikacija
+poteza i svi testovi projekcije, pokrivenosti, veličine i verzija ostaju obavezni.
+Ukrajinska, Murati, Kamenarka i Držićeva-petlja više nisu izuzeta stajališta;
+nepovezana autobusna i spremišna izuzeća ostaju. Kanonski naziv `Kamenarka`
+prikazuje se kao `Kamenarka/Hrelić`. Koraci osvježavanja su
 `npm run build:network` (mrežni artefakt **verzije 3**: graf pruge s čvorovima na
 križanjima, sintetička staza za svaki tramvajski uzorak, posluženi popis
 stajališta i `graphHash`), `npm run build:trips`, zatim `npm run build:schema`
 (shema i, uz shemu, tablica boja `app/src/data/zet-line-colours.json`).
-Verzije mreže, indeksa i sheme moraju se slagati; provjera artefakta i svake od
-141 staze dio je testova (133 ih se smješta na nacrt; osam kratkih ili spremišnih staza linija 1, 14 i 15
-ima na nacrtu manje od dva podudarna stajališta). Uz njih artefakt nosi 66 okretišnih petlji
-(staze `loop:`); vozilo koje vozi petljom shema crta na kolutu okretišta. Iznimka su petlje kojima ZET-ov nacrt
-linije ne prikazuje ni jedan ni drugi kraj: petlje od Mandlove do Ravnica na sedam linija koje ne voze
-Ravnice, spremišne petlje od Ljubljanice do Selske na osam linija i tri okretanja na okretištu druge linije
-(linija 5 na Žitnjaku, 12 na Savskom mostu, 14 na Črnomercu); vozilo na takvoj petlji
-shema ne crta, a na karti ostaje. Shema se poslužuje statički pod `/data/`, ne kroz
+Verzije mreže, indeksa i sheme moraju se slagati; provjera artefakta i svake staze
+dio je testova. Na feedu 000399 smještaj imaju 114 od 120 nepetljastih staza;
+šest kratkih ili spremišnih staza ima manje od dva podudarna stajališta i
+imenovano izuzeće. Uz njih artefakt nosi 60 okretišnih petlji (`loop:`): 46 se
+crta na vlastitom kolutu okretišta, a 14 nema ni jedan kraj na potezu svoje
+linije (`loop-undrawn`), pa vozilo ostaje samo na geografskoj karti. Novi broj
+linije sam po sebi ne daje ni način prijevoza ni izuzeće od tih provjera. Shema se poslužuje statički pod `/data/`, ne kroz
 Worker i ne kao novi skup pod `/open`.
 
 ### Ručne i građevne dopune uz ZET-ove artefakte
 
-Tri datoteke nisu izvor podataka nego imenovane odluke uz gradnju i uz motor.
-Nijedna datoteka ne nosi tuđe podatke, pa datoteke nemaju licencu ni atribuciju osim atribucije koja već
-stoji uz ZET-ov GTFS i nacrt.
+Ove datoteke nose imenovane odluke uz gradnju i uz motor, ne zasebne prometne
+feedove. Dopuna sheme navodi službene izvore za trasu i stajališta, ali njezine
+koordinate autorski su raspored. Primjenjuju se atribucija i ograničenja već
+navedena uz ZET-ov GTFS, nacrt i dopunu; ne pripisuje im se nova dozvola.
 
 | Datoteka | Tko je održava | Što nosi |
 |---|---|---|
 | `scripts/zet-schema-overrides.json` | razvoj, uz gradnju sheme | imenovane razlike između povijesnog nacrta i ugrađenog GTFS-a: krajnje stanice, aliasi naziva, staze bez smještaja na nacrt. |
+| `scripts/zet-schema-extensions.json` | razvoj, uz gradnju sheme | autorski potezi 8/35, sidra kružića i oznake; datum 2026-12-10, službeni izvori, nastavak postojećeg poteza nasuprot izričito novom potezu. Svaka promjena usluge traži provjeru prema normaliziranom feedu; izostala ili dodatna tramvajska ruta ruši gradnju. |
 | `scripts/gtfs-shapes-overrides.json` | razvoj, uz `npm run build:network` | `unreachableStops` (peron uzorka bez oblika dalje od 60 m od svake nacrtane tračnice), `servedGaps` (isto pravilo za perone vožnji s oblikom) i `longLegs` (hop sintetičke staze koji i nakon čvorenja križanja ide preko dvostruke zračne linije i još 500 m dulje); na feedu 000396 ta su tri popisa prazna. Bez unosa gradnja **pada**: takav je slučaj u pravilu kriva koordinata ili nedostajući čvor, a ne ruta. `stopPositions` postavlja perone kojima feed daje očito kriv položaj: feed 000396 smješta dva tramvajska perona Kvaternikova trga (236_10 i 236_13) izvan Hrvatske, pa oni ostaju na položajima iz feeda 000395. `connectors` (petnaest) dodaju skretanje koje nijedan oblik ne crta jer jedan kolosijek završava nekoliko metara od mjesta gdje drugi počinje: vrh okretišne petlje na Mihaljevcu (14,66 m), spoj od 1,36 m u petlji linije 12 u Dubravi i dvanaest okretišnih spojeva, ravnih ili s jednom međutočkom (`via`) i najviše 300 m dugih, od kraja dolaznog oblika do početka odlaznog ondje gdje oblici stanu prije petlje koju tramvaj stvarno vozi (Borongaj, Črnomerec s dva perona, Gračansko dolje, Ljubljanica, Prečko, Savišće, Savski most, Sopot, Park Maksimir, Žitnjak i dno petlje na Mihaljevcu za liniju 15); svaki se unos mjeri snimljenim očitanjima od 21. rujna 2026. Odlukom 25 (23. rujna 2026.) na feedu 000395 dodani su i spoj na Glavnom kolodvoru za linije 6 i 9 (6,79 m), skretanje na Trgu dr. F. Tuđmana za liniju 1 (36 m), bez kojeg se staze linije 1 nisu mogle provesti do Zapadnog kolodvora, i prijelaz na Kvaternikovu trgu; feed 000396 crta oblike za te vožnje, pa su ta tri unosa uklonjena. U drugom krugu (24. rujna 2026.) dodan je spoj okretišne petlje na Zapruđu za liniju 14 (128 m, s međutočkom na stajanju istočno od nacrtanih tračnica), po snimljenim vožnjama od 21. rujna 2026. Spoj koji ne pogodi nijedan čvor ili je dulji od 300 m ruši gradnju. Svaki unos nosi razlog s mjerom. |
 | `app/public/data/stop-dwell-overrides.json` | **vlasnik**, izravno u repozitoriju | ručna tablica zadržavanja po peronu (`stop`, neobavezni `route`, `defaultSec`, neobavezni `pin`, obavezni `reason`). Imovina koja se objavljuje: blizanac dohvaća tablicu s `/data/stop-dwell-overrides.json`, pa između izmjene i onoga što planer čita nema koraka gradnje. Početna tablica nosi dvadeset tramvajskih okretišta na 60 s s razlogom „terminus layover placeholder — owner to adjust” (pogađa 61 tramvajski peron i nijedno autobusno ugibalište). Neispravan redak ruši učitavanje cijele datoteke i vidi se na `/stats`; upute su u `docs/history/kaj-verification.md`. |
 

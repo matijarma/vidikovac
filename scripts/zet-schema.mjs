@@ -247,7 +247,7 @@ export function identifyLines(art, routes, overrides = {}) {
       throw new Error(`Route ${route.route}: unresolved stroke (${scored.length} candidates). ${JSON.stringify(candidates.map(l => ({ colour: l.colour, at: l.pts[0], votes: art.badges.filter(b => projectLine(l.pts, b.centre).d <= 3).map(b => b.text) })))}`);
     }
     const line = scored[0]; claimed.add(line.id);
-    result.push({ route: route.route, night: Number(route.route) >= 30, colour: line.colour, width: line.width, pts: line.pts, stops: [], evidence: { votes: line.votes, termini: route.termini } });
+    result.push({ route: route.route, night: Number(route.route) >= 30, colour: line.colour, width: line.width, pts: line.pts, stops: [], evidence: { source: 'svg', votes: line.votes, termini: route.termini } });
   }
   if (claimed.size !== art.lines.length) throw new Error(`Unassigned strokes: ${art.lines.filter(l => !claimed.has(l.id)).map(l => `${l.colour} at ${l.pts[0]}`).join('; ')}`);
   return result;
@@ -302,14 +302,113 @@ function wireLabel(label) {
   return { text, rows: text.includes('\n') ? 2 : 1, x: round(label.x), y: round(label.y), rot: Math.round(label.rot * 1e6) / 1e6, anchor: label.anchor };
 }
 
-export function buildSchema(art, net, routes, overrides, builtAt) {
-  const lines = identifyLines(art, routes, overrides), groups = circleGroups(art);
+/** Authored geometry is not SVG evidence. Validate it independently, then run
+ *  the same projection and runtime path checks over the combined diagram.
+ *  Route anchors are explicit so a parallel/crossing stroke cannot silently
+ *  acquire a stop from another corridor. All numbers are original page units. */
+function prepareSupplement(art, net, routes, overrides, supplement) {
+  const ids = routes.map(r => r.route), trams = [...net.routes].filter(([, r]) => r.type === 0).map(([id]) => id);
+  if (new Set(ids).size !== ids.length || ids.length !== trams.length || trams.some(id => !ids.includes(id))) {
+    throw new Error('Route coverage must equal the normalized feed tram-route set');
+  }
+  if (!supplement) return { lines: identifyLines(art, routes, overrides), box: art.box, routes: [], stops: [] };
+  const fail = message => { throw new Error(`Schema supplement: ${message}`); };
+  const text = v => typeof v === 'string' && v.trim().length > 0;
+  if (supplement.version !== 1 || !/^\d{4}-\d{2}-\d{2}$/.test(supplement.effectiveFrom ?? '')
+    || !text(supplement.note) || !Array.isArray(supplement.sources) || !supplement.sources.length
+    || supplement.sources.some(s => !text(s) || !s.startsWith('https://'))) fail('invalid provenance / sources');
+  const box = supplement.box;
+  if (!Array.isArray(box) || box.length !== 2 || box.some((n, i) => !Number.isFinite(n) || n < art.box[i])) fail('invalid page box');
+  const validPoint = p => Array.isArray(p) && p.length === 2 && p.every((n, i) => Number.isFinite(n) && n >= 0 && n <= box[i]);
+  if (!Array.isArray(supplement.routes) || !Array.isArray(supplement.stops)) fail('routes and stops must be arrays');
+  const seen = new Set(), names = new Set(net.stops.filter(s => s.onEdge?.length).map(s => s.name));
+  const allowed = new Set((overrides.unmapped ?? []).map(s => typeof s === 'string' ? s : s.name));
+  for (const r of supplement.routes) {
+    if (!ids.includes(r.route)) fail(`unknown authored route ${r.route}`);
+    if (seen.has(r.route)) fail(`duplicate authored route ${r.route}`);
+    seen.add(r.route);
+    if (!['extend', 'new'].includes(r.kind)) fail(`invalid route kind ${r.route}`);
+    if (!Array.isArray(r.pts) || r.pts.length < 2 || r.pts.some(p => !validPoint(p))) fail(`invalid geometry points on ${r.route}`);
+    if (r.pts.some((p, i) => i && distance(p, r.pts[i - 1]) < .01)) fail(`zero length geometry on ${r.route}`);
+    if (r.kind === 'new' && (typeof r.night !== 'boolean' || !/^#[0-9a-f]{6}$/i.test(r.colour ?? '') || !Number.isFinite(r.width) || r.width <= 0)) fail(`invalid new route style ${r.route}`);
+    if (!Array.isArray(r.stops) || r.stops.length < 2) fail(`missing stop anchors on ${r.route}`);
+    let previous = -Infinity;
+    const stopNames = new Set();
+    for (const stop of r.stops) {
+      if (!names.has(stop.name) || allowed.has(stop.name)) fail(`unknown or excluded canonical stop ${stop.name}`);
+      if (stopNames.has(stop.name)) fail(`duplicate stop anchor ${stop.name} on ${r.route}`);
+      stopNames.add(stop.name);
+      if (!validPoint(stop.point)) fail(`invalid anchor point ${stop.name}`);
+      const hit = projectLine(r.pts, stop.point);
+      if (hit.d > .02) fail(`off-stroke anchor ${stop.name} on ${r.route}`);
+      if (round(hit.u) <= previous) fail(`non-monotone stop anchors on ${r.route}`);
+      previous = round(hit.u);
+    }
+    if (distance(r.stops[0].point, r.pts[0]) > .02 || distance(r.stops.at(-1).point, r.pts.at(-1)) > .02) fail(`endpoint anchors missing on ${r.route}`);
+    if (r.kind === 'new') {
+      // A newly authored simple line has one ordered occurrence per name.
+      // Increasing coordinates alone do not prove that the NAMES are in feed
+      // order. Check actual served stops, not nearby geometric associations
+      // (a depot approach can pass a platform twice without serving it).
+      // Existing SVG circuits and terminus loops retain their own validation.
+      const order = new Map(r.stops.map((stop, i) => [stop.name, i]));
+      let compared = false;
+      for (const path of net.paths ?? []) {
+        if (path.route !== r.route || path.direction === -1) continue;
+        const sequence = (path.served ?? []).map(s => order.get(net.stops[s.stop]?.name)).filter(i => i !== undefined);
+        let sign = 0;
+        for (let i = 1; i < sequence.length; i++) {
+          const step = Math.sign(sequence[i] - sequence[i - 1]);
+          if (!step) continue; // Adjacent platforms of one named stop.
+          if (sign && sign !== step) fail(`authored route ${r.route} contradicts feed itinerary ${path.id}`);
+          sign = step;
+          compared = true;
+        }
+      }
+      if (!compared) fail(`authored route ${r.route} has no feed itinerary evidence`);
+    }
+  }
+  const stopNames = new Set();
+  for (const stop of supplement.stops) {
+    if (!names.has(stop.name) || allowed.has(stop.name)) fail(`unknown or excluded canonical stop ${stop.name}`);
+    if (stopNames.has(stop.name)) fail(`duplicate authored stop ${stop.name}`);
+    stopNames.add(stop.name);
+    if (!supplement.routes.some(r => r.stops.some(s => s.name === stop.name))) fail(`unanchored stop label ${stop.name}`);
+    const l = stop.label;
+    if (typeof stop.terminal !== 'boolean' || !Number.isFinite(stop.r) || stop.r <= 0 || !l || !text(l.text)
+      || !validPoint([l.x, l.y]) || !Number.isFinite(l.rot) || !['start', 'end'].includes(l.anchor)
+      || ![1, 2].includes(l.rows) || l.rows !== l.text.split('\n').length) fail(`invalid stop label ${stop.name}`);
+    if (art.labels.some(l => matchStopName(stop.name, l.text))) fail(`authored stop ${stop.name} already has an SVG label`);
+  }
+  const authored = new Set(supplement.routes.filter(r => r.kind === 'new').map(r => r.route));
+  // identifyLines still requires every original SVG stroke to be claimed once.
+  const lines = identifyLines(art, routes.filter(r => !authored.has(r.route)), overrides);
+  const provenance = { effectiveFrom: supplement.effectiveFrom, sources: supplement.sources, note: supplement.note };
+  for (const r of supplement.routes) {
+    if (r.kind === 'new') {
+      lines.push({ route: r.route, night: r.night, colour: r.colour, width: r.width, pts: r.pts.map(p => p.map(round)), stops: [],
+        evidence: { source: 'authored', ...provenance, termini: routes.find(route => route.route === r.route).termini } });
+    } else {
+      const line = lines.find(l => l.route === r.route);
+      if (!line || distance(line.pts.at(-1), r.pts[0]) > .01) fail(`extension junction must equal SVG endpoint for ${r.route}`);
+      line.pts = [...line.pts, ...r.pts.slice(1).map(p => p.map(round))];
+      line.evidence.extension = provenance;
+    }
+  }
+  lines.sort((a, b) => ids.indexOf(a.route) - ids.indexOf(b.route));
+  return { lines, box, routes: supplement.routes, stops: supplement.stops };
+}
+
+export function buildSchema(art, net, routes, overrides, builtAt, extensions) {
+  const supplement = prepareSupplement(art, net, routes, overrides, extensions);
+  const { lines } = supplement, groups = circleGroups(art);
   const names = [...new Set(net.stops.filter(s => s.onEdge?.length).map(s => s.name))].sort((a, b) => a.localeCompare(b, 'hr'));
+  const authoredNames = new Set(supplement.stops.map(s => s.name));
   const stops = [], assigned = [], missing = [], conflicts = [];
   const usedLabels = new Set(), matchedGroups = new Map();
   const allow = new Set((overrides.unmapped ?? []).map(s => typeof s === 'string' ? s : s.name));
   for (const name of [...names, ...Object.keys(overrides.artworkStops ?? {})]) {
-    if (allow.has(name)) continue;
+    if (allow.has(name) || authoredNames.has(name)) continue;
     const anchor = overrides.labelAnchors?.[name] ?? overrides.artworkStops?.[name], target = overrides.aliases?.[name] ?? name;
     let labels = art.labels.filter(l => matchStopName(target, l.text));
     if (anchor) {
@@ -371,8 +470,29 @@ export function buildSchema(art, net, routes, overrides, builtAt) {
       assigned.push({ ...record, group: match.group, extra: true });
     }
   }
+  // Keep original circle groups and named disambiguations intact. Authored
+  // anchors join those canonical names as route-scoped groups before projection,
+  // rather than widening the proximity radius or manufacturing SVG glyphs.
+  for (const stop of supplement.stops) {
+    const anchors = supplement.routes.flatMap(r => r.stops.filter(s => s.name === stop.name));
+    stops.push({ name: stop.name, x: round(anchors.reduce((sum, a) => sum + a.point[0], 0) / anchors.length),
+      y: round(anchors.reduce((sum, a) => sum + a.point[1], 0) / anchors.length), r: stop.r, half: null,
+      terminal: stop.terminal, label: wireLabel(stop.label) });
+  }
+  for (const route of supplement.routes) {
+    for (const anchor of route.stops) {
+      const wire = stops.find(s => s.name === anchor.name);
+      if (!wire) throw new Error(`Authored anchor ${anchor.name} has no canonical label`);
+      const [x, y] = anchor.point;
+      const group = { id: groups.length, x, y, members: [{ x, y, r: wire.r, half: null, terminal: wire.terminal }] };
+      groups.push(group);
+      matchedGroups.set(group.id, anchor.name);
+      assigned.push({ name: anchor.name, group, label: wire.label, wire, route: route.route });
+    }
+  }
   for (const line of lines) {
     for (const record of assigned) {
+      if (record.route ? record.route !== line.route : line.evidence.source === 'authored') continue;
       const hits = record.group.members.map(c => ({ c, hit: projectLine(line.pts, [c.x, c.y]) })).sort((a, b) => a.hit.d - b.hit.d);
       const own = hits.find(h => h.hit.d <= 2.5);
       // A corridor group's span is evidence, not a blanket proximity radius:
@@ -394,7 +514,7 @@ export function buildSchema(art, net, routes, overrides, builtAt) {
     unassignedGroups: groups.filter(g => !matchedGroups.has(g.id)).map(g => ({ at: [round(g.x), round(g.y)], circles: g.members.length })),
   };
   const schema = { version: 1, source: 'zet-zagreb-tram-lines-map.svg', builtAt, feedVersion: net.feedVersion,
-    box: art.box, lines: lines.map(({ evidence, ...line }) => line), stops, water: art.water.map(({ fill, ...w }) => w) };
+    box: supplement.box, lines: lines.map(({ evidence, ...line }) => line), stops, water: art.water.map(({ fill, ...w }) => w) };
   return { schema, report };
 }
 
@@ -406,10 +526,10 @@ async function loadShared(file) {
 }
 
 async function inputs() {
-  const [svg, overrideText, networkText, tripsText, metaText] = await Promise.all([
-    'zet-zagreb-tram-lines-map.svg', 'scripts/zet-schema-overrides.json', 'app/public/data/zet-network.json', 'app/public/data/zet-trips.json', 'app/src/motion/network-meta.ts',
+  const [svg, overrideText, networkText, tripsText, metaText, extensionText] = await Promise.all([
+    'zet-zagreb-tram-lines-map.svg', 'scripts/zet-schema-overrides.json', 'app/public/data/zet-network.json', 'app/public/data/zet-trips.json', 'app/src/motion/network-meta.ts', 'scripts/zet-schema-extensions.json',
   ].map(f => readFile(resolve(ROOT, f), 'utf8')));
-  const overrides = JSON.parse(overrideText), rawNet = JSON.parse(networkText), trips = JSON.parse(tripsText);
+  const overrides = JSON.parse(overrideText), rawNet = JSON.parse(networkText), trips = JSON.parse(tripsText), extensions = JSON.parse(extensionText);
   const feed = metaText.match(/FEED_VERSION\s*=\s*["']([^"']+)/)?.[1];
   if (rawNet.feedVersion !== feed || trips.feedVersion !== feed) throw new Error(`Feed mismatch: meta ${feed}, network ${rawNet.feedVersion}, trips ${trips.feedVersion}`);
   const { decodeNetwork } = await loadShared('shared/motion/network.ts');
@@ -424,7 +544,7 @@ async function inputs() {
     }
     return { route, termini: [...new Set(termini.filter(Boolean))] };
   }).sort((a, b) => Number(a.route) - Number(b.route));
-  return { svg, overrides, rawNet, net, routes };
+  return { svg, overrides, extensions, rawNet, net, routes };
 }
 
 export async function main(argv = process.argv.slice(2)) {
@@ -441,7 +561,7 @@ export async function main(argv = process.argv.slice(2)) {
   }
   // Derive the date from the committed network input, not the wall clock:
   // two runs over identical source bytes must produce identical bytes.
-  const { schema, report } = buildSchema(art, input.net, input.routes, input.overrides, input.rawNet.builtAt);
+  const { schema, report } = buildSchema(art, input.net, input.routes, input.overrides, input.rawNet.builtAt, input.extensions);
   const { decodeSchema, matchSchemaPath } = await loadShared('shared/motion/schema.ts');
   const decoded = decodeSchema(schema);
   report.paths = input.net.paths.map((path, i) => {
@@ -464,6 +584,7 @@ export async function main(argv = process.argv.slice(2)) {
     return { id: path.id, matched: match.stops.length, source: match.sourceStops, legs: match.legs.map(l => l.sign), excluded: match.placeable ? null : exemption };
   });
   const text = JSON.stringify(schema) + '\n';
+  if (Buffer.byteLength(text) >= 65_000 || gzipSync(text).byteLength >= 20_000) throw new Error('Schema exceeds 65 KB raw / 20 KB gzip budget');
   // The city map's line focus paints a route in the colour ZET prints it in
   // (F5). The strokes that colour comes from are identified right here, so the
   // table is written by the same run rather than kept by hand: one feed, one
@@ -488,7 +609,11 @@ export async function main(argv = process.argv.slice(2)) {
   const undrawn = loops.filter(p => p.excluded === 'loop-undrawn');
   if (argv.includes('--verbose')) console.log(JSON.stringify(report, null, 2));
   else {
-    for (const line of report.lines) console.log(`Line ${line.route.padStart(2)} ${line.colour}: ${line.votes.filter(v => v === line.route).length} badge votes, ${line.circles} stops, projected [${line.projected.join(', ')}], GTFS termini [${line.termini.join(' / ')}]`);
+    for (const line of report.lines) {
+      const evidence = line.source === 'authored' ? `authored, effective ${line.effectiveFrom}`
+        : `${line.votes.filter(v => v === line.route).length} SVG badge votes${line.extension ? ` + authored extension effective ${line.extension.effectiveFrom}` : ''}`;
+      console.log(`Line ${line.route.padStart(2)} ${line.colour}: ${evidence}, ${line.circles} stops, projected [${line.projected.join(', ')}], GTFS termini [${line.termini.join(' / ')}]`);
+    }
     console.log(`${report.matched}/${report.names} feed names matched; ${report.allowlisted.length} explicitly absent [${report.allowlisted.join(', ')}]; ${report.artworkOnly.length} artwork-only labels retained; ${report.unassignedGroups.length} unresolved groups.`);
     const excluded = report.paths.filter(p => p.excluded && !loops.includes(p));
     console.log(`${report.paths.filter(p => !p.excluded).length}/${report.paths.length - loops.length} paths placeable with strictly monotone legs; exclusions [${excluded.map(p => p.id).join(', ')}]; ${loops.length - undrawn.length} of ${loops.length} terminus loops drawn at a terminus circle. Full coverage: --verbose.`);

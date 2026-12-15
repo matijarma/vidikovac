@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import GtfsRealtimeBindings from 'gtfs-realtime-bindings';
 import { TEASER_BOX_CENTRE, TEASER_BOX_HALF_M, ZET_RT_URL, delayWords, fetchZetRt, inTeaserBox, parseZetRt, routeLabel } from '../../worker/feed/modules/zet-rt';
 import type { FeedPayload } from '../../worker/feed/payload';
 
@@ -96,6 +97,28 @@ describe('parseZetRt', () => {
   it('returns nothing for an empty feed rather than throwing', () => {
     expect(parseZetRt(new Uint8Array(0), {}).items).toEqual([]);
   });
+});
+
+it('publishes the extension destination and tram mode from the shipped table without loading a network', async () => {
+  const routeIds = ['8', '35', '101', '999999'];
+  const synthetic = GtfsRealtimeBindings.transit_realtime.FeedMessage.encode({
+    header: { gtfsRealtimeVersion: '1.0' },
+    entity: routeIds.map((routeId) => ({
+      id: routeId,
+      vehicle: { trip: { routeId }, position: { latitude: 45.77, longitude: 16.01 } },
+    })),
+  }).finish();
+  const payload = await fetchZetRt({
+    now: () => new Date('2026-12-15T12:00:00Z'),
+    fetch: async () => new Response(new Uint8Array(synthetic)),
+  });
+  const pin = (routeId: string) => payload.items.find((item) => item.id === `vehicle:${routeId}`);
+  expect.soft(pin('8')?.title).toMatch(/^8 Mihaljevac\s*[-–]\s*Hrelić$/);
+  expect.soft(pin('35')?.title).toMatch(/^35 Kvaternikov trg\s*[-–]\s*Hrelić$/);
+  expect.soft(pin('35')?.data).toMatchObject({ routeId: '35', routeShortName: '35', routeType: 0 });
+  expect(pin('101')?.data).toMatchObject({ routeId: '101', routeType: 3 });
+  expect(pin('999999')?.data).toMatchObject({ routeId: '999999' });
+  expect(pin('999999')?.data).not.toHaveProperty('routeType');
 });
 
 // R-P1: teaserSubset keeps the vehicles "inside that box" around the

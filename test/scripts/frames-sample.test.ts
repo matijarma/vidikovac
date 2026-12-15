@@ -313,6 +313,21 @@ describe('frames-sample README regeneration', () => {
     expect(await readFile(join(out, 'README.md'), 'utf8')).toBe(readme);
   }, 20_000);
 
+  it('--readme-only uses the cut’s tram IDs for statistics even after a route changes mode', async () => {
+    const routesPath = join(root, 'routes.json');
+    const out = join(root, 'sample');
+    const sample = (argv: string[]) => main({ argv, routesPath, tripsPath, networkPath, log: () => {} });
+    await writeFile(routesPath, JSON.stringify({ 6: { type: 0 }, 13: { type: 0 }, 99: { type: 0 } }));
+    await sample([input, '--from', '151500', '--to', '151500', '--out', out, '--keep-alerts']);
+    const readme = await readFile(join(out, 'README.md'), 'utf8');
+
+    await writeFile(routesPath, JSON.stringify({ 6: { type: 0 }, 13: { type: 3 }, 35: { type: 0 } }));
+    expect(await sample(['--readme-only', out])).toMatchObject({
+      tramRoutes: ['6', '13', '99'], vehicles: 2, trips: 2, tripReports: 2, tripUpdatesPerFrame: 1,
+    });
+    expect(await readFile(join(out, 'README.md'), 'utf8')).toBe(readme);
+  });
+
   it('refuses mixed cutting flags, recordings paths and a symlinked README in readme-only mode', async () => {
     expect(() => parseArgs(['--readme-only', input, '--out', 'sample'])).toThrow(SampleRefusal);
     await expect(run(['--readme-only', join(root, 'recordings', 'sample')])).rejects.toThrow(/recordings\//);
