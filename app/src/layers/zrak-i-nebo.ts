@@ -12,6 +12,7 @@
 // is text, and the only figures are the range bars, the sun path, the radar
 // image and the quake radar (plan "Vrijeme").
 import type { FeedItem, ModuleSnapshot } from '../../../worker/feed/schema';
+import { weatherObservationAt, weatherSnapshotAt } from '../../../shared/city/weather-freshness';
 import { actionButton, section, sectionHead, signRow, type Tone } from '../experience/blocks';
 import { isActiveWarning } from '../experience/safety-state';
 import { listState, provenanceBlock, stateBlock, statusBadge } from '../experience/status';
@@ -133,8 +134,9 @@ function durationText(i18n: I18n, minutes: number): string {
 }
 
 /** "Maksimir · izmjereno 13:00", with the source's state word when it is not live. */
-function observed(i18n: I18n, o: FeedItem, snapshot: ModuleSnapshot | undefined, error?: string): string {
-  const line = [o.title, o.at ? i18n.t('weather.observedAt', { time: zagrebTime(o.at) }) : i18n.t('time.unknown')].filter(Boolean).join(' · ');
+function observed(i18n: I18n, o: FeedItem, snapshot: ModuleSnapshot, error?: string): string {
+  const at = weatherObservationAt(snapshot);
+  const line = [o.title, at ? i18n.t('weather.observedAt', { time: zagrebTime(at) }) : i18n.t('time.unknown')].filter(Boolean).join(' · ');
   return `<span>${escapeHtml(line)}</span>${statusBadge(i18n, snapshot, error)}`;
 }
 
@@ -166,10 +168,9 @@ function facts(i18n: I18n, o: FeedItem): string {
   return cells ? `<dl class="wx-figures">${cells}</dl>` : '';
 }
 
-function nowSection(i18n: I18n, ctx: LayerContext): string {
-  const observation = ctx.snapshots['dhmz-now'];
+function nowSection(i18n: I18n, ctx: LayerContext, observation: ModuleSnapshot | undefined): string {
   const error = ctx.errors?.['dhmz-now'];
-  const o = observation?.items[0];
+  const o = observation?.status === 'down' ? undefined : observation?.items[0];
   const temp = dataNumber(o, 'temp');
   let body: string;
   if (!observation) body = loadingOrDown(i18n, ctx, 'dhmz-now');
@@ -184,14 +185,14 @@ function nowSection(i18n: I18n, ctx: LayerContext): string {
   return wxSection({ id: 'wx-now', tone: 'weather', wide: true, body: `<h2 class="visually-hidden" id="wx-now-title">${escapeHtml(i18n.t('weather.now'))}</h2>${body}` });
 }
 
-function rangeSection(i18n: I18n, ctx: LayerContext, offset=0): string {
+function rangeSection(i18n: I18n, ctx: LayerContext, offset=0, observation?: ModuleSnapshot): string {
   const forecast = ctx.snapshots['dhmz-forecast'];
   const error = ctx.errors?.['dhmz-forecast'];
   const day=zagrebDayKey(new Date(`${zagrebDayKey(ctx.now)}T12:00:00Z`).getTime()+offset*DAY_MS);
   const f = forecast?.items.find(item=>zagrebDayKey(item.at)===day);
   const tmin = dataNumber(f, 'tmin');
   const tmax = dataNumber(f, 'tmax');
-  const temp = offset===0?dataNumber(ctx.snapshots['dhmz-now']?.items[0], 'temp'):null;
+  const temp = offset === 0 && observation?.status === 'live' ? dataNumber(observation.items[0], 'temp') : null;
   let body: string;
   if (!forecast) body = loadingOrDown(i18n, ctx, 'dhmz-forecast');
   else if (!f || tmin === null || tmax === null) body = listState(i18n, forecast, 'dhmz-forecast', 0, i18n.t('status.empty'), error);
@@ -384,13 +385,14 @@ function liveWarnings(ctx: LayerContext): FeedItem[] {
 
 export function renderZrakINebo(ctx: LayerContext): HTMLElement {
   const { i18n } = ctx;
+  const observation = weatherSnapshotAt(ctx.snapshots['dhmz-now'], ctx.now);
   // The warnings lead while there is one; otherwise their confirmation (or their loading or down state) waits in "Više".
   const warnings = warningsSection(i18n, ctx);
   const leading = liveWarnings(ctx).length > 0;
   return createElementFromHTML(`<section class="layer ws ws-weather" id="layer-zrak-i-nebo" data-layer="zrak-i-nebo" data-reconcile aria-labelledby="layer-title-zrak-i-nebo">
 <header class="ws-head wx-head"><h2 class="layer-title" id="layer-title-zrak-i-nebo" tabindex="-1">${escapeHtml(i18n.t('layers.zrak-i-nebo'))}</h2></header>
-<div class="wx-grid">${leading ? warnings : ''}${nowSection(i18n, ctx)}${hourlySection(i18n, ctx)}${rangeSection(i18n, ctx)}${rangeSection(i18n, ctx, 1)}${sunSection(i18n, ctx)}${radarSection(i18n, ctx)}</div>
+<div class="wx-grid">${leading ? warnings : ''}${nowSection(i18n, ctx, observation)}${hourlySection(i18n, ctx)}${rangeSection(i18n, ctx, 0, observation)}${rangeSection(i18n, ctx, 1)}${sunSection(i18n, ctx)}${radarSection(i18n, ctx)}</div>
 <details class="wx-reference"><summary>${escapeHtml(i18n.t('weather.reference'))}</summary><div class="wx-grid">${leading ? '' : warnings}${wavesSection(i18n, ctx)}${bioSection(i18n, ctx)}${conditionsMarkup(ctx)}${quakesSection(i18n, ctx)}</div></details>
-${provenanceBlock(i18n, [ctx.snapshots['dhmz-now'], ctx.snapshots['dhmz-forecast'], ctx.snapshots['dhmz-hourly'], ctx.snapshots['dhmz-cap'], ctx.snapshots['dhmz-radar'], ctx.snapshots.emsc, ctx.snapshots['dhmz-bio'], ctx.snapshots['dhmz-waves']])}
+${provenanceBlock(i18n, [observation, ctx.snapshots['dhmz-forecast'], ctx.snapshots['dhmz-hourly'], ctx.snapshots['dhmz-cap'], ctx.snapshots['dhmz-radar'], ctx.snapshots.emsc, ctx.snapshots['dhmz-bio'], ctx.snapshots['dhmz-waves']])}
 </section>`);
 }

@@ -6,15 +6,30 @@ import type { LocaleCode } from '../i18n/i18n';
 import type { ResolvedTheme, ThemePreference } from '../ui/theme';
 import type { MobilitySnapshot, WasteSnapshot } from './mobility';
 import type { LastRunSnapshot } from './lastrun';
-import type { NotifyFlags } from './notify-store';
 import type { SavedStore } from './saved-store';
 import type { CityState } from '../../../shared/city/types';
-import type { LocationContext } from '../city/location';
+import type { LocationContext, LocationPoint, LocationSnapshot } from '../city/location';
+import type { LocationStore } from './location-store';
 import type { PlaceContext } from '../city/place';
 import type { BoardCache } from '../city/boards';
 import type { FrameLine } from '../../../shared/city/frame';
 import type { WrittenSentence } from '../../../shared/kiosk/sentence';
 import type { ExternalTextKind } from '../../../shared/kiosk/external-text';
+/** Shared context contracts stay independent of the DOM editor implementation. */
+export interface LocationPicker {
+  readonly active: boolean;
+  readonly point: LocationPoint | null;
+  choose(point: LocationPoint): void;
+  confirm(): void;
+  cancel(): void;
+}
+export interface LocationAccess {
+  locationSnapshot?: LocationSnapshot;
+  locationActions?: Pick<LocationStore, 'setNone' | 'setFixed' | 'useDevice'>;
+  openLocation?: () => void;
+  locationPicker?: LocationPicker;
+}
+import type { GeographicScope, NowSelection } from '../city/now';
 
 export { publicItemKey, parseSelection, selectionParams } from '../../../worker/public-selection';
 export type { PublicSelection } from '../../../worker/public-selection';
@@ -64,10 +79,13 @@ export interface NearbyMark {
 }
 
 /** Additive controller hooks used by all new surfaces; no global browser dependency. */
-export interface ExperienceActions {
+export interface ExperienceActions extends LocationAccess {
+  /** Legacy surfaces only. Personal proximity reads locationSnapshot through usableOrigin. */
   location?: LocationContext;
-  /** The phone's place (city/place.ts resolvePlace): a saved stop, the stop nearest the reference, or
-   *  Trg bana J. Jelačića; titles Sada and names the stop its departures come from. */
+  nowList?: (cap: number) => { html: string; scope: GeographicScope } | null;
+  nowAnswer?: NowSelection;
+  nowPending?: boolean;
+  /** Legacy explicit place for historical callers. Personal surfaces resolve locationSnapshot instead. */
   place?: PlaceContext;
   /** The place's "U blizini" list, at most `cap` rows, the same rows Sada lists; the Karta sheet shows
    *  it while nothing is typed or selected. Supplied by the page; null while the rows are not in hand
@@ -86,14 +104,13 @@ export interface ExperienceActions {
   view?: ViewState;
   screen?: ScreenContext;
   errors?: FeedErrors;
-  navigate?: (layer: LayerId, selection?: PublicSelection | null) => void;
+  navigate?: (layer: LayerId, selection?: PublicSelection | null, intent?: 'drill' | 'peer' | 'tab') => void;
+  navigationBack?: () => void;
   setFilter?: (key: string, value: string) => void;
   onRetry?: (module: ModuleId) => void;
   onItemExport?: (kind: 'ics' | 'geojson' | 'print', item: FeedItem, snapshot: ModuleSnapshot) => void;
   onItemCopy?: (item: FeedItem, snapshot: ModuleSnapshot) => void;
   onItemShare?: (item: FeedItem, snapshot: ModuleSnapshot) => void;
-  /** Local tile highlighting only, never a push (spec §4.9). */
-  notify?: NotifyFlags;
   /** Read-only: a layer only checks and lists what is saved, it never mutates the store directly. */
   saved?: Pick<SavedStore, 'list' | 'has'>;
   /** The stop catalogue (`loadStops`), fetched once per page: the place and its departures stop are resolved from it (D16). */

@@ -120,7 +120,8 @@ describe('catalogs', () => {
     expect(hr.city.back).toBe('Natrag na mjesta');
     expect(en.city.back).toBe('Back to places');
     expect(hr.transport.vehiclesNow_few).toBe('{count} vozila u pokretu');
-    expect(hr.city.sentence.kicker.promet).toBe('Promet');
+    expect(hr.location.none).toBe('Cijeli grad');
+    expect(en.location.none).toBe('City-wide');
     expect(hr.city.sentence.vehicles_few).toBe('{count} vozila');
   });
   it('carries none of the keys the waves found dead', () => {

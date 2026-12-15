@@ -26,7 +26,7 @@
 .ki-head {
   grid-area: status;
   position: sticky; inset-block-start: 0; z-index: var(--z-sticky);
-  display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; grid-template-areas: 'wordmark dev weather pwa'; align-items: center; column-gap: var(--sp-1);
+  display: grid; grid-template-columns: auto auto auto minmax(44px, 1fr) auto; grid-template-areas: 'wordmark dev weather location pwa'; align-items: center; column-gap: var(--sp-1);
   min-block-size: var(--ki-top);
   padding-block-start: env(safe-area-inset-top, 0px);
   padding-inline: max(var(--sp-3), env(safe-area-inset-left, 0px)) max(var(--sp-2), env(safe-area-inset-right, 0px));
@@ -35,6 +35,25 @@
   container-type: inline-size; container-name: header;
 }
 .ki-head > * { min-inline-size: 0; }
+.ki-location { grid-area:location; min-inline-size:0; justify-self:end; max-inline-size:100%; }
+.location-control { display:inline-flex; gap:var(--sp-1); align-items:center; min-block-size:44px; min-inline-size:44px; max-inline-size:100%; }
+.location-control>span { min-inline-size:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.location-control>.icon { flex:none; }
+.location-sheet .dialog-body { display:grid; gap:var(--sp-3); }
+.location-choices { display:flex; flex-wrap:wrap; gap:var(--sp-2); }
+.location-choices>button { min-block-size:44px; }
+.location-choices>button[aria-pressed='true'] { background:var(--tone-tint-action); border-color:var(--tone-action-brand); }
+.location-fixed:not([hidden]) { display:grid; gap:var(--sp-2); }
+.location-fixed label { display:grid; gap:var(--sp-1); font-size:var(--type-control); }
+.location-fixed input { min-inline-size:0; inline-size:100%; box-sizing:border-box; min-block-size:44px; padding:var(--sp-2); font:inherit; border:1px solid var(--tone-stroke-strong); border-radius:var(--r-md); background:var(--tone-surface-canvas); color:var(--tone-text-primary); }
+.location-fixed input:focus-visible { outline:2px solid var(--tone-focus-ring); outline-offset:2px; }
+.location-coordinates { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--sp-2); }
+.location-results { padding:0; margin:0; list-style:none; }
+.location-results button { text-align:start; min-block-size:44px; inline-size:100%; }
+.location-fixed .btn-primary { min-block-size:48px; }
+.location-error { color:var(--tone-text-primary); }
+@media(max-width:24rem) { .location-coordinates { grid-template-columns:minmax(0,1fr); } }
+@container header (max-width:18rem) { .location-control>span { position:absolute; inline-size:1px; block-size:1px; clip-path:inset(50%); } }
 /* The weather chip (experience/chrome.ts weatherChipMarkup): the sky's glyph in the weather tone and the temperature,
    a 44 px link into Vrijeme beside the wordmark; tinted while Vrijeme is the page. */
 .ki-weather { display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-1); min-block-size: var(--target); min-inline-size: var(--target); padding: 0 var(--sp-2); border-radius: var(--r-md); color: var(--tone-text-primary); font-size: var(--type-control); font-weight: var(--weight-medium); text-decoration: none; white-space: nowrap; touch-action: manipulation; }
@@ -50,6 +69,14 @@
 /* Banners sit in flow between the header and the workspace; nothing overlays content. */
 .ki-banners { grid-area: banners; display: grid; gap: var(--sp-2); padding: var(--sp-2) var(--sp-4) 0; }
 .ki-banners:empty { display: none; }
+/* The two-second exit prompt must remain visible after scrolling Sada. */
+.ki-banners [data-key='back-hint'] {
+  position: fixed;
+  inset: var(--ki-top) var(--sp-4) auto;
+  margin-block-start: var(--sp-2);
+  z-index: var(--z-sticky);
+  pointer-events: none;
+}
 .ki-main { grid-area: main; min-block-size: 0; min-inline-size: 0; padding: var(--sp-3) max(var(--sp-4), env(safe-area-inset-right, 0px)) calc(var(--ki-tabs) + var(--sp-6)) max(var(--sp-4), env(safe-area-inset-left, 0px)); touch-action: pan-y; }
 .ki-main:focus-visible { outline: none; }
 /* Focus and anchor scrolls keep clear of the sticky header and the fixed tab bar, so a focused row is never hidden under either (the Tab walk in e2e/a11y-session.spec.ts). */
@@ -135,7 +162,7 @@ html:has(.ki) { scroll-padding-block: calc(3.25rem + env(safe-area-inset-top, 0p
 @media (min-width: 60rem) {
   .ki { --ki-top: 3.5rem; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto 1fr; grid-template-areas: 'status' 'banners' 'main'; }
   html:has(.ki) { scroll-padding-block: 3.5rem 0; }
-  .ki-head { grid-template-columns: auto auto auto minmax(0, 1fr) auto auto; grid-template-areas: 'wordmark dev weather space pwa more'; column-gap: var(--sp-3); padding-inline: var(--sp-6); }
+  .ki-head { grid-template-columns: auto auto auto minmax(44px, 18rem) minmax(0, 1fr) auto auto; grid-template-areas: 'wordmark dev weather location space pwa more'; column-gap: var(--sp-3); padding-inline: var(--sp-6); }
   .ki-wordmark-text { font-size: var(--type-title); }
   /* The desk's two extra areas; the shared keys keep the placement above. */
   .ki-head > [data-key='space'] { grid-area: space; }

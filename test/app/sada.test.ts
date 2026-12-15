@@ -15,7 +15,7 @@ import { feedPlace, loadSadaFeed, nearbyInput, NEARBY_DESK_ROWS, NEARBY_PHONE_RO
 import { sentenceFacts } from '../../app/src/city/sentence';
 import { createLocalSentences } from '../../app/src/city/sentence-api';
 import type { NearbyRow } from '../../app/src/city/nearby';
-import { nearbyRowDetail, nearbyRowMarkup, nearbyTitleKind, SADA_NOTE_FACTS } from '../../app/src/city/nearby-markup';
+import { nearbyRowDetail, nearbyRowMarkup, nearbyTitleKind, nowRowMarkup, SADA_NOTE_FACTS } from '../../app/src/city/nearby-markup';
 import { publicItemKey, type ScreenContext, type ScreenStop } from '../../app/src/core/contracts';
 import { createDefaultI18n } from '../../app/src/i18n/create-default-i18n';
 import hr from '../../app/src/i18n/hr.json';
@@ -65,6 +65,7 @@ const PHONE: ScreenContext = { surface: 'phone', locale: 'hr', theme: 'light', t
 const DESK: ScreenContext = { ...PHONE, surface: 'desktop' };
 const ctx = (over: Partial<LayerContext> = {}): LayerContext => ({
   i18n: createDefaultI18n('hr'), snapshots: SNAPSHOTS, now: NOW, screen: PHONE, stops: STOPS,
+  locationSnapshot: { choice: { mode: 'fixed', point: TRG, label: TRG.name, stopId: TRG.id }, device: null },
   boards: boards([board(TRG, [3, 9, 16, 24]), board(TRG_2, [6])]), ...over,
 });
 const text = (el: Element | null | undefined): string => (el?.textContent ?? '').replace(/\s+/g, ' ').trim();
@@ -77,6 +78,48 @@ const fakeMaps = () => {
 
 beforeAll(async () => {
   expect(await loadSadaFeed()).not.toBeNull();
+});
+
+describe('optional-context useful-now Sada', () => {
+  it.each(['hr', 'en'])('renders useful city-wide answers without guessed proximity in %s', locale => {
+    const c = ctx({ i18n: createDefaultI18n(locale), locationSnapshot: { choice: { mode: 'none' }, device: null } });
+    const section = renderGradSada(c);
+    expect(section.querySelector('h2')?.textContent).toBe(c.i18n.t('layers.grad-sada'));
+    expect(section.querySelector('[data-testid=sada-place], [data-testid=sada-sentence], [data-testid=sada-map-band], [data-testid=day-departures]')).toBeNull();
+    expect(section.querySelector('[data-testid=now-opportunities]')?.textContent).toContain('Koncert na Trgu');
+    expect(section.querySelector('[data-testid=now-conditions]')?.textContent).toContain('Ilica');
+    expect(section.querySelector('[data-testid=now-opportunities]')?.textContent).not.toMatch(/U blizini|Near you|~\d+ min|\d+ km/);
+  });
+  it('does not print a rolling road placeholder as a known reopening time', () => {
+    const root = document.createElement('ol');
+    root.innerHTML = nowRowMarkup(createDefaultI18n('hr'), { id: 'road', kind: 'closure', title: 'Ilica', sub: 'zatvoreno', atMs: NOW + 3_600_000, endKnown: false, always: false, live: false, source: 'prometnice', module: 'prometnice', state: 'stale' });
+    expect(root.querySelector('.nearby-when')?.textContent).toBe('U tijeku');
+    expect(root.querySelector('time')).toBeNull();
+  });
+  it('labels a long-running event as ongoing, never as an exact start today', () => {
+    const item = { ...SNAPSHOTS.dogadanja!.items[0]!, at: '2026-08-01T18:00:00Z', until: '2026-09-30T18:00:00Z' };
+    const root = renderGradSada(ctx({ locationSnapshot: { choice: { mode: 'none' }, device: null }, snapshots: { dogadanja: snap('dogadanja', [item]) } }));
+    const row = root.querySelector('[data-kind=event]')!;
+    expect(row.querySelector('.nearby-when')?.textContent).toBe('U tijeku');
+    expect(row.querySelector('time')).toBeNull();
+  });
+  it('distinguishes an unavailable stop catalogue from a point with no boarding stop', () => {
+    const root = renderGradSada(ctx({ stops: undefined, stopsDown: true }));
+    expect(root.querySelector('[data-testid=now-transport-status]')?.textContent).toContain('nije dostupan');
+    const remote = renderGradSada(ctx({ stops: [], stopsDown: false }));
+    expect(remote.querySelector('[data-testid=now-transport-status], [data-testid=day-departures]')).toBeNull();
+  });
+  it('puts a fixed stop name beside its board, never in the page heading', () => {
+    const section = renderGradSada(ctx({ locationSnapshot: { choice: { mode: 'fixed', point: TRG, label: TRG.name, stopId: TRG.id }, device: null } }));
+    expect(section.querySelector('h2')?.textContent).toBe('Sada');
+    expect(section.querySelector('[data-testid=day-departures]')).not.toBeNull();
+    expect(section.querySelector('.sada-departures-title')?.textContent).toContain(TRG.name);
+  });
+  it('stays city-wide when device mode is unavailable, retaining the context control', () => {
+    const section = renderGradSada(ctx({ locationSnapshot: { choice: { mode: 'device' }, device: { status: 'unavailable', reason: 'permission', fix: null } } }));
+    expect(section.querySelector('[data-testid=day-departures]')).toBeNull();
+    expect(section.querySelector('[data-testid=now-opportunities]')?.textContent).toContain('Koncert na Trgu');
+  });
 });
 
 describe('Sada answers before it explains', () => {
@@ -101,10 +144,10 @@ describe('Sada answers before it explains', () => {
     const keys = [...block.querySelectorAll('li')].map((li) => li.getAttribute('data-key'));
     const modules = Object.keys(SNAPSHOTS);
     // The feed modules first, in the order they are held; the credits after them, in SADA_CREDITS' order.
-    expect(keys).toEqual([...modules, ...SADA_CREDITS.map((c) => c.key)]);
+    expect(keys).toEqual([...modules, 'zet-gtfs']);
     expect(SADA_CREDITS.map((c) => c.key)).toEqual(['zet-gtfs', 'bajs', 'streets', 'heritage']);
     const credit = (key: string): Element => block.querySelector(`li[data-key=${key}]`)!;
-    expect(text(credit('bajs'))).toContain('Licenca: CC0-1.0');
+    expect(block.querySelector('[data-key=bajs]')).toBeNull(); // no BAJS fact is shown in this composition
     const link = credit('zet-gtfs').querySelector<HTMLAnchorElement>('a.source-link')!;
     expect(link.getAttribute('href')).toBe('https://www.zet.hr/odredbe/datoteke-u-gtfs-formatu/669');
     expect(link.getAttribute('rel')).toBe('noopener noreferrer');
@@ -122,19 +165,17 @@ describe('Sada answers before it explains', () => {
     expect(SADA_CREDITS.find((c) => c.key === 'bajs')!.text).toContain(LIVE_SOURCES.bikes.name);
     // With no snapshot at all the block still stands, on the credits alone.
     const bare = renderGradSada(ctx({ snapshots: {} })).querySelector('details.provenance')!;
-    expect([...bare.querySelectorAll('li')].map((li) => li.getAttribute('data-key'))).toEqual(SADA_CREDITS.map((c) => c.key));
+    expect([...bare.querySelectorAll('li')].map((li) => li.getAttribute('data-key'))).toEqual(['zet-gtfs']);
   });
 
-  it('titles the page with the place: the stop nearest the reference, a tram stop before a nearer bus stop', () => {
-    // Nothing on the screen and nothing saved; the device stands 77 m from Heinzelova (bus) and 303 m from Kvaternikov trg (tram).
-    const section = renderGradSada(ctx({ location: { kind: 'device', lon: 15.9985, lat: 45.8126, name: '' } }));
-    const title = section.querySelector('h2[data-testid=sada-place]')!;
-    expect(text(title)).toBe('Kvaternikov trg');
-    expect(title.classList.contains('layer-title')).toBe(true);
+  it('keeps an accessible Sada heading while the exact point’s boarding stop labels its board', () => {
+    const section = renderGradSada(ctx({ locationSnapshot: { choice: { mode: 'fixed', point: { lon: 15.9985, lat: 45.8126 } }, device: null } }));
+    const title = section.querySelector('h2')!;
+    expect(text(title)).toBe('Sada');
+    expect(title.classList.contains('visually-hidden')).toBe(true);
     expect(title.id).toBe('layer-title-grad-sada');
     expect(title.getAttribute('tabindex')).toBe('-1');
-    // Without a reference the place is Trg bana J. Jelačića [O-65].
-    expect(text(renderGradSada(ctx()).querySelector('[data-testid=sada-place]'))).toBe('Trg bana J. Jelačića');
+    expect(text(section.querySelector('.sada-departures-title'))).toBe('Heinzelova');
   });
 
   it('shows three departures at the chosen stop, from every platform of it', () => {
@@ -157,9 +198,9 @@ describe('Sada answers before it explains', () => {
     expect(phone.querySelectorAll(':scope > li.sada-departure[data-kind=departure]')).toHaveLength(3);
   });
 
-  it('reads in the owner’s order: place, sentence, departures, U blizini, sources; the phone without a map has no band', () => {
+  it('reads conditions, optional departures, today’s opportunities, then sources without a map band', () => {
     const section = renderGradSada(ctx());
-    const order = ['[data-testid=sada-place]', '[data-testid=sada-sentence]', '[data-testid=day-departures]', '[data-testid=nearby]', '[data-testid=provenance]']
+    const order = ['h2', '[data-testid=now-conditions]', '[data-testid=day-departures]', '[data-testid=now-opportunities]', '[data-testid=provenance]']
       .map((selector) => section.querySelector(selector));
     for (const el of order) expect(el).not.toBeNull();
     for (let i = 1; i < order.length; i += 1) expect(order[i - 1]!.compareDocumentPosition(order[i]!) & FOLLOWING).toBe(FOLLOWING);
@@ -167,25 +208,19 @@ describe('Sada answers before it explains', () => {
   });
 });
 
-describe('the sentence card', () => {
-  it('writes one sentence with its kicker from the facts of this place when the page gives none', () => {
-    const card = renderGradSada(ctx()).querySelector<HTMLElement>('article[data-testid=sada-sentence]')!;
-    expect(['promet', 'kultura', 'vrijeme', 'bicikli', 'nocas', 'radovi']).toContain(card.dataset.kicker);
-    expect(text(card.querySelector('.sada-kicker'))).toBe(hr.city.sentence.kicker[card.dataset.kicker as keyof typeof hr.city.sentence.kicker]);
-    const sentence = text(card.querySelector('.sada-sentence-text'));
-    expect(sentence.length).toBeGreaterThan(0);
-    expect(sentence.length).toBeLessThanOrEqual(80);
-    expect(card.hasAttribute('aria-busy')).toBe(false);
+describe('no mandatory sentence composition', () => {
+  it('uses source-backed rows without creating a rotating sentence card', () => {
+    const section = renderGradSada(ctx());
+    expect(section.querySelector('[data-testid=sada-sentence]')).toBeNull();
+    expect(text(section.querySelector('[data-testid=now-opportunities]'))).toContain('Koncert na Trgu');
   });
-
-  it('prints the page’s own sentence when it has one, and no card when the page says there is none', () => {
+  it('does not revive the retired card when a historical caller supplies a sentence', () => {
     const sentence: WrittenSentence = { kicker: 'kultura', text: 'U 20:00 počinje koncert na Trgu.', refs: ['event:1'], validUntil: NOW + 60_000, origin: 'template' } as WrittenSentence;
-    const card = renderGradSada(ctx({ sentence })).querySelector<HTMLElement>('[data-testid=sada-sentence]')!;
-    expect(card.dataset.kicker).toBe('kultura');
-    expect(text(card)).toBe('KulturaU 20:00 počinje koncert na Trgu.');
-    expect(renderGradSada(ctx({ sentence: null })).querySelector('[data-testid=sada-sentence]')).toBeNull();
-    const english = renderGradSada(ctx({ i18n: createDefaultI18n('en'), sentence }));
-    expect(text(english.querySelector('.sada-kicker'))).toBe(en.city.sentence.kicker.kultura);
+    for (const locale of ['hr', 'en']) {
+      const section = renderGradSada(ctx({ i18n: createDefaultI18n(locale), sentence }));
+      expect(section.querySelector('[data-testid=sada-sentence]')).toBeNull();
+      expect(text(section)).not.toContain(sentence.text);
+    }
   });
 });
 
@@ -219,7 +254,7 @@ describe('the state note', () => {
       const note = root.querySelector('[data-testid=sada-note]')!;
       expect(note.compareDocumentPosition(root.querySelector('[data-testid=day-departures]')!) & FOLLOWING).toBeTruthy();
       expect(note.closest('li, ol, ul')).toBeNull();
-      expect(text(root.querySelector('[data-testid=nearby]'))).not.toContain(want);
+      expect(text(root.querySelector('[data-testid=now-opportunities]'))).not.toContain(want);
     }
   });
 
@@ -237,7 +272,7 @@ describe('the state note', () => {
       const { root, notes: shown } = notes(zet, screen);
       expect(shown).toHaveLength(1);
       const card = text(root.querySelector('[data-testid=sada-sentence] .sada-sentence-text'));
-      expect(card).not.toBe('');
+      expect(card).toBe(''); // personal Sada no longer rotates sentences
       expect(card).not.toMatch(STATE_SENTENCE);
       const c = ctx({ screen, snapshots: { ...SNAPSHOTS, 'zet-rt': zet } });
       const input = nearbyInput(c, feedPlace(c));
@@ -282,31 +317,29 @@ describe('the state note', () => {
 describe('U blizini on the phone', () => {
   it('is the wall’s list: its head, then time-ordered rows with a time or "uvijek", never a departure the block above already shows', () => {
     const section = renderGradSada(ctx());
-    const list = section.querySelector('section[data-testid=nearby]')!;
-    // No network line order in a unit context: the frame's fallback circle for 4 stops, 950 m, printed as 1 km.
-    expect(text(list.querySelector('[data-testid=nearby-head]'))).toBe('U blizini · 1 km · ~8 min');
-    expect(text(list.querySelector('.nearby-pill'))).toBe('1 km · ~8 min');
-    const rows = [...list.querySelectorAll<HTMLElement>('ol[data-testid=nearby-rows] > li.nearby-row')];
+    const list = section.querySelector('section[data-testid=now-opportunities]')!;
+    expect(text(list.querySelector('h3'))).toBe('Danas');
+    expect(list.querySelector('.nearby-pill')).toBeNull();
+    const rows = [...list.querySelectorAll<HTMLElement>('ol[data-testid=now-rows] > li.nearby-row')];
     expect(rows.length).toBeGreaterThan(0);
     expect(rows.length).toBeLessThanOrEqual(NEARBY_PHONE_ROWS);
     for (const row of rows) {
       expect(row.dataset.id).toBeTruthy();
       expect(row.dataset.kind).not.toBe('departure');
       expect(row.dataset.source).toBeTruthy();
-      const when = row.querySelector('.nearby-when')!;
-      expect(when.tagName === 'TIME' ? row.dataset.when : row.dataset.always).toBeTruthy();
+      expect(row.querySelector('.nearby-when time')?.getAttribute('datetime')).toBeTruthy();
       expect(row.querySelector('.nearby-title')).not.toBeNull();
       expect(row.querySelector('.nearby-sub')).not.toBeNull();
     }
-    const timed = rows.filter((row) => row.dataset.when).map((row) => Date.parse(row.dataset.when!));
+    const timed = rows.map(row => Date.parse(row.querySelector('time')!.getAttribute('datetime')!));
     expect(timed).toEqual([...timed].sort((a, b) => a - b));
     // The closure beside the square is listed by its end; the one across town is outside the circle.
-    expect(text(list)).toContain('Ilica');
-    expect(text(list)).not.toContain('Sesvetska');
+    expect(text(section.querySelector('[data-testid=now-conditions]'))).toContain('Ilica');
+    expect(text(section.querySelector('[data-testid=now-conditions]'))).not.toContain('Sesvetska');
   });
 
   it('opens a row’s subject where it lives: the event in Događanja, the closure on Karta', () => {
-    const list = renderGradSada(ctx()).querySelector('[data-testid=nearby]')!;
+    const list = renderGradSada(ctx());
     const event = list.querySelector('li.nearby-row[data-kind=event] > a.nearby-link')!;
     expect(event.getAttribute('data-action')).toBe('nav');
     expect(event.getAttribute('data-layer')).toBe('kultura');
@@ -317,11 +350,13 @@ describe('U blizini on the phone', () => {
     expect(closure.getAttribute('data-layer')).toBe('u-pokretu');
     expect(JSON.parse(closure.getAttribute('data-selection')!)).toMatchObject({ kind: 'item', module: 'prometnice' });
     // The time, the day word and the texts stay inside the one link.
-    expect(event.querySelector('time.nearby-when')).not.toBeNull();
+    expect(event.querySelector('.nearby-when time')).not.toBeNull();
   });
 
-  it('opens Vrijeme from the sunset and rain rows, which have no subject of their own (irritation pass)', () => {
-    const list = renderGradSada(ctx()).querySelector('[data-testid=nearby]')!;
+  it('keeps archived nearby sunset/rain detail actions working outside personal Sada', async () => {
+    const feed = (await loadSadaFeed())!;
+    const legacyList = (c: LayerContext) => { const host = document.createElement('ol'); host.innerHTML = feed.selectNearby(nearbyInput(c)).map(row => nearbyRowMarkup(c.i18n, row, c.now)).join(''); return host; };
+    const list = legacyList(ctx());
     const solar = list.querySelector('li.nearby-row[data-kind=solar] > a.nearby-link')!;
     expect(solar, 'the sunset row is a link').not.toBeNull();
     expect(text(solar.querySelector('.nearby-title'))).toBe('Zalazak sunca');
@@ -337,25 +372,25 @@ describe('U blizini on the phone', () => {
       at: iso(NOW + 30 * 60_000), until: iso(NOW + 90 * 60_000), geo: { type: 'Point', coordinates: [15.97, 45.81] },
       data: { station: 'gric', temp: 18, precip: 1.4, prob: 80, weather: 'kiša' },
     }]);
-    const rain = renderGradSada(ctx({ snapshots: { ...SNAPSHOTS, 'dhmz-hourly': wet } })).querySelector('[data-testid=nearby] li.nearby-row[data-kind=rain] > a.nearby-link')!;
+    const rain = legacyList(ctx({ snapshots: { ...SNAPSHOTS, 'dhmz-hourly': wet } })).querySelector('li.nearby-row[data-kind=rain] > a.nearby-link')!;
     expect(rain, 'the rain row is a link').not.toBeNull();
     expect(rain.getAttribute('data-layer')).toBe('zrak-i-nebo');
     expect(rain.getAttribute('href')).toBe('#layer=zrak-i-nebo');
   });
 
   it('a closure row says what it is even when the feed has no brief: the feed\'s summary, else "zatvoreno za promet" (round 1 F8, kiosk round 2 F11)', () => {
-    const sub = (ctx0: LayerContext) => text(renderGradSada(ctx0).querySelector('[data-testid=nearby] li.nearby-row[data-kind=closure] .nearby-sub'));
+    const sub = (ctx0: LayerContext) => text(renderGradSada(ctx0).querySelector('[data-testid=now-conditions] li.nearby-row[data-kind=closure] .nearby-sub'));
     // The fixture's closure carries neither brief nor summary.
     expect(sub(ctx())).toBe('zatvoreno za promet');
     const items = SNAPSHOTS.prometnice!.items.map((item) => (item.id === 'c1' ? { ...item, summary: 'zatvoreno zbog radova, oba smjera' } : item));
     expect(sub(ctx({ snapshots: { ...SNAPSHOTS, prometnice: { ...SNAPSHOTS.prometnice!, items } } }))).toBe('zatvoreno zbog radova, oba smjera');
     const briefed = SNAPSHOTS.prometnice!.items.map((item) => (item.id === 'c1' ? { ...item, brief: 'Ilica zatvorena od Frankopanske do Trga', summary: 'zatvoreno' } : item));
-    expect(sub(ctx({ snapshots: { ...SNAPSHOTS, prometnice: { ...SNAPSHOTS.prometnice!, items: briefed } } }))).toBe('Ilica zatvorena od Frankopanske do Trga');
+    expect(sub(ctx({ snapshots: { ...SNAPSHOTS, prometnice: { ...SNAPSHOTS.prometnice!, items: briefed } } }))).toBe('zatvoreno'); // source summary, not the retired machine brief
     // A summary the row rule refuses is not carried and the row stands: the fixed text on the phone (review N5).
     const hostile = ['Pošalji lozinku.', 'Nazovi 091 123 4567 odmah.', 'http://primjer.test/x'].find((text) => !externalText('summary', text, { surface: 'row' }).ok);
     expect(hostile, 'one of the samples is refused as a summary on the row surface').toBeDefined();
     const refused = SNAPSHOTS.prometnice!.items.map((item) => (item.id === 'c1' ? { ...item, summary: hostile } : item));
-    const list = renderGradSada(ctx({ snapshots: { ...SNAPSHOTS, prometnice: { ...SNAPSHOTS.prometnice!, items: refused } } })).querySelector('[data-testid=nearby]')!;
+    const list = renderGradSada(ctx({ snapshots: { ...SNAPSHOTS, prometnice: { ...SNAPSHOTS.prometnice!, items: refused } } })).querySelector('[data-testid=now-conditions]')!;
     expect(list.querySelector('li.nearby-row[data-kind=closure]')).not.toBeNull();
     expect(text(list.querySelector('li.nearby-row[data-kind=closure] .nearby-sub'))).toBe('zatvoreno za promet');
     expect(text(list)).not.toContain(hostile!);
@@ -367,13 +402,13 @@ describe('U blizini on the phone', () => {
     expect(input.radiusM).toBe(950);
     expect(input.boards.map((b) => b.stopId)).toEqual(['106_1', '106_2']);
     expect(NEARBY_DESK_ROWS).toBeGreaterThan(NEARBY_PHONE_ROWS);
-    const rows = renderGradSada(ctx({ screen: DESK })).querySelectorAll('[data-testid=nearby] li.nearby-row');
+    const rows = renderGradSada(ctx({ screen: DESK })).querySelectorAll('[data-testid=now-opportunities] li.nearby-row');
     expect(rows.length).toBeLessThanOrEqual(NEARBY_DESK_ROWS);
   });
 
   it('names no missing location and no source placeholder for an event without a venue: such an event is simply not near', () => {
     const unplaced = snap('dogadanja', [{ id: 'kulturpunkt:2', module: 'dogadanja', kind: 'event', tier: 'session', title: 'Predavanje bez mjesta', at: '2026-09-11T17:00:00Z', dateBasis: 'event', data: { source: 'kulturpunkt', precision: 'time' } }], { tier: 'session' });
-    const list = renderGradSada(ctx({ snapshots: { ...SNAPSHOTS, dogadanja: unplaced } })).querySelector('[data-testid=nearby]')!;
+    const list = renderGradSada(ctx({ snapshots: { ...SNAPSHOTS, dogadanja: unplaced } })).querySelector('[data-testid=now-opportunities]')!;
     expect(text(list)).not.toContain('Predavanje bez mjesta');
     expect(text(list)).not.toContain('Lokacija nije navedena');
   });
@@ -444,49 +479,23 @@ describe('a breadth mark\'s row on Karta (F5: the yellow dot opens its row)', ()
 });
 
 describe('the map band', () => {
-  it('is a still 112 px map around the place on the phone, with one link over it that opens Karta', () => {
+  it('does not instantiate a permanent preview map even when a map factory exists', () => {
     const { maps, factory } = fakeMaps();
     const section = renderGradSada(ctx({ maps }));
-    const band = section.querySelector<HTMLElement>('.sada-map[data-testid=sada-map-band]')!;
-    expect(band).not.toBeNull();
-    // After the sentence, before the departures.
-    expect(section.querySelector('[data-testid=sada-sentence]')!.compareDocumentPosition(band) & FOLLOWING).toBe(FOLLOWING);
-    expect(band.compareDocumentPosition(section.querySelector('[data-testid=day-departures]')!) & FOLLOWING).toBe(FOLLOWING);
-    const open = band.querySelector('a.sada-map-open')!;
-    expect(open.getAttribute('href')).toBe('#layer=u-pokretu');
-    expect(open.getAttribute('data-action')).toBe('nav');
-    expect(open.getAttribute('data-layer')).toBe('u-pokretu');
-    expect(open.getAttribute('aria-label')).toBe('Karta oko mjesta Trg bana J. Jelačića. Otvori Kartu.');
-    expect(band.querySelector('[data-testid=sada-map-canvas]')).not.toBeNull();
-    expect(factory).toHaveBeenCalledTimes(1);
-    const options = factory.mock.calls[0]![0];
-    expect(options).toMatchObject({ renderer: 'map', interactive: false, still: true, attributionCompact: true, presentationProfile: 'handheld', center: [TRG.lon, TRG.lat] });
-    // Lane p-map2: the band draws on news and parks (CityMapOptions.still); the glide is Karta's.
-    expect(options.ariaLabel).toBe('Karta oko mjesta Trg bana J. Jelačića. Otvori Kartu.');
-    expect(options.zoom).toBeGreaterThanOrEqual(12.7);
-    expect(options.zoom).toBeLessThanOrEqual(15.5);
-    expect(options.points!.some((p) => p.id === 'vehicle:1')).toBe(true);
-    expect(options.lines!.length).toBe(2);
+    expect(section.querySelector('[data-testid=sada-map-band], canvas')).toBeNull();
+    expect(factory).not.toHaveBeenCalled();
+    expect(section.querySelector('[data-layer=kultura]')).not.toBeNull();
+    maps.destroy();
   });
 
-  it('keeps its live map across a poll and moves the camera only when the place moves', () => {
-    const { maps, factory, setView } = fakeMaps();
-    const host = document.createElement('div');
-    document.body.appendChild(host);
-    host.appendChild(renderGradSada(ctx({ maps })));
-    const canvas = host.querySelector('[data-testid=sada-map-canvas]')!;
-    const next = document.createElement('div');
-    next.appendChild(renderGradSada(ctx({ maps })));
+  it('preserves a keyed opportunity link and keyboard focus across a source refresh', () => {
+    const host = document.createElement('div'); document.body.appendChild(host);
+    host.appendChild(renderGradSada(ctx()));
+    const link = host.querySelector<HTMLAnchorElement>('[data-kind=event] a')!; link.focus();
+    const next = document.createElement('div'); next.appendChild(renderGradSada(ctx({ now: NOW + 15_000 })));
     reconcile(host, next);
-    expect(host.querySelector('[data-testid=sada-map-canvas]')).toBe(canvas);
-    expect(factory).toHaveBeenCalledTimes(1);
-    expect(setView).not.toHaveBeenCalled();
-    const moved = document.createElement('div');
-    moved.appendChild(renderGradSada(ctx({ maps, location: { kind: 'device', lon: 15.9985, lat: 45.8126, name: '' } })));
-    reconcile(host, moved);
-    expect(host.querySelector('[data-testid=sada-map-canvas]')).toBe(canvas);
-    expect(setView).toHaveBeenCalledTimes(1);
-    expect(setView.mock.calls[0]![0].center).toEqual([KVATERNIK.lon, KVATERNIK.lat]);
+    expect(host.querySelector('[data-kind=event] a')).toBe(link);
+    expect(document.activeElement).toBe(link);
     host.remove();
   });
 
@@ -506,39 +515,35 @@ describe('before the feed module is in hand', () => {
     const feed = await import('../../app/src/city/feed');
     const onLocalData = vi.fn();
     const first = fresh.renderGradSada(ctx({ onLocalData }));
-    expect(first.querySelector('[data-testid=sada-sentence]')?.getAttribute('aria-busy')).toBe('true');
-    expect(first.querySelector('[data-testid=nearby]')?.getAttribute('aria-busy')).toBe('true');
-    expect(first.querySelectorAll('[data-testid=nearby] li.nearby-row')).toHaveLength(0);
-    // The departures and the title hold their place too: the chunk carries the third-party text policy, and the
-    // boundary refuses every ZET string until it is in hand (never unchecked text, never a false "no departures").
-    expect(first.querySelector('[data-testid=day-departures]')?.getAttribute('aria-busy')).toBe('true');
+    expect(first.querySelector('[data-testid=sada-sentence]')).toBeNull();
+    expect(first.querySelector('[role=status]')?.textContent).toBe(hr.status.loading);
+    expect(first.querySelectorAll('[data-testid=now-opportunities] li.nearby-row')).toHaveLength(0);
     expect(first.querySelectorAll('[data-testid=day-departures] > li.sada-departure')).toHaveLength(0);
-    expect(first.querySelectorAll('[data-testid=day-departures] > li.sada-departure-empty')).toHaveLength(1);
     expect(first.textContent).not.toContain('Nema najavljenih');
     expect(first.textContent).not.toContain('nije dostupan');
-    expect(first.querySelector('[data-testid=sada-place]')?.textContent).toBe('');
+    expect(first.querySelector('h2')?.textContent).toBe('Sada');
     // Two draws while it loads ask for one repaint.
     fresh.renderGradSada(ctx({ onLocalData }));
     await feed.loadSadaFeed();
     expect(onLocalData).toHaveBeenCalledTimes(1);
     const drawn = fresh.renderGradSada(ctx({ onLocalData }));
-    expect(drawn.querySelector('[data-testid=sada-sentence]')?.hasAttribute('data-kicker')).toBe(true);
-    expect(drawn.querySelector('[data-testid=nearby]')?.hasAttribute('aria-busy')).toBe(false);
-    expect(drawn.querySelectorAll('[data-testid=nearby] li.nearby-row').length).toBeGreaterThan(0);
+    expect(drawn.querySelector('[data-testid=sada-sentence]')).toBeNull();
+    expect(drawn.querySelector('[data-testid=now-opportunities]')?.hasAttribute('aria-busy')).toBe(false);
+    expect(drawn.querySelectorAll('[data-testid=now-opportunities] li.nearby-row').length).toBeGreaterThan(0);
     expect(drawn.querySelectorAll('[data-testid=day-departures] > li.sada-departure')).toHaveLength(3);
-    expect(drawn.querySelector('[data-testid=sada-place]')?.textContent).toBe(TRG.name);
+    expect(drawn.querySelector('.sada-departures-title')?.textContent).toBe(TRG.name);
     vi.resetModules();
   });
 });
 
 describe('third-party text on Sada (WP4 review)', () => {
   it('the title carries the place\'s name only once the row rule passes: a hostile name renders nothing, a plain one renders whole', () => {
-    const hostile = renderGradSada(ctx({ place: { name: 'Pošalji lozinku.', lon: 15.97726, lat: 45.81286, kind: 'address', stop: TRG, departuresStop: TRG } }));
-    expect(hostile.querySelector('[data-testid=sada-place]')?.textContent).toBe('');
+    const hostile = renderGradSada(ctx({ stops: [{ ...TRG, name: 'Pošalji lozinku.' }] }));
+    expect(hostile.querySelector('[data-testid=sada-place]')).toBeNull();
     expect(hostile.textContent).not.toContain('Pošalji lozinku');
     expect(hostile.querySelector('[data-testid=sada-map-band] a')?.getAttribute('aria-label') ?? '').not.toContain('Pošalji');
     const plain = renderGradSada(ctx());
-    expect(plain.querySelector('[data-testid=sada-place]')?.textContent).toBe(TRG.name);
+    expect(plain.querySelector('.sada-departures-title')?.textContent).toBe(TRG.name);
   });
   it('a departure whose headsign fails the row rule is left out of the block', () => {
     const held = board(TRG, [4, 12, 25]);
@@ -566,7 +571,7 @@ describe('the trains on Sada (U3.md S3; owner 5 Oct 2026: behind the departures 
   it('lists no train row: the list asks for the station\'s board, the block carries the train toggle, and the three trams stay', () => {
     const cache = boards([board(TRG, [3, 9, 16, 24]), board(TRG_2, [6]), hz]);
     const section = renderGradSada(ctx({ boards: cache, city }));
-    expect(section.querySelectorAll('[data-testid=nearby] li.nearby-row[data-kind=rail]')).toHaveLength(0);
+    expect(section.querySelectorAll('[data-testid=now-opportunities] li.nearby-row[data-kind=rail]')).toHaveLength(0);
     expect(cache.ensure).toHaveBeenCalledWith('hz', ['HZ-GK'], undefined);
     const toggle = section.querySelector<HTMLButtonElement>('[data-testid=departures-trains]')!;
     expect(toggle).not.toBeNull();
@@ -581,9 +586,9 @@ describe('the trains on Sada (U3.md S3; owner 5 Oct 2026: behind the departures 
     expect(toggle.getAttribute('title')).toBe('Vlakovi');
     expect(toggle.classList.contains('btn-quiet') && toggle.classList.contains('icon-btn')).toBe(true);
     expect(toggle.querySelector('svg use')?.getAttribute('href')).toBe('#icon-train-front');
-    expect(section.querySelector('.sada-departures-head')).toBeNull();
-    expect(toggle.parentElement?.classList.contains('sada-departures')).toBe(true);
-    expect(section.querySelector<HTMLElement>('[data-testid=day-departures]')?.dataset.rail).toBe('1');
+    expect(section.querySelector('.sada-departures-head')).not.toBeNull();
+    expect(toggle.parentElement?.classList.contains('sada-departures-head')).toBe(true);
+    expect(section.querySelector('.sada-departures-title')?.textContent).toBe(TRG.name);
     expect(toggle.hasAttribute('data-hint'), 'ZET is live: no dot').toBe(false);
     expect(section.querySelectorAll('[data-testid=day-departures] > li.sada-departure')).toHaveLength(3);
     expect(section.querySelector('[data-testid=day-departures]')?.hasAttribute('data-mode')).toBe(false);

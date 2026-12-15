@@ -11,7 +11,8 @@
 // cycle through their values, and their accessible name says what a tap does.
 import type { ModuleId } from '../../../worker/feed/schema';
 import type { LayerId } from '../../../shared/layers';
-import { activeCount, NOTIFY_KEYS } from '../core/notify-store';
+import { weatherSnapshotAt } from '../../../shared/city/weather-freshness';
+import { zagrebTime } from '../format';
 import { SUPPORTED_LOCALES, catalogueLocale, createDefaultI18n, type SupportedLocale } from '../i18n/create-default-i18n';
 import type { I18n, LocaleCode } from '../i18n/i18n';
 import { LAYER_MODULES } from '../layers';
@@ -39,12 +40,15 @@ export function directoryModules(surface: Surface): readonly ModuleId[] {
 }
 
 function weatherLine(i18n: I18n, ctx: LayerContext): string {
-  const observation = ctx.snapshots['dhmz-now'];
+  const observation = weatherSnapshotAt(ctx.snapshots['dhmz-now'], ctx.now);
   const o = observation?.items[0];
   const temp = dataNumber(o, 'temp');
-  if (!o || temp === null || unusable(observation)) return i18n.t('directory.noSummary');
+  if (!observation || observation.status === 'down' || temp === null) return i18n.t('directory.noSummary');
   const condition = conditionText(dataText(o, 'weather'));
-  return condition ? i18n.t('directory.weatherSummary', { temp: temp.toLocaleString(i18n.getLocale() === 'en' ? 'en-GB' : 'hr-HR'), condition }) : `${temp} °C`;
+  const summary = condition ? i18n.t('directory.weatherSummary', { temp: temp.toLocaleString(i18n.getLocale() === 'en' ? 'en-GB' : 'hr-HR'), condition }) : `${temp} °C`;
+  return observation.status === 'stale'
+    ? `${summary} · ${i18n.t('status.staleShort', { time: zagrebTime(observation.staleSince ?? observation.fetchedAt) })}`
+    : summary;
 }
 
 /**
@@ -118,11 +122,6 @@ function cycleRow(r: SettingRow, label: string, langs?: { to: string; sub: strin
   return `<li class="row row-dir" data-key="${r.key}"><button type="button" class="dir-item" data-action="${r.action}" data-testid="${r.testid}" aria-label="${escapeAttribute(label)}"${langAttr(langs?.to)}>${iconMarkup(r.icon, undefined, 'icon dir-icon')}${rowText(r.title, r.sub, subAttrs, langAttr(langs?.to))}</button></li>`;
 }
 
-/** A row that opens a sheet (the alert switches): the chevron at the end, and a name that says so. */
-function sheetRow(r: SettingRow, chevron: string): string {
-  return `<li class="row row-dir" data-key="${r.key}"><button type="button" class="dir-item" data-action="${r.action}" data-testid="${r.testid}" aria-haspopup="dialog">${iconMarkup(r.icon, undefined, 'icon dir-icon')}${rowText(r.title, r.sub)}${chevron}</button></li>`;
-}
-
 export function renderDirectory(ctx: LayerContext): HTMLElement {
   const { i18n } = ctx;
   const surface: Surface = ctx.screen?.surface === 'desktop' ? 'desktop' : 'phone';
@@ -168,14 +167,6 @@ export function renderDirectory(ctx: LayerContext): HTMLElement {
     { key: 'theme', action: 'theme-next', testid: 'dir-theme', icon: 'sun-moon', title: i18n.t('common.theme.label'), sub: i18n.t(`common.theme.${theme}`) },
     i18n.t('directory.themeNext', { current: i18n.t(`common.theme.${theme}`), next: i18n.t(`common.theme.${nextTheme(theme)}`) }),
   ) : '';
-  // The bell's own row (D7): the Kvart panel used to be the only way to reach the notify sheet; now
-  // Još carries it. Several switches stand behind it (NOTIFY_KEYS), so the row opens their sheet and
-  // says how many are on; the sheet's note says nothing is sent.
-  const notifyCount = ctx.notify ? activeCount(ctx.notify, NOTIFY_KEYS) : 0;
-  // "isključeno" follows a colon elsewhere; as the row's whole sub-line it opens the line, capitalised.
-  const notifyOff = i18n.t('kvart.notifyOff');
-  const notifyState = notifyCount > 0 ? i18n.t('kvart.notifyOn', { count: notifyCount }) : notifyOff.charAt(0).toLocaleUpperCase(locale) + notifyOff.slice(1);
-  const notifyRow = sheetRow({ key: 'notify', action: 'notify', testid: 'dir-notify', icon: 'bell', title: i18n.t('notify.title'), sub: notifyState }, chevron);
   // Karta's cycle paths: drawn while a BAJS station is selected, or always when this switch is on.
   const lanesAlways = ctx.bikeLanes?.snapshot() === 'always';
   const bikeLanesRow = ctx.bikeLanes ? switchRow({ key: 'bike-lanes', action: 'bike-lanes-toggle', testid: 'dir-bike-lanes', icon: 'bike', title: i18n.t('directory.bikeLanes'), sub: i18n.t(lanesAlways ? 'directory.bikeLanesAlways' : 'directory.bikeLanesBajs') }, lanesAlways) : '';
@@ -191,7 +182,7 @@ export function renderDirectory(ctx: LayerContext): HTMLElement {
 <header class="ws-head"><h2 class="layer-title visually-hidden" id="layer-title-directory" tabindex="-1">${escapeHtml(i18n.t('nav.moreTitle'))}</h2></header>
 ${savedSection}
 ${items?`<section><h3>${escapeHtml(i18n.t('directory.destinations'))}</h3><ul class="dir-list rows" role="list" aria-label="${escapeAttribute(i18n.t('directory.domains'))}">${items}</ul></section>`:''}
-<section><h3>${escapeHtml(i18n.t('directory.preferences'))}</h3><ul class="dir-list rows" role="list">${languageRow}${themeRow}${notifyRow}${bikeLanesRow}${refreshRow}</ul></section>
+<section><h3>${escapeHtml(i18n.t('directory.preferences'))}</h3><ul class="dir-list rows" role="list">${languageRow}${themeRow}${bikeLanesRow}${refreshRow}</ul></section>
 <nav class="dir-pages" aria-label="${escapeAttribute(i18n.t('directory.pages'))}">${pages.map(([href, label]) => `<a href="${escapeAttribute(href)}">${escapeHtml(label)}</a>`).join('')}</nav>
 </section>`);
 }

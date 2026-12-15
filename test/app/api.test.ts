@@ -28,6 +28,37 @@ describe('fetchData', () => {
       await assertion;
     } finally { vi.useRealTimers(); }
   });
+  it('cancels a pending feed request when its owner pauses', async () => {
+    const controller = new AbortController();
+    const fetchImpl = vi.fn((_url: string, init?: RequestInit) => new Promise<Response>((resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(new Error('owner-paused')));
+      setTimeout(() => resolve(json({})), 0);
+    }));
+    const request = fetchData('zet-rt', fetchImpl as typeof fetch, { signal: controller.signal });
+    controller.abort();
+    await expect(request).rejects.toThrow('owner-paused');
+  });
+  it('passes transport retry hints without treating cache writes as source observations', async () => {
+    vi.useFakeTimers({ now: Date.parse('2026-12-05T12:00:00Z') });
+    try {
+      const onRetryAfter = vi.fn();
+      const base = { module: 'zet-rt', status: 'live', fetchedAt: '2026-12-05T11:59:00Z', sourceUpdatedAt: '2026-12-05T11:58:00Z', items: [] };
+      const fromCache = async () => Response.json(base, { headers: {
+        'x-kajima-stale': '1', 'x-kajima-cached-at': 'invalid', 'retry-after': '60',
+      } });
+      expect(await fetchData('zet-rt', fromCache as typeof fetch, { onRetryAfter })).toMatchObject({
+        status: 'stale', staleSince: base.fetchedAt, fetchedAt: base.fetchedAt, sourceUpdatedAt: base.sourceUpdatedAt,
+      });
+      expect(onRetryAfter).toHaveBeenCalledWith(Date.parse('2026-12-05T12:01:00Z'));
+      const refused = async () => Response.json({}, { status: 429, headers: { 'retry-after': 'Sat, 05 Dec 2026 12:03:00 GMT' } });
+      await expect(fetchData('zet-rt', refused as typeof fetch, { onRetryAfter })).rejects.toMatchObject({ status: 429 });
+      expect(onRetryAfter).toHaveBeenLastCalledWith(Date.parse('2026-12-05T12:03:00Z'));
+    } finally { vi.useRealTimers(); }
+  });
+  it('does not promote backend-stale snapshots on an HTTP 200', async () => {
+    const snapshot = { module: 'dhmz-now', status: 'stale', fetchedAt: '2026-12-05T12:00:00Z', items: [] };
+    expect(await fetchData('dhmz-now', (async () => json(snapshot)) as typeof fetch)).toEqual(snapshot);
+  });
   it('asks the public data API with no credential and returns the snapshot (rework 2026-12)', async () => {
     const f = vi.fn(async (url: string, init?: RequestInit) => {
       expect(url).toBe('/api/data/zet-rt');
@@ -50,6 +81,6 @@ describe('fetchData', () => {
       .rejects.toMatchObject({ name: 'DataError', status: 502 });
   });
   it('offers no code redemption, no teaser and no model sentences any more', () => {
-    expect(Object.keys(api).sort()).toEqual(['DataError', 'dataPriority', 'fetchData', 'requestJson']);
+    expect(Object.keys(api).sort()).toEqual(['DataError', 'dataPriority', 'fetchData', 'requestJson', 'retryAfterAt']);
   });
 });

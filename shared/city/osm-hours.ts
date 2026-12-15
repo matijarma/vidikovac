@@ -16,6 +16,13 @@ export interface OsmHoursFile {
   lon: readonly number[]; lat: readonly number[]; week: readonly (string | null)[];
 }
 export interface OsmHoursIndex { readonly size: number; readonly builtAt: string; readonly osmDate: string }
+/** Weekly operator refresh, with a hard recommendation limit if refresh is missed. */
+export const OSM_HOURS_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+
+export function osmHoursFresh(index: OsmHoursIndex | null, now: number): boolean {
+  const at = index ? Date.parse(index.osmDate) : Number.NaN;
+  return Number.isFinite(at) && Number.isFinite(now) && at <= now && now - at < OSM_HOURS_MAX_AGE_MS;
+}
 export interface OpenPlace { id: string; name: string; kind: OpenKind; lon: number; lat: number; closesAt: number }
 export interface VenueEntry { name: string; lon: number; lat: number }
 
@@ -142,7 +149,7 @@ function openingStretch(days: readonly (readonly [number, number][])[], weekday:
 
 /** Open at `now` (Zagreb time) within radiusM, closing 30 min or more after now; [] when holiday. */
 export function openPlacesNear(index: OsmHoursIndex | null, point: { lon: number; lat: number }, radiusM: number, now: number, holiday: boolean): OpenPlace[] {
-  if (holiday || !isDecoded(index) || !(radiusM > 0) || !Number.isFinite(radiusM)
+  if (holiday || !isDecoded(index) || !osmHoursFresh(index, now) || !(radiusM > 0) || !Number.isFinite(radiusM)
     || !Number.isFinite(new Date(now).getTime()) || !Number.isFinite(point.lon) || !Number.isFinite(point.lat)
     || Math.abs(point.lon) > 180 || Math.abs(point.lat) > 90) return [];
   const wall = zagrebWall(now);

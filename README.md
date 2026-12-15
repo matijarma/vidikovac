@@ -8,11 +8,11 @@ It is offered by Matija Radeljak personally, at [kajima.924732.xyz](https://kaji
 
 ## What it does
 
-- **Sada** (now): the place as the title, one sentence about it, the next departures from its stop and **U blizini** (nearby), one time-ordered list of what is happening around it: a closure ending, an event, a place open now, the last trams tonight.
+- **Sada** (now): useful current city conditions and changes, relevant departures when a chosen location supports them, and a concise selection of upcoming local events and practical information. It works city-wide without a location; no guessed stop, proximity or compulsory place heading.
 - **Karta** (map): every tram and bus on the map as it moves, the bike stations, closures and tonight's venues, with one search field over lines, stops, places and streets.
 - **Još** (more): saved lines, stops and places; the week's events; weather, warnings and earthquakes; the city's culture, civic life and public consultations; preferences.
 
-On a desktop the app is the phone, wider: Sada and the map side by side. The place is the saved stop, else the chosen address or area, else Trg bana J. Jelačića. The map's my-location button is optional; the position stays in the browser.
+On a desktop the app is the phone, wider: Sada and the map side by side. One optional location context is shared across the app: **none**, an explicitly chosen **fixed point or stop**, or **foreground device location**. The compact context control also works without a map. Saving a place, opening details, panning and following vehicles do not change that choice. GPS permission is requested only after an explicit action; an unavailable fix leaves useful city-wide answers, not an invented position. Choices stay on the device, and GPS coordinates are not persisted as a current position.
 
 The app keeps working offline: it shows the last live data it had, marked as stale, and the timetable. An update waits for a tap on a small icon and never reloads the page in the middle of use.
 
@@ -40,16 +40,16 @@ Fifteen feed modules, a reference catalogue and live city services bring togethe
 | Culture | Events, exhibitions, venues, street histories, protected heritage, the City's culture calendar, library programmes, children's programmes | Kulturpunkt, Guru za kulturu, Ethnographic Museum, Zagreb City Libraries, City, Ministry of Culture |
 | Civic life | Assembly meetings, works, gazette acts and originals, consultations | City, eSavjetovanja |
 
-These are different kinds of knowledge. ZET countdowns are **derived estimates** for tracked vehicles, using timetable and delay information with next-stop refinement from the motion model. Other departures keep their clock times; HŽ Passenger Transport boards are schedule-only. A mapped garage does not imply free spaces. Heritage boundaries are not entrances. An undated notice is not a calendar event. Sources without an open licence carry "neslužbeni prikaz" (unofficial). Opening hours are OpenStreetMap's, not a confirmation that a place is open. A service state never names a cause.
+These are different kinds of knowledge. ZET countdowns are **derived estimates** for tracked vehicles, using timetable and delay information with next-stop refinement from the motion model. Other departures keep their clock times; HŽ Passenger Transport boards are schedule-only. A mapped garage does not imply free spaces. Heritage boundaries are not entrances. An undated notice is not a calendar event. Sources without an open licence carry "neslužbeni prikaz" (unofficial). Opening hours are OpenStreetMap's, not a confirmation that a place is open; opening recommendations stop when the source extract is 30 days old, while venue lookup remains useful ([refresh policy](docs/maintenance/osm-hours.md)). A service state never names a cause.
 
 <details>
 <summary>See the desktop and the phone</summary>
 
-![Desktop at Trg bana J. Jelačića: Sada with the sentence, three departures and the Nearby rows beside the Karta map with trams, bike stations, the search field and the same list.](docs/readme/desktop-en-light-1280.webp)
+![Desktop Weather in dark mode: the Zagreb-Maksimir observation with its measurement time, hourly conditions and daily forecast, alongside the shared City-wide context control.](docs/readme/weather-desktop-dark-en.png)
 
-<img src="docs/readme/phone-en-light-390.webp" width="260" alt="Phone Sada at Trg bana J. Jelačića: the place as title, one sentence about tram 11, a map band, three departures with blue countdowns and a grey clock time, the Nearby rows, and the Now, Map and More tabs.">
+<img src="docs/readme/sada-phone-light-en.png" width="260" alt="Phone Sada without a location: supported city changes, the dated weather observation and local events, with a compact City-wide context control and Now, Map and More destinations; no invented nearby stop or map strip.">
 
-*Captures of 23 September 2026, from before the December 2026 rework; the header has changed since. Interface controls are in English; place names and event titles keep their source language.*
+*Captured on 15 December 2026 from the local daily-driver implementation using deterministic September replay data, not live advisories. Controls are in English; original source text remains in its source language. The desktop example shows Weather rather than pretending that an unavailable local basemap was loaded.*
 
 </details>
 

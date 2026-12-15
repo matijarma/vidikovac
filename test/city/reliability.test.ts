@@ -51,6 +51,69 @@ describe('catalogue delivery',()=>{
     const before=fetcher.mock.calls.length;await store.ensure(['culture']);expect(fetcher).toHaveBeenCalledTimes(before);
     store.destroy();
   });
+  it('replays in-flight live, manifest and chunk intent without accepting obsolete results or follow-up parts', async () => {
+    vi.useFakeTimers({ now: NOW });
+    const calls: string[] = [];
+    const pending: { path: string; signal: AbortSignal | null | undefined; resolve: (r: Response) => void }[] = [];
+    const fetcher = ((url, init) => new Promise<Response>(resolve => {
+      const path = String(url);
+      calls.push(path);
+      pending.push({ path, signal: init?.signal, resolve });
+    })) as typeof fetch;
+    const multi = { ...manifest, sources: [{ ...source, chunks: [...source.chunks, { hash: 'b'.repeat(64), bytes: 10 }] }] };
+    const store = createCityStore(fetcher, { lifecycle: 'external' });
+    const start = store.start();
+    expect(calls).toEqual(['/api/city/manifest', '/api/city/live']);
+    await store.ensure(['culture']);
+    const oldManifest = pending[0]!, oldLive = pending[1]!;
+    store.pause();
+    expect(oldManifest.signal?.aborted).toBe(true);
+    expect(oldLive.signal?.aborted).toBe(true);
+    expect(store.snapshot().loading).toBe(false);
+    store.pause(false);
+    const refresh = store.refresh();
+    expect(calls.slice(2)).toEqual(['/api/city/live']);
+    oldManifest.resolve(Response.json({ ...manifest, version: 'obsolete' }));
+    oldLive.resolve(Response.json({ ...live, generatedAt: 'obsolete' }));
+    await start;
+    expect(store.snapshot().manifest).toBeNull();
+    expect(store.snapshot().live).toBeNull();
+    pending[2]!.resolve(Response.json(live));
+    await vi.advanceTimersByTimeAsync(0);
+    pending[3]!.resolve(Response.json(multi));
+    await vi.advanceTimersByTimeAsync(0);
+    const oldChunk = pending[4]!;
+    store.pause();
+    store.pause(false);
+    oldChunk.resolve(Response.json(chunk));
+    await refresh;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls.filter(path => path.includes('/chunks/'))).toEqual([
+      `/api/city/chunks/${'a'.repeat(64)}.json`, `/api/city/chunks/${'a'.repeat(64)}.json`,
+    ]);
+    expect(store.snapshot().places).toEqual([]);
+    pending[5]!.resolve(Response.json(chunk));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls.at(-1)).toBe(`/api/city/chunks/${'b'.repeat(64)}.json`);
+    store.destroy();
+    pending[6]!.resolve(Response.json(chunk));
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(calls).toHaveLength(7);
+    expect(store.snapshot().places).toEqual([]);
+  });
+  it('does not leave a catalogue source pending when all its chunks belong to a separate parser', async () => {
+    const schedule = { ...source, id: 'split', chunks: [{ ...source.chunks[0]!, part: '00' }] };
+    const fetcher = vi.fn(async (url: RequestInfo | URL) => String(url).endsWith('/manifest')
+      ? Response.json({ ...manifest, sources: [schedule] }) : Response.json(live));
+    const store = createCityStore(fetcher as typeof fetch);
+    try {
+      await store.start();
+      await store.ensure(['split']);
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      expect(store.snapshot().loading).toBe(false);
+      expect(store.snapshot().loaded).not.toContain('split');
+    } finally { store.destroy(); }
+  });
   it('a response that arrives after freezing cannot mutate the snapshot',async()=>{
     let deliver:(response:Response)=>void=()=>{};
     const fetcher=vi.fn(async(url:RequestInfo|URL)=>{
@@ -100,6 +163,25 @@ describe('chunk backoff',()=>{
     await vi.advanceTimersByTimeAsync(60_000);expect(chunkCalls).toHaveLength(4);
     store.destroy();
     await vi.advanceTimersByTimeAsync(600_000);expect(chunkCalls).toHaveLength(4);
+  });
+  it.each([90_000, 150_000])('suspends a chunk retry while hidden for %d ms and replays it no earlier than its deadline', async hiddenMs => {
+    vi.useFakeTimers({ now: NOW });
+    const doc = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+    const { fetcher, chunkCalls } = scripted([429], '120');
+    const store = createCityStore(fetcher as typeof fetch, { doc });
+    await store.start();
+    doc.visibilityState = 'hidden'; doc.dispatchEvent(new Event('visibilitychange'));
+    await vi.advanceTimersByTimeAsync(hiddenMs);
+    expect(fetcher).toHaveBeenCalledTimes(3); // live, manifest, the original chunk
+    doc.visibilityState = 'visible'; doc.dispatchEvent(new Event('visibilitychange'));
+    if (hiddenMs < 120_000) {
+      await vi.advanceTimersByTimeAsync(120_000 - hiddenMs - 1);
+      expect(chunkCalls).toEqual([NOW]);
+      await vi.advanceTimersByTimeAsync(1);
+    } else await vi.advanceTimersByTimeAsync(0);
+    expect(chunkCalls).toEqual([NOW, NOW + Math.max(120_000, hiddenMs)]);
+    expect(store.snapshot().loaded).toEqual(['culture']);
+    store.destroy();
   });
   it('keeps the last good places while a revised chunk is rate-limited',async()=>{
     vi.useFakeTimers({now:NOW});
@@ -192,19 +274,40 @@ describe('early retry after a failed poll (round 5, phone finding B1; kiosk roun
     expect(at(liveCalls)).toEqual([0,45,90,135]);
     store.destroy();
   });
-  it('retries nothing in a hidden tab; the interval asks once the tab is seen again',async()=>{
+  it('does not poll live before a stale response’s Retry-After across an external resume', async () => {
+    vi.useFakeTimers({ now: NOW });
+    const calls: number[] = [];
+    const fetcher = (async (url) => {
+      if (String(url).endsWith('/manifest')) return Response.json(manifest);
+      if (String(url).includes('/chunks/')) return Response.json(chunk);
+      calls.push(Date.now());
+      return Response.json(live, { headers: calls.length === 1 ? { 'x-kajima-stale': '1', 'retry-after': '120' } : {} });
+    }) as typeof fetch;
+    const store = createCityStore(fetcher, { lifecycle: 'external' });
+    await store.start();
+    store.pause();
+    await vi.advanceTimersByTimeAsync(30_000);
+    store.pause(false);
+    await store.refresh();
+    await vi.advanceTimersByTimeAsync(89_999);
+    expect(calls).toEqual([NOW]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(calls).toEqual([NOW, NOW + 120_000]);
+    store.destroy();
+  });
+  it('starts neither live nor catalogue in an initially hidden document',async()=>{
     vi.useFakeTimers({now:NOW});
-    const doc={hidden:true};
-    vi.stubGlobal('document',doc);
-    try{
-      const {fetcher,liveCalls}=scripted(99);
-      const store=createCityStore(fetcher as typeof fetch);
-      await store.start();expect(liveCalls).toHaveLength(1);
-      await vi.advanceTimersByTimeAsync(65_000);expect(liveCalls).toHaveLength(1);
-      doc.hidden=false;
-      await vi.advanceTimersByTimeAsync(60_000);expect(liveCalls).toHaveLength(2);
-      store.destroy();
-    }finally{vi.unstubAllGlobals();}
+    const doc=Object.assign(new EventTarget(),{visibilityState:'hidden'});
+    const {fetcher,liveCalls,manifestCalls}=scripted(0);
+    const store=createCityStore(fetcher as typeof fetch,{doc});
+    await store.start();
+    await vi.advanceTimersByTimeAsync(65_000);
+    expect(fetcher).not.toHaveBeenCalled();
+    doc.visibilityState='visible';doc.dispatchEvent(new Event('visibilitychange'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(liveCalls).toHaveLength(1);expect(manifestCalls).toHaveLength(1);
+    expect(store.snapshot().loaded).toEqual(['culture']);
+    store.destroy();
   });
   it('never retries early after destroy or pause',async()=>{
     vi.useFakeTimers({now:NOW});

@@ -1,25 +1,10 @@
 #!/usr/bin/env node
-// The two local servers of the Playwright harness, started by hand one after
-// the other (the way the accept and e2e runs on this host start them):
-//
-//   node scripts/e2e-servers.mjs start    app server, then the short-session server
-//   node scripts/e2e-servers.mjs status   what the state file says, and whether each answers
-//   node scripts/e2e-servers.mjs stop     both process groups, by the pids the start wrote
-//
-// Why one after the other. wrangler.jsonc gives `wrangler dev` a custom build
-// (`npm run build`), so every server rebuilds app/dist when it starts. Two
-// servers started a few seconds apart ran two `vite build`s into the same
-// app/dist at once, and the app server then answered GET /kiosk/ with 404 while
-// /api/health said 200 (D2-e2e full re-run, 23 September: the first wall scene
-// never painted its invitation). So the short server starts only once the app
-// server serves the wall page itself, and the app server is read again after
-// the second build, before anything is run against either.
-//
-// Both run `wrangler dev --local`: without it wrangler 4 opens a remote proxy
-// session for the AI binding and stops without a Cloudflare login. Ports come
-// from E2E_PORT (scripts/e2e-ports.mjs), exactly as playwright.config.ts
-// derives them, so Playwright's `reuseExistingServer` picks these servers up.
-// Local only: nothing here reads E2E_APP_URL or talks to a hosted target.
+// The public app's local Playwright server. The retired short-session server
+// is not needed. `start` waits for both the Worker and current built root;
+// `status` checks them; `stop` stops only the process groups this helper owns.
+// Local bindings alone do not prevent upstream HTTP, so the twin also gets
+// Playwright's closed-loopback ZET URL (or an explicitly configured replay).
+// Ports derive from E2E_PORT. Nothing here reads a hosted E2E_APP_URL.
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -29,36 +14,30 @@ import { e2ePorts, localOrigin } from './e2e-ports.mjs';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 /** Where `start` records the process groups for `stop` (.wrangler/ is gitignored). */
 export const STATE_FILE = '.wrangler/e2e-servers.json';
-/** A server is ready when each of these answers 200: the Worker, and the wall page from the built assets. */
-export const READY_PATHS = Object.freeze(['/api/health', '/kiosk/']);
+/** Ready means both the Worker and the current app's built root answer 200. */
+export const READY_PATHS = Object.freeze(['/api/health', '/']);
 /** A cold start is one `npm run build` plus workerd: about 30 s here, far more on a loaded host. */
 export const READY_TIMEOUT_MS = 300_000;
 export const POLL_MS = 1_000;
 
 /**
- * @typedef {{ name: 'app' | 'short', port: number, args: string[] }} ServerCommand
+ * @typedef {{ name: 'app', port: number, args: string[] }} ServerCommand
  * @typedef {{ name: string, port: number, pid: number, log?: string }} StartedServer
  */
 
 /**
- * The two servers, in start order: the app server (.dev.vars, SESSION_MINUTES 10) and the short-session
- * server (SESSION_MINUTES 0.2, its own Durable Object store), as playwright.config.ts's webServer entries.
+ * The same local-only app command as playwright.config.ts.
  * @param {import('./e2e-ports.mjs').E2EPorts} ports
+ * @param {string} [zetUrl] A local replay; the default never reaches live ZET.
  * @returns {ServerCommand[]}
  */
-export function serverCommands(ports) {
-  return [
-    { name: 'app', port: ports.app, args: ['wrangler', 'dev', '--local', '--port', String(ports.app), '--inspector-port', String(ports.appInspector), '--var', 'APP_ENV:test', '--var', 'DEPLOYMENT_MODE:live', '--var', 'HISTORY_CANONICAL_FROM:1970-01-01'] },
-    {
-      name: 'short', port: ports.short,
-      args: ['wrangler', 'dev', '--local', '--port', String(ports.short), '--inspector-port', String(ports.shortInspector), '--var', 'APP_ENV:test', '--var', 'DEPLOYMENT_MODE:live', '--var', 'HISTORY_CANONICAL_FROM:1970-01-01', '--var', 'SESSION_MINUTES:0.2', '--persist-to', '.wrangler/state-e2e-short'],
-    },
-  ];
+export function serverCommands(ports, zetUrl = process.env.E2E_ZET_RT_URL ?? 'http://127.0.0.1:9/gtfs-rt-protobuf') {
+  return [{ name: 'app', port: ports.app, args: ['wrangler', 'dev', '--local', '--port', String(ports.app), '--inspector-port', String(ports.appInspector), '--var', 'APP_ENV:test', '--var', 'DEPLOYMENT_MODE:live', '--var', 'HISTORY_CANONICAL_FROM:1970-01-01', '--var', `ZET_RT_URL:${zetUrl}`] }];
 }
 
 /**
- * Wait until every READY_PATHS answers 200 at `origin`. A 404 on /kiosk/ with a healthy Worker is not ready:
- * that is the half-built app/dist of two overlapping builds.
+ * Wait until every READY_PATHS answers 200 at `origin`. A healthy Worker alone
+ * is not ready while the root assets are missing. Legacy redirects are not readiness probes.
  * @param {string} origin
  * @param {{ fetchImpl?: (url: string) => Promise<{ status: number }>, sleep?: (ms: number) => Promise<void>, now?: () => number, timeoutMs?: number }} [deps]
  * @returns {Promise<void>}
@@ -83,8 +62,8 @@ export async function waitReady(origin, deps = {}) {
 }
 
 /**
- * Start the servers one after the other: the next only once the previous serves the wall page, and the app
- * server read again after the last build. Refuses when a port already answers (another run owns it).
+ * Start the app and wait for its built root. Refuse when its port already
+ * answers: another run owns it. Returned process groups belong to this invocation.
  * @param {{ ports: import('./e2e-ports.mjs').E2EPorts, spawnServer: (server: ServerCommand) => StartedServer,
  *   fetchImpl?: (url: string) => Promise<{ status: number }>, sleep?: (ms: number) => Promise<void>, now?: () => number,
  *   timeoutMs?: number, log?: (line: string) => void }} deps
@@ -106,9 +85,6 @@ export async function startServers(deps) {
     await waitReady(localOrigin(server.port), { ...deps, fetchImpl });
     log(`${server.name} server ready: ${READY_PATHS.join(' and ')} answer 200`);
   }
-  // The short server's own build rewrote app/dist under the running app server.
-  await waitReady(localOrigin(deps.ports.app), { ...deps, fetchImpl });
-  log('app server still serves the wall after the second build');
   return started;
 }
 
@@ -152,14 +128,17 @@ async function main() {
       process.exit(1);
     }
     writeFileSync(resolve(ROOT, STATE_FILE), `${JSON.stringify(started, null, 2)}\n`);
-    console.log(`both servers ready; pids in ${STATE_FILE}; logs ${started.map((s) => s.log).join(', ')}`);
+    console.log(`app server ready; pids in ${STATE_FILE}; logs ${started.map((s) => s.log).join(', ')}`);
     return;
   }
   if (command === 'stop') return stop(readState());
   if (command === 'status') {
     for (const server of readState()) {
-      const status = await fetch(`${localOrigin(server.port)}/kiosk/`).then((r) => r.status, () => 'down');
-      console.log(`${server.name} :${server.port} group ${server.pid} /kiosk/ ${status}`);
+      const statuses = await Promise.all(READY_PATHS.map(async path => {
+        const status = await fetch(`${localOrigin(server.port)}${path}`, { redirect: 'manual' }).then(r => r.status, () => 'down');
+        return `${path} ${status}`;
+      }));
+      console.log(`${server.name} :${server.port} group ${server.pid} ${statuses.join(', ')}`);
     }
     return;
   }

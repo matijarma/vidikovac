@@ -3,8 +3,8 @@
 // map). A viewport change stands in for fullscreen here -- headless Chromium
 // has no window chrome to leave -- and sends the same resize the workspace's
 // stage observer answers. At 1280 x 800, at 1920 x 1080 and back at
-// 1280 x 800, the desktop pair keeps every stop of the Karta's frame (the
-// "U blizini" circle the Sada side prints) inside the Karta's canvas. The
+// 1280 x 800, the desktop pair keeps the stops around the chosen fixed point
+// inside the Karta's canvas. The
 // wall's own refits (the placed frame and the whole-city window) went with the
 // public screen (rework 2026-12).
 //
@@ -12,27 +12,23 @@
 // data-zoom) onto its own box, in Web Mercator's 512 px tiles as MapLibre
 // draws them. Local only: the feed is the recorded fixture, the basemap
 // tiles answer "no tile".
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, test, type Locator } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { isolateLocalNetwork } from './helpers';
-import { appReady, experienceSnapshots, FIXTURE_DASHBOARD, FIXTURE_STOP, installExperienceFixture } from './experience-fixtures';
+import { appReady, chooseFixtureStop, experienceSnapshots, FIXTURE_DASHBOARD, FIXTURE_STOP, installExperienceFixture } from './experience-fixtures';
 import { installCityFixture } from './city-fixtures';
 import { departuresBoard, lastRunSnapshot, serviceDays } from './departures-fixture';
 import { PHONE_PROBES } from './inventory';
 import { routeTiles, sceneClock } from './accept/support';
 import { FIXTURE_NOW } from '../test/feed/fixture-contexts';
 import { inFrame } from '../app/src/map/frame';
-import { placeFromStop } from '../shared/city/place';
 import type { ScreenStop } from '../shared/stop-ref';
 
 const root = resolve(import.meta.dirname, '..');
-const read = <T>(path: string): T => JSON.parse(readFileSync(resolve(root, path), 'utf8')) as T;
-const ROUTE_TYPES = read<Record<string, { type: number }>>('app/src/data/zet-routes.json');
-const isTram = (routeId: string): boolean => ROUTE_TYPES[routeId]?.type === 0;
-const STOPS = read<ScreenStop[]>('app/public/data/stops.json');
-/** The app's default place, Trg bana J. Jelačića at its stop 106_1's point (app/src/city/place.ts resolvePlace). */
-const TRG = placeFromStop(STOPS.find((s) => s.id === FIXTURE_STOP.id)!, isTram);
+const STOPS = JSON.parse(readFileSync(resolve(root, 'app/public/data/stops.json'), 'utf8')) as ScreenStop[];
+/** The 1 km frame at Trg, sampled within its inner 950 m as before (50 m of label rounding). */
+const PROBE_RADIUS_M = 950;
 const SMALL = { width: 1280, height: 800 };
 const LARGE = { width: 1920, height: 1080 };
 /** How long a refit may take after the viewport changes: the settle, a repaint, the jump. */
@@ -66,19 +62,17 @@ function outside(camera: Camera, points: readonly { id: string; lon: number; lat
   }).map((p) => `${p.id} at ${Math.round(project(camera, p).x)},${Math.round(project(camera, p).y)} of ${camera.width}x${camera.height} (z${camera.zoom})`);
 }
 
-/** Polls until every point is inside the canvas at this viewport, then reports the camera. */
-async function inside(page: Page, map: Locator, points: readonly { id: string; lon: number; lat: number }[], label: string): Promise<Camera> {
-  let last: string[] = ['no camera yet'];
+/** Polls until the camera is centred on the fixed stop, with every expected point inside the canvas. */
+async function inside(map: Locator, points: readonly ScreenStop[], label: string, zoomFits: (zoom: number) => boolean): Promise<Camera> {
   await expect.poll(async () => {
     const camera = await cameraOf(map);
-    last = camera ? outside(camera, points) : ['no camera yet'];
-    return last;
-  }, { timeout: REFIT_MS, message: `${label}: every point inside the canvas` }).toEqual([]);
+    if (!camera) return ['no camera yet'];
+    if (Math.abs(camera.lon - FIXTURE_STOP.lon) > 1e-5 || Math.abs(camera.lat - FIXTURE_STOP.lat) > 1e-5) return [`camera not centred on the stop: ${camera.lon},${camera.lat}`];
+    if (!zoomFits(camera.zoom)) return [`camera has not refitted: z${camera.zoom}`];
+    return outside(camera, points);
+  }, { timeout: REFIT_MS, message: `${label}: fixed-stop frame refits with every point inside the canvas` }).toEqual([]);
   return (await cameraOf(map))!;
 }
-
-const frameStops = (radiusM: number, place = TRG): { id: string; lon: number; lat: number }[] =>
-  STOPS.filter((s) => inFrame(s, { lon: place.lon, lat: place.lat, radiusM })).map((s) => ({ id: s.id, lon: s.lon, lat: s.lat }));
 
 test('the desktop pair keeps the Karta’s frame inside its canvas at 1280×800, 1920×1080 and back', async ({ page }) => {
   await page.setViewportSize(SMALL);
@@ -93,21 +87,17 @@ test('the desktop pair keeps the Karta’s frame inside its canvas at 1280×800,
     lastRun: (stopId) => lastRunSnapshot(stopId, days),
   });
   await routeTiles(page);
+  await chooseFixtureStop(page);
   await page.goto(FIXTURE_DASHBOARD);
   await appReady(page);
   const map = page.locator(`${PHONE_PROBES.desktopKarta} ${PHONE_PROBES.mapCanvas}`).first();
   await expect(map).toHaveAttribute('data-map-status', /^(ready|tiles-failed)$/, { timeout: 30_000 });
-  // The circle the Karta frames is the "U blizini" one the Sada side prints ("U blizini · 1 km · ~8 min"):
-  // its stops, less the pill's rounding to a tenth of a kilometre.
-  const head = (await page.locator(`${PHONE_PROBES.nearbyHead} >> visible=true`).first().innerText()).replace(/\s+/g, ' ');
-  const km = Number(/(\d+(?:,\d)?) km/.exec(head)?.[1]?.replace(',', '.'));
-  expect(Number.isFinite(km), `a radius in "${head}"`).toBe(true);
-  const stops = frameStops(km * 1000 - 50);
-  expect(stops.length).toBeGreaterThan(0);
-  await inside(page, map, stops, 'desk 1280x800');
+  const stops = STOPS.filter((stop) => inFrame(stop, { ...FIXTURE_STOP, radiusM: PROBE_RADIUS_M }));
+  expect(stops.some((stop) => stop.name !== FIXTURE_STOP.name)).toBe(true);
+  const small = await inside(map, stops, 'desk 1280x800', () => true);
   await page.setViewportSize(LARGE);
-  await inside(page, map, stops, 'desk 1920x1080');
+  const large = await inside(map, stops, 'desk 1920x1080', (zoom) => zoom > small.zoom);
   await page.setViewportSize(SMALL);
-  await inside(page, map, stops, 'desk 1280x800 again');
+  await inside(map, stops, 'desk 1280x800 again', (zoom) => zoom < large.zoom);
   expect(app.forbidden).toEqual([]);
 });

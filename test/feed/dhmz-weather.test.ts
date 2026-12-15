@@ -79,6 +79,24 @@ describe('parseDhmzForecast', () => {
   });
 });
 
+describe('current-weather observation age', () => {
+  it.each(['2026-09-11T13:00:00Z', '2026-12-14T12:00:00Z', '2026-09-11T09:59:59Z'])('rejects stale or future observations despite successful download at %s', async now => {
+    await expect(fetchDhmzNow({ now: () => new Date(now), fetch: async () => new Response(nowXml) })).rejects.toThrow();
+  });
+  it('accepts an observation just before three hours old', async () => {
+    await expect(fetchDhmzNow({ now: () => new Date('2026-09-11T12:59:59.999Z'), fetch: async () => new Response(nowXml) }))
+      .resolves.toMatchObject({ sourceUpdatedAt: '2026-09-11T10:00:00.000Z' });
+  });
+  it.each([
+    nowXml.replace(/<Datum>.*?<\/Datum>/, '<Datum>invalid</Datum>'),
+    nowXml.replace(/<Datum>.*?<\/Datum>/, '<Datum>11.09.2026.extra</Datum>'),
+    nowXml.replace(/<Termin>.*?<\/Termin>/, '<Termin/>'),
+    nowXml.replaceAll('Zagreb-Maksimir', 'Split'),
+  ])('rejects missing or invalid observation evidence', async body => {
+    await expect(fetchDhmzNow({ now: () => new Date('2026-09-11T10:00:00Z'), fetch: async () => new Response(body) })).rejects.toThrow();
+  });
+});
+
 describe('the two DHMZ fetchers', () => {
   it('read the documented endpoints', async () => {
     const askedNow: string[] = [];

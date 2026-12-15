@@ -44,10 +44,16 @@ describe('i18n-scan on fixture sources', () => {
   });
 
   it('records a template key by its prefix and a variable key as unresolved', () => {
-    const scan = scanOf('i18n.t(`notify.${kind}`); i18n.t(key); i18n.t(`secret.${x}`);');
-    expect([...scan.dynamic.keys()].sort()).toEqual(['notify.', 'secret.']);
+    const scan = scanOf('i18n.t(`events.sources.${kind}`); i18n.t(key); i18n.t(`secret.${x}`);');
+    expect([...scan.dynamic.keys()].sort()).toEqual(['events.sources.', 'secret.']);
     expect(scan.unresolved).toHaveLength(1);
     expect(unknownDynamicPrefixes(scan)).toEqual(['secret.']);
+  });
+
+  it('rejects the retired notification prefix rather than hiding unknown references', () => {
+    const scan = scanOf('i18n.t(`notify.${kind}`);');
+    expect(unknownDynamicPrefixes(scan)).toEqual(['notify.']);
+    expect(isReferenced(scan, 'notify.note')).toBe(false);
   });
 
   it('reads a prefixing wrapper and a pass-through wrapper, not their own bodies', () => {
@@ -104,9 +110,9 @@ describe('i18n-scan on fixture sources', () => {
 
   it('decides what counts as referenced', () => {
     const scan = emptyScan();
-    scanI18nSource('app/src/a.ts', "i18n.t('a.b'); i18n.t('c.count', { count }); i18n.t(`notify.${k}`);", scan);
+    scanI18nSource('app/src/a.ts', "i18n.t('a.b'); i18n.t('c.count', { count }); i18n.t(`events.sources.${k}`);", scan);
     scanI18nSource('app/src/common/strings.ts', "const forms = (name, base) => ({}); forms('lines', 'nearby');", scan);
-    expect(['a.b', 'city.lines.nearby_few', 'c.count_other', 'notify.kiosk'].every((k) => isReferenced(scan, k))).toBe(true);
+    expect(['a.b', 'city.lines.nearby_few', 'c.count_other', 'events.sources.kiosk'].every((k) => isReferenced(scan, k))).toBe(true);
     expect(['a.c', 'city.lines.nearby', 'weather.points.x'].some((k) => isReferenced(scan, k))).toBe(false);
     expect(keyCount(scan)).toBe(3);
   });

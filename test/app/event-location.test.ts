@@ -14,7 +14,7 @@ const snapshot: ModuleSnapshot = {
   module: 'dogadanja', tier: 'session', status: 'live', fetchedAt: new Date(now).toISOString(),
   attribution: { text: 'Kulturpunkt', url: 'https://example.test/event', licence: 'CC BY-SA 3.0 HR' },
   items: [{ id: 'test-event', module: 'dogadanja', tier: 'session', kind: 'event', title: 'Test event',
-    at: '2026-09-14T18:00:00Z', dateBasis: 'event', data: { source: 'kulturpunkt', precision: 'time' } }],
+    at: '2026-09-13T18:00:00Z', dateBasis: 'event', data: { source: 'kulturpunkt', precision: 'time', city: 'Zagreb' } }],
 };
 
 // T1.4: a venue prints only when the source has one; an event without one
@@ -35,11 +35,19 @@ describe('events without a venue show the source alone, never an unknown-locatio
     const ctx = { i18n, now, snapshots: { dogadanja: snapshot } };
     const venueLabel = i18n.t('events.venue');
     const source = i18n.t('events.sources.kulturpunkt');
-    // Sada's U blizini lists what is near the place: an event with no venue is not near anything, so it is
-    // left out whole rather than listed with a placeholder where its place should stand.
-    const nearby = renderGradSada(ctx).querySelector('[data-testid=nearby]')!.textContent!;
-    expect(nearby).not.toContain(missing);
-    expect(nearby).not.toContain('Test event');
+    // Supported city-wide programme does not require or invent a venue.
+    const overview = renderGradSada({ ...ctx, locationSnapshot: { choice: { mode: 'none' }, device: null } }).querySelector('[data-testid=now-opportunities]')!;
+    expect(overview.getAttribute('data-scope')).toBe('city');
+    expect(overview.textContent).toContain('Test event');
+    expect(overview.textContent).toContain(source);
+    expect(overview.textContent).not.toContain(missing);
+    expect(overview.textContent).not.toContain(venueLabel);
+    expect(overview.querySelector('[data-testid=now-rows]')?.textContent).not.toMatch(/\b(?:m|km)\b/);
+    // A usable origin must not turn that unlocated event into a nearby claim.
+    const nearby = renderGradSada({ ...ctx, locationSnapshot: { choice: { mode: 'fixed', point: { lon: 15.97, lat: 45.81 } }, device: null } }).querySelector('[data-testid=now-opportunities]')!;
+    expect(nearby.getAttribute('data-scope')).toBe('nearby');
+    expect(nearby.textContent).not.toContain(missing);
+    expect(nearby.textContent).not.toContain('Test event');
     const agenda = renderKultura(ctx).querySelector('[data-testid=agenda]')!.textContent!;
     expect(agenda).not.toContain(missing);
     expect(agenda).toContain(source);

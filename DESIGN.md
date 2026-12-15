@@ -90,21 +90,36 @@ update waiting to be applied is one small icon in the header (icon-only, a
 44 px hit area, no border, no new row), never a reload in the middle of use.
 At 200% text the header still fits the phone's width.
 
-Sada reads, in this order: the place as the title; one sentence with its
-coloured kicker (Promet, Kultura, Vrijeme, Bicikli, Noćas or Radovi); on the
-phone a 112px still map band around the place that opens Karta; three
-departures at the automatically chosen stop; then the "U blizini" list, the
-time-ordered rows continuing after those departures under the circle measured
-for the place ("U blizini · 2 km · ~15 min"); below the fold the sources,
-crediting ZET. The sentence comes from approved templates over the facts on
-screen, picked deterministically. There is no generic heading sentence, no
-date line, no instruction, no count and no time filter. The place follows one
-order: a saved stop, else the chosen address or area, else Trg bana J.
-Jelačića; a street becomes the nearest tram stop within 400 m, else the
-nearest bus stop within 300 m, else the address alone. The departures come
-from the place's stop, else from the nearest platform within 800 m, so an
-address near a stop still has departures; with no platform that near, Sada
-shows no departures block at all.
+The 14 December 2026 daily-driver decision supersedes the fixed-place Sada
+composition. Sada keeps an accessible heading but no mandatory large place
+title, sentence card, rotating headline or 112px map preview. In reading order:
+meaningful supported conditions/changes when present; useful departures when
+an origin or explicitly opened saved stop/line supports them; then a bounded
+selection of time-relevant city opportunities and practical facts, with access
+to complete lists and attributable detail. No persistent all-clear filler,
+endless feed, equal-card grid or invented prose to disguise unavailable data.
+
+One optional context serves Sada, Karta, search and detail distances. A compact,
+consistently placed control makes its current choice and availability clear:
+
+- **None:** city-wide answers; no invented proximity, walking times, boarding
+  stop or Jelačić fallback. The map's Zagreb overview camera is not a location.
+- **Fixed:** an explicitly selected stop or any point, preserving its exact
+  coordinates and optional label. Derive boarding options separately; never
+  replace the chosen point with the nearest platform. A valid nearby boarding
+  option may be within 800m, and the board names its stop beside the departures.
+- **Device:** a foreground fix with visible acquiring/available/unavailable
+  state, accuracy and age. Prompt only after an explicit use-location action;
+  on return/reopen reacquire only if permission is already granted. Remember
+  the mode, never an old GPS coordinate as a permanently current position.
+
+Clearing or changing context is possible without a map. New installations
+start with none. A one-time migration may preserve the first resolvable legacy
+saved stop as fixed context, without changing bookmarks. Saving, browsing,
+opening details, panning and following vehicles never change location. An
+unavailable device fix retains device mode but falls back to city-wide answers;
+it is neither a fixed fallback nor current proximity. Movement must not reorder
+rows under the reader's finger or repeatedly recenter a manually browsed map.
 
 Whenever Sada has a stop to board, a departure row exists. A blue countdown
 with its dot is a vehicle ZET tracks (a screen reader announces the dot as
@@ -113,22 +128,22 @@ word for its kind. While a board is on its way one row-sized placeholder holds
 the place; only a source that cannot answer says so, in one line. Sada reads
 the same departure cache and arrival logic as the stop detail.
 
-Karta is the timeline's map. It opens on a frame of the stops around the
-place, with every vehicle drawn at once as a full-number pill and the curated
-marks (every BAJS station counted, venues with a programme tonight named,
-closures); there is no group taxonomy, no chip row and no map menu, and there
-are no geographic clusters. One small control in the sheet head switches
-between the map and the schematic network ("Shema" / "Karta") and is
-remembered on the device. The optional my-location button finds the device's
-position only when pressed. A selected place stays drawn whatever the search.
+Karta opens on an appropriate frame for an available chosen context, or a
+Zagreb overview with none. It draws vehicles as full-number pills and curated
+city marks (BAJS availability, venues with programmes and closures); there is
+no group taxonomy, chip row, map menu or geographic clustering. One small
+control in the sheet head switches between geographic and schematic views
+("Shema" / "Karta") and is remembered on the device. The my-location button
+uses the shared context and its permission lifecycle, not an independent GPS
+controller. A selected place stays drawn whatever the search.
 A stop chosen on the phone opens the sheet with its departures in view,
 without fitting the map to it. A browser without WebGL2 gets no map, stated as
 unavailable, while the sheet, its lists and the search keep working.
 
 Karta has one map, one search field over routes, stops, places and streets,
-a peek/detail/open sheet on a phone and a board column on the desk. The peek
-names the place and its circle; the open sheet lists the same "U blizini"
-rows. Categories (toilets, water, markets and the like) appear only as
+a peek/detail/open sheet on a phone and a board column on the desk. The idle
+sheet distinguishes city-wide from nearby scope without requiring a place
+heading or pretending the map camera is the user's origin. Categories (toilets, water, markets and the like) appear only as
 search results and, once searched, as pins. A stop's detail leads with three
 departures in Sada's row, then "Vozni red" with the rest of the list, then
 the one note that says the blue times are ZET's estimate.
@@ -145,7 +160,29 @@ original source. Street stories have map-label and search paths. Heritage
 selections draw the protection outline, never an assumed entrance. Every
 search result has a map-free list path.
 
-Događanja is not a destination: timed events live in "U blizini", venues with
+Back/Forward follows meaningful hierarchy, not every tap. A drill-down retains
+its parent; peer stops/lines replace the current detail and top-level tabs do
+not accumulate a click log. Back restores the originating list/map query,
+scroll and focus; in-app Back traverses or closes, never pushes another entry.
+The foremost transient dismisses first where the platform supports it. From a
+non-Sada top-level destination, Back returns to Sada. Only mobile Sada root
+uses the two-second double-Back convention: hint once, then relinquish to native
+browser/OS navigation. Further app navigation or expiry disarms it. Preserve
+external history, direct links, reload and bfcache; no history trap, universal
+`window.close()` or promise that browser automation proves Android task exit.
+Visible close/back controls remain when native gestures are unsupported.
+
+“Only this line” temporarily suppresses unrelated city overlays and hit targets,
+including BAJS badges, venues, POIs and cycle paths. Keep the selected route's
+useful stops/vehicles, the user's location and essential controls/attribution.
+Isolation exists only while focus is enabled and a route is resolvable; ending
+it restores the previous city-overlay state without changing saved preferences.
+Refresh, vehicle disappearance, style/theme reload and renderer changes must
+not restore unrelated clutter prematurely. Board evidence is independent of
+animation and geographic/schematic rendering, including the map-free path.
+
+Događanja is not a destination: timed events live in Sada's city-wide or nearby
+selection, venues with
 a programme tonight on the map, and the week's agenda is one row in Još,
 "Događanja ovaj tjedan" with its count line. That page keeps a dated agenda,
 the day choices and a compact category selection; a multi-day item says until
@@ -153,8 +190,9 @@ when ("do 25. 9.") rather than "cijeli dan". Ongoing exhibitions and undated
 notices are separate. Još separates Spremljeno (saved lines, stops and
 places), the destinations (the week's agenda, then Kultura, Zrak i nebo and
 Uprava i pravo as full pages), preferences and the pages (`/o-aplikaciji/`,
-sources, privacy, accessibility). "In-app highlights" describes local
-emphasis, never push delivery. Weather uses actual observations and daily
+sources, privacy, accessibility). Preferences must have an actual effect;
+the nonfunctional in-app-highlights switches are removed, not repurposed as
+push delivery. Weather uses actual observations and daily
 ranges; DHMZ warnings and EMSC earthquakes stand with it. Civic content
 remains attributable metadata and original documents, never invented legal
 summaries.
@@ -200,9 +238,8 @@ never a caption on the row: a blue countdown for a tracked vehicle, a grey
 clock time for the timetable, and no row anywhere says "procjena". On the
 phone a tracked row's marker is announced as "uživo", and the one sentence on
 where the estimate comes from stands once, in a stop's detail. No tracked
-vehicle, no countdown; HŽ boards stay scheduled times only. The Sada sentence
-is a derived reading of the app's own facts and is never republished as a
-source. Text from a register or feed that no one here edits (names, titles,
+vehicle, no countdown; HŽ boards stay scheduled times only. Derived current answers
+never masquerade as original sources. Text from a register or feed that no one here edits (names, titles,
 addresses, descriptions) is checked before the app shows it, and a value that
 fails is left out with its row or sentence, never repaired or shortened.
 Inventory capacity is never live availability. No push delivery or

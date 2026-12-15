@@ -30,7 +30,34 @@ import { vehicleFixes } from '../motion/fixes';
 import { zagrebDayKey } from '../format';
 import type { NearbyInput } from './nearby';
 import { railPolicy, serviceStateOf } from '../../../shared/city/service-state';
-import { resolvePlace, type PlaceContext } from './place';
+import { resolvePlace, resolveOriginPlace, type PlaceContext } from './place';
+import { usableOrigin } from './location';
+import type { NowInput } from './now';
+
+/** Personal context only: no saved-item, camera or default-centre fallback. */
+export function originPlace(ctx: LayerContext): PlaceContext | null {
+  return resolveOriginPlace({ origin: ctx.locationSnapshot ? usableOrigin(ctx.locationSnapshot, ctx.now) : null, stops: ctx.stops });
+}
+
+export function nowInput(ctx: LayerContext, opportunityLimit: 8 | 12 = NEARBY_PHONE_ROWS): NowInput {
+  const origin = ctx.locationSnapshot ? usableOrigin(ctx.locationSnapshot, ctx.now) : null;
+  const place = resolveOriginPlace({ origin, stops: ctx.stops });
+  const city = ctx.city ?? emptyCity();
+  const index = openHoursIndex();
+  return {
+    scope: origin && place ? { kind: 'nearby', origin, radiusM: feedRadiusM(ctx, nearbyPlace(place)) } : { kind: 'city' },
+    boards: heldBoards(ctx, place?.departuresStop ?? null), snapshots: ctx.snapshots, city,
+    now: ctx.now, locale: ctx.i18n.getLocale(), i18n: ctx.i18n, stops: ctx.stops, opportunityLimit,
+    venuePoint: venuePointFor(city.places, ctx.snapshots, index), venueName: venueNameFor(city.places, ctx.snapshots, index),
+  };
+}
+
+export function askNow(ctx: LayerContext): void {
+  if (ctx.networkPaused) return;
+  ctx.ensureCity?.(['culture']);
+  const place = originPlace(ctx);
+  if (place) askBoards(ctx, place);
+}
 
 /** The rows "U blizini" shows on the phone and beside the map on a desk (§12 bounds; one timeless row is kept). */
 export const NEARBY_PHONE_ROWS = 8;
@@ -174,7 +201,10 @@ export function askNearby(ctx: LayerContext, placeContext: PlaceContext = feedPl
   const place = nearbyPlace(placeContext);
   const stations = railStationsNear(ctx.city?.places ?? [], place, feedRadiusM(ctx, place));
   if (ctx.boards && stations.length > 0) ctx.boards.ensure('hz', stations.map((station) => station.sourceRecord), ctx.onLocalData);
-  if (!openHoursIndex()) void loadOpenHours().then((index) => { if (index) ctx.onLocalData?.(); });
+  const previousHours = openHoursIndex();
+  void loadOpenHours(fetch, ctx.now, { paused: ctx.networkPaused ?? ctx.settings?.paused }).then(index => {
+    if (index && index !== previousHours) ctx.onLocalData?.();
+  });
 }
 
 /**

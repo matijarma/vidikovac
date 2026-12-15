@@ -94,6 +94,34 @@ describe('openPlacesNear', () => {
   });
 });
 
+describe('extract-age policy', () => {
+  const sample = () => file([{ name: 'Kafić s provjerljivim imenom', kind: 'kafic', ...HERE, week: EVERY('0800-2000') }]);
+  const noon = Date.parse('2026-10-28T10:00:00Z');
+
+  it('offers hours just before thirty days, then suppresses them at the boundary', () => {
+    const index = decodeOsmHours({ ...sample(), osmDate: '2026-09-28T10:00:00Z' });
+    expect(openPlacesNear(index, HERE, 100, noon - 1, false)).toHaveLength(1);
+    expect(openPlacesNear(index, HERE, 100, noon, false)).toEqual([]);
+  });
+
+  it('does not rejuvenate old hours by rebuilding or downloading the old extract today', () => {
+    const index = decodeOsmHours({ ...sample(), osmDate: '2026-09-01T10:00:00Z', builtAt: '2026-10-28T10:00:00Z' });
+    expect(openPlacesNear(index, HERE, 100, noon, false)).toEqual([]);
+  });
+
+  it('keeps stale venue identity and coordinates usable while suppressing its hours', () => {
+    const index = decodeOsmHours({ ...sample(), osmDate: '2026-09-01T10:00:00Z' });
+    expect(openPlacesNear(index, HERE, 100, noon, false)).toEqual([]);
+    expect(osmVenues(index)).toEqual([{ name: 'Kafić s provjerljivim imenom', ...HERE }]);
+  });
+
+  it('does not offer hours from a future-dated extract', () => {
+    const index = decodeOsmHours({ ...sample(), osmDate: '2026-10-29T10:00:00Z' });
+    expect(openPlacesNear(index, HERE, 100, noon, false)).toEqual([]);
+    expect(osmVenues(index)).toHaveLength(1);
+  });
+});
+
 describe('the committed file', () => {
   it('decodes, and yields its venue names for the gazetteer', () => {
     const raw = JSON.parse(readFileSync(new URL('../../app/public/data/osm-hours.json', import.meta.url), 'utf8')) as OsmHoursFile;
@@ -159,7 +187,7 @@ describe('untrusted hours and DST boundaries', () => {
   });
 
   it('does not invent a closing instant in the spring clock gap', () => {
-    const index = decodeOsmHours(one('|||||2200-0230|'));
+    const index = decodeOsmHours({ ...one('|||||2200-0230|'), osmDate: '2026-03-20T00:00:00Z' });
     expect(openPlacesNear(index, HERE, 2_000, Date.parse('2026-03-29T00:00:00Z'), false)).toEqual([]);
   });
 
@@ -174,7 +202,7 @@ describe('untrusted hours and DST boundaries', () => {
   });
 
   it('uses elapsed minutes for an unambiguous close across spring DST', () => {
-    const index = decodeOsmHours(one('|||||2200-0330|'));
+    const index = decodeOsmHours({ ...one('|||||2200-0330|'), osmDate: '2026-03-20T00:00:00Z' });
     expect(openPlacesNear(index, HERE, 2_000, Date.parse('2026-03-29T00:45:00Z'), false)[0]?.closesAt)
       .toBe(Date.parse('2026-03-29T01:30:00Z'));
   });

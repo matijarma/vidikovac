@@ -6,6 +6,7 @@ import { NOTICE_WINDOW_MS } from '../../../shared/city/notices';
 import type { ScreenPlace } from '../../../shared/city/place';
 import { aboutExpected, departureVoice, routeConfirmed, serviceNumbers, serviceStateOf } from '../../../shared/city/service-state';
 import type { CityState } from '../../../shared/city/types';
+import { WEATHER_OBSERVATION_MAX_AGE_MS } from '../../../shared/city/weather-freshness';
 import {
   acceptSentence, sentenceDeadline, sentenceValue, sentenceWithPeriod, stableSentenceFacts, typedSentenceFact, validateSentenceSlot, writeSentence,
   type SentenceFact, type SentenceKicker, type WrittenSentence,
@@ -351,10 +352,9 @@ export function sentenceFacts(input: SentenceFactsInput): SentenceFact[] {
   add(solarRow?.id ?? `solar:${solarKind}:${dayKey(solarAt)}`, 'vrijeme',
     copy(i18n, solarKind, { time: clock(solarAt) }), solarAt, { wording: solarKind });
 
-  const observation = weatherNow(Object.values(input.snapshots), cityStrings(locale), locale);
-  const weatherExpiry = observation.observedMs === null ? 0 : observation.observedMs + 3 * 3_600_000;
-  if (observation.state !== 'down' && observation.temperature && observation.observedMs !== null
-    && observation.observedMs <= now && weatherExpiry > now) {
+  const observation = weatherNow(Object.values(input.snapshots), cityStrings(locale), locale, now);
+  if (observation.state === 'live' && observation.temperature && observation.observedMs !== null) {
+    const weatherExpiry = observation.observedMs + WEATHER_OBSERVATION_MAX_AGE_MS;
     const forecast = input.snapshots['dhmz-forecast'];
     const today = forecast?.status !== 'down' ? forecast?.items.find(item => item.kind === 'forecast'
       && item.at && sameZagrebDay(item.at, now)) : undefined;

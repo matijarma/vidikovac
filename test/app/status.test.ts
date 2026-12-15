@@ -3,6 +3,9 @@ import { describe, expect, it } from 'vitest';
 import type { ModuleSnapshot } from '../../worker/feed/schema';
 import { createDefaultI18n } from '../../app/src/i18n/create-default-i18n';
 import { coverageText, listState, statusBadge, statusLine } from '../../app/src/experience/status';
+import { renderDirectory } from '../../app/src/experience/directory';
+import { renderZrakINebo } from '../../app/src/layers/zrak-i-nebo';
+import type { LayerContext } from '../../app/src/layers/types';
 
 const NOW = Date.parse('2026-09-11T12:32:00Z');
 const attr = { text: 'Izvor: DHMZ, Otvorena dozvola, {vrijeme}', url: 'https://example.test/', licence: 'Otvorena dozvola (NN 67/17)' };
@@ -47,5 +50,57 @@ describe('listState and coverage', () => {
     expect(coverageText(hr, snap())).toBe('');
     expect(coverageText(hr, snap({ coverage: { shown: 40, total: 700, limited: true } }))).toBe('prikazano 40 od 700');
     expect(coverageText(hr, snap({ coverage: { shown: 40, limited: true } }))).toBe('prikazano 40');
+  });
+});
+
+describe('rendered conditions with incomplete source evidence', () => {
+  const reading = snap({ items: [{ id: 'o1', module: 'dhmz-now', tier: 'session', kind: 'observation', title: 'Maksimir',
+    at: '2026-09-11T09:32:00Z', data: { temp: 21, weather: 'vedro' } }] });
+  const forecast = snap({ module: 'dhmz-forecast', items: [{ id: 'f1', module: 'dhmz-forecast', tier: 'session',
+    kind: 'forecast', title: 'Zagreb', at: '2026-09-11T00:00:00Z', data: { tmin: 17, tmax: 25 } }] });
+  const context = (observation = reading, now = NOW): LayerContext => ({ i18n: hr, now,
+    snapshots: { 'dhmz-now': observation, 'dhmz-forecast': forecast } });
+
+  it.each(['stale', 'down'] as const)('does not turn a %s, empty CAP into an all-clear when weather works', status => {
+    const ctx = context(reading, NOW - 1);
+    ctx.snapshots['dhmz-cap'] = snap({ module: 'dhmz-cap', status });
+    const page = renderZrakINebo(ctx);
+    const warnings = page.querySelector('#wx-warnings')!;
+    expect(warnings.querySelector(`[data-kind=${status}] [data-action=retry]`)).not.toBeNull();
+    expect(warnings.querySelector('[data-kind=empty]')).toBeNull();
+    expect(page.querySelector('[data-testid=temp-now]')?.textContent).toBe('21 °C');
+  });
+
+  it('shows a retained warning with a stale label when just CAP fails', () => {
+    const ctx = context(reading, NOW - 1);
+    ctx.snapshots['dhmz-cap'] = snap({ module: 'dhmz-cap', status: 'stale', items: [
+      { id: 'rain', module: 'dhmz-cap', tier: 'open', kind: 'warning', title: 'Obilna kiša', severity: 'severe' },
+    ] });
+    const warnings = renderZrakINebo(ctx).querySelector('#wx-warnings')!;
+    expect(warnings.querySelector('[data-testid=warning-row]')?.textContent).toContain('Obilna kiša');
+    expect(warnings.querySelector('[data-status=stale]')).not.toBeNull();
+    expect(warnings.querySelector('[data-kind=empty]')).toBeNull();
+  });
+
+  it('marks a held reading stale on the weather page and in Još without drawing it as current on the forecast', () => {
+    expect(renderZrakINebo(context(reading, NOW - 1)).querySelector('#wx-range .g-marker')).not.toBeNull();
+    const page = renderZrakINebo(context());
+    const observed = page.querySelector('#wx-now');
+    expect(observed?.querySelector('[data-testid=temp-now]')?.textContent).toBe('21 °C');
+    expect(observed?.querySelector('[data-status=stale]')?.textContent).toBe('zastarjelo od 11:32');
+    expect(page.querySelector('#wx-range [data-testid=forecast-range]')?.textContent).toBe('od 17 do 25 °C');
+    expect(page.querySelector('#wx-range .g-marker')).toBeNull();
+    const row = renderDirectory(context()).querySelector('[data-testid=dir-zrak-i-nebo] .row-sub');
+    expect(row?.textContent).toContain('zastarjelo od 11:32');
+  });
+
+  it('does not display a measurement or a current range marker for a future observation', () => {
+    const ctx = context(reading, Date.parse('2026-09-11T09:31:59Z'));
+    const page = renderZrakINebo(ctx);
+    expect(page.querySelector('#wx-now [data-kind=down] [data-action=retry]')).not.toBeNull();
+    expect(page.querySelector('[data-testid=temp-now]')).toBeNull();
+    expect(page.querySelector('#wx-range .g-marker')).toBeNull();
+    const row = renderDirectory(ctx).querySelector('[data-testid=dir-zrak-i-nebo] .row-sub');
+    expect(row?.textContent).toBe(hr.t('directory.noSummary'));
   });
 });

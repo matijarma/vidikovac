@@ -436,6 +436,13 @@ describe('filters and the selection', () => {
     expect(plain.find((l) => l.id === LAYERS.networkTram)!.paint!['line-opacity']).toEqual(NETWORK_OPACITY);
   });
 
+  it('honours explicit inactive isolation even when a route is still selected for colour', () => {
+    const layers = overlayLayers(OVERLAY_LIGHT, { selection: { kind: 'route', id: '6' },
+      focus: { routeId: '6', colour: '#123456' }, lineFocus: true, isolatedRouteId: null });
+    expect(layers.find((layer) => layer.id === LAYERS.networkTram)?.layout?.visibility).toBe('visible');
+    expect(layers.find((layer) => layer.id === LAYERS.networkSelected)?.paint?.['line-color']).toBe('#123456');
+  });
+
   it('line focus thins the stop rings to the focused line’s own platforms, keeps the selection ring and the screen’s own stop, and switched off draws every stop again', () => {
     const focus = { routeId: '6', colour: '#cc706f' };
     const stopsOf = (options: Parameters<typeof overlayLayers>[1]) => overlayLayers(OVERLAY_LIGHT, options).find((l) => l.id === LAYERS.stops)!;

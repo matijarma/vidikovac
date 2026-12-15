@@ -1,21 +1,15 @@
-// The phone's place (companion WP4 step 1, [O-26], [O-65]): what Sada is
-// titled with and which platform its three departures come from. One rule for
-// the app, in this order (rework 2026-12: there is no screen any more):
-//   1. the first saved stop the catalogue knows;
-//   2. near the reference the person gave (their device, the map area they
-//      looked at): the nearest tram platform within TRAM_NEAR_M, else the
-//      nearest bus platform within BUS_NEAR_M, else that point as an address
-//      (seam S3's derivePlace);
-//   3. Trg bana J. Jelačića, with its departures from DEFAULT_PLACE_STOP_ID.
-// The departures come from the place's own stop, else from the nearest
-// platform within DEPARTURES_STOP_M, so an address still has a board beside it.
-// Pure: the stop catalogue and the saved list are handed in; without the
-// catalogue a place that needs it waits for it (departuresStop null).
+// The optional personal place and its separately derived boarding platform.
+// The old saved/default precedence is isolated in resolvePlace while callers migrate.
 import { DEFAULT_PLACE_STOP_ID, derivePlace } from '../../../shared/city/place';
 import type { ScreenStop } from '../core/contracts';
 import type { SavedStore } from '../core/saved-store';
 import { rankStops, routeType, stopById } from '../common/stops';
-import { defaultLocation, type LocationContext } from './location';
+import { defaultLocation, type LocationContext, type ResolvedOrigin } from './location';
+
+export interface ResolveOriginPlaceInput {
+  origin: ResolvedOrigin | null;
+  stops?: readonly ScreenStop[] | null;
+}
 
 export { BUS_NEAR_M, TRAM_NEAR_M } from '../../../shared/city/place';
 
@@ -28,20 +22,21 @@ const CITY_NAME = 'Zagreb';
 /** Trg bana J. Jelačića's point (DEFAULT_PLACE_STOP_ID, city/location.ts), used until the catalogue is in hand. */
 const DEFAULT_POINT = defaultLocation();
 
-export type PlaceKind = 'saved' | 'nearest' | 'address' | 'city';
+export type PlaceKind = ResolvedOrigin['mode'] | 'saved' | 'nearest' | 'address' | 'city';
 
 export interface PlaceContext {
-  /** The title of Sada: a stop's or a street's name, never a venue's. */
+  /** A known label or stop name. Unlabelled origins leave naming to the caller. */
   name: string;
   lon: number;
   lat: number;
   kind: PlaceKind;
-  /** The place's own stop, when the place is one. */
+  /** The explicitly selected stop, if the catalogue knows it (legacy resolver excepted). */
   stop: ScreenStop | null;
   /** The platform the departures block boards; null when none is within DEPARTURES_STOP_M or the catalogue is not in hand. */
   departuresStop: ScreenStop | null;
 }
 
+/** @deprecated Temporary compatibility for callers not yet using optional origins. */
 export interface ResolvePlaceInput {
   saved?: Pick<SavedStore, 'list'>;
   stops?: readonly ScreenStop[];
@@ -51,16 +46,28 @@ export interface ResolvePlaceInput {
 const isTram = (routeId: string): boolean => routeType(routeId) === 0;
 
 /** The nearest platform to a point within DEPARTURES_STOP_M, whatever its mode. */
-function departuresNear(point: { lon: number; lat: number }, stops: readonly ScreenStop[] | undefined): ScreenStop | null {
+function departuresNear(point: { lon: number; lat: number }, stops: readonly ScreenStop[] | null | undefined): ScreenStop | null {
   if (!stops?.length) return null;
-  const [nearest] = rankStops(stops, { near: point, limit: stops.length });
+  const [nearest] = rankStops(stops, { near: point, limit: 1 });
   // The catalogue's own row, not the ranked copy with its distance field.
   return nearest && nearest.distanceM !== null && nearest.distanceM <= DEPARTURES_STOP_M ? stopById(stops, nearest.id) : null;
+}
+
+/** Resolve an already validated origin without changing its coordinates or inventing a fallback. */
+export function resolveOriginPlace({ origin, stops }: ResolveOriginPlaceInput): PlaceContext | null {
+  if (!origin) return null;
+  const stop = origin.mode === 'fixed' && origin.stopId && stops ? stopById(stops, origin.stopId) : null;
+  return {
+    name: origin.label?.trim() || stop?.name || '',
+    lon: origin.lon, lat: origin.lat, kind: origin.mode, stop,
+    departuresStop: (stop && departuresNear(origin, [stop])) ?? departuresNear(origin, stops),
+  };
 }
 
 const fromStop = (kind: PlaceKind, stop: ScreenStop): PlaceContext =>
   ({ name: stop.name, lon: stop.lon, lat: stop.lat, kind, stop, departuresStop: stop });
 
+/** @deprecated Temporary compatibility for callers not yet using optional origins. */
 export function resolvePlace(input: ResolvePlaceInput): PlaceContext {
   const { saved, stops, location } = input;
   // 1. The first saved stop the catalogue resolves (a saved id is a platform id).

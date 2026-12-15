@@ -8,25 +8,30 @@ import type { Attribution, FeedItem, ModuleId, ModuleSnapshot } from '../../work
 import { LAYERS, type LayerId } from '../../shared/layers';
 import { fetchData as fetchDataImpl } from './api';
 import { parseSelection, publicItemKey, type PublicSelection, type ScreenContext, type ScreenStop } from './core/contracts';
-import { createFeedStore } from './core/feed-store';
+import { createFeedStore, type FeedStoreDeps } from './core/feed-store';
 import { FLAGS } from './core/flags';
 import { loadLastRun, type LastRunSnapshot } from './core/lastrun';
 import { createLineFocusStore } from './core/line-focus-store';
 import { createBikeLanesStore } from './core/bike-lanes-store';
 import { createMapModeStore, type MapModeStore } from './core/map-mode-store';
-import { activeCount, createNotifyStore, NOTIFY_KEYS, type NotifyKey } from './core/notify-store';
-import { createSavedStore, type SavedKind } from './core/saved-store';
+import { createSavedStore, SAVED_MAX, type SavedKind, type SavedRef } from './core/saved-store';
 import { loadStops } from './core/screens';
-import { createViewStore } from './core/view-store';
+import { createViewStore, readViewFragment, writeViewFragment } from './core/view-store';
+import { reduceNavigation, type NavigationAction, type NavigationFrame, type NavigationState } from './core/navigation';
+import { createNavigationHistory, type NavigationHistory, type NavigationHistoryPort } from './core/navigation-history';
+import { mountedTransportWorkspace, type TransportPresentation } from './transport/workspace';
+import { closeTopmostDialog, hasOpenDialog } from './ui/dialog';
 import { createBoardCache, type BoardCache } from './city/boards';
-import { askBoards, loadSadaFeed, nearbyInput, sadaFeed } from './city/feed';
-import { defaultLocation, type LocationContext } from './city/location';
-import { resolvePlace } from './city/place';
-import { createLocalSentences } from './city/sentence-api';
+import { askNow, loadSadaFeed, nowInput, sadaFeed } from './city/feed';
+import type { NowSelection } from './city/now';
+import { nowDeparturesBlock } from './city/next-departures';
+import { usableOrigin } from './city/location';
+import { resolveOriginPlace } from './city/place';
+import { createLocationStore, type LocationStoreDeps } from './core/location-store';
+import { createLocationSheet } from './experience/location-sheet';
 import { bannersMarkup, pwaMarkup, statusLineMarkup, tabbarMarkup, type ShellState, type Surface } from './experience/chrome';
 import type { PwaView } from './core/sw-client';
 import { directoryModules, nextLocale, nextTheme, renderDirectory } from './experience/directory';
-import { createNotifySheet } from './experience/notify-sheet';
 import { storeLocale } from './i18n/create-default-i18n';
 import type { I18n, LocaleCode } from './i18n/i18n';
 import { LAYER_MODULES, renderLayer, SHELL_MODULES } from './layers';
@@ -34,7 +39,8 @@ import type { ExportKind, LayerContext } from './layers/types';
 import { withNetwork, withTimers, type MapFactory } from './map/city-map';
 import { createMapSlots } from './map/map-slots';
 import { continuePoll, nextPollDelay, RESYNC_GAP_MS } from './motion/loop';
-import { watchPageReturn } from './core/page-return';
+import { isPageHidden, watchPageReturn } from './core/page-return';
+import { weatherObservationAt, weatherObservationState, WEATHER_OBSERVATION_MAX_AGE_MS } from '../../shared/city/weather-freshness';
 import { loadNetwork, type Network } from '../../shared/motion/network-client';
 import { frameLinesOf, type FrameLine } from '../../shared/city/frame';
 import { createElementFromHTML, escapeAttribute } from './ui/dom/escape';
@@ -52,8 +58,6 @@ const STOPS_ATTEMPTS = 3;
 export const LAYER_STORAGE_KEY = 'vidikovac.layer';
 
 /** Layers whose renderers declare interactions as data-action and are safe to reconcile in place. */
-/** The "U blizini" kinds whose points Karta marks (R0): the breadth rows with a place of their own. */
-const MARKED_KINDS: ReadonlySet<string> = new Set(['open', 'opening', 'rail']);
 const RECONCILED_LAYERS: ReadonlySet<string> = new Set<string>(['grad-sada', 'zrak-i-nebo', 'uprava-i-pravo', 'kultura']);
 
 function safeSessionStorage(): Pick<Storage, 'getItem' | 'setItem'> | undefined {
@@ -85,10 +89,12 @@ export interface MediaLike { matches: boolean; addEventListener?(type: 'change',
 export interface DashboardDeps {
   createBoards?: () => BoardCache;
   cityStore?: CityStore;
+  geolocation?: LocationStoreDeps['geolocation'];
+  permissions?: LocationStoreDeps['permissions'];
   i18n: I18n;
   now?: () => number;
   /** One feed module from the public data API; omitted uses api.ts fetchData (no token, no session). */
-  fetchData?: (module: ModuleId) => Promise<ModuleSnapshot>;
+  fetchData?: FeedStoreDeps['fetchData'];
   /** Legacy hint for the surface when no matchMedia is available. */
   wide?: boolean;
   reducedMotion?: boolean;
@@ -117,10 +123,11 @@ export interface DashboardDeps {
   storage?: Pick<Storage, 'getItem' | 'setItem'> | null;
   /** Device preferences (saved, alerts and map renderer); null disables persistence, omitted uses localStorage. */
   localStorage?: Pick<Storage, 'getItem' | 'setItem'> | null;
-  /** Static flags the shell reads (D7): `waste` shows the fourth alert switch. */
-  flags?: { waste?: boolean };
+  /** Show localized save-limit feedback; standalone mounts use the shell’s polite status. */
+  onSaveLimit?: (message: string) => void;
   location?: Pick<Location, 'pathname' | 'search' | 'hash'>;
-  history?: Pick<History, 'pushState' | 'replaceState'> & Partial<Pick<History, 'back'>>;
+  history?: Pick<History, 'pushState' | 'replaceState'> & Partial<Pick<History, 'go' | 'state' | 'scrollRestoration'>>;
+  navigationPort?: NavigationHistoryPort;
   matchMedia?: (query: string) => MediaLike;
   onLocaleChange?: (locale: LocaleCode) => void;
   /** The installable app's state (core/sw-client.ts): the status line's offline mark and update icon; omitted, the
@@ -145,7 +152,9 @@ export interface DashboardHandle {
   destroy(): void;
 }
 export function mountDashboard(root: HTMLElement, deps: DashboardDeps): DashboardHandle {
-  const cityStore = deps.cityStore ?? createCityStore();
+  const doc = root.ownerDocument;
+  const win = doc.defaultView;
+  const cityStore = deps.cityStore ?? createCityStore(undefined, { lifecycle: 'external' });
   const workspaceDisposals=new Set<()=>void>();
   const { i18n } = deps;
   const now = deps.now ?? (() => Date.now());
@@ -158,29 +167,32 @@ export function mountDashboard(root: HTMLElement, deps: DashboardDeps): Dashboar
   const lightweight = Boolean(deps.lightweight);
   const storage = deps.storage === undefined ? safeSessionStorage() : deps.storage ?? undefined;
   const local = deps.localStorage === undefined ? safeLocalStorage() : deps.localStorage ?? undefined;
-  const doc = root.ownerDocument;
 
   // --- state ---------------------------------------------------------------
+  const initialLayer = readStoredLayer(storage) ?? LAYERS[0]!;
   const view = createViewStore({
-    initialLayer: readStoredLayer(storage) ?? LAYERS[0]!,
-    location: deps.location,
-    history: deps.history,
+    initialLayer,
     storage,
     hash: deps.location?.hash ?? '',
   });
   const store = createFeedStore({
-    fetchData: deps.fetchData ?? ((module) => fetchDataImpl(module)),
+    fetchData: deps.fetchData ?? ((module, options) => fetchDataImpl(module, undefined, options)),
     now,
   });
-  // The reader's device stores: saved lines/stops, alerts and the live transit renderer.
+  // The reader's device stores: saved records and the live transit renderer.
   const saved = createSavedStore({ storage: local });
-  const notifyStore = createNotifyStore({ storage: local });
   const mapMode = deps.mapMode ?? createMapModeStore({ storage: local });
   const lineFocus = createLineFocusStore({ storage: local });
   const bikeLanes = createBikeLanesStore({ storage: local });
-  const boards = deps.createBoards?.() ?? createBoardCache({now});
-  let locationContext: LocationContext | undefined;
-  const notifyKeys: readonly NotifyKey[] = deps.flags?.waste ? NOTIFY_KEYS : NOTIFY_KEYS.filter((key) => key !== 'waste');
+  const boardCache = deps.createBoards?.() ?? createBoardCache({ now });
+  const boards: BoardCache = {
+    get: (operator, stopId) => boardCache.get(operator, stopId),
+    ensure: (...args) => { if (canRequest()) boardCache.ensure(...args); },
+    destroy: () => boardCache.destroy(),
+  };
+  const startupSavedRefs = saved.list().map(ref => ({ ...ref }));
+  const locationStore = createLocationStore({ storage: local, geolocation: deps.geolocation, permissions: deps.permissions, now, initiallyVisible: !isPageHidden(doc) });
+  locationStore.migrateSavedStop(undefined, startupSavedRefs);
   /** The stop catalogue, fetched once per page: the place and its departures stop are resolved from it (B.10, WP4). */
   let stops: readonly ScreenStop[] | null = null;
   let stopsRequested = false;
@@ -194,9 +206,7 @@ export function mountDashboard(root: HTMLElement, deps: DashboardDeps): Dashboar
   /** The network's tram lines in call order (shared/city/frame.ts frameLinesOf), once the artefact has loaded: the
    *  phone's circle is then measured along the lines; until then frameRadiusM falls back among trams. */
   let frameLines: readonly FrameLine[] | undefined;
-  // Sada's sentence (WP4 step 12; seam S6): the deterministic templates over the facts Sada's rows are chosen from,
-  // read through the wall's sequence (city/sentence-api.ts). The tools live in the lazy feed chunk.
-  const localSentence = createLocalSentences();
+  // Archived sentence utilities remain available to historical surfaces, not the personal Sada composition.
   let networkRefresh: Promise<Network | null> | null = null;
   const loadNetworkOnce = (refresh = false): Promise<Network | null> => {
     // Karta replaces this shared cache after a deploy, so later map mounts
@@ -228,11 +238,20 @@ export function mountDashboard(root: HTMLElement, deps: DashboardDeps): Dashboar
     return surface() === 'desktop' && !directory && (layer === 'grad-sada' || layer === 'u-pokretu');
   };
 
-  let paused = false;
+  let userPaused = false;
+  let hidden = isPageHidden(doc);
+  let effectivePaused = hidden;
+  let resyncPending = hidden;
+  let clockPainting = false;
+  const canRequest = (): boolean => !disposed && !effectivePaused && !clockPainting && !isPageHidden(doc);
   let directory = false;
-  /** Whether this page pushed the Jos entry the browser is on (so closing Jos can step back off it). */
-  let josPushed = false;
-  const agendaScroll=new Map<LayerId,{top:number;focus:string}>();
+  const sada = navFrame('grad-sada');
+  const more = navFrame('grad-sada', null, true);
+  let navigationState: NavigationState = { frames: [sada], index: 0 };
+  let historyNavigation: NavigationHistory | undefined;
+  let backHint = false;
+  type Presentation = { top: number; focusId: string; focusKey: string; action: string; fullMap: boolean; transport?: TransportPresentation };
+  const presentation = new Map<string, Presentation>();
   let mapFull = false;
   let lastRefresh: number | null = null;
   let timer: unknown = null;
@@ -241,6 +260,8 @@ export function mountDashboard(root: HTMLElement, deps: DashboardDeps): Dashboar
    *  but the one request that carries new evidence (R-TE4). */
   const SLOW_POLL_MS = 30_000;
   let slowTimer: unknown = null;
+  let pollGeneration = 0;
+  let clockTimer: unknown = null;
   /** A fetch that has been on its way this long is slow, and the header's hairline says so (dashboard.css
    *  data-slow); a poll that answers inside it never shows a line (owner, 30 Sep: it blinked on every poll). Timed
    *  here rather than by a CSS delay: under load a style recalc lands late and a CSS delay then blinks anyway. */
@@ -253,31 +274,6 @@ export function mountDashboard(root: HTMLElement, deps: DashboardDeps): Dashboar
   let lastWorkspaceKey: string = view.snapshot().layer;
   /** The 200 ms fallback that clears data-enter for an engine that never fires animationend. */
   let enterTimer: unknown = null;
-  /** True while a draw runs inside the document's own view transition (personDraw), which crossfades the old view
-   *  into the new one; the layer's enter fade then stays off, since fading the new view in from nothing on top of a
-   *  crossfade is the blink the transition is there to remove. */
-  let inViewTransition = false;
-  /**
-   * A person's own move (a tab, a row, Jos, history) draws as one crossfade where the document can (View
-   * Transitions: Chromium, WebKit and Gecko today), so the old view never cuts to blank before the new one; where it
-   * cannot, or under reduced motion and lagano, `draw` runs at once, as it always did. The whole move runs inside the
-   * transition's callback, so the history entry, the title, the focus and the poll that follow the draw see the same
-   * view the draw made. Never for a poll: a poll changes words inside the view the reader is looking at, and the
-   * reconciler settles those on their own (ui/dom/reconcile.ts data-changed).
-   */
-  function personDraw(draw: () => void): void {
-    type Transition = { ready?: Promise<void>; finished?: Promise<void>; updateCallbackDone?: Promise<void> };
-    const start = (doc as Document & { startViewTransition?: (cb: () => void) => Transition }).startViewTransition;
-    if (typeof start !== 'function' || deps.reducedMotion || lightweight || disposed) { draw(); return; }
-    const transition = start.call(doc, () => {
-      inViewTransition = true;
-      try { draw(); } finally { inViewTransition = false; }
-    });
-    // A second move before the first has finished skips the first ("Transition was skipped"): its promises reject,
-    // which is the document's own bookkeeping and no error of the page's.
-    for (const settled of [transition?.ready, transition?.finished, transition?.updateCallbackDone]) settled?.catch(() => {});
-  }
-
   // --- stable shell --------------------------------------------------------
   // The two live regions are visually hidden, never display: none, so readers hear them.
   // Five regions in reading order on both surfaces (B.5); the CSS places them, never hides a control that exists.
@@ -298,28 +294,39 @@ export function mountDashboard(root: HTMLElement, deps: DashboardDeps): Dashboar
   const main = element.querySelector<HTMLElement>('main')!;
   const regions = { status: region('status'), banners: region('banners'), tabs: region('tabs') };
 
+  let presentedNow: NowSelection | null = null;
+  let presentedOrigin = '';
+  const locationSheet = createLocationSheet({
+    store: locationStore, now, i18n: () => i18n, stops: () => stops ?? [], city: () => cityStore.snapshot(),
+    onNeedCatalogue: () => { if (canRequest()) { ensureStops(); void cityStore.ensure(['culture', 'streets', 'water', 'toilets', 'markets']); } },
+    ...(lightweight ? {} : { onPickMap: () => { navigate('u-pokretu', null, 'tab'); if (mapMode.snapshot() === 'schema') mapMode.set('map'); } }),
+    onPickChange: () => requestRender(),
+  });
+
+  function openLocation(): void {
+    if (!historyNavigation) { locationSheet.open(); return; }
+    void historyNavigation.prepareForTransient().then(ready => {
+      if (ready && !disposed) locationSheet.open();
+    });
+  }
+  locationSheet.element.addEventListener('close', () => historyNavigation?.nativeDismissed());
+
   function shellState(): ShellState {
     const feed = store.snapshot();
-    const notify = notifyStore.snapshot();
     return {
-      layer: view.snapshot().layer, directory, paused,
+      layer: view.snapshot().layer, directory, paused: userPaused,
       loading: feed.loading.size > 0,
       weather: weatherStatus(i18n, feed.snapshots, now()),
       lastRefresh, mapFull,
       surface: surface(),
-      notify, notifyActive: activeCount(notify, notifyKeys), notifyKeys,
       pwa: pwaArea(),
+      location: { snapshot: locationStore.snapshot(), now: now() },
     };
   }
 
-  /** The reserved area's marks (lane L10). Offline with no time from the worker (no cached copy served yet, or no
-   *  worker at all), the age is that of the newest snapshot the page holds. */
+  /** The aggregate offline mark is not the age of any one source. */
   function pwaArea(): string | undefined {
-    if (!deps.pwa) return undefined;
-    const v = deps.pwa.snapshot();
-    if (!v.offline || v.dataAt !== null) return pwaMarkup(i18n, v);
-    const times = Object.values(store.snapshot().snapshots).map((snapshot) => Date.parse(snapshot?.fetchedAt ?? '')).filter(Number.isFinite);
-    return pwaMarkup(i18n, times.length ? { ...v, dataAt: Math.max(...times) } : v);
+    return deps.pwa ? pwaMarkup(i18n, deps.pwa.snapshot()) : undefined;
   }
 
   /** Arms the slow-fetch mark while something is loading, and drops it the moment nothing is. */
@@ -342,16 +349,17 @@ export function mountDashboard(root: HTMLElement, deps: DashboardDeps): Dashboar
   }
 
   function paintShell(): void {
+    locationSheet.refreshStatus();
     const s = shellState();
     element.dataset.surface = surface();
     element.dataset.loading = String(s.loading);
     markSlowFetch(s.loading);
     // One status row on both surfaces, the weather as a chip beside the wordmark (owner, 5 Oct 2026), no clock [O-56].
     paintRegion(regions.status, statusLineMarkup(i18n, s));
-    paintRegion(regions.banners, bannersMarkup(i18n, s));
+    paintRegion(regions.banners, bannersMarkup(i18n, s) + (backHint
+      ? `<div class="banner banner-quiet" role="status" data-key="back-hint" data-testid="root-back-hint"><p class="banner-text">${i18n.t('shell.rootBackHint')}</p></div>` : ''));
     paintRegion(regions.tabs, tabbarMarkup(i18n, s));
     regions.tabs.setAttribute('aria-label', i18n.t('nav.label'));
-    notifySheet.refresh();
   }
 
   function updateTitle(): void {
@@ -363,9 +371,9 @@ export function mountDashboard(root: HTMLElement, deps: DashboardDeps): Dashboar
   }
   // --- workspace -----------------------------------------------------------
   const mapView = { get full(): boolean { return mapFull; }, toggle: (): void => setMapView(!mapFull) };
-  const navigateAction = (layer: LayerId, selection?: PublicSelection | null): void => navigate(layer, selection ?? null, true);
+  const navigateAction = (layer: LayerId, selection?: PublicSelection | null, intent?: 'drill' | 'peer' | 'tab'): void => navigate(layer, selection ?? null, intent);
   const setFilterAction = (key: string, value: string): void => view.setFilter(key, value);
-  const retryAction = (module: ModuleId): void => { void store.refresh([module]); };
+  const retryAction = (module: ModuleId): void => { if (canRequest()) void store.refresh([module]); };
 
   function screen(): ScreenContext {
     return {
@@ -379,71 +387,44 @@ export function mountDashboard(root: HTMLElement, deps: DashboardDeps): Dashboar
     const feed = store.snapshot();
     const ctx: LayerContext = {
       city: cityStore.snapshot(),
-      ensureCity: ids => { if (!disposed) void cityStore.ensure(ids); },
+      ensureCity: ids => { if (!disposed && !clockPainting) void cityStore.ensure(ids); },
       onDispose:fn=>workspaceDisposals.add(fn),
       i18n, snapshots: feed.snapshots, now: now(), errors: feed.errors, view: view.snapshot(), screen: screen(),
       offline: deps.pwa?.snapshot().offline ?? false,
-      location: locationContext ?? defaultLocation(),
-      // Sada's title and the stop its departures come from (city/place.ts), resolved on every draw.
-      place: resolvePlace({ saved, stops: stops ?? undefined, location: locationContext }),
-      setLocation: value => { locationContext=value; },
+      get networkPaused() { return !canRequest(); },
+      locationSnapshot: locationStore.snapshot(), locationActions: locationStore,
+      openLocation, locationPicker: locationSheet.picker,
       boards, onLocalData: repaintLocalData,
       onCopy: deps.onCopy, onShare: deps.onShare, onExport: deps.onExport,
       onItemCopy: deps.onItemCopy, onItemShare: deps.onItemShare, onItemExport: deps.onItemExport,
-      navigate: navigateAction, setFilter: setFilterAction, onRetry: retryAction,
+      navigate: navigateAction, navigationBack: () => step({ type: 'back' }), setFilter: setFilterAction, onRetry: retryAction,
       maps, mapView: lightweight ? undefined : mapView, mapMode: lightweight ? undefined : mapMode,
       lineFocus: lightweight ? undefined : lineFocus, bikeLanes: lightweight ? undefined : bikeLanes, reducedMotion: deps.reducedMotion, lightweight,
-      settings: { theme: deps.theme?.getPreference() ?? null, paused },
-      notify: notifyStore.snapshot(),
+      settings: { theme: deps.theme?.getPreference() ?? null, paused: userPaused },
       saved: { list: () => saved.list(), has: (kind, id) => saved.has(kind, id) }, stops: stops ?? undefined, stopsDown, lastRun,
       // The network's lines, so the phone's circle is measured along them (seam S2).
       frameLines,
       pair: deskPair(),
     };
-    // The place's "U blizini" list for Karta's default sheet (city/feed.ts, the same rows Sada lists), at most `cap`
-    // rows, with the head's circle and the radius the frame is fitted to. Null while the lazily loaded selection chunk
-    // is not in hand (the page repaints when it lands); never a static import of city/nearby.ts on /d/ (the budget).
-    ctx.nearby = (cap) => {
+    const loaded = sadaFeed(repaintLocalData);
+    if (typeof loaded === 'object') {
+      const input = nowInput(ctx, surface() === 'desktop' ? 12 : 8);
+      const origin = input.scope.kind === 'nearby' ? input.scope.origin : null;
+      const key = origin ? `${origin.mode}:${origin.lon}:${origin.lat}` : 'city';
+      const shown = loaded.presentNow(input, presentedNow, origin?.mode === 'device' && presentedOrigin !== '' && key !== presentedOrigin);
+      ctx.nowAnswer = shown.answer; ctx.nowPending = shown.pending; presentedNow = shown.answer;
+      if (!shown.pending) presentedOrigin = key;
+    }
+    ctx.nowList = cap => {
       const feed = sadaFeed(repaintLocalData);
       if (typeof feed !== 'object') return null;
-      // The list leads with the departures: the boards are asked for here too, so Karta opened first has them.
-      askBoards(ctx);
-      const input = nearbyInput(ctx);
-      const rows = feed.selectNearby(input);
-      // Karta marks the points of the breadth rows it lists (R0): the vetted row's own title, a place by its id. A mark
-      // without a place of its own carries its row as the sheet opens it on a tap (F5), and its title's text kind.
-      const marks = feed.nearbyShownRows(rows, cap, input.now).flatMap((row) => {
-        if (!MARKED_KINDS.has(row.kind) || row.map?.geometry.type !== 'Point') return [];
-        const [lon, lat] = row.map.geometry.coordinates as [number, number];
-        if (row.selection?.kind === 'place') return [{ id: row.selection.id, title: row.title, lon, lat, kind: row.kind }];
-        const detail = feed.nearbyRowDetail(i18n, row, input.now);
-        return [{ id: `nearby:${row.id}`, title: row.title, lon, lat, kind: row.kind, titleKind: feed.nearbyTitleKind(row), ...(detail === null ? {} : { detail }) }];
-      });
-      return {
-        html: feed.nearbySectionMarkup(i18n, rows, input.radiusM, input.now, { cap, id: 'karta' }),
-        pill: feed.nearbyPill(i18n, input.radiusM),
-        radiusM: input.radiusM,
-        marks,
-      };
+      askNow(ctx);
+      const answer = ctx.nowAnswer ?? feed.selectNow(nowInput(ctx, cap >= 12 ? 12 : 8));
+      const refresh = ctx.nowPending ? `<button type="button" class="btn-quiet" data-action="refresh-location-suggestions">${i18n.t('location.refresh')}</button>` : '';
+      const boarding = nowDeparturesBlock(ctx, answer);
+      return { html: feed.nowConditionsMarkup(i18n, answer) + boarding + refresh + feed.nowOpportunitiesMarkup(i18n, answer), scope: answer.scope };
     };
-    // Sada's sentence, the page's pick (step 12), only while Sada is drawn; absent, Sada holds its own place. The
-    // rotation starts once ZET's snapshot has answered (or failed): its state decides the first sentence, the service or
-    // outage fact before the sun (the voice table, U2 §0.1). Started before, the sunset took the card and its dwell
-    // held it for 24 s after a silent snapshot landed (round 1 desktop F1); until then the card holds its place.
-    if (sadaShown()) {
-      const feed = sadaFeed(repaintLocalData);
-      if (typeof feed === 'object') {
-        const input = nearbyInput(ctx);
-        ctx.sentence = fleetPending() ? 'busy' : localSentence(feed, input, feed.selectNearby(input), i18n);
-      }
-    }
     return ctx;
-  }
-
-  /** Whether ZET's snapshot is still on its way: asked for on this page, neither answered nor failed. */
-  function fleetPending(): boolean {
-    const state = store.snapshot();
-    return activeModules().includes('zet-rt') && !state.snapshots['zet-rt'] && state.errors['zet-rt'] === undefined;
   }
 
   /** Whether Sada is on the page: the layer itself, or either half of the desk pair. */
@@ -459,16 +440,20 @@ export function mountDashboard(root: HTMLElement, deps: DashboardDeps): Dashboar
    */
   let frameQueued = false;
   let frameShell = false;
-  function requestRender(shell = false): void {
+  let frameAllowsNetwork = false;
+  function requestRender(shell = false, allowNetwork = true): void {
+    if (disposed || hidden || isPageHidden(doc)) return;
     frameShell ||= shell;
-    if (frameQueued || disposed) return;
+    frameAllowsNetwork ||= allowNetwork;
+    if (frameQueued) return;
     frameQueued = true;
     scheduleFrame(() => {
       frameQueued = false;
       const withShell = frameShell;
-      frameShell = false;
-      if (disposed) return;
-      render();
+      const allow = frameAllowsNetwork;
+      frameShell = frameAllowsNetwork = false;
+      if (disposed || hidden || isPageHidden(doc)) return;
+      render(allow);
       if (withShell) paintShell();
     });
   }
@@ -482,12 +467,12 @@ export function mountDashboard(root: HTMLElement, deps: DashboardDeps): Dashboar
    */
   let frameLinesAsked = false;
   function ensureFrameLines(): void {
-    if (frameLinesAsked || disposed || lightweight) return;
+    if (frameLinesAsked || !canRequest() || lightweight) return;
     // The catalogue names the place's stop (city/place.ts): until it has answered, or failed, there is no stop to wait
     // for yet, and the artefact would go out beside it at the first draw.
     if (stops === null && !stopsDown) return;
-    const stop = resolvePlace({ saved, stops: stops ?? undefined, location: locationContext }).departuresStop;
-    if (stop && boards.get('zet', stop.id) === undefined) return;
+    const stop = resolveOriginPlace({ origin: usableOrigin(locationStore.snapshot(), now()), stops })?.departuresStop;
+    if (!stop || boards.get('zet', stop.id) === undefined) return;
     frameLinesAsked = true;
     void loadNetworkOnce().then((network) => {
       if (disposed || !network) return;
@@ -495,7 +480,15 @@ export function mountDashboard(root: HTMLElement, deps: DashboardDeps): Dashboar
       render();
     });
   }
-  function render(): void {
+  function render(allowNetwork = true): void {
+    if (disposed || hidden || isPageHidden(doc)) return;
+    const previous = clockPainting;
+    clockPainting ||= !allowNetwork;
+    try { paintWorkspace(); } finally { clockPainting = previous; }
+    armClock();
+  }
+
+  function paintWorkspace(): void {
     ensureStops();
     ensureLastRun();
     ensureFrameLines();
@@ -526,7 +519,7 @@ export function mountDashboard(root: HTMLElement, deps: DashboardDeps): Dashboar
     if (directory || pair || RECONCILED_LAYERS.has(layer) || next.hasAttribute('data-reconcile')) {
       const wrapper = doc.createElement('div');
       wrapper.appendChild(next);
-      // A poll's changes inside the view settle in (ui/dom/reconcile.ts data-changed); a person's move crossfades (personDraw).
+      // A poll's changes inside the view settle in (ui/dom/reconcile.ts data-changed).
       reconcile(main, wrapper, { settle: true });
     } else {
       main.replaceChildren(next);
@@ -538,7 +531,7 @@ export function mountDashboard(root: HTMLElement, deps: DashboardDeps): Dashboar
     const workspaceKey = directory ? 'directory' : pair ? 'desk' : layer;
     if (workspaceKey !== lastWorkspaceKey) {
       lastWorkspaceKey = workspaceKey;
-      if (!deps.reducedMotion && !lightweight && !inViewTransition) {
+      if (!deps.reducedMotion && !lightweight) {
         if (enterTimer !== null) { clearTimer(enterTimer); enterTimer = null; }
         main.dataset.enter = '1';
         const layerEl = next;
@@ -570,12 +563,14 @@ export function mountDashboard(root: HTMLElement, deps: DashboardDeps): Dashboar
   /** The 245 kB stop catalogue, once per mount. A failed load marks the catalogue down, so the departures
    *  block says so in one row instead of waiting, and the next draw asks again, at most STOPS_ATTEMPTS times. */
   function ensureStops(): void {
-    if (stopsRequested) return;
+    if (stopsRequested || !canRequest()) return;
     stopsRequested = true;
     stopsAttempts += 1;
     loadStops().then((list) => {
       if (disposed) return;
       stops = list;
+      locationStore.migrateSavedStop(stops, startupSavedRefs);
+      locationSheet.refresh();
       stopsDown = false;
       render();
     }, () => {
@@ -589,10 +584,11 @@ export function mountDashboard(root: HTMLElement, deps: DashboardDeps): Dashboar
 
   /** The stop's last-departure file, once per stop and only behind FEED_LASTRUN; a failed answer leaves the tile absent. */
   function ensureLastRun(): void {
-    if (!FLAGS.FEED_LASTRUN) return;
+    if (!FLAGS.FEED_LASTRUN || !canRequest()) return;
     // The stop the departures block boards: a saved one, or the one nearest the place.
-    const stop = resolvePlace({ saved, stops: stops ?? undefined, location: locationContext }).departuresStop;
-    if (!stop || stop.id === lastRunStop) return;
+    const stop = resolveOriginPlace({ origin: usableOrigin(locationStore.snapshot(), now()), stops })?.departuresStop;
+    if (!stop) { lastRunStop = null; lastRun = null; return; }
+    if (stop.id === lastRunStop) return;
     lastRunStop = stop.id;
     // A new stop: the previous stop's schedule leaves the band at once rather than posing as this one until the fetch answers.
     lastRun = null;
@@ -629,73 +625,120 @@ export function mountDashboard(root: HTMLElement, deps: DashboardDeps): Dashboar
     return [...new Set([...own, ...SHELL_MODULES])];
   }
 
-  function navigate(layer: LayerId, selection: PublicSelection | null, fromUser: boolean): void {
-    const previous = view.snapshot().layer;
-    const wasDirectory = directory;
-    if (selection && !view.snapshot().selection && layer===previous) {
-      agendaScroll.set(layer,{top:globalThis.scrollY??0,focus:doc.activeElement instanceof HTMLElement?doc.activeElement.id:''});
-    }
-    directory = false;
-    // A layer chosen from Jos stands on its own entry above Jos's: closing Jos is no longer a step back.
-    josPushed = false;
-    if (layer !== 'u-pokretu' && mapFull) { mapFull = false; element.dataset.view = 'layers'; }
-    // One history entry per distinct place: repeating the same selection replaces instead of pushing.
-    const same = layer === previous && JSON.stringify(selection) === JSON.stringify(view.snapshot().selection);
-    const move = (): void => {
-      view.navigate(layer, selection, !fromUser || same);
-      updateTitle();
-      paintShell();
-      if (!fromUser) return;
-      if (layer !== previous || wasDirectory) {
-        scrollToTop();
-        focusWorkspace(layer);
-        continuePoll(refresh(), rearmPoll, 'dashboard layer refresh');
-      } else if (selection) {
-        doc.getElementById('ws-detail-title')?.focus();
-        scrollToTop();
-      } else {
-        focusWorkspace(layer);
-        const position=agendaScroll.get(layer);
-        if(position){globalThis.scrollTo?.({top:position.top});if(position.focus)doc.getElementById(position.focus)?.focus({preventScroll:true});}
-      }
-    };
-    // A person's move crossfades only when it changes the picture: another workspace on the phone, out of Jos. On the
-    // desk a stop chosen in the sheet is relayed as a move to u-pokretu, but the pair stays where it is (render()'s
-    // workspaceKey), so it draws at once -- inside a transition the move's own focusWorkspace() would land a frame
-    // after the sheet has focused the stop's title and take the focus off it (desk F7). History's moves draw at once.
-    const key = surface() === 'desktop' && (layer === 'grad-sada' || layer === 'u-pokretu') ? 'desk' : layer;
-    if (fromUser && key !== lastWorkspaceKey) personDraw(move); else move();
+  function navFrame(layer: LayerId, selection: PublicSelection | null = null, directory = false): NavigationFrame {
+    return { key: directory ? 'jos' : selection ? `${layer}:${JSON.stringify(selection)}` : layer, layer, selection, directory };
   }
 
-  /** The fragment with or without Jos's own mark (`jos=1`), so Back and Escape leave Jos instead of the page. */
-  function directoryHash(open: boolean): string {
-    const p = new URLSearchParams((deps.location?.hash ?? '').replace(/^#/, ''));
-    if (open) p.set('jos', '1'); else p.delete('jos');
-    return `${deps.location?.pathname ?? ''}${deps.location?.search ?? ''}#${p}`;
+  function framesFor(hash: string): readonly NavigationFrame[] {
+    const decoded = readViewFragment(hash, hash ? 'grad-sada' : initialLayer);
+    if (decoded.directory) return [sada, more];
+    if (hash && !decoded.hasLayer) return [sada];
+    const parent = navFrame(decoded.layer);
+    const frames = parent.key === sada.key ? [sada] : [sada, parent];
+    return decoded.selection ? [...frames, navFrame(decoded.layer, decoded.selection)] : frames;
   }
-  function toggleDirectory(open = !directory, fromHistory = false): void {
-    const was = directory;
-    directory = open;
-    // Jos is one history entry (round 1, desktop F5): opening it pushes, so the browser's Back from Jos returns to the
-    // layer under it and never off the app. Closing it in the page (its tab, Escape) steps back off the entry this
-    // page pushed, so no second copy of the layer's entry is left behind for the next Back to land on unchanged; an
-    // entry the page did not push (a reload on Jos) loses its mark by a replace.
-    if (!fromHistory && deps.history && deps.location && open !== was) {
-      const marked = new URLSearchParams(deps.location.hash.replace(/^#/, '')).get('jos') === '1';
-      if (open) { deps.history.pushState(null, '', directoryHash(true)); josPushed = true; }
-      else if (marked && josPushed && deps.history.back) { josPushed = false; deps.history.back(); }
-      else deps.history.replaceState(null, '', directoryHash(false));
-    }
-    const draw = (): void => {
-      updateTitle();
-      paintShell();
-      render();
-      if (open) {
-        focusWorkspace('directory');
-        continuePoll(refresh(), rearmPoll, 'dashboard directory refresh');
+
+  function setBackHint(visible: boolean): void {
+    if (backHint === visible) return;
+    backHint = visible;
+    if (!disposed) paintShell();
+  }
+
+  function dismissTransient(): boolean {
+    if (closeTopmostDialog()) return true;
+    if (locationSheet.picker.active) { locationSheet.picker.cancel(); return true; }
+    const transport = mountedTransportWorkspace(maps);
+    if (transport?.element.isConnected && transport.dismissTransient()) return true;
+    if (mapFull) { setMapView(false); return true; }
+    return false;
+  }
+
+  function applyNavigation(next: NavigationState, cause: 'initial' | 'intent' | 'restore'): void {
+    if (disposed) return;
+    const previous = navigationState.frames[navigationState.index]!;
+    const frame = next.frames[next.index]!;
+    navigationState = next;
+    if (cause !== 'initial' && frame.key === previous.key) return;
+    const transport = mountedTransportWorkspace(maps);
+    if (cause !== 'initial') {
+      const focus = doc.activeElement instanceof HTMLElement ? doc.activeElement : null;
+      const inside = focus && main.contains(focus) ? focus : null;
+      presentation.delete(previous.key);
+      presentation.set(previous.key, {
+        top: win?.scrollY ?? 0, focusId: inside?.id ?? '',
+        focusKey: inside?.closest<HTMLElement>('[data-key]')?.dataset.key ?? '',
+        action: inside?.dataset.action ?? '', fullMap: mapFull,
+        transport: transport?.element.isConnected ? transport.capturePresentation() : undefined,
+      });
+      // Do not let discarded peers evict the reachable parent’s private context.
+      if (cause === 'intent' && next.index > 0) {
+        const reachable = new Set(next.frames.map(candidate => candidate.key));
+        for (const key of presentation.keys()) if (!reachable.has(key)) presentation.delete(key);
       }
+      if (presentation.size > 32) presentation.delete(presentation.keys().next().value!);
+      setBackHint(false);
+    }
+    const savedPosition = presentation.get(frame.key);
+    directory = frame.directory;
+    mapFull = !directory && frame.layer === 'u-pokretu' && Boolean(savedPosition?.fullMap);
+    element.dataset.view = mapFull ? 'map' : 'layers';
+    if (locationSheet.picker.active && (directory || frame.layer !== 'u-pokretu')) locationSheet.picker.cancel();
+    view.setView(frame.layer, frame.selection, cause === 'intent');
+    if (cause === 'initial') return;
+    updateTitle();
+    const currentTransport = mountedTransportWorkspace(maps);
+    if (currentTransport?.element.isConnected) {
+      currentTransport.restorePresentation(savedPosition?.transport, frame.layer === 'u-pokretu' && Boolean(frame.selection));
+    }
+    const savedFocus = savedPosition?.focusId ? doc.getElementById(savedPosition.focusId)
+      : savedPosition?.focusKey ? Array.from(main.querySelectorAll<HTMLElement>('[data-key]'))
+        .find(node => node.dataset.key === savedPosition.focusKey)
+        ?.querySelector<HTMLElement>(savedPosition.action ? `[data-action="${CSS.escape(savedPosition.action)}"]` : 'a,button,input') : null;
+    if (savedFocus) savedFocus.focus({ preventScroll: true });
+    else if (frame.selection && frame.layer !== 'u-pokretu') doc.getElementById('ws-detail-title')?.focus({ preventScroll: true });
+    else if (frame.layer !== 'u-pokretu' || !frame.selection) focusWorkspace(directory ? 'directory' : frame.layer);
+    if (savedPosition) win?.scrollTo({ top: savedPosition.top }); else scrollToTop();
+    if (frame.layer !== previous.layer || frame.directory !== previous.directory) refreshAll('dashboard navigation refresh');
+  }
+
+  function step(intent: Exclude<NavigationAction, { type: 'restore' | 'forward' }>): void {
+    if (historyNavigation) { void historyNavigation.dispatch(intent); return; }
+    if (intent.type === 'back' && dismissTransient()) return;
+    applyNavigation(reduceNavigation(navigationState, intent), 'intent');
+  }
+
+  function navigate(layer: LayerId, selection: PublicSelection | null, intent?: 'drill' | 'peer' | 'tab'): void {
+    const current = navigationState.frames[navigationState.index]!;
+    const frame = navFrame(layer, selection);
+    if (frame.key === current.key && (!historyNavigation || selection)) return;
+    const type = !selection ? 'tab' : intent ?? (current.selection && current.layer === layer ? 'peer' : 'drill');
+    step({ type, frame });
+  }
+
+  function toggleDirectory(): void {
+    step(directory ? { type: 'back' } : { type: 'tab', frame: more });
+  }
+
+  function browserPort(): NavigationHistoryPort | undefined {
+    if (deps.navigationPort) return deps.navigationPort;
+    const history = deps.history, location = deps.location;
+    if (!history?.go || !location || !win) return undefined;
+    return {
+      read: () => ({ state: history.state, url: `${location.pathname}${location.search}${location.hash}` }),
+      pushState: (state, url) => history.pushState(state, '', url),
+      replaceState: (state, url) => history.replaceState(state, '', url),
+      go: delta => history.go!(delta),
+      nextFrame: callback => win.requestAnimationFrame(callback),
+      subscribe(listener) {
+        const pop = () => listener('popstate');
+        const hide = () => listener('pagehide');
+        const show = (event: PageTransitionEvent) => { if (event.persisted) listener('pageshow'); };
+        win.addEventListener('popstate', pop);
+        win.addEventListener('pagehide', hide);
+        win.addEventListener('pageshow', show);
+        return () => { win.removeEventListener('popstate', pop); win.removeEventListener('pagehide', hide); win.removeEventListener('pageshow', show); };
+      },
     };
-    if (open !== was && !fromHistory) personDraw(draw); else draw();
   }
 
   function findItem(module: ModuleId, id: string): { item: FeedItem; snapshot: ModuleSnapshot } | null {
@@ -704,19 +747,44 @@ export function mountDashboard(root: HTMLElement, deps: DashboardDeps): Dashboar
     return snapshot && item ? { item, snapshot } : null;
   }
 
-  const notifySheet = createNotifySheet({
-    i18n,
-    state: () => ({ flags: notifyStore.snapshot(), keys: notifyKeys }),
-    onToggle: (key) => notifyStore.toggle(key),
-  });
+  function addSaved(ref: SavedRef): void {
+    if (saved.add(ref) !== 'limit') return;
+    const message = i18n.t('directory.savedLimit', { count: SAVED_MAX });
+    if (deps.onSaveLimit) deps.onSaveLimit(message);
+    else polite.textContent = message;
+  }
+
+  function removeSaved(ref: SavedRef): void {
+    if (!saved.has(ref.kind, ref.id)) return;
+    saved.remove(ref);
+    polite.textContent = '';
+  }
+
+  function applyPause(): void {
+    const next = userPaused || hidden;
+    if (next === effectivePaused) return;
+    effectivePaused = next;
+    if (next) stopPolls();
+    store.pause(next);
+    cityStore.pause(next);
+    boardCache.pause?.(next);
+  }
+
+  function resync(label: string): void {
+    if (!canRequest()) return;
+    resyncPending = false;
+    void cityStore.refresh();
+    refreshAll(label);
+  }
 
   function setPaused(value: boolean): void {
-    if (paused === value) return;
-    paused = value;
-    store.pause(value);
+    if (userPaused === value || disposed) return;
+    userPaused = value;
+    if (!value) resyncPending = true;
+    applyPause();
     paintShell();
     render();
-    if (!value) continuePoll(refresh(), rearmPoll, 'dashboard resume refresh');
+    if (!value) resync('dashboard resume refresh');
   }
 
   function setLocale(next: string): void {
@@ -740,51 +808,76 @@ export function mountDashboard(root: HTMLElement, deps: DashboardDeps): Dashboar
   }
 
   type Lane = 'all' | 'transit' | 'rest';
+  const currentPoll = (generation: number): boolean => generation === pollGeneration && canRequest();
 
-  async function refresh(lane: Lane = 'all'): Promise<void> {
-    if (paused || disposed) return;
+  async function refresh(lane: Lane, generation: number): Promise<void> {
+    if (!currentPoll(generation)) return;
     const active = activeModules();
     store.setModules(active);
     const ids = lane === 'all' ? active : active.filter((id) => (id === 'zet-rt') === (lane === 'transit'));
-    if (ids.length === 0) return;
-    await store.refresh(ids);
-    if (disposed) return;
+    const requested = await store.refresh(ids);
+    if (!requested || !currentPoll(generation)) return;
     lastRefresh = now();
     paintShell();
   }
 
-  /** The transit lane: aligned to the twin's own tick (motion/loop.ts) and
-   *  re-armed after each refresh; not armed at all on a screen without transit. */
-  function armPoll(): void {
-    if (disposed || timer !== null) return;
-    const anchor = pollAnchor();
-    if (!anchor && !activeModules().includes('zet-rt')) return;
-    timer = setTimer(() => {
-      clearTimer(timer);
-      timer = null;
-      continuePoll(refresh('transit'), armPoll, 'dashboard transit refresh');
-    }, nextPollDelay(anchor?.sourceUpdatedAt, now(), anchor?.validUntil));
-  }
-
-  /** The lane for everything else, on the cadence those modules always had. */
-  function armSlowPoll(): void {
-    if (disposed || slowTimer !== null) return;
-    slowTimer = setTimer(() => {
-      clearTimer(slowTimer);
-      slowTimer = null;
-      continuePoll(refresh('rest'), armSlowPoll, 'dashboard refresh');
-    }, SLOW_POLL_MS);
+  /** Transit aligns to its own evidence; every other module keeps the slow cadence. */
+  function armPoll(lane: Exclude<Lane, 'all'>): void {
+    if (!canRequest()) return;
+    const transit = lane === 'transit';
+    if (transit ? (timer !== null || !activeModules().includes('zet-rt')) : slowTimer !== null) return;
+    const anchor = transit ? pollAnchor() : undefined;
+    const delay = transit ? nextPollDelay(anchor?.sourceUpdatedAt, now(), anchor?.validUntil) : SLOW_POLL_MS;
+    const generation = pollGeneration;
+    const handle = setTimer(() => {
+      if (!currentPoll(generation) || (transit ? timer : slowTimer) !== handle) return;
+      clearTimer(handle);
+      if (transit) timer = null; else slowTimer = null;
+      continuePoll(refresh(lane, generation), () => { if (currentPoll(generation)) armPoll(lane); }, `dashboard ${lane} refresh`);
+    }, delay);
+    if (transit) timer = handle; else slowTimer = handle;
   }
 
   function stopPolls(): void {
+    pollGeneration += 1;
     if (timer !== null) { clearTimer(timer); timer = null; }
     if (slowTimer !== null) { clearTimer(slowTimer); slowTimer = null; }
   }
 
-  function rearmPoll(): void {
+  function armPolls(): void { armPoll('transit'); armPoll('rest'); }
+
+  function refreshAll(label: string): void {
+    if (!canRequest()) return;
     stopPolls();
-    armPoll();
-    armSlowPoll();
+    const generation = pollGeneration;
+    continuePoll(refresh('all', generation), () => { if (currentPoll(generation)) armPolls(); }, label);
+  }
+
+  function stopClock(): void {
+    if (clockTimer !== null) { clearTimer(clockTimer); clockTimer = null; }
+  }
+
+  /** Render current evidence while visible, even when the reader has disabled network refresh. */
+  function armClock(): void {
+    stopClock();
+    if (disposed || hidden || isPageHidden(doc)) return;
+    const CLOCK_BEAT_MS = 15_000;
+    const at = now();
+    // Every surface can show ageing evidence (warnings, air, hours, location),
+    // not only departures. This clock paints locally and never polls a source.
+    let delay = CLOCK_BEAT_MS - at % CLOCK_BEAT_MS;
+    const weather = store.snapshot().snapshots['dhmz-now'];
+    const observed = weather && weatherObservationAt(weather);
+    if (weather?.status !== 'down' && observed && weatherObservationState(observed, at) === 'fresh') {
+      delay = Math.min(delay, Date.parse(observed) + WEATHER_OBSERVATION_MAX_AGE_MS - at);
+    }
+    if (!Number.isFinite(delay)) return;
+    const handle = setTimer(() => {
+      if (clockTimer !== handle) return;
+      stopClock();
+      requestRender(true, false);
+    }, delay);
+    clockTimer = handle;
   }
 
   // --- delegated interactions: stable roots, no closures on discarded nodes --
@@ -792,14 +885,20 @@ export function mountDashboard(root: HTMLElement, deps: DashboardDeps): Dashboar
   function dispatchAction(target: HTMLElement, event: Event): void {
     const d = target.dataset;
     switch (d.action) {
+      case 'location': openLocation(); return;
+      case 'refresh-location-suggestions': presentedNow = null; presentedOrigin = ''; render(); return;
       case 'section-jump':
         if(d.id){const heading=doc.getElementById(d.id)?.querySelector<HTMLElement>('h2,h3');if(heading){heading.tabIndex=-1;heading.focus();heading.scrollIntoView?.({block:'start'});}}
         return;
       case 'saved-remove':
-        if(d.id&&(d.kind==='place'||d.kind==='stop'||d.kind==='route'))saved.remove({kind:d.kind,id:d.id});
+        if (d.id && (d.kind === 'place' || d.kind === 'stop' || d.kind === 'route')) removeSaved({ kind: d.kind, id: d.id });
         return;
       case 'city-save':
-        if(d.id)saved.toggle({kind:'place',id:d.id});return;
+        if (d.id) {
+          const ref = { kind: 'place' as const, id: d.id };
+          if (saved.has(ref.kind, ref.id)) removeSaved(ref); else addSaved(ref);
+        }
+        return;
       case 'city-copy': {
         const city=cityStore.snapshot(),p=[...city.places,...dynamicPlaces(city,now())].find(p=>p.id===d.id);
         const say=(word:'copied'|'copyFailed')=>{
@@ -814,10 +913,11 @@ export function mountDashboard(root: HTMLElement, deps: DashboardDeps): Dashboar
         return;
       }
       case 'nav': {
+        if (target instanceof HTMLAnchorElement && event instanceof MouseEvent && (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) return;
         event.preventDefault();
         let selection: PublicSelection | null = null;
         if (d.selection) { try { selection = parseSelection(JSON.parse(d.selection)); } catch { selection = null; } }
-        if (d.layer) navigate(d.layer as LayerId, selection, true);
+        if (d.layer && LAYERS.some(layer => layer === d.layer)) navigate(d.layer as LayerId, selection, d.navIntent === 'drill' ? 'drill' : undefined);
         return;
       }
       case 'directory': toggleDirectory(); return;
@@ -826,21 +926,20 @@ export function mountDashboard(root: HTMLElement, deps: DashboardDeps): Dashboar
       case 'save': case 'unsave': {
         if (!d.kind || !d.id) return;
         const ref = { kind: d.kind as SavedKind, id: d.id };
-        if (d.action === 'save') saved.add(ref); else saved.remove(ref);
+        if (d.action === 'save') addSaved(ref); else removeSaved(ref);
         return;
       }
-      case 'notify': notifySheet.open(); return;
       case 'bike-lanes-toggle': bikeLanes.set(bikeLanes.snapshot() === 'always' ? 'bajs' : 'always'); return;
       // Još's settings rows (experience/directory.ts): each tap moves its setting to the next state.
       case 'lang-next': setLocale(nextLocale(i18n.getLocale())); return;
       case 'theme-next': if (deps.theme) { deps.theme.setPreference(nextTheme(deps.theme.getPreference())); render(); } return;
-      case 'refresh-toggle': setPaused(!paused); return;
+      case 'refresh-toggle': setPaused(!userPaused); return;
       case 'select':
-        if (d.module) navigate(view.snapshot().layer, { kind: 'item', id: publicItemKey(d.module as ModuleId, d.itemId ?? ''), module: d.module as ModuleId }, true);
+        if (d.module) navigate(view.snapshot().layer, { kind: 'item', id: publicItemKey(d.module as ModuleId, d.itemId ?? ''), module: d.module as ModuleId });
         return;
-      case 'back': navigate(view.snapshot().layer, null, true); return;
+      case 'back': step({ type: 'back' }); return;
       case 'filter': view.setFilter(d.filterKey ?? '', d.filterValue ?? ''); return;
-      case 'retry': if (d.module) void store.refresh([d.module as ModuleId]); return;
+      case 'retry': if (d.module) retryAction(d.module as ModuleId); return;
       case 'export': if (d.kind && d.module) deps.onExport?.(d.kind as ExportKind, d.module as ModuleId); return;
       case 'copy-item': case 'share-item': case 'ics-item': case 'print-item': {
         const found = d.module ? findItem(d.module as ModuleId, d.itemId ?? '') : null;
@@ -869,10 +968,11 @@ export function mountDashboard(root: HTMLElement, deps: DashboardDeps): Dashboar
     if (select instanceof HTMLSelectElement && select.dataset.filterKey) view.setFilter(select.dataset.filterKey, select.value);
   });
   element.addEventListener('keydown', (event) => {
-    if (event.key !== 'Escape') return;
-    // Escape leaves the full map, then Jos (round 1, desktop F5); a modal dialog (the alerts sheet) closes on its own.
+    if (event.key !== 'Escape' || event.defaultPrevented || hasOpenDialog()) return;
+    if (locationSheet.picker.active) { event.preventDefault(); locationSheet.picker.cancel(); return; }
+    // Escape leaves the full map, then Jos (round 1, desktop F5); a modal dialog closes on its own.
     if (mapFull) { event.preventDefault(); setMapView(false); return; }
-    if (directory) { event.preventDefault(); toggleDirectory(false); focusWorkspace(view.snapshot().layer); }
+    if (directory) { event.preventDefault(); step({ type: 'back' }); }
   });
   // Input modality: a pointer tap never paints a keyboard focus ring around
   // the heading focus moves to; keyboard users keep every ring, and readers
@@ -883,8 +983,39 @@ export function mountDashboard(root: HTMLElement, deps: DashboardDeps): Dashboar
   }, true);
 
   // --- subscriptions and start ---------------------------------------------
+  if (effectivePaused) { store.pause(true); cityStore.pause(true); boardCache.pause?.(true); }
+  const port = browserPort();
+  const previousScrollRestoration = deps.history?.scrollRestoration;
+  if (port && deps.history && previousScrollRestoration) deps.history.scrollRestoration = 'manual';
+  if (port) {
+    const initialUrl = new URL(port.read().url, 'https://app.invalid');
+    historyNavigation = createNavigationHistory({
+      port, root: sada, newVisitId: () => globalThis.crypto.randomUUID(),
+      readFrames: url => {
+        const parsed = new URL(url, initialUrl);
+        return parsed.origin === initialUrl.origin && parsed.pathname === initialUrl.pathname ? framesFor(parsed.hash) : null;
+      },
+      urlFor: (frame, url) => {
+        const parsed = new URL(url, initialUrl);
+        return `${parsed.pathname}${parsed.search}${writeViewFragment(frame.layer, frame.selection, frame.directory)}`;
+      },
+      onChange: applyNavigation, dismissTransient,
+      rootBack: {
+        now: () => globalThis.performance.now(), isEligible: () => surface() === 'phone',
+        onHint: () => setBackHint(true),
+        scheduleDeadline(delayMs, callback) {
+          const handle = globalThis.setTimeout(callback, delayMs);
+          return () => { globalThis.clearTimeout(handle); setBackHint(false); };
+        },
+      },
+    });
+  } else {
+    const frames = framesFor(deps.location?.hash ?? '');
+    applyNavigation({ frames, index: frames.length - 1 }, 'initial');
+  }
   const stopView = view.subscribe(() => { render(); paintShell(); });
-  const stopCity = cityStore.subscribe(() => { if(!disposed)requestRender(true); });
+  const stopCity = cityStore.subscribe(() => { if(!disposed) { locationSheet.refresh(); requestRender(true); } });
+  const stopLocation = onChange(locationStore.subscribe, () => { if (!disposed) { requestRender(true); } });
   // A batch can finish several modules in the same turn, and several turns in one frame: the latest combined
   // state is drawn once per frame, without delaying independent slow-source responses beyond it.
   const stopStore = store.subscribe(() => { if (!disposed) requestRender(true); });
@@ -892,9 +1023,8 @@ export function mountDashboard(root: HTMLElement, deps: DashboardDeps): Dashboar
   // The reader's stores: a saved change repaints the layer and, at the desk, refreshes its modules; a switch repaints the shell.
   const stopSaved = onChange(saved.subscribe, () => {
     render();
-    if (surface() === 'desktop') continuePoll(refresh(), rearmPoll, 'dashboard saved refresh');
+    if (surface() === 'desktop') refreshAll('dashboard saved refresh');
   });
-  const stopNotify = onChange(notifyStore.subscribe, () => { render(); paintShell(); });
   const stopMapMode = onChange(mapMode.subscribe, () => { if (!disposed) render(); });
   const stopLineFocus = onChange(lineFocus.subscribe, () => { if (!disposed) render(); });
   const stopBikeLanes = onChange(bikeLanes.subscribe, () => { if (!disposed) render(); });
@@ -904,73 +1034,72 @@ export function mountDashboard(root: HTMLElement, deps: DashboardDeps): Dashboar
   };
   media?.addEventListener?.('change', onMedia);
   function restoreView(hash: string): void {
-    if (disposed) return;
-    const previous = view.snapshot().layer;
-    // The entry Jos pushed carries its mark; every other entry closes Jos.
-    directory = new URLSearchParams(hash.replace(/^#/, '')).get('jos') === '1';
-    // A Back or Forward onto Jos's entry: the entry under it is the layer, so closing Jos can step back to it.
-    josPushed = directory;
-    view.restore(hash);
-    const restored = view.snapshot();
-    if (restored.layer !== 'u-pokretu' && mapFull) setMapView(false);
-    updateTitle();
-    paintShell();
-    if (restored.layer !== previous || directory) continuePoll(refresh(), rearmPoll, 'dashboard history refresh');
+    const frames = framesFor(hash);
+    applyNavigation({ frames, index: frames.length - 1 }, 'restore');
   }
-  const onPopState = (): void => { if (deps.location) restoreView(deps.location.hash); };
-  const win = globalThis as unknown as { addEventListener?: Window['addEventListener']; removeEventListener?: Window['removeEventListener'] };
-  if (deps.history && deps.location) win.addEventListener?.('popstate', onPopState);
-  // The city's public catalogue and live stations from the first moment (core/city-store.ts): nothing waits for a code.
+  const stopReturn = watchPageReturn({
+    hide: () => {
+      hidden = true;
+      locationStore.suspend();
+      const city = cityStore.snapshot();
+      resyncPending ||= store.snapshot().loading.size > 0 || city.loading || Boolean(city.liveAwaited);
+      applyPause();
+      stopClock();
+      markSlowFetch(false);
+      if (enterTimer !== null) { clearTimer(enterTimer); enterTimer = null; delete main.dataset.enter; }
+    },
+    show: (awayMs) => {
+      hidden = false;
+      void locationStore.resume();
+      applyPause();
+      // Check source freshness immediately, even after a brief glance or while the user keeps fetching paused.
+      paintShell();
+      if (canRequest()) {
+        if (resyncPending || awayMs > RESYNC_GAP_MS) resync('dashboard return refresh');
+        else armPolls();
+      }
+      render();
+    },
+  }, { doc, win: doc.defaultView, now });
+  if (!hidden) void locationStore.resume();
   void cityStore.start();
   // Offline and back, or an update waiting: the status line's marks, and the blocks that say why they are empty.
-  const stopPwa = deps.pwa?.subscribe(() => { if (!disposed) { paintShell(); render(); } }) ?? ((): void => {});
+  const stopPwa = deps.pwa?.subscribe(() => { requestRender(true); }) ?? ((): void => {});
   updateTitle();
   paintShell();
-  // Sada's selection and sentence chunk is asked for at once, so it is in flight before the first draw (a phone
-  // opening on Karta needs it for the sheet too); the page repaints when it lands (city/feed.ts).
-  void loadSadaFeed().then((module) => {
-    if (!module || disposed) return;
-    render();
-  });
+  // Start the application chunk ahead of the first visible draw, including a phone that opens on Karta.
+  if (canRequest()) void loadSadaFeed().then((module) => { if (module) requestRender(); });
   render();
-  armPoll();
-  armSlowPoll();
-  continuePoll(refresh(), rearmPoll, 'dashboard first refresh');
-  // Seen again after a while away (lane tab-return): every feed is asked at once instead of on its next beat, which a
-  // hidden tab throttles and a locked phone never reaches; the maps re-seed on their own (motion/loop.ts) and the city
-  // store asks for itself (core/city-store.ts).
-  const stopReturn = watchPageReturn({
-    show: (awayMs) => {
-      if (disposed || awayMs <= RESYNC_GAP_MS) return;
-      continuePoll(refresh(), rearmPoll, 'dashboard return refresh');
-    },
-  }, { now });
+  refreshAll('dashboard first refresh');
 
   return {
     element,
-    selectLayer: (layer) => navigate(layer, null, false),
+    selectLayer: (layer) => navigate(layer, null, 'tab'),
     activeLayer: () => view.snapshot().layer,
     restore: restoreView,
     destroy() {
-      workspaceDisposals.forEach(fn=>fn());workspaceDisposals.clear();
-      cityStore.destroy();
+      if (disposed) return;
       disposed = true;
       stopReturn();
+      stopLocation(); locationSheet.destroy(); locationStore.destroy();
       stopPwa();
       stopPolls();
-      if (slowFetchTimer !== null) { clearTimer(slowFetchTimer); slowFetchTimer = null; }
+      stopClock();
+      markSlowFetch(false);
+      if (enterTimer !== null) { clearTimer(enterTimer); enterTimer = null; }
+      workspaceDisposals.forEach(fn=>fn());workspaceDisposals.clear();
+      cityStore.destroy();
       stopView();
       stopCity();
       stopStore();
       stopTheme?.();
       stopSaved();
-      stopNotify();
       stopMapMode();
       stopLineFocus();
       stopBikeLanes();
       media?.removeEventListener?.('change', onMedia);
-      win.removeEventListener?.('popstate', onPopState);
-      notifySheet.destroy();
+      historyNavigation?.dispose();
+      if (deps.history && previousScrollRestoration) deps.history.scrollRestoration = previousScrollRestoration;
       maps.destroy();
       boards.destroy();
       store.destroy();

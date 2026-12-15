@@ -1,4 +1,14 @@
 {
+  "location": {
+    "fixEvidence": "Accuracy: {accuracy} m · Observation age: {seconds} s",
+    "title": "Location for suggestions", "change": "Change location", "none": "City-wide", "fixed": "Chosen place", "device": "Device location", "acquiring": "Finding device location", "unavailable": "Device location unavailable",
+    "privacy": "Your choice and searches stay on this device. Browsing the map, searching and saving items do not change your location.",
+    "search": "Find a stop, place or street", "exactPoint": "Or enter an exact point. Coordinates are not sent to the server.", "latitude": "Latitude", "longitude": "Longitude", "label": "Label (optional)", "confirm": "Use this location", "pickMap": "Choose a point on the map", "streetPoint": "This street has no known exact point. Enter coordinates or choose a point on the map.", "invalidCoordinates": "Enter a valid latitude from −90 to 90 and longitude from −180 to 180.", "pickHint": "Tap a point on the map, then confirm.", "cancel": "Cancel", "use": "Use this location", "refresh": "Refresh suggestions for the new location"
+  },
+  "now": {
+    "publishedAt": "published {time}",
+    "today": "Today", "ongoing": "Ongoing", "conditions": "Conditions and changes", "warningsUnavailable": "Weather warning data is unavailable.", "warningsUnconfirmed": "Current warnings are unconfirmed; the last available data is shown.", "noEvents": "No other events for today in the available programme.", "eventsUnavailable": "The events programme is currently unavailable.", "allEvents": "All events", "cityInfo": "City information"
+  },
   "common": {
     "appName": "Kaj ima?",
     "copy": "Copy",
@@ -66,6 +76,7 @@
     "skip": "Skip to content",
     "detailBack": "Back to the list",
     "weatherLabel": "{weather}. Open Weather.",
+    "rootBackHint": "Press back again to leave.",
     "documentTitle": "{app} · {layer}",
     "resumeRefresh": "Resume refreshing"
   },
@@ -334,19 +345,7 @@
   "kvart": {
     "saveRoute": "Save line {id}",
     "saveStop": "Save stop {name}",
-    "unsave": "Remove from saved",
-    "notifyOn_one": "{count} alert on",
-    "notifyOn_other": "{count} alerts on",
-    "notifyOff": "off"
-  },
-  "notify": {
-    "title": "In-app highlights",
-    "delays": "Delays over 5 min on saved lines",
-    "works": "Works in the city",
-    "waste": "Waste pickup tomorrow",
-    "dhmz": "DHMZ warnings",
-    "note": "Nothing is sent: a switched-on alert only highlights tiles in this browser.",
-    "bellLabel": "In-app highlights: {state}"
+    "unsave": "Remove from saved"
   },
   "directory": {
     "domains": "Domains",
@@ -359,6 +358,7 @@
     "saved": "Saved",
     "savedEmpty": "Save a route, stop or place on the map. Find it here next time, on this device.",
     "savedRecord": "Saved record {id}",
+    "savedLimit": "You can save up to {count} items. Remove one to save another.",
     "route": "Route",
     "stop": "Stop",
     "remove": "Remove",
@@ -465,14 +465,6 @@
       "tomorrow": "tomorrow"
     },
     "sentence": {
-      "kicker": {
-        "promet": "Transit",
-        "kultura": "Culture",
-        "vrijeme": "Weather",
-        "bicikli": "Bikes",
-        "nocas": "Tonight",
-        "radovi": "Works"
-      },
       "departureIn": "Tram {route} towards {to} leaves in {n} min.",
       "departureAt": "Tram {route} towards {to} leaves at {time}.",
       "busIn": "Bus {route} towards {to} leaves in {n} min.",
@@ -655,7 +647,6 @@
     "trainsShow": "Show trains, {station}",
     "transitShow": "Show trams and buses",
     "noTrains": "No more trains today.",
-    "mapBand": "Map around {place}. Open the map.",
     "viewSchema": "Diagram",
     "viewMap": "Map",
     "openInEvents": "Open in Events",

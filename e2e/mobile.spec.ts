@@ -15,9 +15,11 @@
 // scripts/audit-production.mjs.
 import { createHash } from 'node:crypto';
 import { expect, test, type CDPSession, type Page } from '@playwright/test';
+import type { CityLive } from '../shared/city/types';
 import type { LayerId } from '../shared/layers';
-import { appReady, experienceSnapshots, FIXTURE_DASHBOARD, installExperienceFixture, type FixtureApp } from './experience-fixtures';
-import { EDGE_TOLERANCE_PX, geometryIssues, PHONE_SHELL, PHONE_TYPE_FLOOR, ruleViolations, SOURCE_LINK_TARGETS, TARGET_MIN_PX, TYPE_FLOOR_PX } from './geometry';
+import { FIXTURE_NOW } from '../test/feed/fixture-contexts';
+import { appReady, chooseFixtureStop, experienceSnapshots, FIXTURE_DASHBOARD, FIXTURE_STOP, installExperienceFixture, type FixtureApp } from './experience-fixtures';
+import { EDGE_TOLERANCE_PX, geometryIssues, outsidePhoneContent, PHONE_SHELL, PHONE_TYPE_FLOOR, ruleViolations, SOURCE_LINK_TARGETS, TARGET_MIN_PX, TYPE_FLOOR_PX } from './geometry';
 
 // --- the numbers the plan fixes ------------------------------------------------
 const PHONE = { width: 390, height: 844 };
@@ -36,8 +38,7 @@ const PEEK_TOLERANCE_PX = 2;
 const HALF_TOLERANCE = 0.02;
 const OPEN_GAP_PX = 40;
 const OPEN_GAP_TOLERANCE_PX = 4;
-/** Sada's promise at 390×844: the three departures at the chosen stop are on the first screen without a scroll, above the tab bar (WP4). */
-const SADA_FOLD_PX = 700;
+/** Sada fits the three departures for the chosen stop above the tab bar at 390×844. */
 const SADA_DEPARTURES_IN_FOLD = 3;
 /** A lane snapped into place starts at the row's content edge within this much (sub-pixel layout, the row's 2 px inline padding). */
 const LANE_SNAP_PX = 2;
@@ -83,8 +84,8 @@ async function openDashboard(page: Page, viewport: Viewport, url = FIXTURE_DASHB
   await page.setViewportSize(viewport);
   const fixture = await installExperienceFixture(page, await experienceSnapshots());
   await page.goto(url);
-  await expect(page.getByTestId('sada-place'), 'Sada must paint from the fixture').toBeVisible();
   await appReady(page);
+  await expect(page.getByTestId('now-rows').locator('[data-kind=event]').first(), 'Sada must paint a source-backed event from the fixture').toBeVisible();
   return fixture;
 }
 
@@ -218,18 +219,17 @@ async function waitForStillMap(page: Page): Promise<string> {
 // --- 1. geometry at three sizes ----------------------------------------------------
 for (const viewport of [PHONE, SMALL, LANDSCAPE]) {
   test(`the shell fits a ${viewport.width}×${viewport.height} phone: nothing overlays Sada, the tab bar is flush with the bottom, and the wordmark and Još survive a long scroll on Događanja and Vrijeme`, async ({ page }) => {
+    if (viewport === PHONE) await chooseFixtureStop(page);
     const fixture = await openDashboard(page, viewport);
     await settle(page, fixture);
     expect(await geometryIssues(page, PHONE_SHELL), `Sada at ${viewport.width}×${viewport.height}`).toEqual([]);
 
     if (viewport === PHONE) {
       // The composition, not the scroll: the three departures at the chosen stop are on the first screen (a placeholder row is not a departure).
-      const rows = await page.evaluate((fold) => [...document.querySelectorAll('[data-testid=day-departures] > li.sada-departure')].map((el) => {
-        const r = el.getBoundingClientRect();
-        return { id: el.getAttribute('data-key') ?? el.className, top: Math.round(r.top), bottom: Math.round(r.bottom), inFold: r.top < fold && r.bottom > 0 };
-      }), SADA_FOLD_PX);
-      const inFold = rows.filter((t) => t.inFold);
-      expect(inFold.length, `at least ${SADA_DEPARTURES_IN_FOLD} departures ([data-testid=day-departures] > li.sada-departure) must reach into the first ${SADA_FOLD_PX} px of Sada at ${PHONE.width}×${PHONE.height}; the rows measure ${rows.map((t) => `${t.id} ${t.top}→${t.bottom}`).join(', ') || 'nothing'}`).toBeGreaterThanOrEqual(SADA_DEPARTURES_IN_FOLD);
+      await expect(page.getByRole('heading', { name: FIXTURE_STOP.name, exact: true })).toBeVisible();
+      const rows = page.getByTestId('day-departures').locator(':scope > li.sada-departure');
+      await expect(rows).toHaveCount(SADA_DEPARTURES_IN_FOLD);
+      expect(await outsidePhoneContent(rows), 'all three departures fit above the tab bar without scrolling').toEqual([]);
     }
 
     for (const layer of ['kultura', 'zrak-i-nebo'] as const) {
@@ -353,9 +353,7 @@ test('one finger does one thing: a swipe over the Promet map pans the camera and
   expect(y1, `a swipe over the map must not scroll the page: scrollY went ${y0} → ${y1} (Promet is a fixed stage)`).toBe(0);
   expect(await mapHash(page), `a ${SWIPE_PX} px swipe over the map must move the camera: the map pixels are identical before and after`).not.toBe(before);
 
-  // Content first: the default sheet is the place's U blizini rows, capped since WP4 (§11 Karta), and they fit the
-  // open detent, so there is nothing for a finger to scroll. A line's whole stop list does not fit: select the line
-  // the way a reader does (the sheet's search, then its result) and open all of its stops.
+  // Give the sheet enough content to scroll regardless of its idle state: select a line through search and open all of its stops.
   await page.getByTestId('transport-search').fill(LONG_ROUTE);
   await page.locator(`[data-action=select-route][data-id="${LONG_ROUTE}"]`).first().click();
   await expect(page.getByTestId('route-title'), `the sheet body shows line ${LONG_ROUTE}`).toContainText(LONG_ROUTE);
@@ -417,8 +415,26 @@ async function documentHeight(page: Page): Promise<{ height: number; fab: boolea
 }
 
 test(`with fixtures at 390 px Grad stays under ${GRAD_MAX_HEIGHT_PX} px of document height`, async ({ page }) => {
+  // The recorded feed clock and the layout budget must not depend on the local Worker's changing consultations.
+  const at = FIXTURE_NOW.toISOString();
+  const consultations = [
+    'Nacrt pravilnika o načinu dostave godišnjih financijskih izvještaja',
+    'Prijedlog izmjena Zakona o lokalnoj i područnoj samoupravi',
+    'Nacrt programa javnih potreba u kulturi za 2027. godinu',
+    'Prijedlog pravilnika o sadržaju obrazaca za javno savjetovanje',
+  ].map((title, i) => ({ id: String(i), title, institution: 'Nadležno ministarstvo', status: 'open',
+    start: '2026-09-01', end: '2026-09-30', url: `https://esavjetovanja.gov.hr/ECon/MainScreen?entityId=${i}` }));
+  const live: CityLive = {
+    schema: 1, generatedAt: at, bikes: [], air: [], consultations,
+    sources: [{ id: 'consultations', name: 'eSavjetovanja', url: 'https://esavjetovanja.gov.hr/',
+      status: 'live', count: consultations.length, licence: 'Otvorena dozvola', fetchedAt: at }],
+  };
+  await page.route('**/api/city/live', (route) => route.fulfill({ json: live }));
   const fixture = await openDashboard(page, PHONE);
   await openLayer(page, 'uprava-i-pravo');
+  await expect(page.locator('#cv-consultations').getByRole('link')).toHaveCount(consultations.length);
+  await expect(page.getByTestId('works').getByRole('listitem')).toHaveCount(8);
+  await expect(page.getByRole('button', { name: 'Prikaži još 8' })).toBeVisible();
   await settle(page, fixture);
   const { height, fab } = await documentHeight(page);
   const bound = GRAD_MAX_HEIGHT_PX + (fab ? FAB_CLEARANCE_PX : 0);

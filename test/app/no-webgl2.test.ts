@@ -77,7 +77,7 @@ describe('a map without WebGL2 (MapLibre v6)', () => {
 });
 
 describe('the phone without WebGL2, e2e/experience.spec.ts "without WebGL" in one page', () => {
-  it('Sada with its band, then Karta: the page renders without a throw, the title follows, and Enter on a stop from the search opens it', async () => {
+  it('map-free Sada, then Karta: the page renders without a throw, the title follows, and Enter on a stop from the search opens it', async () => {
     const snapshots = await experienceSnapshots();
     const errors: unknown[] = [];
     const onError = (event: Event): void => { errors.push((event as ErrorEvent).error ?? (event as ErrorEvent).message); };
@@ -101,8 +101,8 @@ describe('the phone without WebGL2, e2e/experience.spec.ts "without WebGL" in on
     } as never);
     try {
       await settle();
-      // Sada drew its band, and the band's map has booted (half built before the fix).
-      expect(made).toContain('sada-map-canvas');
+      // Sada no longer allocates a map preview; the Karta fallback still must work.
+      expect(made).toEqual([]);
       root.querySelector<HTMLElement>('.ki-tab[data-layer="u-pokretu"]')!.click();
       await settle();
       expect(errors).toEqual([]);
@@ -121,7 +121,7 @@ describe('the phone without WebGL2, e2e/experience.spec.ts "without WebGL" in on
       expect(root.querySelector('[data-testid=stop-title]')?.textContent).toContain('Jela');
       expect(root.querySelector('[data-testid=stop-routes] button')).not.toBeNull();
       expect(input.value).toBe('');
-      // Leaving the page tears every map down, the band's included.
+      // Leaving the page tears down Karta's unavailable map safely.
       expect(() => handle.destroy()).not.toThrow();
     } finally {
       window.removeEventListener('error', onError);

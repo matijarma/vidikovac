@@ -147,6 +147,16 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
+it('schema_preserves_occurrence_evidence', async () => {
+  const evidence = {
+    tripId: 'trip-1', releaseId: '000398-0123456789abcdef', serviceDate: '2026-09-16',
+    delaySeconds: 60, nextStopId: 'T600', nextStopSequence: 12, nextStopEtaMs: NOW + 40_000,
+  };
+  const { handle } = harness({ points: [{ ...TRAM, ...evidence }] });
+  await flush();
+  expect(handle.vehicles!()).toEqual([expect.objectContaining({ ...evidence, path: 0, s: expect.any(Number) })]);
+});
+
 it('shares the accessible scene contract while drawing only placeable plan motion, with legible viewports and cancellable map lifecycle', async () => {
   const h = harness();
   expect(h.handle.status!()).toBe('loading');
@@ -393,6 +403,22 @@ it('line focus dims the other lines on the diagram instead of hiding them, and s
   const plain = h.staticCalls().slice(back).filter((c) => c.op === 'strokeStyle' && ['#cc706f', '#4a8f5a'].includes(String(c.args[0])));
   expect(plain.map((c) => c.args[0])).toEqual(['#cc706f', '#4a8f5a']);
   expect(h.staticCalls().slice(back).some((c) => c.op === 'globalAlpha' && c.args[0] === SCHEMA_FOCUS_DIM_ALPHA)).toBe(false);
+});
+
+it('restores a transferred follow as diagram focus, then releases the dimming when the follow cannot resolve', async () => {
+  const h = harness({ points: [TRAM], follow: TRAM.id, lineFocus: true }, Promise.resolve(TWO_LINE_ART));
+  await flush();
+  const dims = (since: number) => h.staticCalls().slice(since).some((c) => c.op === 'globalAlpha' && c.args[0] === SCHEMA_FOCUS_DIM_ALPHA);
+  expect(dims(0)).toBe(true);
+  h.handle.update([], []);
+  const on = h.staticCalls().length;
+  h.frame(181_000);
+  expect(h.staticCalls().length).toBeGreaterThan(on);
+  expect(dims(on)).toBe(false);
+  expect(h.handle.vehicles!()).toEqual([]);
+  const after = h.staticCalls().length;
+  h.handle.setTheme!('dark');
+  expect(dims(after)).toBe(false);
 });
 
 it('keeps the selection while the model still draws the vehicle, even after its mark leaves the canvas', async () => {

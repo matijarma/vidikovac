@@ -12,7 +12,7 @@ const NOW = Date.parse('2026-09-30T12:00:00Z');
 /** A document and a window whose visibility a test flips; `hidden` is what the store's own interval reads. */
 function fakePage(now: () => number = Date.now) {
   const docListeners = new Set<() => void>();
-  const winListeners = new Set<(event: { persisted?: boolean }) => void>();
+  const winListeners = new Map<string, Set<(event: { persisted?: boolean }) => void>>();
   const doc = {
     visibilityState: 'visible',
     get hidden() { return this.visibilityState === 'hidden'; },
@@ -20,15 +20,20 @@ function fakePage(now: () => number = Date.now) {
     removeEventListener: (_type: string, fn: () => void) => { docListeners.delete(fn); },
   };
   const win = {
-    addEventListener: (_type: string, fn: (event: { persisted?: boolean }) => void) => { winListeners.add(fn); },
-    removeEventListener: (_type: string, fn: (event: { persisted?: boolean }) => void) => { winListeners.delete(fn); },
+    addEventListener: (type: string, fn: (event: { persisted?: boolean }) => void) => {
+      if (!winListeners.has(type)) winListeners.set(type, new Set());
+      winListeners.get(type)!.add(fn);
+    },
+    removeEventListener: (type: string, fn: (event: { persisted?: boolean }) => void) => { winListeners.get(type)?.delete(fn); },
   };
   const flip = (state: string) => { doc.visibilityState = state; for (const fn of [...docListeners]) fn(); };
+  const send = (type: string, persisted: boolean) => { for (const fn of winListeners.get(type) ?? []) fn({ persisted }); };
   return {
     doc, win, lifecycle: { doc, win, now },
     leave: () => flip('hidden'), come: () => flip('visible'),
-    pageshow: (persisted: boolean) => { for (const fn of [...winListeners]) fn({ persisted }); },
-    listening: () => docListeners.size + winListeners.size,
+    pagehide: (persisted: boolean) => send('pagehide', persisted),
+    pageshow: (persisted: boolean) => send('pageshow', persisted),
+    listening: () => docListeners.size + [...winListeners.values()].reduce((n, set) => n + set.size, 0),
   };
 }
 
@@ -52,6 +57,25 @@ describe('watchPageReturn', () => {
     expect(shows).toEqual([42_000, Infinity]);
     stop();
     expect(page.listening()).toBe(0);
+  });
+
+  it.each(['pageshow-first', 'visibility-first'])('coalesces one bfcache return (%s)', (order) => {
+    const page = fakePage();
+    const show = vi.fn(), hide = vi.fn();
+    const stop = watchPageReturn({ show, hide }, page.lifecycle);
+    page.leave();
+    page.pagehide(true);
+    if (order === 'pageshow-first') {
+      page.pageshow(true);
+      expect(show).not.toHaveBeenCalled();
+      page.come();
+    } else {
+      page.come();
+      page.pageshow(true);
+    }
+    expect(hide).toHaveBeenCalledTimes(1);
+    expect(show.mock.calls).toEqual([[Infinity]]);
+    stop();
   });
 
   it('listens to nothing without a document or a window', () => {
@@ -167,6 +191,40 @@ describe('the BAJS counts across a return (city store and dynamicPlaces)', () =>
     expect(at(NOW + BIKE_COUNT_TTL_MS)).toBe(4);
     expect(at(NOW + BIKE_COUNT_TTL_MS + 1)).toBe('?');
     store.destroy();
+  });
+
+  it('lets one external lifecycle owner resync once and leaves one regular city poll', async () => {
+    vi.useFakeTimers({ now: NOW });
+    const page = fakePage();
+    const live = scripted();
+    const store = createCityStore(live.fetcher as typeof fetch, { ...page.lifecycle, lifecycle: 'external' });
+    let userPaused = false;
+    const stop = watchPageReturn({
+      hide: () => store.pause(),
+      show: () => { if (!userPaused) { store.pause(false); void store.refresh(); } },
+    }, page.lifecycle);
+    await store.start();
+    userPaused = true;
+    store.pause();
+    page.leave(); page.pagehide(true);
+    await vi.advanceTimersByTimeAsync(65_000);
+    page.come(); page.pageshow(true);
+    expect(live.liveCalls).toEqual([NOW]);
+    userPaused = false;
+    store.pause(false);
+    expect(live.liveCalls).toEqual([NOW]); // the caller, not pause(false), chooses resync
+    await store.refresh();
+    expect(live.liveCalls).toEqual([NOW, NOW + 65_000]);
+    page.leave(); page.pagehide(true);
+    await vi.advanceTimersByTimeAsync(65_000);
+    page.come(); page.pageshow(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(live.liveCalls).toEqual([NOW, NOW + 65_000, NOW + 130_000]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(live.liveCalls).toEqual([NOW, NOW + 65_000, NOW + 130_000, NOW + 190_000]);
+    store.destroy(); stop();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(live.liveCalls).toHaveLength(4);
   });
 
   it('costs no request for a glance at another tab, and none while paused', async () => {

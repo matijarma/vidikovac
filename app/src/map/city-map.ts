@@ -16,6 +16,7 @@
 // builder arrive through one dynamic import (maplibre-entry.ts), so the
 // lightweight path never loads either (R-L2).
 import type { ScreenStop } from '../core/contracts';
+import type { LocationPoint, ResolvedOrigin } from '../city/location';
 import { ZET_ROUTES } from '../data/routes';
 import { depotRunOf, type DepotCode } from '../../../shared/city/depot-run';
 import { toLonLat } from '../../../shared/motion/geo';
@@ -239,6 +240,35 @@ export function bearingOf(dir: { x: number; y: number } | null | undefined): num
  *  '' for a vehicle whose route nobody knows. Held to the widest capsule
  *  (pills.ts's pillLabel), so a standalone or selected pill obeys the same
  *  cap as a cluster's name. */
+/** The two renderers expose the same drawn vehicle to visual detail and selection. */
+export function projectVehicleInfo(v: Drawn): VehicleInfo {
+  const [lon, lat] = toLonLat(v.p);
+  const depot = depotRunOf(v.headsign);
+  return {
+    id: v.id,
+    routeId: v.routeId,
+    short: vehicleLabel(v),
+    kind: vehicleKind(v.type),
+    type: v.type,
+    lon,
+    lat,
+    bearing: v.heading ? bearingOf(v.heading) : null,
+    confidence: v.confidence,
+    held: v.held === true,
+    onShape: v.onShape,
+    ...(v.path !== undefined && v.s !== undefined ? { path: v.path, s: v.s } : {}),
+    ...(v.headsign !== undefined ? { headsign: v.headsign } : {}),
+    ...(depot ? { depot } : {}),
+    ...(v.tripId !== undefined ? { tripId: v.tripId } : {}),
+    ...(v.nextStopId !== undefined ? { nextStopId: v.nextStopId } : {}),
+    ...(v.delaySeconds !== undefined ? { delaySeconds: v.delaySeconds } : {}),
+    ...(v.nextStopEtaMs !== undefined ? { nextStopEtaMs: v.nextStopEtaMs } : {}),
+    ...(v.releaseId !== undefined ? { releaseId: v.releaseId } : {}),
+    ...(v.serviceDate !== undefined ? { serviceDate: v.serviceDate } : {}),
+    ...(v.nextStopSequence !== undefined ? { nextStopSequence: v.nextStopSequence } : {}),
+  };
+}
+
 export function vehicleLabel(v: { short?: string; routeId?: string; headsign?: string }): string {
   const depot = depotRunOf(v.headsign);
   if (depot) return depot;
@@ -499,6 +529,8 @@ export interface CityMapOptions {
   pickRoutes?: boolean;
   /** Pointer selection on the map: a vehicle, a stop, a closure, or nothing. */
   onSelect?: (selection: MapSelection | null) => void;
+  origin?: ResolvedOrigin | null;
+  onPickPoint?: (point: LocationPoint) => boolean;
   /** Resolves a rendered basemap label against verified street/settlement data. */
   resolveStreet?: (name: string, point: {lon:number;lat:number}) => string | null;
   onStatus?: (status: MapStatus) => void;
@@ -554,6 +586,8 @@ export interface CityMapHandle {
   /** The feed's own state: 'down' stops the motion and takes the vehicles off the map (an outage is no evidence of where a tram is) until the feed is live again; 'stale' keeps the motion. */
   setFeedState?(state: 'loading' | 'live' | 'stale' | 'down'): void;
   setStop?(stop: ScreenStop | null): void;
+  /** Shared optional context marker, not a camera instruction or independent GPS session. */
+  setOrigin?(origin: ResolvedOrigin | null): void;
   /** CityMapOptions.priorityStopId, live. */
   setPriorityStop?(id: string | null): void;
   /** The district outline to draw, dashed; null clears it. */
@@ -626,7 +660,11 @@ export function withTimers(factory: MapFactory | undefined, setTimer: (fn: () =>
 }
 
 /** The slice of MapLibre and the style builder this wrapper drives; maplibre-entry.ts exports it. */
-type MaplibreModule = typeof import('./maplibre-entry');
+type MaplibreEntry = typeof import('./maplibre-entry');
+type CityLayerExports = 'CITY_POINTS' | 'CITY_PATHS' | 'CITY_LAYERS' | 'CITY_SELECTION' | 'cityLayers';
+/** Transport-only renderer adapters may omit the city layer family. */
+type MaplibreModule = Omit<MaplibreEntry, CityLayerExports>
+  & (Pick<MaplibreEntry, CityLayerExports> | Partial<Record<CityLayerExports, never>>);
 /** The push options a mark's step-aside adds (vehicle-features.ts; a type alone, off the lightweight graph). */
 type VehicleGeoJsonOptions = import('./vehicle-features').VehicleGeoJsonOptions;
 
@@ -841,11 +879,11 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
    *  route on a cluster. `false` is a reader who has the switch and turned it
    *  off, which is a different picture and keeps both. */
   let lineFocus: boolean | null = options.lineFocus ?? null;
-  /** The focused route the overlays on the style were last built for, so a
-   *  vehicle arriving (or leaving) re-derives them once, not every frame. */
-  let focusedApplied: string | null = null;
-  /** The pull-in shape the overlays were last built for (tripShape), on the same once-per-change rule. */
-  let tripApplied: number | null = null;
+  type RouteFocus = { routeId: string | null; isolatedRouteId: string | null; tripShape: number | null; markRouteId: string | null };
+  /** The single focus snapshot used by the live style, picking and pill placement. */
+  let focusApplied: RouteFocus = { routeId: null, isolatedRouteId: null, tripShape: null, markRouteId: null };
+  let restoringStyle = false;
+  let styleScale = scale;
   let markZoom: number | null = options.markZoom ?? null;
   /** The desk's presented frame (round 4 kiosk lane, D-F4): the circle the workspace framed the camera on, read
    *  back off the frame move (map/frame.ts frameRadiusFor) since the circle itself is not handed over. The desk
@@ -886,6 +924,24 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
   let ghostApplied: StyleLayerLike | null = null;
   /** addStageLayer: the specs handed in, each with the layer as the style carries it once added (for the theme diff). */
   const stageLayers: { spec: StageLayerSpec; applied: StyleLayerLike | null }[] = [];
+  let originStage: typeof stageLayers[number] | null = null;
+  function setOrigin(origin: ResolvedOrigin | null): void {
+    container.dataset.originMode = origin?.mode ?? 'none';
+    const data = { type: 'FeatureCollection', features: origin ? [{ type: 'Feature', properties: { mode: origin.mode }, geometry: { type: 'Point', coordinates: [origin.lon, origin.lat] } }] : [] };
+    if (!originStage && origin) {
+      originStage = { applied: null, spec: {
+        source: 'context-origin', data,
+        layer: palette => ({ id: 'context-origin-marker', type: 'circle', source: 'context-origin', paint: {
+          'circle-radius': 8, 'circle-stroke-width': 3, 'circle-stroke-color': palette.tram,
+          'circle-color': ['case', ['==', ['get', 'mode'], 'device'], palette.tram, palette.stopFill],
+        } }),
+      } };
+      stageLayers.push(originStage);
+      if (styled && map && lib) putStageLayer(map, lib, originStage);
+    }
+    if (originStage) { originStage.spec.data = data; if (styled) setData('context-origin', data); }
+  }
+  setOrigin(options.origin ?? null);
   /** addControl: the controls handed in, added to the map once it exists and taken off it on destroy. */
   const controls: { control: MapControl; position: string; added: boolean }[] = [];
   /** setGlyphMode: /snimka/'s dots-or-pills switch; null is every other surface's own thresholds. */
@@ -922,55 +978,37 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
     options.onStatus?.(next);
   }
 
-  /** The line the map is about: the selected route, or the route of the
-   *  selected or followed vehicle, read off what the model is actually
-   *  drawing. A vehicle the model has not placed yet focuses nothing -- there
-   *  is no honest answer to "which line" until it has. */
-  function focusedRouteId(): string | null {
-    if (selection?.kind === 'route') return selection.id;
-    const id = selection?.kind === 'vehicle' ? selection.id : typeof following === 'string' ? following : null;
-    if (id === null) return null;
-    const drawn = lastDrawn.find((v) => v.id === id);
-    // A pull-in is no longer its line (shared/city/depot-run.ts): it is about ST or SD, never the line it left.
-    return depotRunOf(drawn?.headsign) ?? drawn?.routeId ?? null;
+  /** Resolve once against the current frame. A saved switch is not isolation
+   *  until there is a known line or a selected/followed vehicle showing its route. */
+  function resolveFocus(drawn = lastDrawn): RouteFocus {
+    const selectedRoute = selection?.kind === 'route' ? selection.id : null;
+    const vehicleId = keptVehicleId();
+    const vehicle = vehicleId === null ? undefined : drawn.find((v) => v.id === vehicleId);
+    const depot = depotRunOf(vehicle?.headsign);
+    const shape = vehicle?.onShape ?? -1;
+    const tripShape = depot && shape >= 0 ? shape : null;
+    const routeId = lineFocus === null ? null : selectedRoute ?? depot ?? (vehicle?.routeId || null);
+    const resolvable = selectedRoute !== null
+      ? Boolean(net?.routes.has(selectedRoute) || Object.hasOwn(ZET_ROUTES, selectedRoute))
+      : depot ? tripShape !== null : routeId !== null;
+    const isolatedRouteId = lineFocus === true && resolvable ? routeId : null;
+    return { routeId, isolatedRouteId, tripShape, markRouteId: lineFocus === null ? null : isolatedRouteId ?? selectedRoute };
   }
 
-  /** The shape a selected or followed pull-in rides, which the map lights as
-   *  its route whatever the line focus says: the way to the depot down streets
-   *  its line never takes. Null for every other vehicle, and off a real shape. */
-  function tripShape(): number | null {
-    const id = selection?.kind === 'vehicle' ? selection.id : typeof following === 'string' ? following : null;
-    if (id === null) return null;
-    const drawn = lastDrawn.find((v) => v.id === id);
-    return drawn && depotRunOf(drawn.headsign) && drawn.onShape !== null && drawn.onShape >= 0 ? drawn.onShape : null;
-  }
-
-  /** The line the overlays are built for, or null on a surface that never
-   *  asked for line focus -- which then gets no `focus` at all, and with it
-   *  neither the ZET colour on the lit route nor a focused route on a
-   *  cluster: the picture it drew before F5, to the pixel. */
-  function focusRouteId(): string | null {
-    return lineFocus === null ? null : focusedRouteId();
-  }
-
-  /** The route the pills and the network are lit for: under line focus the
-   *  focused one, with the switch off the selected route alone (today's
-   *  rule), and on a surface without the switch nothing -- a mixed cluster
-   *  there keeps the '' it has always carried. */
-  function litRouteId(): string | null {
-    if (lineFocus === null) return null;
-    if (lineFocus) return focusedRouteId();
-    return selection?.kind === 'route' ? selection.id : null;
+  function syncVehicleFocus(drawn = lastDrawn): void {
+    const focus = resolveFocus(drawn);
+    if (focus.routeId === focusApplied.routeId && focus.isolatedRouteId === focusApplied.isolatedRouteId && focus.tripShape === focusApplied.tripShape) return;
+    lastDrawn = drawn;
+    applyOverlays(focus);
   }
 
   function overlayOptions(l: MaplibreModule, p: OverlayPalette): OverlayOptions {
-    const routeId = focusRouteId();
+    const { routeId, isolatedRouteId, tripShape: shape } = focusApplied;
     const type = routeId === null ? undefined : net?.routes.get(routeId)?.type ?? ZET_ROUTES[routeId]?.type;
     const focus = routeId === null
       ? null
       : { routeId, colour: l.lineColour(routeId, vehicleKind(type ?? ROUTE_TYPE_TRAM) === 'bus' ? p.routeBus : p.routeTram) };
-    const shape = tripShape();
-    return { scale, modes, closuresVisible, selection, emphasis, markZoom, glyphMode, lineFocus: lineFocus === true, focus,
+    return { scale, modes, closuresVisible, selection, emphasis, markZoom, glyphMode, isolatedRouteId, focus,
       ...(shape !== null ? { trip: { shape } } : {}),
       // A framed desktop map focuses on nearby stops until the user zooms in.
       ...(deskFrame && profile === MAP_PRESENTATIONS.desktop ? { frameStopIds: idsInFrame(stopsData.features, deskFrame) } : {}) };
@@ -1130,7 +1168,7 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
     const colour = m.getPaintProperty?.(l.LAYERS.networkSelected, 'line-color');
     const visibility = m.getLayoutProperty?.(l.LAYERS.networkTram, 'visibility');
     container.dataset.focus = [
-      focusRouteId() ?? '-',
+      focusApplied.routeId ?? '-',
       typeof visibility === 'string' ? visibility : '-',
       typeof colour === 'string' ? colour : '-',
     ].join(' ');
@@ -1140,7 +1178,7 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
    *  discObstacles): the city discs with a number, projected on this frame's camera, and the way back from the
    *  screen for a mark that moved. Nothing without a camera, and nothing on a map that cannot unproject. */
   function stepAside(m: MapApi, l: MaplibreModule, project: ((lonLat: [number, number]) => { x: number; y: number }) | undefined): Pick<VehicleGeoJsonOptions, 'discs' | 'unproject'> {
-    if (!project || !m.unproject) return {};
+    if (focusApplied.isolatedRouteId !== null || !project || !m.unproject) return {};
     const back = m.unproject;
     return { discs: l.discObstacles(points, project, scale), unproject: (p) => { const ll = back.call(m, p); return [ll.lng, ll.lat]; } };
   }
@@ -1159,7 +1197,7 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
     // The selected vehicle's line becomes knowable the moment the model first
     // places it, and stops being so when it goes quiet: one re-derive on the
     // change, never a styleDiff per frame.
-    if (focusRouteId() !== focusedApplied || tripShape() !== tripApplied) applyOverlays();
+    syncVehicleFocus();
     // What a frame costs when nothing is pushed: one string over the drawn
     // marks (vehicle-features.ts stepSignature), which says whether the fleet
     // still moves at all -- the loop parks when it does not. The clustering is
@@ -1192,8 +1230,7 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
       // where pills are drawn at all: below PILL_ZOOM every vehicle is a small
       // dot, nothing can pile up, and merging there would empty the city of the
       // marks that say it is moving.
-      const project = m.project && m.getZoom() >= pillZoomNow(l) ? (lonLat: [number, number]) => m.project!(lonLat) : undefined;
-      fc = l.vehiclesToGeoJson(lastDrawn, { project, selectedId: kept, symbolScale: scale, focusedRoute: litRouteId() ?? undefined, ...stepAside(m, l, project) });
+      fc = vehicleCollection(m, l);
       m.getSource(l.SOURCES.vehicles)?.setData(fc);
       pushBodies(m, l);
       lastPushedSignature = `${kept ?? ''}|${lastDrawn.length}`;
@@ -1224,6 +1261,7 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
       m.getSource(l.SOURCES.bodies)?.setData({ type: 'FeatureCollection', features: [] });
       bodiesShown = false;
       writeMarkProbe(m, empty);
+      applyOverlays();
     }
     probeVersion++;
   }
@@ -1537,13 +1575,23 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
     // A scale bar belongs to a map one can move; on a thumbnail it only collided with the credit (kajimafix 01.8).
     if (interactive) created.addControl(new l.ScaleControl({ maxWidth: 80, unit: 'metric' }), 'bottom-left');
     if (interactive) created.addControl(new l.NavigationControl({ showCompass: false }), 'top-right');
-    // A person's own position, under the zoom on the right: asked for only on the tap, never on load.
-    if (interactive && typeof l.GeolocateControl === 'function') created.addControl(new l.GeolocateControl({ positionOptions: { enableHighAccuracy: true }, fitBoundsOptions: { maxZoom: 16 }, showAccuracyCircle: true }), 'top-right');
+    // GPS belongs to the shared foreground location store. The workspace's accessible control invokes it;
+    // MapLibre must not acquire a second position or recenter independently.
     created.on('error', onMapError);
     created.on('styleimagemissing', (event) => onImageMissing(created, event));
     created.on('sourcedata', onSourceData);
-    created.on('webglcontextlost', () => setStatus('unavailable'));
-    created.on('webglcontextrestored', () => setStatus(styled ? 'ready' : 'loading'));
+    created.on('webglcontextlost', () => {
+      // MapLibre serializes, then destroys the style. Defer changes until its
+      // replacement loads so our diff snapshots still describe the saved style.
+      restoringStyle ||= styled;
+      styled = false;
+      litApplied = null;
+      litFadeVersion++;
+      basemapIn = false;
+      dropSlices();
+      loop.stop();
+      setStatus('unavailable');
+    });
     created.on('move', onCameraMove);
     created.on('moveend', onMoveEnd);
     created.on('moveend', () => { if (map === created) writeCenterProbe(created); });
@@ -1568,13 +1616,18 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
     created.on('idle', census.idle);
     created.on('render', census.settled);
     if (interactive) {
-      l.bindCityMapPointer(created, l, {
+      l.bindCityMapPointer(created, {
+        LAYERS: l.LAYERS,
+        // Do not even query the hidden layers while the renderer settles the style diff.
+        get CITY_LAYERS() { return focusApplied.isolatedRouteId === null ? l.CITY_LAYERS : undefined; },
+      }, {
         container,
         styled: () => styled,
         hitTolerance: () => hitTolerance,
         closuresVisible: () => closuresVisible,
         basemap: () => basemap,
         resolveStreet: options.resolveStreet,
+        pickPoint: options.onPickPoint,
         siblingPlatforms,
         drawn: () => lastDrawn,
         fitCoordinates,
@@ -1593,7 +1646,10 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
     // the city's marks waited with it (the phone's Karta on production, lane
     // p-map). 'load' still attaches them where no 'style.load' came first,
     // and says the basemap is in.
-    created.once('style.load', () => onLoad(l, created));
+    created.on('style.load', () => {
+      if (restoringStyle) restoreStyle(l, created);
+      else onLoad(l, created);
+    });
     created.once('load', () => { onLoad(l, created); onBasemap(created, true); });
     created.on('render', () => onBasemap(created, false));
     watchTheme();
@@ -1621,7 +1677,15 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
     putOverlayImages(created, l, false);
     const empty = { type: 'FeatureCollection', features: [] };
     const geojson = (data: unknown): Record<string, unknown> => ({ type: 'geojson', data });
-    created.addSource(l.SOURCES.vehicles, geojson(firstVehicles(created, l) ?? empty));
+    if (still) stillAt = now();
+    const firstDrawn = !held ? model?.step(stepAt(now())) ?? [] : [];
+    // Only vehicle isolation needs the first model frame before animation.
+    // Route-follow still starts fitting on its first animated push.
+    if (lineFocus === true && keptVehicleId() !== null && selection?.kind !== 'route') lastDrawn = firstDrawn;
+    focusApplied = resolveFocus();
+    const initial = firstDrawn.length > 0 ? vehicleCollection(created, l, firstDrawn) : empty;
+    probeHasMarks = initial.features.length > 0;
+    created.addSource(l.SOURCES.vehicles, geojson(initial));
     // The network and the stops are created empty and filled by the slices
     // after this task (queueNamedSources), so the first vehicles and the
     // overlays are on the screen before the artefact's 2,000 platforms and
@@ -1640,12 +1704,10 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
     created.addSource(l.SOURCES.outline, geojson(l.outlineToGeoJson(outline)));
     const palette = l.overlayPalette(theme);
     overlays = l.overlayLayers(palette, overlayOptions(l, palette));
-    focusedApplied = focusRouteId();
-    tripApplied = tripShape();
     const beforeId = l.firstSymbolLayer(basemap);
     for (const layer of overlays) created.addLayer(layer as unknown as Record<string, unknown>, l.BELOW_LABELS.has(layer.id) ? beforeId : undefined);
     if (l.cityLayers) {
-      cityOverlays = l.cityLayers(l.overlayPalette(theme),selection?.kind==='place'?selection.id:null,scale,cityLabels);
+      cityOverlays = cityOverlayLayers(l, palette);
       // Under the vehicles. A BAJS station stands still and a tram does not:
       // appended on top, a standing teal dot sat over the plate of a passing
       // cluster, hiding the one mark on this map that is about right now.
@@ -1656,6 +1718,8 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
     if (ghosts !== null) putGhosts(created, l);
     for (const entry of stageLayers) putStageLayer(created, l, entry);
     styled = true;
+    styleScale = scale;
+    applyBasemap();
     // A resize or a deliberate presentation can arrive before the library or
     // style finishes loading. Apply the latest request before reporting ready,
     // never certify the constructor's now-obsolete frame.
@@ -1674,20 +1738,49 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
     if (net) queueNamedSources();
   }
 
-  /** The vehicles as the first frame will draw them, for the vehicles
-   *  source's first message; null with nothing to draw or while the feed is
-   *  held. The loop's first frame pushes the same marks again, so nothing
-   *  else about the pushes changes. */
-  function firstVehicles(created: MapApi, l: MaplibreModule): VehicleFeatureCollection | null {
-    if (!model || held) return null;
-    if (still) stillAt = now();
-    const drawn = model.step(stepAt(now()));
-    if (drawn.length === 0) return null;
-    const kept = keptVehicleId();
-    const project = created.project && created.getZoom() >= pillZoomNow(l) ? (lonLat: [number, number]) => created.project!(lonLat) : undefined;
-    const fc = l.vehiclesToGeoJson(drawn, { project, selectedId: kept, symbolScale: scale, focusedRoute: litRouteId() ?? undefined, ...stepAside(created, l, project) });
-    if (fc.features.length > 0) probeHasMarks = true;
-    return fc;
+  /** MapLibre restores the serialized sources and layers. Apply state that
+   *  changed while the context was unavailable without adding them twice. */
+  function restoreStyle(l: MaplibreModule, created: MapApi): void {
+    if (disposed || map !== created) return;
+    restoringStyle = false;
+    styled = true;
+    if (scale !== styleScale) putOverlayImages(created, l, true);
+    styleScale = scale;
+    applyOverlays(resolveFocus(), true);
+    applyBasemap();
+    created.setSprite?.(l.spriteUrl(theme, deps.origin));
+    relabelControls();
+    staticSignature = '';
+    applyStatic();
+    if (l.CITY_PATHS) setData(l.CITY_PATHS, l.linesToGeoJson(cityPaths));
+    setData(l.SOURCES.screenStop, l.screenStopGeoJson(stop));
+    setData(l.SOURCES.outline, l.outlineToGeoJson(outline));
+    if (ghosts !== null) putGhosts(created, l);
+    for (const entry of stageLayers) putStageLayer(created, l, entry);
+    if (net) queueNamedSources();
+    else {
+      const empty = { type: 'FeatureCollection', features: [] };
+      stopsData = empty;
+      setData(l.SOURCES.stops, empty);
+      setData(l.SOURCES.network, empty);
+    }
+    const frame = vehicleCollection(created, l);
+    setData(l.SOURCES.vehicles, frame);
+    pushBodies(created, l);
+    writeMarkProbe(created, frame);
+    lastPushedSignature = '';
+    nextPushAt = -Infinity;
+    if (!paused && !held) loop.start();
+    setStatus('loading');
+    onBasemap(created, false);
+  }
+
+  /** Build the same marks for first paint, live motion and a paused repaint. */
+  function vehicleCollection(m: MapApi, l: MaplibreModule, drawn = lastDrawn): VehicleFeatureCollection {
+    if (drawn.length === 0) return { type: 'FeatureCollection', features: [] };
+    const project = m.project && m.getZoom() >= pillZoomNow(l) ? (lonLat: [number, number]) => m.project!(lonLat) : undefined;
+    return l.vehiclesToGeoJson(drawn, { project, selectedId: keptVehicleId(), symbolScale: scale,
+      focusedRoute: focusApplied.markRouteId ?? undefined, ...stepAside(m, l, project) });
   }
 
   function fitPlaces(): void {
@@ -1788,10 +1881,8 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
       stillRepaintDue = false;
       const m = map;
       const l = lib;
-      if (!m || !l || !styled || !container.isConnected || lastDrawn.length === 0) return;
-      const project = m.project && m.getZoom() >= pillZoomNow(l) ? (lonLat: [number, number]) => m.project!(lonLat) : undefined;
-      const kept = keptVehicleId();
-      const fc = l.vehiclesToGeoJson(lastDrawn, { project, selectedId: kept, symbolScale: scale, focusedRoute: litRouteId() ?? undefined, ...stepAside(m, l, project) });
+      if (!m || !l || !styled || !container.isConnected) return;
+      const fc = vehicleCollection(m, l);
       m.getSource(l.SOURCES.vehicles)?.setData(fc);
       pushBodies(m, l);
       writeMarkProbe(m, fc);
@@ -1804,7 +1895,7 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
     pendingCamera = null;
     pendingSelectionFit = null;
     cameraMovedByUser = true;
-    following = null;
+    if (following) follow(null);
     options.onUserMove?.(cameraOf(map));
   }
 
@@ -1833,16 +1924,28 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
   }
 
   /** Re-derives the overlays for the current state and applies what changed: paint on a theme flip, filters and visibility for a selection or a mode toggle. */
-  function applyOverlays(): void {
+  function applyOverlays(focus = resolveFocus(), refreshCity = false): void {
     const l = lib;
     if (!map || !styled || !l) return;
+    const isolationChanged = (focus.isolatedRouteId === null) !== (focusApplied.isolatedRouteId === null);
+    const replaceMarks = isolationChanged || focus.markRouteId !== focusApplied.markRouteId;
+    focusApplied = focus;
     const palette = l.overlayPalette(theme);
     const options = overlayOptions(l, palette);
     const next = l.overlayLayers(palette, options);
     applyOps(map, l.styleDiff(overlays, next));
     overlays = next;
-    focusedApplied = focusRouteId();
-    tripApplied = tripShape();
+    if (refreshCity || isolationChanged) applyCityOverlays(palette);
+    if (isolationChanged) applyBasemap();
+    if (replaceMarks) {
+      // Obstacle visibility changes even when every vehicle stayed put.
+      lastPushedSignature = '';
+      nextPushAt = -Infinity;
+      if (!held) {
+        if (paused) repaintStill();
+        else loop.nudge();
+      }
+    }
     fadeInLit(map, l, litRouteOf(options));
     writeFocusProbe(map, l);
     if (ghostsOnStyle) {
@@ -1892,10 +1995,11 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
   /** The route the lit layers draw for these options: the focused one under line focus, else the selected route. */
   function litRouteOf(options: OverlayOptions): string | null {
     if (options.trip) return `shape:${options.trip.shape}`;
-    return (options.lineFocus === true ? options.focus?.routeId : undefined) ?? (options.selection?.kind === 'route' ? options.selection.id : null);
+    return options.isolatedRouteId ?? (options.selection?.kind === 'route' ? options.selection.id : null);
   }
   /** The lit route the map last drew, so only a change fades. */
   let litApplied: string | null = null;
+  let litFadeVersion = 0;
   /** A frame primitive for the fade's second step (the injected pair under a fake clock, rAF otherwise). */
   const nextFrame = (fn: () => void): void => {
     if (typeof globalThis.requestAnimationFrame === 'function') globalThis.requestAnimationFrame(() => fn());
@@ -1910,22 +2014,26 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
   function fadeInLit(m: MapApi, l: MaplibreModule, lit: string | null): void {
     const changed = lit !== litApplied;
     litApplied = lit;
-    if (!changed || lit === null || reduced || !l.LIT_FADE_LAYERS) return;
+    if (!changed) return;
+    const fade = ++litFadeVersion;
+    if (lit === null || reduced || !l.LIT_FADE_LAYERS) return;
     const instant = { duration: 0, delay: 0 };
     for (const { id, keys } of l.LIT_FADE_LAYERS) for (const key of keys) applyOps(m, [{ id, kind: 'paint', key: `${key}-transition`, value: instant }, { id, kind: 'paint', key, value: 0 }]);
     nextFrame(() => {
-      if (disposed || map !== m || litApplied !== lit) return;
+      if (disposed || map !== m || !styled || litFadeVersion !== fade) return;
       for (const { id, keys } of l.LIT_FADE_LAYERS) for (const key of keys) applyOps(m, [{ id, kind: 'paint', key: `${key}-transition`, value: l.LIT_FADE }, { id, kind: 'paint', key, value: 1 }]);
     });
   }
 
-  /** Re-derives the city-place layers for the current theme, selection and
-   *  label switch and applies what changed -- the sibling of applyOverlays for
-   *  the layers city-layers.ts owns. */
-  function applyCityOverlays(): void {
+  function cityOverlayLayers(l: MaplibreModule, palette: OverlayPalette): StyleLayerLike[] {
+    return l.cityLayers?.(palette, selection?.kind === 'place' ? selection.id : null, scale, cityLabels, focusApplied.isolatedRouteId) ?? [];
+  }
+
+  /** Diff the city presentation without modifying the caller's labels or paths. */
+  function applyCityOverlays(palette?: OverlayPalette): void {
     const l = lib;
     if (!map || !styled || !l?.cityLayers) return;
-    const next = l.cityLayers(l.overlayPalette(theme), selection?.kind === 'place' ? selection.id : null, scale, cityLabels);
+    const next = cityOverlayLayers(l, palette ?? l.overlayPalette(theme));
     applyOps(map, l.styleDiff(cityOverlays, next));
     cityOverlays = next;
     probeVersion++;
@@ -1934,11 +2042,10 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
   /** Selects (or clears with null) and marks it on the map; `fit` moves the camera to it. */
   function select(next: MapSelection | null, opts: { fit?: boolean } = {}): void {
     selection = next;
-    // A vehicle follow ends with any other selection; a route follow ends with anything but a route.
-    if (typeof following === 'string' && next?.kind !== 'vehicle') following = null;
+    // A vehicle follow ends when a different target is selected.
+    if (typeof following === 'string' && (next?.kind !== 'vehicle' || (lineFocus !== null && next.id !== following))) following = null;
     if (following === true && next?.kind !== 'route') following = null;
-    applyOverlays();
-    applyCityOverlays();
+    applyOverlays(resolveFocus(), true);
     if (opts.fit) fitSelection();
   }
 
@@ -1998,7 +2105,10 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
   function applyBasemap(): void {
     const l = lib;
     if (!map || !styled || !l) return;
-    const nextBasemap = l.basemapLayers(theme, basemapOptions());
+    const base = l.basemapLayers(theme, basemapOptions());
+    // Suppress only Protomaps' POI icons/names, not road or locality labels.
+    const nextBasemap = focusApplied.isolatedRouteId === null ? base : base.map((layer) =>
+      layer.id === 'pois' ? { ...layer, layout: { ...layer.layout, visibility: 'none' } } : layer);
     applyOps(map, l.styleDiff(basemap, nextBasemap));
     basemap = nextBasemap;
   }
@@ -2008,10 +2118,9 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
     theme = next;
     const l = lib;
     if (!map || !styled || !l) return;
+    applyOverlays(resolveFocus(), true);
     applyBasemap();
     map.setSprite?.(l.spriteUrl(next, deps.origin));
-    applyOverlays();
-    applyCityOverlays();
   }
 
   function setLocale(next: string): void {
@@ -2049,16 +2158,17 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
 
   /** A vehicle id: the camera keeps on it, selecting it. `true`: the selected route's vehicles stay in frame. Either ends when the person moves the map, or on follow(null). */
   function follow(target: string | boolean | null): void {
+    const previous = following;
     following = target === false ? null : target;
     if (typeof target === 'string') {
-      selection = { kind: 'vehicle', id: target };
-      applyOverlays();
+      select({ kind: 'vehicle', id: target });
       centreOn(target);
     } else if (target === true) {
       routeFollowAt = -Infinity;
       if (selection?.kind === 'route') followRoute();
       else fitSelection();
     }
+    if (typeof target !== 'string' && previous !== following) applyOverlays();
     loop.nudge();
   }
 
@@ -2066,32 +2176,7 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
   function vehicles(): VehicleInfo[] {
     if (!model) return [];
     const drawn = paused || styled ? lastDrawn : (lastDrawn = model.step(now()));
-    return drawn.map((v) => {
-      const [lon, lat] = toLonLat(v.p);
-      return {
-        id: v.id,
-        routeId: v.routeId,
-        short: vehicleLabel(v),
-        kind: vehicleKind(v.type),
-        type: v.type,
-        lon,
-        lat,
-        bearing: v.heading ? bearingOf(v.heading) : null,
-        confidence: v.confidence,
-        held: v.held === true,
-        onShape: v.onShape,
-        ...(v.path !== undefined && v.s !== undefined ? { path: v.path, s: v.s } : {}),
-        ...(v.headsign !== undefined ? { headsign: v.headsign } : {}),
-        ...(depotRunOf(v.headsign) ? { depot: depotRunOf(v.headsign)! } : {}),
-        ...(v.tripId !== undefined ? { tripId: v.tripId } : {}),
-        ...(v.nextStopId !== undefined ? { nextStopId: v.nextStopId } : {}),
-        ...(v.delaySeconds !== undefined ? { delaySeconds: v.delaySeconds } : {}),
-        ...(v.nextStopEtaMs !== undefined ? { nextStopEtaMs: v.nextStopEtaMs } : {}),
-        ...(v.releaseId !== undefined ? { releaseId: v.releaseId } : {}),
-        ...(v.serviceDate !== undefined ? { serviceDate: v.serviceDate } : {}),
-        ...(v.nextStopSequence !== undefined ? { nextStopSequence: v.nextStopSequence } : {}),
-      };
-    });
+    return drawn.map(projectVehicleInfo);
   }
 
   function setEmphasis(next: readonly PlaceKind[] | null): void {
@@ -2140,8 +2225,14 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
       // vehicle's own history and the loop draws where it says. Places and
       // closures do not move and are re-set at once.
       const fixes = pointsToFixes(points);
-      if (model || networkBlocked) {
-        if (acceptNetwork(fixes)) model?.update(fixes, now());
+      if ((model || networkBlocked) && acceptNetwork(fixes) && model) {
+        const at = now();
+        model.update(fixes, at);
+        // While the sheet covers the map, there is no draw tick to notice a
+        // vehicle changing or expiring. Update that presentation once per poll.
+        if ((paused || restoringStyle) && !held && lineFocus === true && selection?.kind !== 'route' && keptVehicleId() !== null) {
+          syncVehicleFocus(model.step(stepAt(at)));
+        }
       }
       applyStatic();
       probeVersion++;
@@ -2251,9 +2342,9 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
       const rescaled=size!==scale;
       profile=next;scale=size;hitTolerance=next.hitTolerancePx;
       container.dataset.presentationProfile=name;
-      if(rescaled&&map&&styled&&lib)putOverlayImages(map,lib,true);
-      lastPushedSignature='';
-      applyOverlays();applyCityOverlays();
+      if (rescaled && map && styled && lib) { putOverlayImages(map, lib, true); styleScale = scale; }
+      lastPushedSignature = '';
+      applyOverlays(resolveFocus(), true);
     },
     setClosuresVisible(visible) {
       closuresVisible = visible;
@@ -2278,6 +2369,7 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
         clearVehicles();
       } else if (styled && !paused) loop.start();
     },
+    setOrigin,
     setStop(next) {
       stop = next;
       if (styled && lib) setData(lib.SOURCES.screenStop, lib.screenStopGeoJson(stop));

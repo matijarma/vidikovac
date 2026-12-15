@@ -341,6 +341,15 @@ describe('the city places’ marks', () => {
   const venue = { category: 'culture', badge: '3', eventCount: 3, priority: 0 };
   const plain = { category: 'water', badge: '', eventCount: 0, priority: 3 };
 
+  it.each(['6', '150'])('removes city marks, symbols and paths from layout during route %s isolation', (routeId) => {
+    const focused = cityLayers(palette, 'bajs-1', 2, 'venues', routeId);
+    expect(focused.map((layer) => layer.id)).toEqual([
+      'city-path-lines', 'city-place-dots', 'city-place-badges', 'city-place-labels', 'city-place-selection',
+    ]);
+    expect(focused.every((layer) => layer.layout?.visibility === 'none')).toBe(true);
+    expect(cityLayers(palette, 'bajs-1', 2, 'venues', null)).toEqual(cityLayers(palette, 'bajs-1', 2, 'venues'));
+  });
+
   it('draws a BAJS station as a 20 px disc with its count in it at every zoom on the wall’s scale', () => {
     expect([BIKE_DISC_RADIUS_PX, BIKE_COUNT_PX]).toEqual([10, 12]);
     const dots = byId('city-place-dots'), badges = byId('city-place-badges');

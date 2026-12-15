@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 // FeedDO (worker/do/feed-do.ts, worker/feed/cache.ts): every feed module fetched
 // and parsed on demand inside the object, one refresh in flight, last-good copies
 // in its SQLite table (R2 for a large body), the edge lifetime in x-kajima-ttl.
@@ -8,6 +9,7 @@ import type { FeedDO } from '../../worker/do/feed-do';
 import { TwinDO, twinStub } from '../../worker/do/twin-do';
 import type { ModuleId, ModuleSnapshot } from '../../worker/feed/schema';
 import { MODULES, clearFetcherOverrides, setFetcherForTest } from '../../worker/feed/registry';
+import { fetchDhmzCap } from '../../worker/feed/modules/dhmz-cap';
 import { R2_BODY_BYTES, r2LastGoodKey } from '../../worker/feed/cache';
 import { FEED_ORIGIN, TTL_HEADER } from '../../worker/feed/feed-stub';
 import { FEED_TICK_MS, TICK_CUSHION_MS } from '../../worker/twin/clock';
@@ -15,6 +17,7 @@ import { setTwinIndexSourceForTest, setTwinUpstreamForTest } from '../../worker/
 import { CALIBRATION, resetRadarMemo } from '../../worker/feed/modules/dhmz-radar';
 import { decodePng, encodePng } from '../../worker/feed/png';
 import { frame, v } from '../twin/frames';
+import observationXml from '../fixtures/hrvatska1_n.xml?raw';
 
 const testEnv = env as unknown as Env;
 const NOW = Date.parse('2026-09-11T10:00:00.000Z');
@@ -176,6 +179,117 @@ describe('GET /api/data/:id', () => {
     expect(fallback.items).toEqual(partial.items);
     expect(fallback.sources?.kulturpunkt.status).toBe('stale');
     expect(fallback.sources?.skupstina.status).toBe('down');
+  });
+});
+
+describe('source observation integrity', () => {
+  it('does not serve a live weather cache entry past the observation-age boundary', async () => {
+    const observed = new Date(NOW - 3 * 3_600_000 + 30_000).toISOString();
+    setFetcherForTest('dhmz-now', async ctx => ({ ...good('dhmz-now', ctx.now().toISOString()), sourceUpdatedAt: observed }));
+    const f = await feed();
+    const first = await f.get('/api/data/dhmz-now');
+    expect(first.headers.get(TTL_HEADER)).toBe('30');
+    expect(((await first.json()) as ModuleSnapshot).status).toBe('live');
+    f.at(NOW + 29_999);
+    const lastLive = await f.get('/api/data/dhmz-now');
+    expect(lastLive.headers.get(TTL_HEADER)).toBe('0');
+    expect(((await lastLive.json()) as ModuleSnapshot).status).toBe('live');
+    f.at(NOW + 30_000);
+    const aged = (await (await f.get('/api/data/dhmz-now')).json()) as ModuleSnapshot;
+    expect(aged.status).toBe('stale');
+    expect(aged.fetchedAt).toBe(new Date(NOW).toISOString());
+  });
+
+  it('does not serve a cached observation as live if the clock goes back before it', async () => {
+    const observed = new Date(NOW).toISOString();
+    setFetcherForTest('dhmz-now', async ctx => ({ ...good('dhmz-now', ctx.now().toISOString()), sourceUpdatedAt: observed }));
+    const f = await feed();
+    expect(((await (await f.get('/api/data/dhmz-now')).json()) as ModuleSnapshot).status).toBe('live');
+    f.at(NOW - 1);
+    expect(((await (await f.get('/api/data/dhmz-now')).json()) as ModuleSnapshot).status).toBe('down');
+  });
+
+  it('frozen successful downloads cannot extend last-good weather indefinitely, including after restart', async () => {
+    const observed = new Date(NOW - 3 * 3_600_000 + 60_000).toISOString();
+    setFetcherForTest('dhmz-now', async ctx => ({ ...good('dhmz-now', ctx.now().toISOString()), sourceUpdatedAt: observed }));
+    const f = await feed();
+    await f.get('/api/data/dhmz-now');
+    for (const seconds of [61, 122, 183]) {
+      f.at(NOW + seconds * 1000);
+      const stale = (await (await f.get('/api/data/dhmz-now')).json()) as ModuleSnapshot;
+      expect(stale.status).toBe('stale');
+      expect(stale.fetchedAt).toBe(new Date(NOW).toISOString());
+    }
+    const restarted = await f.inside(async (_instance, state) => {
+      const { FeedDO: Class } = await import('../../worker/do/feed-do');
+      const fresh = new Class(state, testEnv);
+      fresh.now = () => new Date(NOW + 300_000);
+      return (await (await fresh.fetch(new Request(`${FEED_ORIGIN}/api/data/dhmz-now`))).json()) as ModuleSnapshot;
+    });
+    expect(restarted.status).toBe('stale');
+    expect(restarted.fetchedAt).toBe(new Date(NOW).toISOString());
+    f.at(NOW + 7_201_000);
+    expect(((await (await f.get('/api/data/dhmz-now')).json()) as ModuleSnapshot).status).toBe('down');
+    setFetcherForTest('dhmz-now', async ctx => good('dhmz-now', ctx.now().toISOString()));
+    f.at(NOW + 7_262_000);
+    expect(((await (await f.get('/api/data/dhmz-now')).json()) as ModuleSnapshot).status).toBe('live');
+  });
+
+  it('keeps both timestamps when the real DHMZ fetcher downloads the same XML after cutoff', async () => {
+    const f = await feed(Date.parse('2026-09-11T12:59:30Z'));
+    let upstream = 0;
+    await f.inside(instance => {
+      instance.moduleContext = () => ({ now: () => instance.now(), fetch: async () => {
+        upstream += 1;
+        return new Response(observationXml);
+      } });
+    });
+    const get = async () => (await (await f.get('/api/data/dhmz-now')).json()) as ModuleSnapshot;
+    expect(await get()).toMatchObject({ status: 'live', fetchedAt: '2026-09-11T12:59:30.000Z', sourceUpdatedAt: '2026-09-11T10:00:00.000Z' });
+    f.at(Date.parse('2026-09-11T13:00:00Z'));
+    const held = await get();
+    expect(upstream).toBe(2);
+    expect(held).toMatchObject({ status: 'stale', fetchedAt: '2026-09-11T12:59:30.000Z', sourceUpdatedAt: '2026-09-11T10:00:00.000Z' });
+    expect(held.items[0]?.at).toBe('2026-09-11T10:00:00.000Z');
+  });
+
+  it.each([undefined, 'not-a-time', '2026-09-12T10:00:00Z'])('cold invalid weather observation %s is down, not live', async sourceUpdatedAt => {
+    setFetcherForTest('dhmz-now', async ctx => ({ ...good('dhmz-now', ctx.now().toISOString()), sourceUpdatedAt }));
+    const f = await feed();
+    expect(((await (await f.get('/api/data/dhmz-now')).json()) as ModuleSnapshot).status).toBe('down');
+  });
+
+  it('does not serve a persisted pre-gate weather copy already stale when downloaded', async () => {
+    const observed = new Date(NOW - 4 * 3_600_000).toISOString();
+    const f = await feed();
+    const carried = { ...good('dhmz-now', new Date(NOW).toISOString()), sourceUpdatedAt: observed, status: 'live' };
+    setFetcherForTest('dhmz-now', async () => { throw new Error('upstream unavailable'); });
+    const restarted = await f.inside(async (_instance, state) => {
+      state.storage.sql.exec('INSERT INTO snapshot (module, fetched_at, body) VALUES (?, ?, ?)', 'dhmz-now', NOW, JSON.stringify(carried));
+      const { FeedDO: Class } = await import('../../worker/do/feed-do');
+      const fresh = new Class(state, testEnv);
+      fresh.now = () => new Date(NOW + 300_000);
+      return (await (await fresh.fetch(new Request(`${FEED_ORIGIN}/api/data/dhmz-now`))).json()) as ModuleSnapshot;
+    });
+    expect(restarted.status).toBe('down');
+    expect(restarted.items).toEqual([]);
+  });
+
+  it('an HTTP-200 non-CAP response preserves last-good warnings as stale and a cold failure as down', async () => {
+    let body = '<alert xmlns="urn:oasis:names:tc:emergency:cap:1.2"><identifier>valid</identifier><sender>https://meteo.hr</sender><sent>2026-09-11T10:00:00Z</sent><status>Actual</status><msgType>Alert</msgType><scope>Public</scope><info><language>hr</language><event>Kiša</event><severity>Severe</severity><area><areaDesc>Zagrebačka regija</areaDesc></area></info></alert>';
+    setFetcherForTest('dhmz-cap', async ctx => {
+      const payload = await fetchDhmzCap({ now: ctx.now, fetch: async () => new Response(body) });
+      return { ...good('dhmz-cap', ctx.now().toISOString()), ...payload, items: payload.items.map(item => ({ ...item, module: 'dhmz-cap' as const, tier: 'open' as const })) };
+    });
+    const f = await feed();
+    expect(((await (await f.get('/api/data/dhmz-cap')).json()) as ModuleSnapshot).items[0].title).toBe('Kiša');
+    body = '<html><body>Temporary maintenance</body></html>';
+    f.at(NOW + (MODULES['dhmz-cap'].ttl + 1) * 1000);
+    const stale = (await (await f.get('/api/data/dhmz-cap')).json()) as ModuleSnapshot;
+    expect(stale.status).toBe('stale');
+    expect(stale.items[0].title).toBe('Kiša');
+    const cold = await feed();
+    expect(((await (await cold.get('/api/data/dhmz-cap')).json()) as ModuleSnapshot).status).toBe('down');
   });
 });
 

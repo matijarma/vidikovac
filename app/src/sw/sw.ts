@@ -8,6 +8,7 @@
 import {
   CACHED_AT_HEADER, cacheNames, LIVE_TIMEOUT_MS, routeFor, SHELL_KEY, SHELL_TIMEOUT_MS, STALE_HEADER, TILE_LIMIT,
 } from './routes';
+import { liveResourceKey, NET_MESSAGE, SKIP_WAITING, type NetMessage } from './messages';
 
 // The few service-worker types used here. The app's tsconfig is a DOM program; the WebWorker lib cannot join it.
 interface ExtendableEvent extends Event { waitUntil(promise: Promise<unknown>): void }
@@ -31,9 +32,6 @@ const BUILD = __KAJIMA_SW_BUILD__;
 const PRECACHE = __KAJIMA_SW_PRECACHE__;
 const CACHES = cacheNames(BUILD);
 const ORIGIN = sw.location.origin;
-/** The page's NET_MESSAGE (core/sw-client.ts); repeated here so the worker imports nothing from the page. */
-const NET_MESSAGE = 'kajima-net';
-
 sw.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHES.shell).then((cache) => cache.addAll(PRECACHE.map((url) => new Request(url, { cache: 'reload' })))));
   // No skipWaiting here: a first install has nothing to wait for, and an update waits for the reader's press.
@@ -53,7 +51,7 @@ sw.addEventListener('activate', (event) => {
 
 sw.addEventListener('message', (event) => {
   const data = event.data as { type?: unknown } | null;
-  if (data?.type === 'SKIP_WAITING') void sw.skipWaiting();
+  if (data?.type === SKIP_WAITING) event.waitUntil(sw.skipWaiting());
 });
 
 sw.addEventListener('fetch', (event) => {
@@ -66,7 +64,7 @@ sw.addEventListener('fetch', (event) => {
     case 'cache-first': event.respondWith(cacheFirst(event, CACHES.shell)); return;
     case 'cache-first-release': event.respondWith(cacheFirst(event, CACHES.chunks)); return;
     case 'cache-first-lru': event.respondWith(tile(event)); return;
-    case 'network-first-stale': event.respondWith(live(event)); return;
+    case 'network-first-stale': event.respondWith(live(event, liveResourceKey(url))); return;
     case 'stale-while-revalidate': event.respondWith(staleWhileRevalidate(event)); return;
   }
 });
@@ -140,28 +138,33 @@ async function staleWhileRevalidate(event: FetchEvent): Promise<Response> {
 
 // --- live data --------------------------------------------------------------------------------------------------
 
-/** The answer stored with the moment it was stored, which is what the page shows as the data's age offline. */
+/** Cache-write time only, never the time an underlying source observed its data. */
 async function stamped(response: Response): Promise<Response> {
+  const body = await response.arrayBuffer();
   const headers = new Headers(response.headers);
   headers.set(CACHED_AT_HEADER, new Date().toISOString());
-  return new Response(await response.arrayBuffer(), { status: response.status, statusText: response.statusText, headers });
+  return new Response(body, { status: response.status, statusText: response.statusText, headers });
 }
 
 /** The cached copy, marked stale for the page (api.ts, city/boards.ts read the header). */
-function markedStale(cached: Response): Response {
+function markedStale(cached: Response, retryAfter?: string | null): Response {
   const headers = new Headers(cached.headers);
   headers.set(STALE_HEADER, '1');
+  headers.delete('retry-after'); // Only the current network attempt can supply a deadline.
+  if (retryAfter) headers.set('retry-after', retryAfter);
   return new Response(cached.body, { status: cached.status, statusText: cached.statusText, headers });
 }
 
-function tell(event: FetchEvent, message: { ok: boolean; at?: string }): void {
-  if (!event.clientId) return;
-  keep(event, sw.clients.get(event.clientId).then((client) => client?.postMessage({ type: NET_MESSAGE, ...message })));
+function tell(event: FetchEvent, message: Omit<NetMessage, 'type'>): void {
+  if (!event.clientId || event.request.signal.aborted) return;
+  keep(event, sw.clients.get(event.clientId).then((client) => {
+    if (!event.request.signal.aborted) client?.postMessage({ type: NET_MESSAGE, ...message } satisfies NetMessage);
+  }));
 }
 
 /** The live routes: the network for LIVE_TIMEOUT_MS, then the cached copy with x-kajima-stale: 1. A 5xx counts as no
  *  answer when a copy exists; anything else the network says is the answer (a 404 is not hidden by an old copy). */
-async function live(event: FetchEvent): Promise<Response> {
+async function live(event: FetchEvent, resource: string): Promise<Response> {
   const request = event.request;
   const network = fetch(request).then(async (response) => {
     if (response.status === 200) {
@@ -173,21 +176,20 @@ async function live(event: FetchEvent): Promise<Response> {
   // A late answer still refreshes the cached copy after the stale one has been served.
   keep(event, network);
   const first = await Promise.race([network.catch(() => null), after(LIVE_TIMEOUT_MS)]);
-  if (first instanceof Response && first.status < 500) {
-    tell(event, { ok: true });
+  if (first instanceof Response && first.status > 0 && first.status < 500) {
+    tell(event, { resource, ok: true });
     return first;
   }
   const cached = await caches.match(request, { cacheName: CACHES.live });
   if (cached) {
-    tell(event, { ok: false, at: cached.headers.get(CACHED_AT_HEADER) ?? undefined });
-    return markedStale(cached);
+    const at = cached.headers.get(CACHED_AT_HEADER);
+    tell(event, { resource, ok: false, ...(at !== null ? { at } : {}) });
+    return markedStale(cached, first instanceof Response ? first.headers.get('retry-after') : null);
   }
-  if (first instanceof Response) return first;
   // Timed out with nothing cached: the network's answer whenever it comes.
-  const late = await network.catch(() => null);
-  if (late) { tell(event, { ok: late.status < 500 }); return late; }
-  tell(event, { ok: false });
-  return Response.error();
+  const answer = first instanceof Response ? first : await network.catch(() => null);
+  tell(event, { resource, ok: !!answer && answer.status > 0 && answer.status < 500 });
+  return answer ?? Response.error();
 }
 
 // --- map tiles --------------------------------------------------------------------------------------------------

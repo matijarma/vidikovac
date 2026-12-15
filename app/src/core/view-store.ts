@@ -1,6 +1,7 @@
 import type { LayerId } from '../../../shared/layers';
 import { parseSelection, selectionParams, validLayer, type PublicSelection } from '../../../worker/public-selection';
 import type { ViewState } from './contracts';
+import { mapLegacyFragment } from './legacy-fragment';
 
 export interface ViewStoreDeps {
   initialLayer?: LayerId;
@@ -14,8 +15,28 @@ export interface ViewStore {
   snapshot(): ViewState;
   subscribe(listener: (state: ViewState) => void): () => void;
   navigate(layer: LayerId, selection?: PublicSelection | null, replace?: boolean): void;
+  /** Apply a navigation frame without owning or writing browser history. */
+  setView(layer: LayerId, selection: PublicSelection | null, remember?: boolean): void;
   setFilter(key: string, value: string): void;
   restore(hash: string): void;
+}
+
+export function readViewFragment(hash: string, fallback: LayerId) {
+  const params = new URLSearchParams(mapLegacyFragment(hash).replace(/^#/, ''));
+  const candidate = params.get('layer');
+  const selection: Record<string, string> = {};
+  for (const key of ['kind', 'id', 'module']) { const value = params.get(key); if (value) selection[key] = value; }
+  const hasLayer = validLayer(candidate);
+  return { layer: hasLayer ? candidate : fallback, selection: parseSelection(selection), directory: params.get('jos') === '1', hasLayer };
+}
+
+export function writeViewFragment(layer: LayerId, selection: PublicSelection | null, directory = false, base = ''): string {
+  const params = new URLSearchParams(base.replace(/^#/, ''));
+  params.set('layer', layer);
+  for (const key of ['kind', 'id', 'module', 'jos']) params.delete(key);
+  for (const [key, value] of Object.entries(selectionParams(selection) ?? {})) params.set(key, value);
+  if (directory) params.set('jos', '1');
+  return `#${params}`;
 }
 
 export function createViewStore(deps: ViewStoreDeps = {}): ViewStore {
@@ -32,23 +53,24 @@ export function createViewStore(deps: ViewStoreDeps = {}): ViewStore {
   const listeners = new Set<(state: ViewState) => void>();
   const emit = () => { for (const listener of listeners) listener(state); };
   function restore(hash: string): void {
-    const p = new URLSearchParams(hash.replace(/^#/, ''));
-    const candidate = p.get('layer');
-    const layer = validLayer(candidate) ? candidate : state.layer;
-    const params: Record<string, string> = {};
-    for (const key of ['kind', 'id', 'module']) { const value = p.get(key); if (value) params[key] = value; }
-    state = { layer, selection: parseSelection(params), filters: perLayer[layer] ?? {} };
+    const { layer, selection } = readViewFragment(hash, state.layer);
+    setView(layer, selection);
+  }
+  function assignView(layer: LayerId, selection: PublicSelection | null, remember: boolean): void {
+    state = { layer, selection, filters: perLayer[layer] ?? {} };
+    if (remember) {
+      try { deps.storage?.setItem('vidikovac.layer', layer); } catch { /* storage optional */ }
+    }
+  }
+  function setView(layer: LayerId, selection: PublicSelection | null, remember = false): void {
+    if (!validLayer(layer)) return;
+    assignView(layer, selection, remember);
     emit();
   }
   function write(replace: boolean): void {
     const location = deps.location;
     if (!location || !deps.history) return;
-    const p = new URLSearchParams(location.hash.replace(/^#/, ''));
-    p.set('layer', state.layer);
-    // Jos's own mark (dashboard.ts toggleDirectory) belongs to its entry alone, never to the layer entry after it.
-    for (const key of ['kind', 'id', 'module', 'jos']) p.delete(key);
-    for (const [key, value] of Object.entries(selectionParams(state.selection) ?? {})) p.set(key, value);
-    const url = `${location.pathname}${location.search}#${p}`;
+    const url = `${location.pathname}${location.search}${writeViewFragment(state.layer, state.selection, false, location.hash)}`;
     deps.history[replace ? 'replaceState' : 'pushState'](null, '', url);
   }
   restore(deps.hash ?? deps.location?.hash ?? '');
@@ -57,11 +79,11 @@ export function createViewStore(deps: ViewStoreDeps = {}): ViewStore {
     subscribe(listener) { listeners.add(listener); listener(state); return () => { listeners.delete(listener); }; },
     navigate(layer, selection = null, replace = false) {
       if (!validLayer(layer)) return;
-      state = { layer, selection, filters: perLayer[layer] ?? {} };
-      try { deps.storage?.setItem('vidikovac.layer', layer); } catch { /* storage optional */ }
+      assignView(layer, selection, true);
       write(replace);
       emit();
     },
+    setView,
     setFilter(key, value) {
       if (!/^[a-zA-Z][a-zA-Z0-9_-]{0,31}$/.test(key)) return;
       const filters = { ...state.filters, [key]: value.slice(0, 200) };

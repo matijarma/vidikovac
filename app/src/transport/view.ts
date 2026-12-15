@@ -310,9 +310,8 @@ export interface RouteDetailData {
   /** vehicle id -> vehicleDirection()'s sentence. */
   directions: ReadonlyMap<string, string>;
   delay: number | undefined;
-  stops: RouteStop[];
-  /** The network artefact is in: an empty stop list means the route has none, not "still loading". */
-  hasNetwork: boolean;
+  stops: readonly Pick<RouteStop, 'id' | 'name'>[];
+  stopsStatus: 'loading' | 'ready' | 'unavailable';
   /** The stop-sequence fold is open: every stop shown. */
   stopsOpen: boolean;
   /** Whether the map is showing this line alone (core/line-focus-store.ts);
@@ -356,7 +355,7 @@ export function routeDetailMarkup(i18n: I18n, d: RouteDetailData): string {
   const stops =
     d.stops.length > 0
       ? `<ol class="t-list t-stops" id="${listId('stops')}" data-testid="route-stops">${stopRows}</ol>${stopsFold}`
-      : `<p class="t-empty">${esc(i18n.t(d.hasNetwork ? 'status.empty' : 'status.loading'))}</p>`;
+      : `<div data-testid="route-stops-status"><p class="t-empty" role="status">${esc(i18n.t(d.stopsStatus === 'ready' ? 'status.empty' : d.stopsStatus === 'unavailable' ? 'status.down' : 'status.loading'))}</p>${d.stopsStatus === 'unavailable' ? button({ action: 'retry-route-stops', label: i18n.t('status.retry') }) : ''}</div>`;
   return (
     detailHead(i18n, `<h3 class="t-title" data-testid="route-title">${badge(route.short, route.type, 'l')}<span>${esc(vetExternal('name', route.long, 'row') || tr(i18n, 'routeTitle', { short: vetExternal('headsign', route.short, 'row') ?? '' }))}</span></h3>`, { save: { kind: 'route', id: route.id, on: d.saved ?? false } }) +
     `<p class="t-lead" data-testid="route-meta">${esc(meta)}</p>` +
@@ -379,7 +378,7 @@ export interface StopDetailData {
    *  only says, row by row, whether a time is an estimate or the timetable. */
   arrivals: readonly ArrivalRow[];
   /** "preko stajališta …" per trip id, for the pull-ins among the rows (transport/detail.ts depotVia). */
-  via?: ReadonlyMap<string, string>;
+  via?: ReadonlyMap<ArrivalRow, string>;
   /** How much of the answer is trustworthy: 'none' is "no board in hand yet",
    *  'down' is "every platform's board failed". */
   arrivalsStatus: ArrivalsStatus;
@@ -461,8 +460,8 @@ export function departureRow(i18n: I18n, row: ArrivalRow, kindOf: (routeId: stri
  *  the sheet under the stop's name with no heading of their own. */
 function arrivalsSection(i18n: I18n, d: StopDetailData): string {
   const kindOf = (routeId: string): 'tram' | 'bus' | 'other' => vehicleKind(routeTypeAt(d.routes, routeId));
-  const row = (r: ArrivalRow): string => departureRow(i18n, r, kindOf, 'departure', d.now, d.via?.get(r.tripId));
-  const timetableRow = (r: ArrivalRow): string => departureRow(i18n, r, kindOf, 'timetable', d.now, d.via?.get(r.tripId));
+  const row = (r: ArrivalRow): string => departureRow(i18n, r, kindOf, 'departure', d.now, d.via?.get(r));
+  const timetableRow = (r: ArrivalRow): string => departureRow(i18n, r, kindOf, 'timetable', d.now, d.via?.get(r));
   const key = (r: ArrivalRow): string => r.tripId || `${r.routeId}|${r.atMs}`;
   // Every row's line and headsign are ZET's text: a row that fails the check is left out (departureRow draws none).
   const vetted = d.arrivals.filter(vettedArrival);

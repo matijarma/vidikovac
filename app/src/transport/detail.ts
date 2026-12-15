@@ -13,6 +13,7 @@ import { summariseRoutes, type RouteSummaryRow } from '../layers/route-summary';
 import { MAX_ROUTE_DELAY_SECONDS, plausibleRouteDelay } from '../layers/shared';
 import type { VehicleInfo } from '../map/city-map';
 import type { GraphNetwork, Network } from '../../../shared/motion/network';
+import type { Fix } from '../motion/integrator';
 import { STOP_ZONE_M } from '../../../shared/motion/speed';
 import { compassKey } from '../motion/vehicle-card';
 import type { StopGroup } from './search';
@@ -152,8 +153,16 @@ const DEPOT_ENDS: Readonly<Record<'ST' | 'SD', readonly string[]>> = { ST: ['Lju
  * stays on its line to the end (4 and 11 Dubec to Dubrava, 7 Savski most to
  * Ravnice) and off the rail graph.
  */
-export function depotVia(i18n: I18n, net: Network | GraphNetwork | null, row: ArrivalRow, stopIds: readonly string[], vehicles: readonly VehicleInfo[]): string | null {
+export function depotVia(i18n: I18n, net: Network | GraphNetwork | null, row: ArrivalRow, stopIds: readonly string[], fixes: readonly Pick<Fix, 'id' | 'path' | 'network'>[]): string | null {
   if (!row.depot || !net || !('stopsOnPath' in net)) return null;
+  // A current tracked trip can only tell us about a path in this graph, as in the integrator.
+  let carried: number | undefined;
+  if (row.vehicleId !== undefined) {
+    const fix = fixes.find((v) => v.id === row.vehicleId);
+    if (!fix?.path || (fix.network && fix.network !== net.graphHash)) return null;
+    carried = net.paths.findIndex((path) => path.id === fix.path && path.route === row.routeId);
+    if (carried < 0) return null;
+  }
   const main = new Set(mainShapes(net, row.routeId));
   const ends = DEPOT_ENDS[row.depot];
   const lineStops = new Set<string>();
@@ -165,7 +174,6 @@ export function depotVia(i18n: I18n, net: Network | GraphNetwork | null, row: Ar
     else if (ends.includes(net.stopsOnPath(i).at(-1)?.stop.name ?? '')) pullIns.push(i);
   });
   if (lineStops.size === 0) return null;
-  const carried = row.vehicleId === undefined ? undefined : vehicles.find((v) => v.id === row.vehicleId)?.path;
   const here = new Set(stopIds);
   // Each candidate's platforms off the line after this stop, in order. A pull-in that stays on its line from here to
   // the end has none and no turn to name.

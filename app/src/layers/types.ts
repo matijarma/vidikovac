@@ -61,6 +61,8 @@ export interface LayerContext extends ExperienceActions {
   reducedMotion?: boolean;
   /** No network (core/sw-client.ts, lane L10): a block that cannot reach its source says so in those words. */
   offline?: boolean;
+  /** This draw may use held source data but must not start new requests (hidden, user pause or clock-only). */
+  readonly networkPaused?: boolean;
   /** R-L1: decided once at the entry and passed down, exactly like `reducedMotion`. */
   lightweight?: boolean;
   /** The page's settings Još lists under "Osobne postavke" (experience/directory.ts): the theme preference while the page

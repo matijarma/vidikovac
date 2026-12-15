@@ -83,7 +83,7 @@ export function bikeDisc(place: Place): BikeDisc {
  *  titles are carried: the layer (CityLabels, map/city-layers.ts) decides
  *  which kinds are named. The shapes are discover()'s own, so a tap reaches
  *  the same place through the same properties whichever built it. */
-export function curatedCityPoints(city: CityState, dogadanja: readonly FeedItem[], now: number, o: CuratedOptions = CURATED_WALL): MapPoint[] {
+export function curatedCityPoints(city: CityState, programmes: readonly FeedItem[], now: number, o: CuratedOptions = CURATED_WALL): MapPoint[] {
   const out: MapPoint[] = [];
   const dynamic = dynamicPlaces(city, now);
   for (const place of dynamic) {
@@ -93,7 +93,7 @@ export function curatedCityPoints(city: CityState, dogadanja: readonly FeedItem[
     out.push({ id: place.id, title: place.name, lon: place.lon, lat: place.lat, place: 'city',
       props: { category: 'bikes', badge: disc.badge, spent: disc.spent, eventCount: 0, priority: 2, ...(o.far ? { far: true } : {}) } });
   }
-  for (const venue of activeVenues(locatedEvents(dogadanja, city.places, now, o.venues), city.places)) {
+  for (const venue of activeVenues(locatedEvents(programmes, city.places, now, o.venues), city.places)) {
     if (!located(venue.place)) continue;
     out.push({ id: venue.place.id, title: venue.place.name, lon: venue.place.lon, lat: venue.place.lat, place: 'city',
       props: { category: venue.place.category, badge: String(venue.count), eventCount: venue.count, priority: 0 } });

@@ -86,6 +86,8 @@ test.describe('the installable app', () => {
   });
 
   test('offline after a visit: the shell opens from the cache and Sada shows the last live data, marked stale', async ({ page, context }) => {
+    // Cached boarding is meaningful only for a location the person actually chose.
+    await page.addInitScript(stop => localStorage.setItem('kajima:location:v1', JSON.stringify({ version: 1, migrationComplete: true, choice: { mode: 'fixed', point: { lon: stop.lon, lat: stop.lat }, label: stop.name, stopId: stop.id } })), FIXTURE_STOP);
     const network = await answerFeeds(context);
     await page.clock.install({ time: FIXTURE_NOW.getTime() });
     await page.goto('/');
@@ -103,10 +105,10 @@ test.describe('the installable app', () => {
     await appReady(page);
     await notBlank(page);
     await expect(page.getByTestId('dash-view')).toContainText(FIXTURE_STOP.name);
-    // The status line's offline mark, with the time of the data shown.
+    // The status line marks offline without claiming one age for all cached answers.
     const mark = page.getByTestId('pwa-offline');
     await expect(mark).toBeVisible();
-    await expect(mark.locator('.ki-pwa-age')).toHaveText(/^\d{2}:\d{2}$/);
+    await expect(mark.locator('.ki-pwa-age')).toHaveCount(0);
     // The departures are the last board heard, from the worker's cache.
     await expect(page.locator('[data-testid=day-departures] > li.sada-departure').first()).toBeVisible();
     // The data on screen is the cached copy, marked stale where the page marks staleness: the weather chip.
@@ -123,18 +125,25 @@ test.describe('the installable app', () => {
     await notBlank(page);
     await expect(page.getByTestId('pwa-offline')).toBeVisible();
     await expect(page.getByTestId('pwa-offline')).toContainText('Bez veze s mrežom');
-    // The message a reader sees where the departures would be: no network, and that they come back with it.
-    await expect(page.getByTestId('dash-view')).toContainText('Bez veze s mrežom: polasci će se pokazati kad se veza vrati.');
+    // None mode cannot invent a boarding stop, even when source requests fail.
+    await expect(page.getByTestId('day-departures')).toHaveCount(0);
+    await expect(page.getByTestId('now-warning-status')).toContainText('nisu dostupni');
+    await expect(page.getByTestId('now-opportunities')).toContainText('trenutačno nije dostupan');
     await page.screenshot({ path: test.info().outputPath('offline-first-open.png') });
   });
 
-  test('a slow first open: the static data arrives, the live API does not; the place and its timetable show', async ({ page, context }) => {
-    // Review focus 3: the shell renders Trg bana J. Jelačića once /data/* arrives, whatever the API does.
+  test('a slow first open preserves an explicitly chosen stop without inventing live departures', async ({ page, context }) => {
+    await page.addInitScript(stop => localStorage.setItem('kajima:location:v1', JSON.stringify({ version: 1, migrationComplete: true, choice: { mode: 'fixed', point: { lon: stop.lon, lat: stop.lat }, label: stop.name, stopId: stop.id } })), FIXTURE_STOP);
+    // Static stop identity can arrive even when every live/board API request fails.
     await context.route((url) => url.pathname.startsWith('/api/'), (route) => route.abort('timedout'));
     await page.goto('/');
     await appReady(page);
     await notBlank(page);
-    await expect(page.getByTestId('dash-view')).toContainText(FIXTURE_STOP.name);
+    await expect(page.getByTestId('dash-view').getByRole('heading', { name: FIXTURE_STOP.name, exact: true })).toBeVisible();
+    await expect(page.getByTestId('day-departures')).toBeVisible();
+    await expect(page.getByTestId('day-departures')).not.toHaveAttribute('aria-busy', 'true');
+    await expect(page.locator('[data-testid=day-departures] > li.sada-departure')).toHaveCount(0);
+    await expect(page.getByTestId('now-warning-status')).toContainText('nisu dostupni');
     await page.screenshot({ path: test.info().outputPath('slow-first-open.png') });
   });
 

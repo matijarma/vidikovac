@@ -12,7 +12,7 @@ It works without an account, installation or personal tracking, and can be insta
 
 ## Product Purpose
 
-Make the city's existing open data useful at a glance, through careful design and interaction. The app opens at once at `/`, for anyone, with no code and no time limit. The place it opens on is the saved stop, else the chosen address or area, else Trg bana J. Jelačića. The map's my-location button is optional and stays as it is.
+Make the city's existing open data useful at a glance, through careful design and interaction. The app opens at once at `/`, for anyone, with no code and no time limit. Sada answers what is useful now across the city; it is not a fixed-place presentation. One optional device-local location context is shared across the app: none, an explicitly chosen fixed point or stop, or foreground device location. New installations start with none and remain useful without proximity claims. Saving a place, opening a detail, searching, panning or following a vehicle does not choose a location. The map's location control uses the same context rather than a separate GPS state.
 
 The app runs for years on Cloudflare's free Workers plan, so its server work is shaped by that plan's limits (`docs/rework-2026-12.md`). Privacy is part of the product, not a setting: no account, no tracking, no advertising, no push notifications. Saved choices stay on the device; the only counting of people is the identifier-free page engagement described on `/privatnost/`.
 
@@ -48,6 +48,8 @@ On 5 December 2026 the owner approved the rework in `docs/rework-2026-12.md`, af
 - `/hitno` and the Sigurnost layer go; DHMZ warnings and EMSC earthquakes stay with the weather. The road-state relay of HAK and the planned-outage relays of HEP ODS, VIO and Gradska plinara go.
 - The engine stays on the server, slimmed to the free plan, with no GitHub Actions.
 - Contact through GitHub Issues only. Copyright under Matija Radeljak.
+
+On 14 December 2026 the owner superseded the saved-stop/default-centre opening premise and standalone map GPS rule: one optional none/fixed/device context, and a Sada composed around useful current answers rather than the view from a permanent place. The daily-driver pass also requires hierarchical Back/Forward (not a click log), platform-limited double-Back from mobile Sada root, and temporary line isolation without unrelated city overlays or preference changes. The older decision records remain intact; this is their explicit supersession for the active app.
 
 Earlier approvals, from the redesign of 17 September 2026 to the companion round of 22 September and the October passes, governed the public screen and the ten-minute session as well as the phone. Their phone rules that still hold are carried in `DESIGN.md`; the approvals themselves are records in `docs/history/` (`redesign-2026-09-17.md`, `upgrade-city-2026-09-18.md`, `companion-2026-09-22.md`, `upgrade-2026-10.md`, `reveal-2026-10.md`).
 

@@ -83,31 +83,28 @@ describe('layer registry', () => {
       expect(typeof LAYER_RENDERERS[layer]).toBe('function');
       expect(Array.isArray(LAYER_MODULES[layer])).toBe(true);
     }
-    // Kultura also lists the City's culture programme and the libraries' (U3, October 2026); Sada reads the five new modules.
+    // Both agenda and Sada retain all supported programme sources.
     expect(LAYER_MODULES.kultura).toEqual(['dogadanja', 'kultura-zg', 'programi']);
-    expect(LAYER_MODULES['grad-sada']).toEqual(expect.arrayContaining(['kultura-zg', 'programi', 'dhmz-hourly']));
+    expect(LAYER_MODULES['grad-sada']).toEqual(['dhmz-now', 'dhmz-cap', 'zet-rt', 'prometnice', 'dogadanja', 'kultura-zg', 'programi']);
     expect(LAYER_MODULES['grad-sada']).not.toContain('hak' as ModuleId);
     expect(LAYER_MODULES['grad-sada']).not.toContain('prekidi' as ModuleId);
     expect(LAYER_MODULES['uprava-i-pravo']).toEqual(['glasnik', 'dogadanja']);
-    expect(LAYER_MODULES['u-pokretu']).toEqual(['zet-rt', 'prometnice', 'dogadanja']);
+    expect(LAYER_MODULES['u-pokretu']).toEqual(['zet-rt', 'prometnice', 'dogadanja', 'kultura-zg', 'programi']);
     expect(LAYER_MODULES['zrak-i-nebo']).toContain('dhmz-now');
     // R0: Vrijeme's hourly grid reads DHMZ's hourly steps, and since the irritation pass its radar inset DHMZ's radar.
     expect(LAYER_MODULES['zrak-i-nebo']).toEqual(['dhmz-now', 'dhmz-forecast', 'dhmz-cap', 'emsc', 'dhmz-hourly', 'dhmz-bio', 'dhmz-waves', 'dhmz-radar']);
-    expect(LAYER_MODULES['grad-sada']).toEqual(expect.arrayContaining(['dhmz-radar', 'dhmz-bio', 'dhmz-waves']));
+    for (const module of ['dhmz-forecast', 'emsc', 'glasnik', 'dhmz-hourly', 'dhmz-radar', 'dhmz-bio', 'dhmz-waves']) expect(LAYER_MODULES['grad-sada']).not.toContain(module);
     expect(ALL_LAYER_MODULES).toContain('glasnik');
     expect(new Set(ALL_LAYER_MODULES).size).toBe(ALL_LAYER_MODULES.length);
   });
-  it('every layer renders a focusable heading: the Croatian layer name, and on Sada the place (test/app/sada.test.ts)', () => {
+  it('every layer renders a focusable heading, with Sada’s name accessible but visually hidden', () => {
     for (const layer of LAYERS) {
       const section = renderLayer(layer, ctx());
       expect(section.getAttribute('data-layer')).toBe(layer);
-      if (layer === 'grad-sada') {
-        expect(section.querySelector('.layer-title')).toBe(section.querySelector('[data-testid=sada-place]'));
-        expect(text(section.querySelector('[data-testid=sada-place]'))).toBe('Trg bana J. Jelačića');
-      } else {
-        expect(text(section.querySelector('.layer-title'))).toBe(createDefaultI18n('hr').t(`layers.${layer}`));
-      }
-      expect(section.querySelector('.layer-title')?.getAttribute('tabindex')).toBe('-1');
+      const heading = section.querySelector('h2');
+      expect(text(heading)).toBe(createDefaultI18n('hr').t(`layers.${layer}`));
+      if (layer === 'grad-sada') expect(heading?.classList.contains('visually-hidden')).toBe(true);
+      expect(heading?.getAttribute('tabindex')).toBe('-1');
     }
   });
 });

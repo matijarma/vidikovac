@@ -1605,7 +1605,10 @@ describe('the events of three modules (S2)', () => {
 
 describe('a public holiday (R0): nothing claims a place is open', () => {
   it('lists no open row on 1 November 2026 and no catalogue opening for it, while a normal day keeps both', () => {
-    const osm = decodeOsmHours(JSON.parse(readFileSync(new URL('../../app/public/data/osm-hours.json', import.meta.url), 'utf8')) as OsmHoursFile);
+    // Isolate holiday suppression from extract-age suppression: these hours are
+    // a synthetic fresh fixture for the November scene, not a source refresh.
+    const raw = JSON.parse(readFileSync(new URL('../../app/public/data/osm-hours.json', import.meta.url), 'utf8')) as OsmHoursFile;
+    const osm = decodeOsmHours({ ...raw, osmDate: '2026-10-31T00:00:00Z', builtAt: '2026-10-31T00:00:00Z' });
     const openAt = (now: number): NearbyRow[] => selectNearby(input(now, {
       openPlaces: openPlacesNear(osm, PLACE, 2000, now, isPublicHoliday(zagrebDayKey(now))),
     })).filter((r) => r.kind === 'open');

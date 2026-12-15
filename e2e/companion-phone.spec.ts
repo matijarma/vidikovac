@@ -34,9 +34,8 @@
 import AxeBuilder from '@axe-core/playwright';
 import { analyzeAtRest } from './axe-at-rest';
 import { devices, expect, test, type Locator, type Page } from '@playwright/test';
-import { SENTENCE_KICKERS } from '../shared/kiosk/sentence';
 import { FIXTURE_NOW } from '../test/feed/fixture-contexts';
-import { installCityFixture } from './city-fixtures';
+import { cityEvents, installCityFixture } from './city-fixtures';
 import { departuresBoard, lastRunSnapshot, serviceDays } from './departures-fixture';
 import { appReady, experienceSnapshots, FIXTURE_DASHBOARD, FIXTURE_STOP, installExperienceFixture, type FixtureApp } from './experience-fixtures';
 import {
@@ -51,7 +50,7 @@ const DESK = Object.freeze({ width: 1440, height: 900 });
 /** Text sizes the desktop must hold without a sideways scroll (plan acceptance A6). */
 const TEXT_ZOOMS: readonly number[] = [100, 125, 200];
 /** Još's "Osobne postavke" (experience/directory.ts): every personal setting in the owner's order, and no session row. */
-const SETTINGS_ORDER: readonly string[] = ['language', 'theme', 'notify', 'bike-lanes', 'refresh'];
+const SETTINGS_ORDER: readonly string[] = ['language', 'theme', 'bike-lanes', 'refresh'];
 /** Još on either surface: the tab bar's on the phone, the status line's at the desk. */
 const MORE_BUTTON = '[data-testid="tab-more"]:visible, [data-testid="status-more"]:visible';
 /** What a session put in the status line, gone with it (rework 2026-12): the pill, "Podijeli grad" and the safety shield. */
@@ -68,8 +67,6 @@ const KARTA_RETIRED_WORDS: readonly string[] = ['Alati karte', 'Što tražiš?']
 const PAINT_MS = 15_000;
 /** How long Karta's map may take to start drawing (MapLibre, the style and the network artefact). */
 const MAP_MS = 30_000;
-/** The phone's sentence (WP4 step 12): at most 80 characters, written in the page from the templates. */
-const SENTENCE_BUDGET = 80;
 /** The minute the sentence was once asked for in (POST /api/kiosk/sentences), and how many of them the check walks. */
 const SENTENCE_EVERY_MS = 60_000;
 const SENTENCE_WINDOWS = 3;
@@ -81,8 +78,10 @@ const AXE_BLOCKING: readonly string[] = ['serious', 'critical'];
 const { defaultBrowserType: _browser, ...PIXEL_7 } = devices['Pixel 7'];
 
 /** The app at / with its city API, boards and 404 tiles, mounted and drawn; `rail` adds the HŽ station. */
-async function openApp(page: Page, options: { rail?: boolean } = {}): Promise<FixtureApp> {
+async function openApp(page: Page, options: { rail?: boolean; fixed?: boolean } = {}): Promise<FixtureApp> {
+  if (options.fixed) await page.addInitScript(stop => localStorage.setItem('kajima:location:v1', JSON.stringify({ version: 1, migrationComplete: true, choice: { mode: 'fixed', point: { lon: stop.lon, lat: stop.lat }, label: stop.name, stopId: stop.id } })), FIXTURE_STOP);
   const snapshots = await experienceSnapshots();
+  cityEvents(snapshots.dogadanja);
   const fixture = await installExperienceFixture(page, snapshots);
   const vehicles = snapshots['zet-rt']?.items ?? [];
   const days = serviceDays(FIXTURE_NOW.getTime());
@@ -239,21 +238,16 @@ async function openKarta(page: Page): Promise<Locator> {
 test.describe(`phone (Pixel 7 at ${PHONE.width}×${PHONE.height})`, () => {
   test.use({ ...PIXEL_7, viewport: { ...PHONE } });
 
-  test('phone first viewport: the place, one sentence, the map band and three departures above 844 px; no instruction, no count', async ({ page }) => {
+  test('phone first viewport: useful city answers without an origin, sentence or map preview', async ({ page }) => {
     const fixture = await openApp(page);
-    await expect(page.locator(PHONE_PROBES.sadaPlace), 'Sada is titled with its place').toHaveText(/\S/);
-    const rows = page.locator(PHONE_PROBES.sadaDepartures);
-    await expect(rows, `Sada shows ${PHONE_DEPARTURES} departures, never a board`).toHaveCount(PHONE_DEPARTURES, { timeout: PAINT_MS });
-    await expect.poll(() => rowsWhole(page, PHONE_PROBES.sadaDepartures, PHONE_DEPARTURES), {
-      timeout: PAINT_MS,
-      message: `each of the ${PHONE_DEPARTURES} departures (${PHONE_PROBES.sadaDepartures}) lies whole inside ${PHONE.width}×${PHONE.height}: bottom ≤ ${PHONE.height}, not clipped, not covered`,
-    }).toEqual([]);
-
-    const sentence = page.locator(`${PHONE_PROBES.sadaSentence}[data-kicker]`);
-    await expect(sentence, 'one sentence card with its kicker').toHaveCount(1);
-    await expect(sentence).toBeVisible();
-    expect(SENTENCE_KICKERS as readonly string[], 'the kicker is one of the six').toContain(await sentence.getAttribute('data-kicker'));
-    await expect(page.locator(PHONE_PROBES.sadaMapBand), 'the map band around the place opens Karta').toBeVisible();
+    await expect(page.locator('#layer-title-grad-sada')).toHaveText('Sada');
+    await expect(page.locator(PHONE_PROBES.sadaPlace)).toHaveCount(0);
+    await expect(page.locator(PHONE_PROBES.sadaDepartures)).toHaveCount(0);
+    await expect(page.locator(PHONE_PROBES.sadaSentence)).toHaveCount(0);
+    await expect(page.locator(PHONE_PROBES.sadaMapBand)).toHaveCount(0);
+    await expect(page.locator('.ki-head [data-action=location]')).toContainText('Cijeli grad');
+    await expect(page.getByTestId('now-opportunities')).toContainText('Večer u Gavelli');
+    await expect(page.getByTestId('now-opportunities').locator('[data-kind=event]').first()).toBeInViewport();
 
     const view = await firstViewport(page, 'companion-phone-sada', { surface: 'phone', scenario: 'sada' });
     expect(unitsOf(view, 'INSTRUCTION'), 'no instruction in the first viewport (principle 1)').toEqual([]);
@@ -262,20 +256,20 @@ test.describe(`phone (Pixel 7 at ${PHONE.width}×${PHONE.height})`, () => {
     expect(fixture.forbidden, 'no socket and no retired route').toEqual([]);
   });
 
-  test(`Sada's sentence: written on the phone from the templates within ${SENTENCE_BUDGET} characters, with no sentence request`, async ({ page }) => {
+  test('Sada keeps source-backed answers across clock ticks without a narrative card or sentence request', async ({ page }) => {
     test.setTimeout(120_000);
     const fixture = await openApp(page);
     const sentence = page.locator(`${PHONE_PROBES.sadaSentence}[data-kicker]`);
-    await expect(sentence, 'the template sentence stands with its kicker').toBeVisible({ timeout: PAINT_MS });
-    const text = (await sentence.locator('.sada-sentence-text').innerText()).trim();
-    expect([...text].length, `the phone's budget is ${SENTENCE_BUDGET} characters: "${text}"`).toBeLessThanOrEqual(SENTENCE_BUDGET);
+    await expect(sentence, 'personal Sada has no rotating narrative card').toHaveCount(0);
+    await expect(page.getByTestId('now-opportunities')).toContainText('Večer u Gavelli');
     // The sentence was once asked of /api/kiosk/sentences each minute; the page writes it itself now, so the minutes
     // that rate walked pass with no such request (the fixture lists one as forbidden) and the card keeps its kicker.
     for (let window = 0; window < SENTENCE_WINDOWS; window++) {
-      await page.clock.runFor(SENTENCE_EVERY_MS);
+      await page.clock.fastForward(SENTENCE_EVERY_MS);
       await page.waitForTimeout(500);
     }
-    await expect(sentence, 'the sentence card keeps its kicker').toBeVisible();
+    await expect(sentence).toHaveCount(0);
+    await expect(page.getByTestId('now-opportunities')).toContainText('Večer u Gavelli');
     expect(fixture.forbidden, 'no sentence request, no socket').toEqual([]);
   });
 
@@ -294,7 +288,7 @@ test.describe(`phone (Pixel 7 at ${PHONE.width}×${PHONE.height})`, () => {
   });
 
   test('trains: no train row in the list; the departures block carries a train toggle, one tap to the station\'s next three trains, a tap on a train opens the station on Karta', async ({ page }) => {
-    await openApp(page, { rail: true });
+    await openApp(page, { rail: true, fixed: true });
     const toggle = page.getByTestId('departures-trains');
     await expect(toggle, 'the toggle stands at the head of the departures once the HŽ catalogue is in hand').toBeVisible({ timeout: PAINT_MS });
     await expect(toggle).toHaveAttribute('aria-pressed', 'false');
@@ -351,8 +345,8 @@ test.describe(`phone (Pixel 7 at ${PHONE.width}×${PHONE.height})`, () => {
     await expect(page.locator(STOP_ARRIVALS).getByText(TIMETABLE_WORD, { exact: true }), `"${TIMETABLE_WORD}" heads the rest of the list`).toHaveCount(1);
   });
 
-  test(`stop board by a canvas tap: the stop ring at the place opens its board with three whole departures above ${PHONE.height} px`, async ({ page }) => {
-    await openApp(page);
+  test(`stop board by a canvas tap: the chosen stop ring opens its board with three whole departures above ${PHONE.height} px`, async ({ page }) => {
+    await openApp(page, { fixed: true });
     const map = await openKarta(page);
     // Where the stop's ring is drawn: Karta frames the place with no padding and no offset (workspace.ts
     // frameCamera, setView of map/frame.ts frameView: the place at the centre), and the default place, Trg bana
@@ -390,7 +384,7 @@ test.describe(`phone (Pixel 7 at ${PHONE.width}×${PHONE.height})`, () => {
 
   test('axe on Sada and on Karta: no serious or critical WCAG 2.1 A/AA violation', async ({ page }) => {
     await openApp(page);
-    await expect(page.locator(PHONE_PROBES.sadaDepartures).first(), 'Sada has painted its departures before axe runs').toBeVisible({ timeout: PAINT_MS });
+    await expect(page.getByTestId('now-opportunities'), 'Sada has painted useful city-wide answers before axe runs').toBeVisible({ timeout: PAINT_MS });
     expect(await axeBlocking(page), `axe (${AXE_TAGS.join(', ')}) on Sada: no ${AXE_BLOCKING.join(' or ')} violation`).toEqual([]);
     await openKarta(page);
     expect(await axeBlocking(page), `axe (${AXE_TAGS.join(', ')}) on Karta: no ${AXE_BLOCKING.join(' or ')} violation`).toEqual([]);
@@ -413,7 +407,7 @@ test.describe(`desktop at ${DESK.width}×${DESK.height}`, () => {
     await expect.soft(page.locator(PHONE_PROBES.desktopKarta), 'the Karta map is in the viewport beside it').toBeInViewport({ timeout: PAINT_MS });
     for (const zoom of TEXT_ZOOMS) {
       await page.addStyleTag({ content: `html { font-size: ${zoom}% !important; }` });
-      await expect(page.locator(PHONE_PROBES.sadaPlace), `the place still reads at ${zoom} % text`).toBeVisible();
+      await expect(page.locator('.ki-head [data-action=location]'), `the context stays accessible at ${zoom} % text`).toBeVisible();
       const width = await page.evaluate(() => document.documentElement.scrollWidth);
       expect(width, `no sideways scroll at ${zoom} % text (scrollWidth ${width} px)`).toBeLessThanOrEqual(DESK.width + 1);
     }

@@ -11,7 +11,7 @@ describe('read-only public tile bridge', () => {
     const fulfill = vi.fn();
     const route = { request: () => ({ url: () => 'http://127.0.0.1:5178/maps/zagreb-v1/13/1/1.mvt' }), fulfill };
     await fulfillPublicMap(route);
-    expect(fetch).toHaveBeenCalledWith('https://zagreb.aningfilm.hr/maps/zagreb-v1/13/1/1.mvt', { signal: expect.any(AbortSignal) });
+    expect(fetch).toHaveBeenCalledWith('https://kajima.924732.xyz/maps/zagreb-v1/13/1/1.mvt', { signal: expect.any(AbortSignal) });
     expect(fulfill).toHaveBeenCalledWith({ status: 200, contentType: 'application/x-protobuf', body: Buffer.from([1, 2, 3]) });
   });
   it('refuses arbitrary origins and non-map paths', async () => {
@@ -20,6 +20,7 @@ describe('read-only public tile bridge', () => {
     const route = { request: () => ({ url: () => 'http://127.0.0.1:5178/api/data/zet-rt' }), fulfill: vi.fn() };
     await expect(fulfillPublicMap(route)).rejects.toThrow('Only public map assets');
     await expect(fulfillPublicMap(route, 'https://other.example')).rejects.toThrow('Unexpected map origin');
+    await expect(fulfillPublicMap(route, 'https://zagreb.aningfilm.hr')).rejects.toThrow('Unexpected map origin');
     expect(fetch).not.toHaveBeenCalled();
   });
 });

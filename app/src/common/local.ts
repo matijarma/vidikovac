@@ -13,6 +13,7 @@ import type { ScreenStop } from '../core/contracts';
 import type { I18n } from '../i18n/i18n';
 import { dist, toPlane } from '../../../shared/motion/geo';
 import { distanceM } from '../../../shared/city/geo';
+import { weatherObservationAt, weatherSnapshotAt } from '../../../shared/city/weather-freshness';
 import { dataNumber, dataText } from '../panels/panel';
 import { dayKey, fmtNumber, fmtTemp, sameZagrebDay } from './format';
 import { fill, type CityStrings } from './strings';
@@ -44,16 +45,16 @@ export interface WeatherNow {
   condition: string;
   station: string;
   details: string[];
-  /** The observation's own time, for a freshness check by the caller; the wall never prints it (§12). */
+  /** The observation's own time, for its validity deadline; the wall never prints it (§12). */
   observedMs: number | null;
   attribution: string;
 }
 
-export function weatherNow(modules: readonly ModuleSnapshot[], strings: CityStrings, locale: string): WeatherNow {
-  const snapshot = byModule(modules)['dhmz-now'];
-  const observation = snapshot?.items.find((item) => item.kind === 'observation') ?? snapshot?.items[0];
+export function weatherNow(modules: readonly ModuleSnapshot[], strings: CityStrings, locale: string, now: number): WeatherNow {
+  const snapshot = weatherSnapshotAt(byModule(modules)['dhmz-now'], now);
+  const observation = snapshot?.items[0];
   const state = sourceState(snapshot);
-  if (!snapshot || !observation) {
+  if (!snapshot || !observation || state === 'down') {
     return { state, temperature: null, condition: '', station: '', details: [], observedMs: null, attribution: snapshot?.attribution.text ?? '' };
   }
   const temp = dataNumber(observation, 'temp');
@@ -71,7 +72,7 @@ export function weatherNow(modules: readonly ModuleSnapshot[], strings: CityStri
     details.push(windSpeed === 0 ? strings.weather.windCalm : dir ? fill(strings.weather.wind, { dir, speed }) : fill(strings.weather.windNoDir, { speed }));
   }
   if (pressure !== null) details.push(fill(strings.weather.pressure, { value: fmtNumber(locale, pressure, 0) }));
-  const observedMs = observation.at ? Date.parse(observation.at) : NaN;
+  const observedMs = Date.parse(weatherObservationAt(snapshot) ?? '');
   return {
     state,
     temperature: temp === null ? null : fmtTemp(locale, temp),

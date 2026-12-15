@@ -11,14 +11,16 @@
 //     metric fallbacks in tokens.css download nothing);
 //   - no request for the network artefact (R-L4);
 //   - no <canvas> anywhere (R-L2);
-//   - Sada still names its place and lists its departures, and Karta is a list
+//   - Sada names the explicitly chosen boarding stop and its departures, and Karta is a list
 //     with the one search field, never a map;
 //   - nothing is asked of a session, a teaser or a sentence route.
 import { expect, test, type Page } from '@playwright/test';
-import { appReady, experienceSnapshots, fixtureUrl, installExperienceFixture } from './experience-fixtures';
+import { appReady, experienceSnapshots, FIXTURE_STOP, fixtureUrl, installExperienceFixture } from './experience-fixtures';
 
 const FONT_REQUEST = /\.(woff2?|ttf|otf)(\?|$)|\/assets\/fonts-/;
 const NETWORK_ARTEFACT = /zet-network\.json/;
+const ROUTE_STOPS = /\/data\/zet-route-stops\.json/;
+const MAP_ASSET = /maplibre|zet-schema|\.pmtiles(?:\?|$)/i;
 
 /** Every request the page makes, by URL, from before the first navigation. */
 function watchRequests(page: Page): string[] {
@@ -32,10 +34,13 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 900 
     await page.setViewportSize(viewport);
     const urls = watchRequests(page);
     const app = await installExperienceFixture(page, await experienceSnapshots());
+    // Boarding needs an explicit origin; a fresh none-mode visit is covered by location.spec.ts.
+    await page.addInitScript(stop => localStorage.setItem('kajima:location:v1', JSON.stringify({ version: 1, migrationComplete: true, choice: { mode: 'fixed', point: { lon: stop.lon, lat: stop.lat }, label: stop.name, stopId: stop.id } })), FIXTURE_STOP);
     await page.goto(fixtureUrl('lagano=1'));
     await appReady(page);
     await expect(page.locator('html')).toHaveAttribute('data-lagano', '1');
-    await expect(page.getByTestId('sada-place')).toHaveText('Trg bana J. Jelačića');
+    await expect(page.getByTestId('sada-place')).toHaveCount(0);
+    await expect(page.getByTestId('dash-view').getByRole('heading', { name: FIXTURE_STOP.name, exact: true })).toBeVisible();
     await expect(page.getByTestId('day-departures')).not.toHaveAttribute('aria-busy', 'true');
     await expect(page.locator('[data-testid=day-departures] > li.sada-departure').first()).toBeVisible();
 
@@ -58,3 +63,33 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 900 
     expect(app.forbidden).toEqual([]);
   });
 }
+
+test('lagano opens ordered tram and bus stops and a stop board without a map', async ({ page }) => {
+  const urls = watchRequests(page);
+  await installExperienceFixture(page, await experienceSnapshots(), {
+    departures: (stopId, operator, now) => ({
+      stopId, operator, stopName: 'Črnomerec', status: 'live', generatedAt: new Date(now).toISOString(),
+      departures: [{ operator, tripId: 'fixture-trip', routeId: '6', routeName: '6', headsign: 'Sopot', at: new Date(now + 300_000).toISOString() }],
+    }),
+  });
+  await page.goto(fixtureUrl('lagano=1'));
+  await appReady(page);
+  const tab = page.locator('.ki-tab[data-layer=u-pokretu]:visible');
+  if (await tab.count()) await tab.first().click();
+  const search = page.getByTestId('transport-search');
+  await expect(search).toBeVisible();
+  expect(urls.some((url) => ROUTE_STOPS.test(url))).toBe(false);
+  const rows = page.getByTestId('route-stops').getByRole('button');
+  for (const [line, second] of [['6', 'Sveti Duh'], ['109', 'Pliva']]) {
+    await search.fill(line);
+    await page.locator(`[role=option][data-action=select-route][data-id="${line}"]`).click();
+    await expect(rows.nth(0)).toHaveText('Črnomerec');
+    await expect(rows.nth(1)).toHaveText(second);
+  }
+  await rows.first().click();
+  await expect(page.getByTestId('stop-title')).toHaveText('Črnomerec');
+  await expect(page.getByTestId('arrival-rows')).toContainText('Sopot');
+  expect(urls.filter((url) => ROUTE_STOPS.test(url))).toHaveLength(1);
+  expect(urls.filter((url) => FONT_REQUEST.test(url) || NETWORK_ARTEFACT.test(url) || MAP_ASSET.test(url))).toEqual([]);
+  await expect(page.locator('canvas')).toHaveCount(0);
+});

@@ -7,7 +7,8 @@ import { resolve } from 'node:path';
 import type { ModuleSnapshot } from '../../worker/feed/schema';
 import { closureWords } from '../../worker/feed/modules/prometnice';
 import { publicItemKey, type PublicSelection } from '../../app/src/core/contracts';
-import { emptyCity, type CityPath, type Place } from '../../shared/city/types';
+import { emptyCity, type CityPath, type DepartureBoard, type Place } from '../../shared/city/types';
+import { departuresBlock } from '../../app/src/city/next-departures';
 import { createMapModeStore } from '../../app/src/core/map-mode-store';
 import { createBikeLanesStore } from '../../app/src/core/bike-lanes-store';
 import type { PlaceContext } from '../../app/src/city/place';
@@ -160,6 +161,42 @@ beforeEach(() => fakeMedia());
 afterEach(() => {
   document.body.replaceChildren();
   vi.unstubAllGlobals();
+});
+
+describe('optional context independent of camera and selection', () => {
+  it('keeps city-wide mode and a map overview without a default boarding stop', () => {
+    const { maps, last } = fakeMaps({ net: NET });
+    const { context } = ctx({ maps, nearby: null });
+    context.locationSnapshot = { choice: { mode: 'none' }, device: null };
+    context.nowList = () => ({ scope: { kind: 'city' }, html: '<p>Program za danas</p>' });
+    render(context);
+    expect(last().options.stop).toBeNull();
+    expect(last().options.zoom).toBeGreaterThanOrEqual(12.5); // the opening camera must expose vehicle numbers
+    expect(text(q('[data-testid=transport-peek]'))).toBe('Cijeli grad');
+    expect(text(q('[data-testid=transport-detail]'))).toContain('Program za danas');
+    maps.destroy();
+  });
+  it('panning never changes chosen context or creates distance claims from the camera', () => {
+    const { maps, last } = fakeMaps({ net: NET });
+    const { context } = ctx({ maps, selection: { kind: 'place', id: 'museum' }, nearby: null });
+    context.locationSnapshot = { choice: { mode: 'none' }, device: null };
+    context.city = { ...emptyCity(), places: [{ id: 'museum', name: 'Muzej', category: 'culture', sourceId: 'culture', sourceRecord: 'museum', lon: 16.1, lat: 45.85 }] };
+    const setLocation = vi.fn(); context.setLocation = setLocation;
+    render(context); last().options.onUserMove!({ center: [16.1, 45.85], zoom: 15 });
+    expect(setLocation).not.toHaveBeenCalled();
+    expect(text(q('[data-testid=transport-detail]'))).not.toMatch(/\b\d+ m\b/);
+    maps.destroy();
+  });
+  it('offers explicit use-location on a stop without selecting it merely by opening details', () => {
+    const { maps } = fakeMaps({ net: NET });
+    const { context } = ctx({ maps, selection: { kind: 'stop', id: '106_1' } });
+    context.locationSnapshot = { choice: { mode: 'none' }, device: null };
+    const setFixed = vi.fn(); context.locationActions = { setFixed, setNone: vi.fn(), useDevice: vi.fn() };
+    render(context); expect(setFixed).not.toHaveBeenCalled();
+    q<HTMLButtonElement>('[data-action=use-location]').click();
+    expect(setFixed).toHaveBeenCalledWith(expect.objectContaining({ stopId: '106_1', point: expect.objectContaining({ lon: expect.any(Number), lat: expect.any(Number) }) }));
+    maps.destroy();
+  });
 });
 
 describe('the transport workspace', () => {
@@ -335,7 +372,7 @@ describe('the sheet', () => {
     const peek = q<HTMLElement>('[data-testid=transport-peek]');
     // The place's stop (city/place.ts) names the peek's title; the pill is the list's own circle.
     expect(text(peek.querySelector('strong'))).toBe('Trg bana J. Jelačića');
-    expect(text(peek.querySelector('.t-peek-pill'))).toBe('2 km · ~15 min');
+    expect(peek.querySelector('.t-peek-pill')).toBeNull();
     expect(peek.querySelector('.line, .t-peek-count, .t-peek-more, button')).toBeNull();
     expect(text(peek)).not.toMatch(/vozil|zatvaranj/);
     expect(q<HTMLElement>('[data-testid=map-status]').hidden).toBe(true);
@@ -350,7 +387,7 @@ describe('the sheet', () => {
     expect(pending.getAttribute('aria-busy')).toBe('true');
     expect(text(pending)).toBe(createDefaultI18n('hr').t('status.loading'));
     // No place of its own on this context: Trg bana J. Jelačića [O-65], with no circle to print yet.
-    expect(text(q('[data-testid=transport-peek]'))).toBe('Trg bana J. Jelačića');
+    expect(text(q('[data-testid=transport-peek]'))).toBe('Cijeli grad');
     expect(text(q('[data-testid=map-status]'))).toBe('Karta se učitava');
     context.nearby = NEARBY;
     render(context);
@@ -358,7 +395,7 @@ describe('the sheet', () => {
     expect(q('[data-testid=transport-detail] [data-testid=nearby]')).not.toBeNull();
     render(ctx({ maps, nearby: null }).context);
     expect(document.querySelector('[data-testid=nearby], [data-testid=nearby-pending]')).toBeNull();
-    expect(text(q('[data-testid=transport-peek]'))).toBe('Trg bana J. Jelačića');
+    expect(text(q('[data-testid=transport-peek]'))).toBe('Cijeli grad');
   });
 });
 
@@ -373,7 +410,7 @@ describe('the desk pair (round 2, desktop F3 and F7)', () => {
     expect(ws.dataset.idle).toBe('true');
     // The list is still asked for: its circle is the frame the map fits and the pill the peek prints.
     expect(nearby).toHaveBeenCalled();
-    expect(text(q('[data-testid=transport-peek] .t-peek-pill'))).toBe('2 km · ~15 min');
+    expect(q('[data-testid=transport-peek] .t-peek-pill')).toBeNull();
     const input = q<HTMLInputElement>('[data-testid=transport-search]');
     input.value = 'crnomerec';
     input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -386,7 +423,7 @@ describe('the desk pair (round 2, desktop F3 and F7)', () => {
     expect(phone).toBe(ws);
     expect(phone.dataset.idle).toBe('false');
     expect(all('[data-testid=transport-detail] [data-testid=nearby] .nearby-row')).toHaveLength(2);
-    expect(text(q('[data-testid=transport-peek] .t-peek-pill'))).toBe('2 km · ~15 min');
+    expect(q('[data-testid=transport-peek] .t-peek-pill')).toBeNull();
   });
 
   it('a stop chosen from the search with the keyboard leaves the focus on its heading through the next poll, and the scrolling body is a Tab stop', () => {
@@ -521,6 +558,48 @@ describe('the map, the paired screen and the feed', () => {
     expect(q('[data-testid=following-note]')).toBeNull();
     render(context);
     expect(text(q('[data-testid=vehicle-title]'))).toBe('6Tramvaj 6'); // the selection survives the poll
+  });
+
+  it('does not issue navigation on source disappearance and keeps a Back control for that public frame', () => {
+    const { maps } = fakeMaps({ net: NET });
+    const { context, navigate } = ctx({ maps, selection: { kind: 'item', module: 'prometnice', id: publicItemKey('prometnice', 'c1') } });
+    const navigateBack = vi.fn();
+    context.navigationBack = navigateBack;
+    render(context);
+    expect(q('[data-testid=closure-title]')).not.toBeNull();
+    context.snapshots = { ...context.snapshots, prometnice: base('prometnice', []) };
+    render(context);
+    expect(q('[data-testid=closure-title]')).toBeNull();
+    expect(navigate).not.toHaveBeenCalled();
+    expect(navigateBack).not.toHaveBeenCalled();
+    q<HTMLButtonElement>('#t-clear-selection').click();
+    expect(navigateBack).toHaveBeenCalledOnce();
+    maps.destroy();
+  });
+
+  it.each(['map tap', 'history'])('releases a followed vehicle before selecting a different vehicle by %s and does not revive follow on renderer switch', (source) => {
+    const { maps, last } = fakeMaps({ vehicles: VEHICLES, net: NET });
+    const { context } = ctx({ maps });
+    context.mapMode = createMapModeStore(memoryStorage());
+    render(context);
+    const handle = last();
+    const one = { kind: 'vehicle', id: 'vehicle:1' } as const;
+    const other = { kind: 'vehicle', id: 'vehicle:3' } as const;
+    handle.options.onSelect!(one);
+    q<HTMLButtonElement>('#t-follow').click();
+    handle.options.onSelect!(one);
+    expect(q('[data-testid=following-note]')).not.toBeNull();
+    if (source === 'map tap') handle.options.onSelect!(other);
+    else render({ ...context, view: { layer: 'u-pokretu', filters: {}, selection: { kind: 'item', id: publicItemKey('zet-rt', other.id), module: 'zet-rt' } } });
+    expect(handle.follow).toHaveBeenLastCalledWith(null);
+    expect(lastCall(handle.follow)).toBeLessThan(lastCall(handle.select));
+    expect(q('[data-testid=following-note]')).toBeNull();
+    expect(text(q('[data-testid=vehicle-title]'))).toContain('Tramvaj 11');
+    context.mapMode.set('schema');
+    const publicOther = { kind: 'item', id: publicItemKey('zet-rt', other.id), module: 'zet-rt' } as const;
+    render({ ...context, view: { layer: 'u-pokretu', filters: {}, selection: publicOther } });
+    expect(last().options).toMatchObject({ renderer: 'schema', selection: other, follow: null });
+    maps.destroy();
   });
 
   it('a selection the page navigated to is applied once with a fit: a route by id, a closure by public item key; one that names nothing here yields the place’s list', () => {
@@ -907,6 +986,150 @@ describe('third-party text on the Karta sheet (WP4 review)', () => {
   });
 });
 
+it('replaces air details on a new observation, shows failure immediately, and renders retried data in the current language', async () => {
+  const first = '2026-09-11T11:30:00Z';
+  const second = '2026-09-11T12:00:00Z';
+  const calls: string[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (!url.startsWith('/api/city/air?')) return { ok: false };
+    calls.push(url);
+    if (calls.length === 2) return { ok: false };
+    return { ok: true, json: async () => ({ pollutants: calls.length === 1
+      ? [{ name: 'PM10', value: 23.5, index: null }, { name: 'NO2', value: null, index: null }]
+      : [{ name: 'PM10', value: 41.25, index: null, observedAt: '2026-09-11T11:45:00Z' }] }) };
+  }));
+  const maps = createMapSlots(undefined);
+  const { context } = ctx({ maps, lightweight: true, selection: { kind: 'place', id: 'air-1' } });
+  let networkPaused = false;
+  const repaint = () => render({ ...context, networkPaused });
+  const update = (observedAt: string) => {
+    context.city = { ...emptyCity(), live: { schema: 1, generatedAt: new Date(NOW).toISOString(), sources: [{ id: 'air', status: 'live', name: 'Air', url: 'https://example.test/', licence: 'Open', count: 1, fetchedAt: new Date(NOW).toISOString() }], bikes: [], air: [{ id: '1', name: 'Zagreb Centar', lon: 15.97, lat: 45.81, index: 2, observedAt }], consultations: [] } };
+    repaint();
+  };
+  const air = () => q<HTMLElement>('[data-city-air]');
+  update(first);
+  await vi.waitFor(() => expect(text(air())).toContain('Nema podatka'));
+  context.i18n.setLocale('en');
+  repaint();
+  expect(text(air())).toContain('No data');
+  expect(text(air())).toContain('23.5');
+  expect(air().querySelector('time')).toBeNull();
+  expect(calls).toHaveLength(1);
+
+  update(second);
+  expect(text(air())).not.toContain('23.5');
+  const retry = () => q<HTMLButtonElement>('[data-action=retry-air-details]');
+  await vi.waitFor(() => expect(text(retry())).toBe('Try again'));
+  networkPaused = true;
+  repaint();
+  retry().click();
+  expect(calls).toHaveLength(2);
+  networkPaused = false;
+  repaint();
+  await vi.waitFor(() => expect(text(air())).toContain('41.25'));
+  expect(air().querySelector('time')?.dateTime).toBe('2026-09-11T11:45:00Z');
+  expect(q<HTMLTimeElement>('[data-air-index] time').dateTime).toBe(second);
+  expect(calls).toHaveLength(3);
+
+  // Paused networking must not fetch the new observation, but it must not relabel the old data either.
+  networkPaused = true;
+  update('2026-09-11T12:15:00Z');
+  expect(text(air())).not.toContain('41.25');
+  expect(calls).toHaveLength(3);
+  networkPaused = false;
+  repaint();
+  await vi.waitFor(() => expect(calls).toHaveLength(4));
+  maps.destroy();
+});
+
+it('takes each programme on a venue pin to its own event and export actions', () => {
+  const venue: Place = { id: 'culture-test', name: 'Kino Europa', category: 'culture', sourceId: 'culture', sourceRecord: 'europa', lon: 15.97, lat: 45.81 };
+  const sources = [
+    ['dogadanja', 'kulturpunkt', 'Koncert', 'https://kulturpunkt.hr/koncert'],
+    ['kultura-zg', 'kultura-zagreb', 'Film', 'https://kulturazagreb.hr/film'],
+    ['programi', 'kgz', 'Radionica', 'https://kgz.hr/radionica'],
+  ] as const;
+  const snapshots = Object.fromEntries(sources.map(([module, source, title, link], i) => [module, base(module, [{
+    id: 'same-raw-id', module, tier: 'open', kind: 'event', title, link, dateBasis: 'event', at: new Date(NOW + (3 + i) * 3600_000).toISOString(), data: { source, venue: venue.name, precision: 'time' },
+  }])]));
+  const { maps, last } = fakeMaps({ net: NET });
+  const { context } = ctx({ maps, snapshots });
+  context.city = { ...emptyCity(), places: [venue] };
+  render(context);
+  const handle = last();
+  const points = (spy(handle.update).mock.calls.at(-1)?.[0] ?? handle.options.points) as NonNullable<CityMapOptions['points']>;
+  expect(points.find((p) => p.id === venue.id)?.props).toMatchObject({ eventCount: 3 });
+  handle.options.onSelect!({ kind: 'place', id: venue.id });
+  const buttons = all<HTMLButtonElement>('[data-testid=city-detail] .city-event');
+  expect(buttons.map((button) => text(button.querySelector('strong')))).toEqual(['Koncert', 'Film', 'Radionica']);
+  for (const [i, [module, , title, link]] of sources.entries()) {
+    const button = buttons[i]!;
+    expect(button.dataset.layer).toBe('kultura');
+    const selection = JSON.parse(button.dataset.selection!) as PublicSelection;
+    expect(selection).toEqual({ kind: 'item', module, id: publicItemKey(module, 'same-raw-id') });
+    const detail = renderLayer('kultura', { ...context, view: { layer: 'kultura', selection, filters: {} } }).querySelector('[data-testid=event-detail]')!;
+    expect(text(detail.querySelector('h3'))).toBe(title);
+    expect(detail.querySelector('a.link-ext')?.getAttribute('href')).toBe(link);
+    for (const action of ['share-item', 'ics-item']) {
+      expect(detail.querySelector(`[data-action="${action}"][data-module="${module}"][data-item-id="same-raw-id"]`)).not.toBeNull();
+    }
+  }
+  maps.destroy();
+});
+
+describe('ordered route stops without a renderer', () => {
+  const INDEX_URL = '/data/zet-route-stops.json';
+  const INDEX = { version: 1, feedVersion: '000399', stops: { p1: 'Prva', p2: 'Druga', p3: 'Treća' }, routes: { '6': ['p2', 'p1'], '109': ['p3', 'p2'] } };
+  const openRoute = (route: string) => {
+    const search = q<HTMLInputElement>('[data-testid=transport-search]');
+    search.value = route;
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    q<HTMLElement>(`[role=option][data-action=select-route][data-id="${route}"]`).click();
+  };
+
+  it.each([['6', ['Druga', 'Prva'], 'p2'], ['109', ['Treća', 'Druga'], 'p3']] as const)('loads line %s on demand in order and opens its stop board', async (route, names, first) => {
+    const requests: string[] = [];
+    const stops = Object.entries(INDEX.stops).map(([id, name]) => ({ id, name, lon: 15.97, lat: 45.81, routes: [route] }));
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      requests.push(url);
+      const stop = new URL(url, 'https://example.test/').searchParams.get('stop');
+      if (url === INDEX_URL) return { ok: true, json: async () => INDEX };
+      if (url === '/data/stops.json') return { ok: true, json: async () => stops };
+      if (stop) return { ok: true, json: async () => ({ operator: 'zet', stopId: stop, stopName: INDEX.stops[first], status: 'live', generatedAt: new Date(NOW).toISOString(), departures: [{ operator: 'zet', tripId: 'scheduled', routeId: route, routeName: route, headsign: 'Terminal', at: new Date(NOW + 300_000).toISOString() }] }) };
+      throw new Error(`Unexpected resource: ${url}`);
+    }));
+    const { context, navigate } = ctx({ lightweight: true });
+    context.stops = stops;
+    render(context);
+    expect(requests).not.toContain(INDEX_URL);
+    openRoute(route);
+    const rows = () => all<HTMLButtonElement>('[data-testid=route-stops] button');
+    await vi.waitFor(() => expect(rows().map(text)).toEqual(names));
+    rows()[0]!.click();
+    expect(navigate).toHaveBeenLastCalledWith('u-pokretu', { kind: 'stop', id: first }, 'drill');
+    await vi.waitFor(() => expect(text(q('[data-testid=arrival-rows]'))).toContain('Terminal'));
+    expect(requests.filter((url) => url === INDEX_URL)).toHaveLength(1);
+    expect(requests.some((url) => /zet-network|schema|maplibre|\.(?:woff2?|ttf)/i.test(url))).toBe(false);
+  });
+
+  it.each(['failed', 'malformed'])('shows a retry after a %s index and recovers without reopening the route', async (error) => {
+    let attempts = 0;
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url !== INDEX_URL) return { ok: false };
+      if (++attempts === 1) return { ok: error === 'malformed', json: async () => ({ ...INDEX, routes: { '6': ['unknown-stop'] } }) };
+      return { ok: true, json: async () => INDEX };
+    }));
+    render(ctx({ lightweight: true, selection: { kind: 'route', id: '6' } }).context);
+    const retry = () => q<HTMLButtonElement>('[data-action=retry-route-stops]');
+    await vi.waitFor(() => expect(text(retry())).toBe('Pokušaj ponovno'));
+    expect(text(q('[data-testid=route-stops-status]'))).toContain('izvor nedostupan');
+    retry().click();
+    await vi.waitFor(() => expect(all('[data-testid=route-stops] button').map(text)).toEqual(['Druga', 'Prva']));
+    expect(attempts).toBe(2);
+    expect(retry()).toBeNull();
+  });
+});
+
 describe('a stop opens the sheet (WP4 §11, §16.4)', () => {
   it('a stop chosen from the search opens the sheet with no map fit, so its three departures and "Vozni red" are in view; a route lifts it to half with a fit', () => {
     const { maps, last } = fakeMaps({ vehicles: VEHICLES, net: NET });
@@ -931,7 +1154,7 @@ describe('a stop opens the sheet (WP4 §11, §16.4)', () => {
 
 describe('what comes next at a stop', () => {
   const at = (minutes: number): string => new Date(NOW + minutes * 60_000).toISOString();
-  const departure = (tripId: string, routeId: string, headsign: string, minutes: number) =>
+  const departure = (tripId: string, routeId: string, headsign: string, minutes: number): DepartureBoard['departures'][number] =>
     ({ operator: 'zet', tripId, routeId, routeName: routeId, headsign, at: at(minutes) });
 
   /** Every platform of the stop answers with the same three runs: one a tracked
@@ -950,12 +1173,100 @@ describe('what comes next at a stop', () => {
     }));
   }
 
+  const reported = (delaySeconds: number) => ({ ...pin(9, '6', 0, 15.97, 45.81), data: { routeId: '6', routeType: 0, tripId: 'trip-live', delaySeconds } });
+  const withTracked = (delaySeconds: number): ModuleSnapshot => ({ ...ZET, items: [...ZET.items, reported(delaySeconds)] });
+
+  it('open_sheet_uses_new_feed_while_renderer_paused', async () => {
+    stubBoards([]);
+    const { maps, last } = fakeMaps({ vehicles: [...VEHICLES, vehicle('vehicle:9', '6', 0, { tripId: 'trip-live', delaySeconds: 60 })], net: NET });
+    const { context } = ctx({ maps, snapshots: { 'zet-rt': withTracked(60) } });
+    render(context);
+    const input = q<HTMLInputElement>('[data-testid=transport-search]');
+    input.value = 'crnomerec';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    q<HTMLElement>('[role=option][data-action=select-stop]').click();
+    const lead = () => q<HTMLElement>('[data-testid=arrival-rows] li');
+    await vi.waitFor(() => expect(text(lead())).toContain('za 5 min'));
+    expect(last().pause).toHaveBeenCalledTimes(1);
+
+    context.snapshots = { 'zet-rt': withTracked(180) };
+    render(context);
+    expect(last().resume).not.toHaveBeenCalled();
+    expect(lead().dataset.live).toBe('true');
+    expect(text(lead())).toContain('za 7 min');
+  });
+
+  it('uses the current feed path rather than a paused renderer for a tracked depot row', async () => {
+    const viaPath = NET.paths.findIndex((path, i) => path.route === '17' && NET.stopsOnPath(i).at(-1)?.stop.name === 'Ljubljanica'
+      && NET.stopsOnPath(i).some(({ stop }) => stop.name === 'Vodnikova'));
+    const mainPath = NET.paths.findIndex((path) => path.route === '17' && path.shape !== null && NET.routes.get('17')?.main?.includes(path.shape));
+    const observed = (path: number): ModuleSnapshot => ({ ...ZET, sourceUpdatedAt: at(0), items: [{
+      ...pin(9, '17', 0, 15.97, 45.81), at: at(0), data: { routeId: '17', tripId: 'pull-in', headsign: 'Spr. Trešnj.' },
+      motion: { path: NET.paths[path]!.id, network: NET.graphHash, plan: [[0, 1]] },
+    }] });
+    const { maps, last } = fakeMaps({ net: NET, vehicles: [vehicle('vehicle:9', '17', 0, { path: viaPath, tripId: 'pull-in' })] });
+    const { context } = ctx({ maps, snapshots: { 'zet-rt': observed(viaPath) } });
+    const platform = NET.stops.find((stop) => stop.name === 'Vodnikova')!.id;
+    const held: DepartureBoard = { operator: 'zet', stopId: platform, stopName: 'Vodnikova', status: 'live', generatedAt: at(0), departures: [departure('pull-in', '17', 'Spr. Trešnj.', 4)] };
+    context.boards = { ensure: vi.fn(), get: (_op, id) => id === platform ? held : undefined, destroy: vi.fn() };
+    render(context);
+    const search = q<HTMLInputElement>('[data-testid=transport-search]');
+    search.value = 'vodnikova';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    q<HTMLElement>('[role=option][data-action=select-stop]').click();
+    const lead = () => q<HTMLElement>('[data-testid=arrival-rows] li');
+    expect(last().pause).toHaveBeenCalledTimes(1);
+    expect(text(lead())).toContain('preko stajališta Tehnički muzej');
+    context.snapshots = { 'zet-rt': observed(mainPath) };
+    render(context);
+    expect(lead().dataset.live).toBe('true');
+    expect(lead().querySelector('.sada-via')).toBeNull();
+    expect(last().resume).not.toHaveBeenCalled();
+    maps.destroy();
+  });
+
+  it('same_board_same_answer_without_map', () => {
+    const stop = { id: '106_1', name: 'Trg bana J. Jelačića', lon: 15.977, lat: 45.813, routes: ['6'] };
+    const other = { ...stop, id: '106_2' };
+    const releaseId = '000398-0123456789abcdef';
+    const serviceDate = '2026-09-11';
+    const call = (tripId: string, minutes: number) => ({ ...departure(tripId, '6', 'Sopot', minutes), serviceDate, stopSequence: 12 });
+    const board: DepartureBoard = { operator: 'zet', stopId: stop.id, stopName: stop.name, status: 'live', generatedAt: at(0), releaseId, departures: [call('trip-live', 4), call('other-release', 8), call('other-day', 9), call('cancelled', 11), call('old-fix', 12), call('other-platform', 13), call('other-call', 15), call('unmatched-trip', 17)] };
+    const fix = (id: number, tripId: string, data = {}, stamp = at(0)) => ({
+      ...pin(id, '6', 0, 15.97, 45.81), at: stamp,
+      data: { routeId: '6', tripId, releaseId, serviceDate, delaySeconds: 60, nextStopId: other.id, nextStopSequence: 12, nextStopEtaSec: Date.parse(at(6)) / 1000, ...data },
+    });
+    const snapshot: ModuleSnapshot = {
+      ...ZET, sourceUpdatedAt: at(0), sources: { zet: { status: 'live', itemCount: 7, noServiceTrips: ['cancelled'] } },
+      items: [fix(9, 'trip-live'), fix(10, 'other-release', { releaseId: 'older' }), fix(11, 'other-day', { serviceDate: '2026-09-10' }), fix(12, 'old-fix', {}, at(-5)), fix(13, 'other-platform', { nextStopId: 'elsewhere' }), fix(14, 'other-call', { nextStopSequence: 13 }), fix(15, 'not-on-board')],
+    };
+    const rows = (host: ParentNode, selector: string) => [...host.querySelectorAll<HTMLElement>(`${selector} > li[data-live]`)].map((row) => [row.dataset.live, row.dataset.live === 'true' && row.querySelector('.t-eta')?.textContent]);
+    const expected = [['true', 'za 6 min'], ['false', false], ['false', false], ['false', false], ['true', '14:46'], ['true', '14:48'], ['false', false]];
+    for (const renderer of ['map', 'schema', null] as const) {
+      const maps = renderer ? fakeMaps({ vehicles: VEHICLES, net: NET }).maps : undefined;
+      const { context } = ctx({ maps, lightweight: !renderer, stop, selection: { kind: 'stop', id: stop.id }, snapshots: { 'zet-rt': snapshot } });
+      context.stops = [stop, other];
+      context.boards = { ensure: vi.fn(), get: (_op, id) => id === stop.id ? board : undefined, destroy: vi.fn() };
+      if (renderer) {
+        context.mapMode = createMapModeStore(memoryStorage());
+        context.mapMode.set(renderer);
+      }
+      const section = render(context);
+      expect(rows(section, '[data-testid=arrival-rows]'), renderer ?? 'map-free').toEqual(expected.slice(0, 3));
+      expect(all('[data-testid=timetable-rows] li[data-live]')).toHaveLength(4);
+      const sada = document.createElement('div');
+      sada.innerHTML = departuresBlock(context, context.place!, { rows: 12 });
+      expect(rows(sada, '[data-testid=day-departures]')).toEqual(expected);
+      maps?.destroy();
+    }
+  });
+
   it('asks every platform once, merges the boards with the live fleet and puts the list above everything else in the sheet', async () => {
     const asked: string[] = [];
     stubBoards(asked);
     const tracked = vehicle('vehicle:9', '6', 0, { tripId: 'trip-live', delaySeconds: 60 });
     const { maps } = fakeMaps({ vehicles: [...VEHICLES, tracked], net: NET });
-    const { context } = ctx({ maps });
+    const { context } = ctx({ maps, snapshots: { 'zet-rt': withTracked(60) } });
     render(context);
     const input = q<HTMLInputElement>('[data-testid=transport-search]');
     input.value = 'crnomerec';
@@ -1033,7 +1344,8 @@ describe('what comes next at a stop', () => {
       render(context);
       return q<HTMLElement>('[data-testid=stop-arrivals]');
     };
-    const feed = { 'zet-rt': ZET, prometnice: PROMETNICE, dogadanja: DOGADANJA };
+    const liveSnapshot = withTracked(60);
+    const feed = { 'zet-rt': liveSnapshot, prometnice: PROMETNICE, dogadanja: DOGADANJA };
     // Live feed, the vehicle carries the first trip: the live dot and its countdown.
     const live = open(feed);
     const first = live.querySelector<HTMLElement>('[data-testid=arrival-rows] li')!;

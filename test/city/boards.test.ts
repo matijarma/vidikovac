@@ -155,6 +155,56 @@ describe('an answer with nothing due never replaces a board with rows still due 
 });
 
 describe('createBoardCache', () => {
+  it('suspends and aborts in-flight boards without letting an obsolete answer replace a resumed board', async () => {
+    vi.useFakeTimers({ now: NOW });
+    const pending: { signal: AbortSignal | null | undefined; release: (response: Response) => void }[] = [];
+    const cache = createBoardCache({ now: Date.now, ttlMs: 1_000, fetchImpl: (_url, init) => new Promise(release => {
+      pending.push({ signal: init?.signal, release });
+    }) });
+    const changed = vi.fn();
+    cache.ensure('zet', ['1'], changed);
+    pending[0]!.release(Response.json(board('1')));
+    await vi.advanceTimersByTimeAsync(1_000);
+    cache.ensure('zet', ['1'], changed);
+    cache.pause?.(true);
+    expect(pending[1]!.signal?.aborted).toBe(true);
+    expect(cache.get('zet', '1')?.stopName).toBe('Stop 1');
+    cache.ensure('zet', ['1'], changed);
+    expect(pending).toHaveLength(2);
+    cache.pause?.(false);
+    cache.ensure('zet', ['1'], changed);
+    expect(pending).toHaveLength(3);
+    pending[2]!.release(Response.json({ ...board('1'), stopName: 'Resumed' }));
+    pending[1]!.release(Response.json({ ...board('1'), stopName: 'Obsolete' }));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(cache.get('zet', '1')?.stopName).toBe('Resumed');
+    expect(changed).toHaveBeenCalledTimes(2);
+    cache.ensure('zet', ['1'], changed);
+    cache.destroy();
+    expect(pending[3]!.signal?.aborted).toBe(true);
+    pending[3]!.release(Response.json(board('1')));
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(changed).toHaveBeenCalledTimes(2);
+  });
+
+  it('honors a per-platform Retry-After across a pause without delaying another platform', async () => {
+    vi.useFakeTimers({ now: NOW });
+    const fetchImpl = vi.fn(async (url: RequestInfo | URL) => String(url) === '/api/city/departures?operator=zet&stop=1'
+      ? new Response(null, { status: 429, headers: { 'retry-after': '60' } }) : Response.json(board('2')));
+    const cache = createBoardCache({ now: Date.now, fetchImpl });
+    cache.ensure('zet', ['1']);
+    await vi.advanceTimersByTimeAsync(DOWN_RETRY_MS);
+    cache.pause?.(true);
+    await vi.advanceTimersByTimeAsync(60_000 - DOWN_RETRY_MS - 1);
+    cache.pause?.(false);
+    cache.ensure('zet', ['1', '2']);
+    expect(fetchImpl.mock.calls.map(([request]) => request)).toEqual([url('1'), url('2')]);
+    await vi.advanceTimersByTimeAsync(1);
+    cache.ensure('zet', ['1']);
+    expect(fetchImpl.mock.calls.map(([request]) => request)).toEqual([url('1'), url('2'), url('1')]);
+    cache.destroy();
+  });
+
   it('fetches each platform once, answers from memory inside the TTL and refetches after it', async () => {
     const f = fakeFetch();
     let clock = NOW;

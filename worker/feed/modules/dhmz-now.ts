@@ -1,8 +1,9 @@
+import { weatherObservationState } from '../../../shared/city/weather-freshness';
 import type { FetchContext } from '../schema';
 import type { FeedPayload } from '../payload';
 import { compactData } from '../payload';
 import { parseXml, xmlArray, xmlText } from '../xml';
-import { zagrebIso } from '../time';
+import { isCalendarDate, zagrebIso } from '../time';
 
 // hrvatska1_n.xml holds one <Grad> per station for the latest term. The term is
 // Zagreb local time with no offset, and values are padded (` 15.2`) or flagged
@@ -43,12 +44,15 @@ export function parseDhmzNow(xml: string): FeedPayload {
   const city = xmlArray(doc.Hrvatska?.Grad).find((entry) => xmlText(entry.GradIme) === ZAGREB_STATION);
   if (!city) return { items: [] };
 
-  const [day, month, year] = xmlText(doc.Hrvatska?.DatumTermin?.Datum).split('.').map(Number);
-  const term = Number(xmlText(doc.Hrvatska?.DatumTermin?.Termin));
-  const at =
-    Number.isFinite(year) && Number.isFinite(month) && Number.isFinite(day) && Number.isFinite(term)
-      ? zagrebIso(year, month, day, term)
-      : undefined;
+  const date = /^(\d{1,2})\.(\d{1,2})\.(\d{4})\.?$/.exec(xmlText(doc.Hrvatska?.DatumTermin?.Datum));
+  const day = Number(date?.[1]);
+  const month = Number(date?.[2]);
+  const year = Number(date?.[3]);
+  const termText = xmlText(doc.Hrvatska?.DatumTermin?.Termin);
+  const term = Number(termText);
+  const at = isCalendarDate({ year, month, day }) && /^\d{1,2}$/.test(termText) && term <= 24
+    ? zagrebIso(year, month, day, term)
+    : undefined;
 
   const temp = num(city.Podatci?.Temp);
   const humidity = num(city.Podatci?.Vlaga);
@@ -86,5 +90,9 @@ export function parseDhmzNow(xml: string): FeedPayload {
 
 export async function fetchDhmzNow(ctx: FetchContext): Promise<FeedPayload> {
   const response = await ctx.fetch(DHMZ_NOW_URL);
-  return parseDhmzNow(await response.text());
+  const payload = parseDhmzNow(await response.text());
+  if (payload.items.length === 0 || weatherObservationState(payload.sourceUpdatedAt, ctx.now().getTime()) !== 'fresh') {
+    throw new Error('dhmz-now-observation-unavailable');
+  }
+  return payload;
 }

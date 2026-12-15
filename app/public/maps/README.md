@@ -14,5 +14,5 @@ Extraction:
 
     pmtiles extract https://build.protomaps.com/20260912.pmtiles zagreb-v1.pmtiles --bbox=15.70,45.50,16.30,46.02 --maxzoom=14
 
-The immutable archive key is `zagreb-v1.pmtiles` in the private `vidikovac-maps`
-bucket. No underlying dataset is relabelled under the Croatian Open Licence.
+The immutable archive key is `zagreb-v1.pmtiles` in the private `kajima-maps`
+bucket (`MAPS` in the current `wrangler.jsonc`). No underlying dataset is relabelled under the Croatian Open Licence.

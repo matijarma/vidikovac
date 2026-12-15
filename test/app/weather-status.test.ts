@@ -36,6 +36,16 @@ describe('weatherStatus', () => {
     expect(weatherStatus(hr, { 'dhmz-now': observation({ temp: -0.6, weather: 'oblačno' }) }, NOW)?.tempShort).toBe('−1 °C');
     expect(weatherStatus(en, { 'dhmz-now': warm }, NOW)).toMatchObject({ temp: '21.4 °C', aria: 'vedro, 21.4 °C, sunset 19:16' });
   });
+  it('ages the observation while open even if a recent fetch still claims live', () => {
+    const recentFetch = { ...CLEAR, fetchedAt: '2026-09-11T15:00:00Z' };
+    expect(weatherStatus(hr, { 'dhmz-now': recentFetch }, Date.parse('2026-09-11T14:59:59.999Z'))?.stale).toBe(false);
+    expect(weatherStatus(hr, { 'dhmz-now': recentFetch }, Date.parse('2026-09-11T15:00:00Z'))).toMatchObject({ stale: true });
+    expect(weatherStatus(hr, { 'dhmz-now': recentFetch }, Date.parse('2026-09-11T15:00:00Z'))?.aria).toContain('14:00');
+  });
+  it.each([undefined, 'invalid', '0', '2026-02-30T12:00:00Z', '2026-09-12T12:00:00Z'])('does not claim current conditions from invalid observation time %s', at => {
+    const unknown = { ...CLEAR, items: [{ ...CLEAR.items[0], at }] };
+    expect(weatherStatus(hr, { 'dhmz-now': unknown }, NOW)).toBeNull();
+  });
   it('marks a stale copy and says since when, in the same word the status badge uses', () => {
     const stale = observation({ temp: 21, weather: 'vedro' }, { status: 'stale', staleSince: '2026-09-11T12:00:00Z' });
     expect(weatherStatus(hr, { 'dhmz-now': stale }, NOW)).toMatchObject({ stale: true, temp: '21 °C', aria: 'vedro, 21 °C, zalazak 19:16, zastarjelo od 14:00' });
@@ -56,9 +66,12 @@ describe('weatherStatus', () => {
     expect(weatherStatus(hr, { 'dhmz-now': observation({ temp: 19, weather: 'lahor' }) }, NOW)).toMatchObject({ icon: null, condition: 'lahor', aria: 'lahor, 19 °C, zalazak 19:16' });
   });
   it('takes the Zagreb calendar day for the sunset, not the UTC one: after a Zagreb midnight it is already the new day’s', () => {
-    const afterMidnight = Date.parse('2026-09-11T22:30:00Z'); // 00:30 on 12. 9. in Zagreb
-    expect(weatherStatus(hr, { 'dhmz-now': CLEAR }, afterMidnight)?.sunset).toBe('19:15');
-    expect(weatherStatus(hr, { 'dhmz-now': CLEAR }, Date.parse('2026-01-15T07:05:00Z'))?.sunset).toBe('16:36');
+    const atSunset = (now: string, observed: string) => weatherStatus(hr, {
+      'dhmz-now': { ...CLEAR, items: [{ ...CLEAR.items[0]!, at: observed }] },
+    }, Date.parse(now))?.sunset;
+    // 00:30 on 12. 9. in Zagreb, with an observation from the previous day.
+    expect(atSunset('2026-09-11T22:30:00Z', '2026-09-11T21:00:00Z')).toBe('19:15');
+    expect(atSunset('2026-01-15T07:05:00Z', '2026-01-15T07:00:00Z')).toBe('16:36');
   });
 });
 

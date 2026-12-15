@@ -8,9 +8,14 @@ export interface FeedStoreState {
   paused: boolean;
 }
 
+export interface FeedRequestOptions {
+  signal: AbortSignal;
+  onRetryAfter(deadline: number): void;
+}
+
 export interface FeedStoreDeps {
   /** The public data API (api.ts fetchData): no token, no session. */
-  fetchData: (id: ModuleId) => Promise<ModuleSnapshot>;
+  fetchData: (id: ModuleId, options: FeedRequestOptions) => Promise<ModuleSnapshot>;
   now?: () => number;
 }
 
@@ -18,7 +23,8 @@ export interface FeedStore {
   snapshot(): FeedStoreState;
   subscribe(listener: (state: FeedStoreState) => void): () => void;
   setModules(ids: readonly ModuleId[]): void;
-  refresh(ids?: readonly ModuleId[]): Promise<void>;
+  /** True when at least one request was started; false when paused, coalesced or deferred. */
+  refresh(ids?: readonly ModuleId[]): Promise<boolean>;
   ingest(snapshots: readonly ModuleSnapshot[]): void;
   pause(value: boolean): void;
   destroy(): void;
@@ -30,8 +36,15 @@ export function createFeedStore(deps: FeedStoreDeps): FeedStore {
   let state: FeedStoreState = { snapshots: {}, errors: {}, loading: new Set(), paused: false };
   let modules: readonly ModuleId[] = [];
   let disposed = false;
-  let epoch = 0;
-  const pending = new Map<ModuleId, number>();
+  let epoch = new AbortController();
+  const pending = new Set<ModuleId>();
+  const retryAt = new Map<ModuleId, number>();
+  const invalidate = () => {
+    const previous = epoch;
+    epoch = new AbortController();
+    pending.clear();
+    previous.abort();
+  };
   const listeners = new Set<(state: FeedStoreState) => void>();
   const emit = () => { if (!disposed) for (const listener of listeners) listener(state); };
   return {
@@ -39,23 +52,31 @@ export function createFeedStore(deps: FeedStoreDeps): FeedStore {
     subscribe(listener) { listeners.add(listener); listener(state); return () => { listeners.delete(listener); }; },
     setModules(ids) { modules = [...new Set(ids)]; },
     async refresh(ids = modules) {
-      if (disposed || state.paused) return;
+      if (disposed || state.paused) return false;
       const generation = epoch;
-      const wanted = [...new Set(ids)].filter((id) => !pending.has(id));
-      if (!wanted.length) return;
-      wanted.forEach((id) => pending.set(id, generation));
-      state = { ...state, loading: new Set(pending.keys()) };
+      const at = now();
+      const current = () => !disposed && epoch === generation && !state.paused;
+      const wanted = [...new Set(ids)].filter((id) => !pending.has(id) && at >= (retryAt.get(id) ?? -Infinity));
+      if (!wanted.length) return false;
+      wanted.forEach((id) => pending.add(id));
+      state = { ...state, loading: new Set(pending) };
       emit();
       await Promise.all(wanted.map(async (id) => {
+        if (!current()) return;
         try {
-          const snapshot = await deps.fetchData(id);
-          if (disposed || epoch !== generation || state.paused) return;
+          const snapshot = await deps.fetchData(id, {
+            signal: generation.signal,
+            onRetryAfter(deadline) {
+              if (current() && Number.isFinite(deadline)) retryAt.set(id, deadline);
+            },
+          });
+          if (!current()) return;
           if (snapshot.module !== id || !Array.isArray(snapshot.items)) throw new Error('invalid-snapshot');
           const errors = { ...state.errors };
           delete errors[id];
           state = { ...state, snapshots: { ...state.snapshots, [id]: snapshot }, errors };
         } catch (error) {
-          if (disposed || epoch !== generation || state.paused) return;
+          if (!current()) return;
           const previous = state.snapshots[id];
           const snapshots = { ...state.snapshots };
           if (previous) snapshots[id] = {
@@ -71,13 +92,14 @@ export function createFeedStore(deps: FeedStoreDeps): FeedStore {
           };
           state = { ...state, snapshots, errors: { ...state.errors, [id]: error instanceof Error ? error.message : 'request-failed' } };
         } finally {
-          if (pending.get(id) === generation) {
+          if (current()) {
             pending.delete(id);
-            state = { ...state, loading: new Set(pending.keys()) };
+            state = { ...state, loading: new Set(pending) };
             emit();
           }
         }
       }));
+      return true;
     },
     ingest(values) {
       if (disposed || state.paused) return;
@@ -88,12 +110,17 @@ export function createFeedStore(deps: FeedStoreDeps): FeedStore {
       emit();
     },
     pause(value) {
-      if (state.paused === value) return;
-      epoch++;
-      pending.clear();
+      if (disposed || state.paused === value) return;
       state = { ...state, paused: value, loading: new Set() };
+      invalidate();
       emit();
     },
-    destroy() { disposed = true; epoch++; listeners.clear(); },
+    destroy() {
+      if (disposed) return;
+      disposed = true;
+      listeners.clear();
+      state = { ...state, loading: new Set() };
+      invalidate();
+    },
   };
 }

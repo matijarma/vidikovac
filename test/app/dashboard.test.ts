@@ -11,6 +11,8 @@ import { createDefaultI18n } from '../../app/src/i18n/create-default-i18n';
 import hr from '../../app/src/i18n/hr.json';
 import { LAYER_STORAGE_KEY, mountDashboard, type DashboardDeps } from '../../app/src/dashboard';
 import { POLL_FALLBACK_MS } from '../../app/src/motion/loop';
+import { createCityStore } from '../../app/src/core/city-store';
+import { emptyCity, type DepartureBoard } from '../../shared/city/types';
 import { createThemeController, THEME_PREFERENCES, type ThemePreference } from '../../app/src/ui/theme';
 import { SAVED_STORAGE_KEY } from '../../app/src/core/saved-store';
 import { createCityMap, type CityMapOptions } from '../../app/src/map/city-map';
@@ -47,6 +49,9 @@ const snapshotOf = (module: ModuleId): ModuleSnapshot => FIXTURE[module] ?? base
 
 /** Trg bana J. Jelačića's platform (DEFAULT_PLACE_STOP_ID): with it in the catalogue, the default place boards it. */
 const TRG: ScreenStop = { id: '106_1', name: 'Trg bana J. Jelačića', lon: 15.9773, lat: 45.8131, routes: ['6', '11', '12'] };
+function fixedContext(stop: ScreenStop = TRG): void {
+  localStorage.setItem('kajima:location:v1', JSON.stringify({ version: 1, migrationComplete: true, choice: { mode: 'fixed', point: { lon: stop.lon, lat: stop.lat }, label: stop.name, stopId: stop.id } }));
+}
 
 /** The stop catalogue answers `list` from now until the next test (this file's loadStops answers an empty one). */
 function catalogue(list: readonly ScreenStop[]): void {
@@ -124,6 +129,58 @@ beforeEach(() => {
 // so every draw here is the finished one and no late repaint lands inside another test.
 beforeAll(async () => { expect(await loadSadaFeed()).not.toBeNull(); });
 
+describe('shared optional location', () => {
+  it('starts city-wide without requesting GPS and exposes one control on Sada, Karta and Još', async () => {
+    const watchPosition = vi.fn();
+    const { root, handle } = mount({ lightweight: true, deps: { geolocation: { watchPosition, clearWatch: vi.fn() } } });
+    try {
+      await flush(); expect(watchPosition).not.toHaveBeenCalled();
+      expect(root.querySelector('[data-testid=day-departures]')).toBeNull();
+      for (const layer of ['grad-sada', 'u-pokretu'] as const) {
+        handle.selectLayer(layer); await flush(); click(root, '[data-action=location]');
+        expect(document.querySelector('dialog.location-sheet[open]')).not.toBeNull();
+        click(document, '[data-dialog-close]');
+      }
+      click(root, '[data-testid=tab-more]'); click(root, '[data-action=location]');
+      expect(document.querySelector('dialog.location-sheet[open]')).not.toBeNull();
+      expect(watchPosition).not.toHaveBeenCalled();
+    } finally { handle.destroy(); }
+  });
+  it('ages device evidence in an open sheet on the shared render-only clock', async () => {
+    let now = NOW;
+    let success!: PositionCallback;
+    const { root, handle, ticks, fetchData } = mount({ lightweight: true, now: () => now, deps: {
+      geolocation: { watchPosition: callback => { success = callback; return 1; }, clearWatch: vi.fn() },
+    } });
+    try {
+      await flush(); click(root, '[data-action=location]'); click(document, '[data-location-action=device]');
+      success({ coords: { longitude: TRG.lon, latitude: TRG.lat, accuracy: 10 }, timestamp: now } as GeolocationPosition);
+      await flush(); click(root, '[data-action=location]');
+      const evidence = () => document.querySelector('[data-location-evidence]')?.textContent;
+      expect(evidence()).toContain('0 s');
+      fetchData.mockClear(); now += 15_000;
+      ticks.find(t => !t.cleared && t.ms === 15_000)!.fn(); await flush();
+      expect(evidence()).toContain('15 s'); expect(fetchData).not.toHaveBeenCalled();
+    } finally { handle.destroy(); }
+  });
+
+  it('applies exact map-free context locally and removes boarding when cleared', async () => {
+    catalogue([TRG]);
+    const ensure = vi.fn();
+    const { root, handle } = mount({ lightweight: true, deps: { createBoards: () => ({ get: () => undefined, ensure, destroy: vi.fn() }) } });
+    try {
+      await flush(); expect(ensure).not.toHaveBeenCalled(); click(root, '[data-action=location]'); click(document, '[data-location-action=fixed]');
+      const fill = (key: string, value: string) => { const field = document.querySelector<HTMLInputElement>(`[data-location-field=${key}]`)!; field.value = value; field.dispatchEvent(new Event('input', { bubbles: true })); };
+      fill('lat', '45.8131234567'); fill('lon', '15.9772345678');
+      document.querySelector('dialog form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); await flush();
+      expect(JSON.parse(localStorage.getItem('kajima:location:v1')!).choice.point).toEqual({ lat: 45.8131234567, lon: 15.9772345678 });
+      expect(ensure).toHaveBeenCalled(); expect(root.querySelector('[data-testid=day-departures]')).not.toBeNull();
+      click(root, '[data-action=location]'); click(document, '[data-location-action=none]'); await flush();
+      expect(root.querySelector('[data-testid=day-departures]')).toBeNull();
+    } finally { handle.destroy(); }
+  });
+});
+
 describe('the app without a session (rework 2026-12)', () => {
   it('has no session dependency: it mounts, paints Sada and polls with nothing but the page\'s own deps', async () => {
     expectTypeOf<DashboardDeps>().not.toHaveProperty('session');
@@ -137,9 +194,9 @@ describe('the app without a session (rework 2026-12)', () => {
     });
     try {
       await flush();
-      expect(root.querySelector('[data-testid=sada-place]')?.textContent).toBe('Trg bana J. Jelačića');
-      expect(fetchData).toHaveBeenCalledWith('dhmz-now');
-      expect(fetchData.mock.calls.every((call) => call.length === 1)).toBe(true);
+      expect(root.querySelector('#layer-title-grad-sada')?.textContent).toBe('Sada');
+      expect(fetchData).toHaveBeenCalledWith('dhmz-now', expect.objectContaining({ signal: expect.any(AbortSignal) }));
+      expect(fetchData.mock.calls.every(([module]) => typeof module === 'string')).toBe(true);
     } finally { handle.destroy(); }
   });
 
@@ -257,17 +314,16 @@ describe('the stop catalogue failing (WP4)', () => {
     try {
       const { root, tick } = mount();
       await flush();
-      const list = root.querySelector('[data-testid=day-departures]')!;
-      expect(list.hasAttribute('aria-busy')).toBe(false);
-      expect(text(list)).toBe('Vozni red trenutačno nije dostupan.');
+      expect(root.querySelector('[data-testid=day-departures]')).toBeNull(); // no chosen origin, not an unavailable default board
       for (let i = 0; i < 5; i += 1) { tick(); await flush(); }
       expect(load).toHaveBeenCalledTimes(3);
-      expect(root.querySelector('[data-testid=day-departures]')?.hasAttribute('aria-busy')).toBe(false);
+      expect(root.querySelector('[data-testid=day-departures]')).toBeNull();
     } finally {
       load.mockImplementation(async () => []);
     }
   });
-  it('a retry that answers boards Trg bana J. Jelačića again', async () => {
+  it('a retry that answers can board an explicitly chosen stop', async () => {
+    fixedContext();
     const load = vi.mocked((await import('../../app/src/core/screens')).loadStops);
     load.mockClear();
     load.mockImplementationOnce(async () => { throw new Error('stops-unavailable'); }).mockImplementationOnce(async () => [TRG]);
@@ -333,7 +389,7 @@ describe('shell and navigation', () => {
     expect(text(root.querySelector('[data-testid=dir-kultura] .row-sub'))).toMatch(/događanj/);
     expect(root.querySelector('[data-testid=tab-more]')?.getAttribute('aria-expanded')).toBe('true');
     // Every personal setting, in the owner's order (no theme controller in this mount: no theme row).
-    expect(settingsKeys(root)).toEqual(['language', 'notify', 'bike-lanes', 'refresh']);
+    expect(settingsKeys(root)).toEqual(['language', 'bike-lanes', 'refresh']);
     click(root, '[data-testid=dir-zrak-i-nebo]');
     expect(root.querySelector('#layer-zrak-i-nebo')).not.toBeNull();
     expect(text(root.querySelector('[data-testid=tab-more]'))).toBe('Vrijeme');
@@ -349,22 +405,24 @@ describe('shell and navigation', () => {
       expect(root.querySelector('#layer-directory'), `wide=${wide}`).not.toBeNull();
       expect(root.querySelector('[data-testid=dir-session]')).toBeNull();
       expect(root.querySelector('[data-testid=dir-countdown]')).toBeNull();
-      expect(settingsKeys(root)).toEqual(['language', 'notify', 'bike-lanes', 'refresh']);
+      expect(settingsKeys(root)).toEqual(['language', 'bike-lanes', 'refresh']);
       expect(root.querySelector('[data-testid=dir-sigurnost]')).toBeNull();
       expect([...root.querySelectorAll('.dir-pages a')].map((a) => a.getAttribute('href'))).toEqual(['/o-aplikaciji/', '/izvori/', '/privatnost/', '/pristupacnost/']);
       expect(root.querySelector('a[href="/hitno"]')).toBeNull();
       handle.destroy();
     }
   });
-  it('carries the notify row the Kvart panel used to be the only way to reach the bell through; its action opens the same sheet', () => {
-    const { root } = mount();
-    click(root, '[data-testid=tab-more]');
-    // One of the family: the setting's name as the title, its state as the sub-line; the note stays in the sheet it opens.
-    expect(text(root.querySelector('[data-testid=dir-notify] .row-title'))).toBe('Isticanje u aplikaciji');
-    expect(text(root.querySelector('[data-testid=dir-notify] .row-sub'))).toBe('Isključeno');
-    expect(root.querySelector('[data-testid=dir-notify]')?.getAttribute('aria-haspopup')).toBe('dialog');
-    click(root, '[data-testid=dir-notify]');
-    expect(document.querySelector('[data-testid=notify-sheet]')).not.toBeNull();
+  it('offers no in-app-highlights control even when old preferences exist', () => {
+    const legacy = '{"works":true}';
+    localStorage.setItem('kajima:notify:v1', legacy);
+    const { root, handle } = mount();
+    try {
+      click(root, '[data-testid=tab-more]');
+      expect(root.querySelector('[data-testid=dir-notify]')).toBeNull();
+      expect(root.querySelector('[data-action=notify]')).toBeNull();
+      expect(document.querySelector('[data-testid=notify-sheet]')).toBeNull();
+      expect(localStorage.getItem('kajima:notify:v1')).toBe(legacy);
+    } finally { handle.destroy(); }
   });
   it('remembers the last layer for the next visit in the tab and ignores an invalid stored value (R-60)', () => {
     const first = mount();
@@ -386,6 +444,33 @@ describe('shell and navigation', () => {
     expect(JSON.parse(localStorage.getItem(SAVED_STORAGE_KEY) ?? 'null')).toEqual([{ kind: 'route', id: '6' }]);
     click(root, '[data-testid=probe-unsave]');
     expect(JSON.parse(localStorage.getItem(SAVED_STORAGE_KEY) ?? 'null')).toEqual([]);
+  });
+  it.each([
+    ['hr', 'Možeš spremiti najviše 12 stavki. Ukloni jednu da spremiš novu.'],
+    ['en', 'You can save up to 12 items. Remove one to save another.'],
+  ] as const)('announces only a new save over the limit in %s, without changing the current place', async (locale, message) => {
+    const held = Array.from({ length: 12 }, (_, i) => ({ kind: 'route', id: String(i) }));
+    localStorage.setItem(SAVED_STORAGE_KEY, JSON.stringify(held));
+    const { root, handle } = mount({ lightweight: true, deps: { i18n: createDefaultI18n(locale) } });
+    try {
+      await flush();
+      const shell = root.querySelector<HTMLElement>('.ki')!;
+      const place = text(root.querySelector('[data-testid=sada-place]'));
+      shell.insertAdjacentHTML('beforeend', '<button data-action="save" data-kind="route" data-id="1" data-testid="probe-duplicate"></button><button data-action="city-save" data-id="new-place" data-testid="probe-new-place"></button><button data-action="save" data-kind="stop" data-id="new-stop" data-testid="probe-new-stop"></button><button data-action="unsave" data-kind="route" data-id="1" data-testid="probe-remove"></button>');
+      const feedback = () => text(root.querySelector('[data-testid=announce-polite]'));
+      click(root, '[data-testid=probe-duplicate]');
+      expect(feedback()).toBe('');
+      click(root, '[data-testid=probe-new-stop]');
+      expect(feedback()).toBe(message);
+      click(root, '[data-testid=probe-new-place]');
+      expect(feedback()).toBe(message);
+      expect(JSON.parse(localStorage.getItem(SAVED_STORAGE_KEY)!)).toEqual(held);
+      click(root, '[data-testid=probe-remove]');
+      click(root, '[data-testid=probe-new-place]');
+      expect(feedback()).toBe('');
+      expect(JSON.parse(localStorage.getItem(SAVED_STORAGE_KEY)!)).toContainEqual({ kind: 'place', id: 'new-place' });
+      expect(text(root.querySelector('[data-testid=sada-place]'))).toBe(place);
+    } finally { handle.destroy(); }
   });
 });
 describe('Još\'s settings rows', () => {
@@ -466,7 +551,7 @@ describe('Još\'s settings rows', () => {
     const theme = realTheme();
     const { root, handle } = mount({ deps: { theme } });
     click(root, '[data-testid=tab-more]');
-    expect(settingsKeys(root)).toEqual(['language', 'theme', 'notify', 'bike-lanes', 'refresh']);
+    expect(settingsKeys(root)).toEqual(['language', 'theme', 'bike-lanes', 'refresh']);
     const row = root.querySelector<HTMLButtonElement>('[data-testid=dir-theme]')!;
     expect(row.hasAttribute('role')).toBe(false);
     expect(row.hasAttribute('aria-pressed')).toBe(false);
@@ -496,10 +581,9 @@ describe('polling on the feed store', () => {
   it('fetches the active domain’s modules from the mount, with no token, then only the new domain’s after a switch', async () => {
     const { root, fetchData, tick } = mount();
     await flush();
-    // Sada's modules: the eight of September, the three of October 2026 that stay (U3: kultura-zg, programi, dhmz-hourly; hak and prekidi went in December 2026)
-    // and R3's three DHMZ modules (dhmz-radar, dhmz-bio, dhmz-waves).
-    expect(fetchData.mock.calls.map((c) => c[0]).sort()).toEqual(['dhmz-bio', 'dhmz-cap', 'dhmz-forecast', 'dhmz-hourly', 'dhmz-now', 'dhmz-radar', 'dhmz-waves', 'dogadanja', 'emsc', 'glasnik', 'kultura-zg', 'programi', 'prometnice', 'zet-rt']);
-    expect(fetchData.mock.calls.every((call) => call.length === 1)).toBe(true);
+    // Current Sada answers and the header, without unused forecast/reference sources.
+    expect(fetchData.mock.calls.map((c) => c[0]).sort()).toEqual(['dhmz-cap', 'dhmz-now', 'dogadanja', 'kultura-zg', 'programi', 'prometnice', 'zet-rt']);
+    expect(fetchData.mock.calls.every((call) => typeof call[0] === 'string')).toBe(true);
     // Kultura is a Još row now: the directory's own refresh is cleared away, the row's switch is what is measured.
     click(root, '[data-testid=tab-more]');
     await flush();
@@ -514,13 +598,31 @@ describe('polling on the feed store', () => {
     await flush();
     expect(fetchData).toHaveBeenCalledTimes(4);
   });
+  it.each([false, true])('polls only Sada answer/header sources (wide=%s), loading others on their destinations', async wide => {
+    const { handle, fetchData, ticks } = mount({ wide, lightweight: true });
+    const unused: ModuleId[] = ['dhmz-forecast', 'emsc', 'glasnik', 'dhmz-hourly', 'dhmz-radar', 'dhmz-bio', 'dhmz-waves'];
+    const used: ModuleId[] = ['dhmz-now', 'dhmz-cap', 'zet-rt', 'prometnice', 'dogadanja', 'kultura-zg', 'programi'];
+    try {
+      await flush();
+      expect(fetchData.mock.calls.map(([id]) => id).sort()).toEqual([...used].sort());
+      fetchData.mockClear();
+      ticks.find(t => !t.cleared && t.ms === 30_000)!.fn(); await flush();
+      expect(fetchData.mock.calls.map(([id]) => id).sort()).toEqual(used.filter(id => id !== 'zet-rt').sort());
+      expect(fetchData.mock.calls.some(([id]) => unused.includes(id))).toBe(false);
+      fetchData.mockClear(); handle.selectLayer('zrak-i-nebo'); await flush();
+      for (const id of unused.filter(id => id !== 'glasnik')) expect(fetchData.mock.calls.filter(([module]) => module === id)).toHaveLength(1);
+      fetchData.mockClear(); handle.selectLayer('uprava-i-pravo'); await flush();
+      expect(fetchData.mock.calls.filter(([id]) => id === 'glasnik')).toHaveLength(1);
+    } finally { handle.destroy(); }
+  });
+
   it('polls transit on its own beat (fallback, source phase or validUntil) and everything else every 30 s, refreshing only the due lane (R-TE4)', async () => {
     const { armed, fetchData, ticks } = mount();
     await flush();
     // Whatever the active domain's modules are today, the slow lane is all of them but transit.
     const active = [...new Set(fetchData.mock.calls.map((c) => c[0]))];
-    // The two lanes and nothing else: no session clock beats beside them.
-    expect(armed()).toEqual([POLL_FALLBACK_MS, 30_000]);
+    // The two network lanes and the independent visible age clock.
+    expect(armed()).toEqual([POLL_FALLBACK_MS, 15_000, 30_000]);
     fetchData.mockClear();
     ticks.find((t) => !t.cleared && t.ms === POLL_FALLBACK_MS)!.fn();
     await flush();
@@ -532,14 +634,176 @@ describe('polling on the feed store', () => {
 
     const aligned = mount({ snapshot: (module) => ({ ...snapshotOf(module), ...(module === 'zet-rt' ? { sourceUpdatedAt: new Date(NOW - 5_000).toISOString() } : {}) }) });
     await flush();
-    expect(aligned.armed()).toEqual([8_500, 30_000]);
+    expect(aligned.armed()).toEqual([8_500, 15_000, 30_000]);
     const twin = mount({ snapshot: (module) => ({ ...snapshotOf(module), ...(module === 'zet-rt' ? { sourceUpdatedAt: new Date(NOW - 5_000).toISOString(), validUntil: new Date(NOW + 6_500).toISOString() } : {}) }) });
     await flush();
-    expect(twin.armed()).toEqual([8_000, 30_000]);
+    expect(twin.armed()).toEqual([8_000, 15_000, 30_000]);
   });
 });
 
 describe('the page seen again (lane tab-return)', () => {
+  function visibility(initial: 'hidden' | 'visible') {
+    let state = initial;
+    const original = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+    return {
+      set(next: typeof initial) { state = next; document.dispatchEvent(new Event('visibilitychange')); },
+      cached(type: 'pagehide' | 'pageshow') { window.dispatchEvent(Object.assign(new Event(type), { persisted: true })); },
+      cleanup() {
+        if (original) Object.defineProperty(document, 'visibilityState', original);
+        else delete (document as unknown as Record<string, unknown>).visibilityState;
+      },
+    };
+  }
+  const timed = { setInterval: (fn: () => void, ms: number) => setInterval(fn, ms), clearInterval: (h: unknown) => clearInterval(h as ReturnType<typeof setInterval>) };
+
+  it('defers an initially hidden boot, makes one foreground request per source, and stops timers on destroy', async () => {
+    vi.useFakeTimers({ now: NOW });
+    const page = visibility('hidden');
+    const cityFetch = vi.fn(async (url: RequestInfo | URL) => Response.json(String(url).endsWith('/manifest')
+      ? { schema: 1, sources: [] } : { schema: 1, bikes: [], sources: [] }));
+    const { handle, fetchData, root } = mount({ lightweight: true, now: Date.now, deps: {
+      ...timed, cityStore: createCityStore(cityFetch as typeof fetch, { lifecycle: 'external' }),
+    } });
+    try {
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(fetchData).not.toHaveBeenCalled();
+      expect(cityFetch).not.toHaveBeenCalled();
+      expect(loadStops).not.toHaveBeenCalled();
+      page.set('visible');
+      await vi.advanceTimersByTimeAsync(0);
+      const modules = fetchData.mock.calls.map(([id]) => id);
+      expect(modules).toContain('dhmz-now');
+      expect(modules.length).toBe(new Set(modules).size);
+      expect(cityFetch.mock.calls.map(([url]) => url).sort()).toEqual(['/api/city/live', '/api/city/manifest']);
+      expect(root.querySelector('[data-testid=paused-banner]')).toBeNull();
+      handle.destroy();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(fetchData).toHaveBeenCalledTimes(modules.length);
+      expect(cityFetch).toHaveBeenCalledTimes(2);
+    } finally { handle.destroy(); page.cleanup(); vi.useRealTimers(); }
+  });
+
+  it.each([true, false])('ages paused Weather warnings and air with weather observation=%s, without requests', async observation => {
+    vi.useFakeTimers({ now: NOW });
+    const page = visibility('visible');
+    const city = fakeCityStore({ ...emptyCity(), live: {
+      schema: 1, generatedAt: new Date(NOW).toISOString(), bikes: [], consultations: [],
+      sources: [{ id: 'air', name: 'air', url: 'https://example.test', licence: 'Open', status: 'live', count: 1, fetchedAt: new Date(NOW).toISOString() }],
+      air: [{ id: '155', name: 'Zagreb-1', lon: 15.97, lat: 45.81, index: 2, observedAt: new Date(NOW - 6 * 3600_000 + 60_000).toISOString() }],
+    } });
+    const ensure = vi.spyOn(city, 'ensure'), refresh = vi.spyOn(city, 'refresh');
+    const { handle, fetchData, root } = mount({ lightweight: true, now: Date.now, deps: { ...timed, cityStore: city }, snapshot: module => {
+      if (module === 'dhmz-cap') return base(module, [{ id: 'expiring', module, kind: 'warning', tier: 'open', title: 'Warning', severity: 'moderate', at: new Date(NOW - 60_000).toISOString(), until: new Date(NOW + 60_000).toISOString(), data: { event: 'Wind' } }]);
+      if (module === 'dhmz-now' && !observation) return base(module);
+      return snapshotOf(module);
+    } });
+    try {
+      handle.selectLayer('zrak-i-nebo'); await vi.advanceTimersByTimeAsync(0);
+      click(root, '[data-testid=tab-more]'); click(root, '[data-testid=dir-refresh]');
+      handle.restore('#layer=zrak-i-nebo'); await vi.advanceTimersByTimeAsync(0);
+      expect(root.querySelectorAll('[data-testid=warning-row]')).toHaveLength(1);
+      const air = () => text(root.querySelector('[data-selection*="air-155"]'));
+      expect(air()).toContain(hr.city['airIndex-2']);
+      fetchData.mockClear(); ensure.mockClear(); refresh.mockClear();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(root.querySelectorAll('[data-testid=warning-row]')).toHaveLength(0);
+      expect(air()).toContain(hr.city.freshUnknown);
+      expect(fetchData).not.toHaveBeenCalled(); expect(ensure).not.toHaveBeenCalled(); expect(refresh).not.toHaveBeenCalled();
+    } finally { handle.destroy(); page.cleanup(); vi.useRealTimers(); }
+  });
+
+  it('keeps the user pause through bfcache return but ages held weather and departures without network', async () => {
+    fixedContext();
+    vi.useFakeTimers({ now: NOW });
+    const page = visibility('visible');
+    catalogue([TRG]);
+    const held: DepartureBoard = { operator: 'zet', stopId: TRG.id, stopName: TRG.name, status: 'live', generatedAt: new Date(NOW).toISOString(),
+      departures: [{ operator: 'zet', tripId: 'held-trip', routeId: '6', routeName: '6', headsign: 'TeSt HeLd', at: new Date(NOW + 20_000).toISOString() }] };
+    const ensure = vi.fn();
+    const cityFetch = vi.fn(async (url: RequestInfo | URL) => Response.json(String(url).endsWith('/manifest')
+      ? { schema: 1, sources: [] } : { schema: 1, bikes: [], sources: [] }));
+    const { handle, fetchData, root } = mount({ lightweight: true, now: Date.now, snapshot: module => {
+      const snapshot = snapshotOf(module);
+      return module === 'dhmz-now' ? { ...snapshot, items: snapshot.items.map(item => ({ ...item, at: new Date(NOW - 3 * 60 * 60_000 + 15_000).toISOString() })) } : snapshot;
+    }, deps: { ...timed, cityStore: createCityStore(cityFetch as typeof fetch, { lifecycle: 'external' }),
+      createBoards: () => ({ get: (operator, stopId) => operator === 'zet' && stopId === TRG.id ? held : undefined, ensure, destroy: vi.fn() }),
+    } });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      const weather = () => root.querySelector('[data-testid=status-weather]');
+      const departures = () => root.querySelectorAll('[data-testid=day-departures] > li.sada-departure');
+      expect(weather()?.hasAttribute('data-stale')).toBe(false);
+      expect(departures()).toHaveLength(1);
+      click(root, '[data-testid=tab-more]');
+      click(root, '[data-testid=dir-refresh]');
+      handle.restore('#layer=grad-sada');
+      fetchData.mockClear(); cityFetch.mockClear(); ensure.mockClear();
+      page.set('hidden'); page.cached('pagehide');
+      await vi.advanceTimersByTimeAsync(16_000);
+      expect(weather()?.hasAttribute('data-stale')).toBe(false);
+      page.set('visible'); page.cached('pageshow');
+      expect(weather()?.getAttribute('data-stale')).toBe('true');
+      await vi.advanceTimersByTimeAsync(100_000);
+      expect(departures()).toHaveLength(0);
+      expect(fetchData).not.toHaveBeenCalled();
+      expect(cityFetch).not.toHaveBeenCalled();
+      expect(ensure).not.toHaveBeenCalled();
+      click(root, '[data-testid=paused-banner] [data-action=resume]');
+      await vi.advanceTimersByTimeAsync(0);
+      const modules = fetchData.mock.calls.map(([id]) => id);
+      expect(modules).toContain('dhmz-now');
+      expect(modules.length).toBe(new Set(modules).size);
+      expect(cityFetch.mock.calls.map(([url]) => url)).toEqual(['/api/city/live']);
+    } finally { handle.destroy(); page.cleanup(); vi.useRealTimers(); }
+  });
+
+  it('aborts a default fetch on hide and keeps module retry deadlines through a paired return', async () => {
+    vi.useFakeTimers({ now: NOW });
+    const page = visibility('visible');
+    let firstTransit: AbortSignal | null | undefined;
+    const calls: string[] = [];
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input);
+      if (!path.startsWith('/api/data/')) return Response.json({});
+      calls.push(path);
+      if (path === '/api/data/dhmz-now' && calls.filter(p => p === path).length === 1) return Response.json({}, { status: 429, headers: { 'retry-after': '60' } });
+      if (path === '/api/data/zet-rt' && !firstTransit) {
+        firstTransit = init?.signal;
+        return new Promise((_resolve, reject) => firstTransit?.addEventListener('abort', () => reject(firstTransit?.reason)));
+      }
+      return Response.json(snapshotOf(path.split('/').at(-1) as ModuleId));
+    });
+    const { handle } = mount({ lightweight: true, now: Date.now, deps: { ...timed, fetchData: undefined } });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      const initial = calls.length;
+      page.set('hidden'); page.cached('pagehide');
+      expect(firstTransit?.aborted).toBe(true);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(calls).toHaveLength(initial);
+      page.set('visible'); page.cached('pageshow');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls.slice(initial)).toHaveLength(initial - 1);
+      expect(calls.filter(p => p === '/api/data/dhmz-now')).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(calls.filter(p => p === '/api/data/dhmz-now')).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(calls.filter(p => p === '/api/data/dhmz-now')).toHaveLength(2);
+    } finally { handle.destroy(); page.cleanup(); fetch.mockRestore(); vi.useRealTimers(); }
+  });
+
+  it('does not label the newest held module fetch as aggregate offline data age', async () => {
+    const { root, handle } = mount({ lightweight: true, deps: { pwa: {
+      snapshot: () => ({ offline: true, dataAt: null, updateReady: false }), subscribe: () => () => {}, applyUpdate: () => {},
+    } } });
+    try {
+      await flush();
+      expect(root.querySelector('[data-testid=pwa-offline]')).not.toBeNull();
+      expect(root.querySelector('.ki-pwa-age')).toBeNull();
+    } finally { handle.destroy(); }
+  });
+
   it('asks every feed at once after a while away, not on the next beat, and nothing after a glance at another tab', async () => {
     let t = NOW;
     let state = 'visible';
@@ -646,15 +910,16 @@ describe('failure and recovery', () => {
       return snapshotOf(module);
     } });
     await flush();
-    // Sada says one sentence and names no source's trouble: the retry lives with the module's own page.
-    const sentence = text(root.querySelector('[data-testid=sada-sentence][data-kicker]'));
-    expect(sentence).not.toBe('');
+    // Sada retains the last source observation; the detailed retry lives on its module's page.
+    const weather = text(root.querySelector('[data-kind=weather] .nearby-title'));
+    expect(weather).not.toBe('');
     expect(root.querySelector('#layer-grad-sada [data-action=retry]')).toBeNull();
     failNow = true;
     tick();
     await flush();
     // The weather failed after a good answer: Sada keeps its sentence, Vrijeme keeps 21 °C marked stale.
-    expect(text(root.querySelector('[data-testid=sada-sentence][data-kicker]'))).toBe(sentence);
+    expect(text(root.querySelector('[data-kind=weather] .nearby-title'))).toBe(weather);
+    expect(root.querySelector('[data-kind=weather]')?.getAttribute('data-state')).toBe('stale');
     handle.selectLayer('zrak-i-nebo');
     await flush();
     expect(root.querySelector('#layer-zrak-i-nebo [data-testid=panel-status][data-status=stale]')).not.toBeNull();
@@ -691,82 +956,102 @@ describe('the full map view (transport)', () => {
     shell.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift', bubbles: true }));
     expect(shell.dataset.modality).toBe('keyboard');
   });
-  it('Jos is one history entry: opening it pushes, Back through the fragment closes it, closing it by its tab or by Escape steps back off it, so no two entries alike are left (round 1, desktop F5)', async () => {
-    const pushes: string[] = [];
-    const replaces: string[] = [];
-    const location = { pathname: '/', search: '', hash: '' };
-    // The browser's stack of fragments: push adds one above the current, replace rewrites it, back steps down.
-    const stack: string[] = [location.hash];
-    let at = 0;
-    const history = {
-      pushState: (_s: unknown, _t: string, url?: string | URL | null) => { pushes.push(String(url)); location.hash = String(url).split('#')[1] ? `#${String(url).split('#')[1]}` : ''; stack.splice(++at, Infinity, location.hash); },
-      replaceState: (_s: unknown, _t: string, url?: string | URL | null) => { replaces.push(String(url)); location.hash = String(url).split('#')[1] ? `#${String(url).split('#')[1]}` : ''; stack[at] = location.hash; },
-      back: () => { at = Math.max(0, at - 1); location.hash = stack[at]!; handle.restore(location.hash); },
+  function navigationFixture(hash = '') {
+    const entries = [{ url: `/${hash}`, state: null as unknown }];
+    let index = 0;
+    let listener: ((event: 'popstate') => void) | undefined;
+    const step = (delta: number) => queueMicrotask(() => {
+      if (!entries[index + delta]) return;
+      index += delta; listener?.('popstate');
+    });
+    const port: NonNullable<DashboardDeps['navigationPort']> = {
+      read: () => entries[index]!,
+      replaceState: (state, url) => { entries[index] = { state, url }; },
+      pushState: (state, url) => { entries.splice(++index, Infinity, { state, url }); },
+      go: step, nextFrame: queueMicrotask,
+      subscribe: fn => { listener = fn; return () => { listener = undefined; }; },
     };
-    const { root, handle } = mount({ deps: { location, history } });
+    return { port, entries, current: port.read, step };
+  }
+
+  it('switches Još and domains without replaying prior tabs on Back or Forward', async () => {
+    const h = navigationFixture();
+    const { root, handle } = mount({ wide: true, deps: { navigationPort: h.port } });
     await flush();
-    const before = pushes.length;
-    root.querySelector<HTMLElement>('[data-testid=tab-more]')!.click();
-    expect(root.querySelector('#layer-directory, [data-testid=tab-more][aria-expanded="true"]')).not.toBeNull();
-    expect(pushes.length).toBe(before + 1);
-    expect(pushes.at(-1)).toContain('jos=1');
-    // Back: the browser lands on the entry under Jos, whose fragment carries no mark.
-    handle.restore('#layer=grad-sada');
-    expect(root.querySelector('[data-testid=tab-more]')!.getAttribute('aria-expanded')).toBe('false');
-    expect(root.querySelector('#layer-grad-sada')).not.toBeNull();
-    // Forward: the marked entry opens Jos again.
-    handle.restore('#layer=grad-sada&jos=1');
-    expect(root.querySelector('[data-testid=tab-more]')!.getAttribute('aria-expanded')).toBe('true');
-    // Escape closes it by a step back off Jos's entry: no copy of the layer's entry is left for the next Back.
-    const replacesBefore = replaces.length;
+    click(root, '[data-testid=status-more]'); await flush();
+    expect(h.current().url).toContain('jos=1');
+    click(root, '[data-testid=dir-kultura]'); await flush();
+    expect(h.entries.map(e => e.url)).toEqual(['/#layer=grad-sada', '/#layer=kultura']);
+    h.step(-1); await flush();
+    expect(handle.activeLayer()).toBe('grad-sada');
+    h.step(1); await flush();
+    expect(handle.activeLayer()).toBe('kultura');
+    click(root, '[data-testid=status-more]'); await flush();
     root.querySelector<HTMLElement>('.ki')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    expect(root.querySelector('[data-testid=tab-more]')!.getAttribute('aria-expanded')).toBe('false');
-    expect(replaces.length).toBe(replacesBefore);
-    expect(location.hash).not.toContain('jos');
-    // Its tab closes it the same way (review of round 1, note 1): the stack holds one entry per state, never two alike.
-    root.querySelector<HTMLElement>('[data-testid=tab-more]')!.click();
-    expect(stack.slice(0, at + 1).at(-1)).toContain('jos=1');
-    const depth = at;
-    root.querySelector<HTMLElement>('[data-testid=tab-more]')!.click();
-    expect(root.querySelector('[data-testid=tab-more]')!.getAttribute('aria-expanded')).toBe('false');
-    expect(at).toBe(depth - 1);
-    expect(replaces.length).toBe(replacesBefore);
-    expect(location.hash).not.toContain('jos');
-    const live = stack.slice(0, at + 1);
-    expect(new Set(live).size, `the entries a Back walks through: ${live.join(' | ')}`).toBe(live.length);
+    await flush();
+    expect(h.current().url).toBe('/#layer=grad-sada');
+    expect(h.entries.map(e => e.url)).toEqual(['/#layer=grad-sada', '/#layer=grad-sada&jos=1']);
+    handle.destroy();
   });
 
-  it('writes one history entry per place, none per poll, and Back through the fragment closes the detail', async () => {
-    const pushes: string[] = [];
-    const replaces: string[] = [];
-    const location = { pathname: '/', search: '', hash: '' };
-    const history = {
-      pushState: (_s: unknown, _t: string, url?: string | URL | null) => { pushes.push(String(url)); location.hash = String(url).split('#')[1] ? `#${String(url).split('#')[1]}` : ''; },
-      replaceState: (_s: unknown, _t: string, url?: string | URL | null) => { replaces.push(String(url)); location.hash = String(url).split('#')[1] ? `#${String(url).split('#')[1]}` : ''; },
-    };
-    const { root, tick, handle } = mount({ deps: { location, history } });
+  it('replaces event peers, leaves polls and toggles out of history, and restores detail Back by traversal', async () => {
+    const h = navigationFixture('#layer=kultura');
+    const { root, tick, handle } = mount({ wide: true, deps: { navigationPort: h.port } });
     await flush();
-    openViaMore(root, 'kultura');
-    await flush();
-    click(root, '[data-testid=event-row] [data-action=select]');
-    // Jos itself is one entry (round 1, desktop F5), then the layer, then the place.
-    expect(pushes).toHaveLength(3);
-    expect(pushes[0]).toMatch(/jos=1/);
-    expect(pushes[1]).not.toMatch(/jos/);
-    expect(pushes[2]).toMatch(/layer=kultura&kind=item&id=[0-9a-f]{16}&module=dogadanja/);
-    expect(pushes[2]).not.toMatch(/room|ticket|jos/);
-    tick();
-    await flush();
-    tick();
-    await flush();
-    expect(pushes).toHaveLength(3); // polls never touch history
-    // Back: the browser restores the previous fragment and the entry hands it to the dashboard.
-    handle.restore('#layer=kultura');
+    const rows = () => [...root.querySelectorAll<HTMLElement>('[data-testid=event-row] [data-action=select]')];
+    rows()[0]!.focus(); rows()[0]!.click(); await flush();
+    const first = h.current().url;
+    expect(first).toMatch(/layer=kultura&kind=item&id=[0-9a-f]{16}&module=dogadanja/);
+    rows()[1]!.click(); await flush();
+    const peer = h.current().url;
+    expect(peer).not.toBe(first);
+    expect(h.entries).toHaveLength(3);
+    tick(); await flush();
+    expect(h.current().url).toBe(peer);
+    click(root, '[data-action=back]'); await flush();
+    expect(h.current().url).toBe('/#layer=kultura');
     expect(root.querySelector('.ws-split')?.getAttribute('data-detail-open')).toBe('false');
-    expect(pushes).toHaveLength(3);
-    click(root, '[data-testid=event-row] [data-action=select]');
-    click(root, '[data-testid=event-row] [data-action=select]');
-    expect(pushes).toHaveLength(4); // the same selection again replaces instead of pushing
+    expect(document.activeElement).toBe(rows()[0]);
+    expect(h.entries).toHaveLength(3);
+    h.step(1); await flush();
+    expect(h.current().url).toBe(peer);
+    handle.destroy();
+  });
+  it('keeps the map parent’s private search, scroll and focus through 50 distinct peers', async () => {
+    const h = navigationFixture('#layer=u-pokretu');
+    const { root, handle } = mount({ wide: true, lightweight: true, deps: { navigationPort: h.port } });
+    await flush();
+    const search = root.querySelector<HTMLInputElement>('[data-testid=transport-search]')!;
+    const sheet = root.querySelector<HTMLElement>('[data-testid=transport-detail]')!;
+    search.focus(); search.value = '6'; search.dispatchEvent(new Event('input', { bubbles: true }));
+    sheet.scrollTop = 76;
+    const link = document.createElement('button');
+    link.dataset.action = 'nav'; link.dataset.layer = 'u-pokretu';
+    root.querySelector('.ki')!.append(link);
+    for (let i = 1; i <= 50; i++) {
+      link.dataset.selection = JSON.stringify({ kind: 'route', id: String(i) });
+      link.click(); await flush();
+    }
+    expect(h.entries).toHaveLength(3);
+    expect(h.entries.every(entry => !entry.url.includes('query'))).toBe(true);
+    h.step(-1); await flush();
+    expect(search.value).toBe('6');
+    expect(sheet.scrollTop).toBe(76);
+    expect(document.activeElement).toBe(search);
+    handle.destroy();
+  });
+
+  it('canonicalizes legacy direct links and ignores a detail with an invalid layer', async () => {
+    const legacy = navigationFixture('#room=AB&ticket=secret&layer=u-pokretu&kind=route&id=6');
+    const mountLegacy = mount({ wide: true, deps: { navigationPort: legacy.port } });
+    await flush();
+    expect(legacy.current().url).toBe('/#layer=u-pokretu&kind=route&id=6');
+    mountLegacy.handle.destroy();
+    const invalid = navigationFixture('#layer=invalid&kind=stop&id=106_1&q=private');
+    const mountInvalid = mount({ wide: true, deps: { navigationPort: invalid.port } });
+    await flush();
+    expect(invalid.entries.map(entry => entry.url)).toEqual(['/#layer=grad-sada']);
+    mountInvalid.handle.destroy();
   });
   it('is a view mode on the shell with the status line kept; Escape and another domain leave it', async () => {
     const mapFactory = vi.fn((_options: CityMapOptions) => ({ update: vi.fn(), destroy: vi.fn(), pause: vi.fn(), resume: vi.fn() }));
@@ -963,15 +1248,15 @@ describe('the status line', () => {
 
   it('paints the keyed controls in the documented order from the one builder: the weather chip beside the wordmark once an observation is in, Još after the spacer at the desk, one row without the clock or a domain bar', async () => {
     const phone = mount();
-    expect(keys(phone.root)).toEqual(['wordmark']);
+    expect(keys(phone.root)).toEqual(['wordmark', 'location']);
     expect(phone.root.querySelector('[data-testid=tab-more]')).not.toBeNull();
     await flush();
-    expect(keys(phone.root), 'the chip joins once dhmz-now has landed').toEqual(['wordmark', 'weather']);
+    expect(keys(phone.root), 'the chip joins once dhmz-now has landed').toEqual(['wordmark', 'weather', 'location']);
     phone.handle.destroy();
     const desk = mount({ wide: true });
-    expect(keys(desk.root)).toEqual(['wordmark', 'space', 'more']);
+    expect(keys(desk.root)).toEqual(['wordmark', 'location', 'space', 'more']);
     await flush();
-    expect(keys(desk.root)).toEqual(['wordmark', 'weather', 'space', 'more']);
+    expect(keys(desk.root)).toEqual(['wordmark', 'weather', 'location', 'space', 'more']);
     expect(desk.root.querySelector('[data-testid=desk-karta]'), 'no header link into Karta: it stands beside Sada (chunk E)').toBeNull();
     expect(text(desk.root.querySelector('[data-testid=status-more]'))).toBe('Još');
     expect(desk.root.querySelectorAll('.ki-domains [data-layer]')).toHaveLength(0);
@@ -1048,15 +1333,12 @@ describe('Sada\'s sentence (WP4 step 12)', () => {
     const { root, tick, handle } = mount();
     try {
       await flush();
-      const card = root.querySelector<HTMLElement>('[data-testid=sada-sentence]')!;
-      expect(card).not.toBeNull();
-      expect(card.dataset.kicker).toMatch(/^(promet|kultura|vrijeme|bicikli|nocas|radovi)$/);
-      const sentence = text(card.querySelector('.sada-sentence-text'));
-      expect(sentence.length).toBeGreaterThan(0);
-      expect(sentence.length).toBeLessThanOrEqual(80);
+      expect(root.querySelector('[data-testid=sada-sentence]')).toBeNull();
+      expect(root.querySelector('[data-kind=weather]')).not.toBeNull();
       tick();
       await flush();
-      expect(text(root.querySelector('[data-testid=sada-sentence] .sada-sentence-text')).length).toBeGreaterThan(0);
+      expect(root.querySelector('[data-testid=sada-sentence]')).toBeNull();
+      expect(root.querySelector('[data-kind=weather]')).not.toBeNull();
       expect(fetchSpy.mock.calls.some(([url]) => String(url).includes('/api/kiosk/sentences'))).toBe(false);
     } finally { handle.destroy(); fetchSpy.mockRestore(); }
   });
@@ -1067,7 +1349,8 @@ describe('Sada\'s sentence (WP4 step 12)', () => {
   it.each([
     ['silent', { status: 'live' as const, service: true }, 'ZET: u pokretu 2 vozila, po voznom redu oko 460. Polasci su iz voznog reda, bez potvrde vozila.', 'u pokretu 2 vozila'],
     ['down', { status: 'down' as const, service: false }, hr.city.nearby.outageNote, 'ne šalje položaje vozila'],
-  ])('opens cold on a %s fleet, the card held until ZET answers, then says the state once: in the note, not the card', async (_state, o, note, said) => {
+  ])('opens cold on a %s fleet without blocking other facts, then shows the boarding note once', async (_state, o, note, said) => {
+    fixedContext(); catalogue([TRG]);
     const fresh = new Date(NOW - 10_000).toISOString();
     const zet: ModuleSnapshot = {
       ...base('zet-rt', []), tier: 'session', status: o.status, sourceUpdatedAt: fresh,
@@ -1087,14 +1370,13 @@ describe('Sada\'s sentence (WP4 step 12)', () => {
     await flush();
     // Everything else has answered; the card holds its place and says nothing yet.
     const card = () => root.querySelector<HTMLElement>('[data-testid=sada-sentence]');
-    expect(card()?.getAttribute('aria-busy')).toBe('true');
-    expect(text(card())).toBe('');
+    expect(card()).toBeNull();
+    expect(root.querySelector('[data-kind=weather]')).not.toBeNull();
     answer();
     await flush();
     await flush();
-    expect(card()?.getAttribute('aria-busy')).toBeNull();
-    expect(text(card()!.querySelector('.sada-sentence-text')).length).toBeGreaterThan(0);
-    expect(text(card()!.querySelector('.sada-sentence-text'))).not.toContain(said);
+    expect(card()).toBeNull();
+    expect(root.querySelector('[data-kind=weather]')).not.toBeNull();
     expect([...root.querySelectorAll('[data-testid=sada-note]')].map(text)).toEqual([note]);
     expect(text(root.querySelector('#layer-grad-sada')).split(said)).toHaveLength(2);
     handle.destroy();
@@ -1117,7 +1399,7 @@ describe('the desk pair (WP4 chunk E)', () => {
     const pair = root.querySelector<HTMLElement>('[data-testid=dash-view] > .ki-desk[data-key=desk]')!;
     expect(pair).not.toBeNull();
     expect([...pair.children].map((el) => el.id)).toEqual(['layer-grad-sada', 'layer-u-pokretu']);
-    expect(pair.querySelector('[data-testid=sada-place]')).not.toBeNull();
+    expect(pair.querySelector('#layer-title-grad-sada')?.textContent).toBe('Sada');
     expect(pair.querySelector('[data-testid=transport-workspace]')).not.toBeNull();
     expect(pair.querySelector('[data-testid=transport-search]')).not.toBeNull();
     // The desk holds one map, Karta's: the phone's band is not drawn beside it.
@@ -1166,12 +1448,12 @@ describe('the desk pair (WP4 chunk E)', () => {
     const { fetchData, handle } = mount({ wide: true });
     await flush();
     const asked = new Set(fetchData.mock.calls.map((c) => c[0]));
-    for (const module of ['zet-rt', 'prometnice', 'dogadanja', 'dhmz-now', 'glasnik']) expect(asked.has(module as ModuleId), module).toBe(true);
+    for (const module of ['zet-rt', 'prometnice', 'dogadanja', 'dhmz-now', 'dhmz-cap', 'kultura-zg', 'programi']) expect(asked.has(module as ModuleId), module).toBe(true);
     handle.destroy();
   });
 
-  it('Karta opened first (a reload, a saved link) asks for the place\'s boards itself, so U blizini leads with the departures without a visit to Sada (WP4 review)', async () => {
-    // The place is Trg bana J. Jelačića, whose platform the catalogue resolves.
+  it('Karta opened first asks for an explicitly chosen stop’s boards without a visit to Sada', async () => {
+    fixedContext(STOP);
     catalogue([STOP]);
     const board = { operator: 'zet', stopId: STOP.id, stopName: STOP.name, status: 'live', generatedAt: new Date(NOW).toISOString(),
       departures: [4, 12, 25].map((m, i) => ({ operator: 'zet', tripId: `t${i}`, routeId: '6', routeName: '6', headsign: 'Črnomerec', at: new Date(NOW + m * 60_000).toISOString() })) };
@@ -1183,7 +1465,7 @@ describe('the desk pair (WP4 chunk E)', () => {
     expect(root.querySelector('#layer-grad-sada')).toBeNull();
     expect(root.querySelector('[data-testid=transport-workspace]')).not.toBeNull();
     expect(cache.ensure).toHaveBeenCalledWith('zet', [STOP.id], expect.any(Function));
-    const rows = () => root.querySelectorAll('[data-testid=transport-workspace] [data-testid=nearby] li.nearby-row[data-kind=departure]').length;
+    const rows = () => root.querySelectorAll('[data-testid=transport-workspace] [data-testid=day-departures] li.sada-departure[data-kind=departure]').length;
     expect(rows()).toBe(0);
     // The board lands: the repaint Karta asked for draws the departures at the head of the list.
     landed = true;
@@ -1214,13 +1496,11 @@ describe('the desk pair (WP4 chunk E)', () => {
     const workspace = root.querySelector<HTMLElement>('[data-testid=transport-workspace]')!;
     expect(workspace.querySelector('[data-testid=nearby], [data-testid=nearby-pending], [data-kind=departure]'), 'no rows of its own beside Sada').toBeNull();
     expect(workspace.dataset.idle).toBe('true');
-    expect(root.querySelectorAll('[data-testid=nearby]')).toHaveLength(1);
-    expect(root.querySelector('#layer-grad-sada [data-testid=nearby]')).not.toBeNull();
+    expect(root.querySelectorAll('[data-testid=now-opportunities]')).toHaveLength(1);
+    expect(root.querySelector('#layer-grad-sada [data-testid=now-opportunities]')).not.toBeNull();
     const peek = workspace.querySelector<HTMLElement>('[data-testid=transport-peek]')!;
-    expect(text(peek.querySelector('strong'))).toBe(STOP.name);
-    expect(text(peek.querySelector('.t-peek-pill'))).toMatch(/^\d+(,\d)? km · ~\d+ min$/);
-    // Sada and Karta print one circle.
-    expect(text(peek.querySelector('.t-peek-pill'))).toBe(text(root.querySelector('#layer-grad-sada [data-testid=nearby-head] .nearby-pill')));
+    expect(text(peek.querySelector('strong'))).toBe('Cijeli grad');
+    expect(peek.querySelector('.t-peek-pill')).toBeNull();
     handle.destroy();
   });
 
@@ -1281,8 +1561,8 @@ describe('the place’s last departures (T3.1, FEED_LASTRUN)', () => {
   };
   const lastRows = (root: Root): HTMLElement[] => [...(root as ParentNode).querySelectorAll<HTMLElement>('[data-testid=nearby] li.nearby-row[data-kind=last]')];
 
-  it('loads the file of the stop the place boards once and threads it into one U blizini row, no second load on a poll', async () => {
-    catalogue([TRG]);
+  it('loads the chosen stop’s last-run file once without restoring the retired timeline', async () => {
+    fixedContext(); catalogue([TRG]);
     const loadLastRun = vi.fn(async () => snapshot);
     const { root, tick } = mount({ deps: { loadLastRun } });
     // The first draw has no catalogue yet, so no stop to ask for.
@@ -1290,15 +1570,12 @@ describe('the place’s last departures (T3.1, FEED_LASTRUN)', () => {
     await flush();
     expect(loadLastRun).toHaveBeenCalledTimes(1);
     expect(loadLastRun).toHaveBeenCalledWith('106_1');
-    const rows = lastRows(root);
-    expect(rows).toHaveLength(1);
-    expect(text(rows[0]!.querySelector('.nearby-title'))).toBe('Zadnji tramvaji');
-    expect(text(rows[0]!.querySelector('.nearby-sub'))).toBe('12 17:45 · 11 18:05 · 6 18:20');
-    expect(rows[0]!.querySelector('time.nearby-when')?.getAttribute('datetime')).toBe('2026-09-11T15:45:00.000Z');
+    expect(lastRows(root)).toHaveLength(0);
+    expect(root.querySelector('[data-testid=now-opportunities]')).not.toBeNull();
     tick();
     await flush();
     expect(loadLastRun).toHaveBeenCalledTimes(1);
-    expect(lastRows(root)).toHaveLength(1);
+    expect(lastRows(root)).toHaveLength(0);
   });
 
   it('asks nothing while no stop is within reach of the place: a catalogue without one near Trg bana J. Jelačića', async () => {
@@ -1310,14 +1587,14 @@ describe('the place’s last departures (T3.1, FEED_LASTRUN)', () => {
   });
 
   it('a stop without a file, or a down answer, leaves the row absent and the list whole', async () => {
-    catalogue([TRG]);
+    fixedContext(); catalogue([TRG]);
     for (const answer of [null, { status: 'down' as const, fetchedAt: '2026-09-11T12:00:00Z' }]) {
       const loadLastRun = vi.fn(async () => answer);
       const { root } = mount({ deps: { loadLastRun } });
       await flush();
       expect(loadLastRun).toHaveBeenCalledWith('106_1');
       expect(lastRows(root)).toHaveLength(0);
-      expect(root.querySelectorAll('[data-testid=nearby] li.nearby-row').length).toBeGreaterThan(0);
+      expect(root.querySelectorAll('[data-testid=now-conditions] li.nearby-row').length).toBeGreaterThan(0);
     }
   });
 });
@@ -1325,7 +1602,7 @@ describe('the place’s last departures (T3.1, FEED_LASTRUN)', () => {
 describe('round 3, phone: draws that land on their own, the stale mark, the alerts row, the lines behind the answer', () => {
   const STOP = TRG;
   it('draws once per frame however many landings come in it: three boards answering in one frame are one draw, and the frame draws the rows', async () => {
-    catalogue([STOP]);
+    fixedContext(STOP); catalogue([STOP]);
     const board = { operator: 'zet', stopId: STOP.id, stopName: STOP.name, status: 'live', generatedAt: new Date(NOW).toISOString(),
       departures: [4, 12, 25].map((m, i) => ({ operator: 'zet', tripId: `t${i}`, routeId: '6', routeName: '6', headsign: 'Črnomerec', at: new Date(NOW + m * 60_000).toISOString() })) };
     let landed = false;
@@ -1334,7 +1611,7 @@ describe('round 3, phone: draws that land on their own, the stale mark, the aler
     const { root, handle } = mount({ deps: { createBoards: () => cache as never, scheduleFrame: (fn) => { frames.push(fn); }, location: { pathname: '/', search: '', hash: '#layer=u-pokretu' } } });
     await flush();
     while (frames.length) frames.shift()!();
-    const rows = () => root.querySelectorAll('[data-testid=transport-workspace] [data-testid=nearby] li.nearby-row[data-kind=departure]').length;
+    const rows = () => root.querySelectorAll('[data-testid=transport-workspace] [data-testid=day-departures] li.sada-departure[data-kind=departure]').length;
     expect(rows()).toBe(0);
     landed = true;
     const settled = cache.ensure.mock.calls[0]![2] as () => void;
@@ -1354,28 +1631,10 @@ describe('round 3, phone: draws that land on their own, the stale mark, the aler
     expect(root.querySelector('[data-testid=banners]')!.children).toHaveLength(0);
     handle.destroy();
   });
-  it('the Još alerts row counts the switched-on alerts with their noun, so both states agree with their words', () => {
-    const { root, handle } = mount();
-    click(root, '[data-testid=tab-more]');
-    // The name stands; the sub-line is the state, as on every settings row.
-    const title = () => text(root.querySelector('[data-testid=dir-notify] .row-title'));
-    const state = () => text(root.querySelector('[data-testid=dir-notify] .row-sub'));
-    expect(title()).toBe('Isticanje u aplikaciji');
-    expect(state()).toBe('Isključeno');
-    click(root, '[data-testid=dir-notify]');
-    click(document, '[data-testid=notify-sheet] [data-testid=notify-works]');
-    expect(state()).toBe('1 obavijest uključena');
-    click(document, '[data-testid=notify-sheet] [data-testid=notify-dhmz]');
-    expect(state()).toBe('2 obavijesti uključene');
-    click(document, '[data-testid=notify-sheet] [data-testid=notify-delays]');
-    expect(state()).toBe('3 obavijesti uključene');
-    expect(title()).toBe('Isticanje u aplikaciji');
-    handle.destroy();
-  });
   // Rework 2026-12: the place's stop comes from the catalogue now (there is no screen stop known before the first draw),
   // so the frame lines wait for the catalogue first, then for the stop's board.
   it('the network artefact for the frame\'s lines is asked for after the first board is in hand, never beside it (F3)', async () => {
-    catalogue([STOP]);
+    fixedContext(STOP); catalogue([STOP]);
     const board = { operator: 'zet', stopId: STOP.id, stopName: STOP.name, status: 'live', generatedAt: new Date(NOW).toISOString(), departures: [] };
     let landed = false;
     const cache = { get: vi.fn((_op: string, id: string) => (landed && id === STOP.id ? board : undefined)), ensure: vi.fn(), destroy: vi.fn() };

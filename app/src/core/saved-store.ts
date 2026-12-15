@@ -7,11 +7,12 @@ export interface SavedRef {
 
 export const SAVED_STORAGE_KEY = 'kajima:saved:v1';
 export const SAVED_MAX = 12;
+export type SavedAddResult = 'added' | 'exists' | 'limit' | 'invalid';
 
 export interface SavedStore {
   list(): readonly SavedRef[];
   has(kind: SavedKind, id: string): boolean;
-  add(ref: SavedRef): void;
+  add(ref: SavedRef): SavedAddResult;
   remove(ref: SavedRef): void;
   /** Adds when absent, removes when present. Returns whether the ref is saved afterwards. */
   toggle(ref: SavedRef): boolean;
@@ -66,37 +67,30 @@ export function createSavedStore(deps: SavedStoreDeps): SavedStore {
       // Private mode or a full quota: the list still holds for this tab.
     }
   };
+  function add(ref: SavedRef): SavedAddResult {
+    if (!isSavedRef(ref)) return 'invalid';
+    if (list.some((r) => sameRef(r, ref))) return 'exists';
+    if (list.length >= SAVED_MAX) return 'limit';
+    list = [...list, ref];
+    persist();
+    emit();
+    return 'added';
+  }
+  function remove(ref: SavedRef): void {
+    const next = list.filter((r) => !sameRef(r, ref));
+    if (next.length === list.length) return;
+    list = next;
+    persist();
+    emit();
+  }
   return {
     list: () => list,
     has: (kind, id) => list.some((r) => r.kind === kind && r.id === id),
-    add(ref) {
-      if (!isSavedRef(ref)) return;
-      if (list.some((r) => sameRef(r, ref))) return;
-      if (list.length >= SAVED_MAX) return;
-      list = [...list, ref];
-      persist();
-      emit();
-    },
-    remove(ref) {
-      const next = list.filter((r) => !sameRef(r, ref));
-      if (next.length === list.length) return;
-      list = next;
-      persist();
-      emit();
-    },
+    add, remove,
     toggle(ref) {
-      if (!isSavedRef(ref)) return false;
-      if (list.some((r) => sameRef(r, ref))) {
-        list = list.filter((r) => !sameRef(r, ref));
-        persist();
-        emit();
-        return false;
-      }
-      if (list.length >= SAVED_MAX) return false;
-      list = [...list, ref];
-      persist();
-      emit();
-      return true;
+      const result = add(ref);
+      if (result === 'exists') remove(ref);
+      return result === 'added';
     },
     subscribe(listener) {
       listeners.add(listener);

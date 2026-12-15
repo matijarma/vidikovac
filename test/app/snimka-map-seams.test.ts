@@ -34,15 +34,20 @@ class FakeMap {
   readonly paint: [string, string, unknown][] = [];
   readonly zoomRanges: [string, number, number][] = [];
   readonly controls: { control: unknown; position?: string }[] = [];
+  private readonly on_ = new Map<string, Listener[]>();
   private readonly once_ = new Map<string, Listener[]>();
   private readonly canvas = document.createElement('canvas');
   constructor(public readonly options: Record<string, unknown>) {
     FakeMap.instances.push(this);
     (options.container as HTMLElement).appendChild(this.canvas);
   }
-  on(): void {}
+  on(type: string, fn: Listener): void { this.on_.set(type, [...(this.on_.get(type) ?? []), fn]); }
   once(type: string, fn: Listener): void { this.once_.set(type, [...(this.once_.get(type) ?? []), fn]); }
-  fire(type: string): void { for (const fn of this.once_.get(type) ?? []) fn({ type }); this.once_.delete(type); }
+  fire(type: string): void {
+    const once = this.once_.get(type) ?? [];
+    this.once_.delete(type);
+    for (const fn of [...(this.on_.get(type) ?? []), ...once]) fn({ type });
+  }
   addControl(control: unknown, position?: string): void { this.controls.push({ control, position }); }
   removeControl(control: unknown): void { const i = this.controls.findIndex((c) => c.control === control); if (i >= 0) this.controls.splice(i, 1); }
   getCanvas(): HTMLCanvasElement { return this.canvas; }

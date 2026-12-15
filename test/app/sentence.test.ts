@@ -560,6 +560,18 @@ describe('facts and standalone deterministic fallback', () => {
     expect(sentenceFacts(input({ snapshots: { 'dhmz-now': { ...fresh, status: 'down' } } })).some(f => f.id === 'weather:now')).toBe(false);
   });
 
+  it('expires current weather at exactly three hours and does not narrate a failed last-good copy', () => {
+    const at = new Date(NOW - 3 * 3_600_000).toISOString();
+    const weather = snapshot('dhmz-now', [{ id: 'zg', module: 'dhmz-now', tier: 'session', kind: 'observation',
+      title: 'Maksimir', at, data: { temp: 21 } }]);
+    const fact = (now: number, value = weather) => sentenceFacts(input({ now, snapshots: { 'dhmz-now': value } }))
+      .find(f => f.id === 'weather:now');
+    expect(fact(NOW - 1)?.validUntil).toBe(NOW);
+    expect(fact(NOW)).toBeUndefined();
+    expect(fact(NOW - 1, { ...weather, status: 'stale' })).toBeUndefined();
+    expect(fact(Date.parse(at) - 1)).toBeUndefined();
+  });
+
   it.each(['Trg', 'Back to the 90s', 'Zagreb, 3 bicikla'])('uses only an operational fresh BAJS station named %s inside the measured circle', name => {
     const city: CityState = { ...emptyCity(), live: {
       schema: 1, generatedAt: new Date(NOW).toISOString(), sources: [{ id: 'bajs', status: 'live', name: 'BAJS', url: '', licence: '', count: 1 }],

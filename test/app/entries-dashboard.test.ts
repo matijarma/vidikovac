@@ -1,7 +1,6 @@
 // @vitest-environment happy-dom
 // The app's entry at / (rework 2026-12): it mounts at once, with no code, no room and no socket. An old /d/ or
-// /s/ link is redirected here with its fragment, and the entry reads that fragment once, through
-// core/legacy-fragment.ts, before anything else does.
+// /s/ link is redirected here with its fragment, which the dashboard passes through the public codec.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mountDashboard } from '../../app/src/dashboard';
 import type { CityMapHandle, CityMapOptions, MapFactory } from '../../app/src/map/city-map';
@@ -33,7 +32,7 @@ vi.mock('../../app/src/map/maplibre-entry', () => ({}));
  *  entirely at import time, so vi.resetModules() plus a dynamic import is how
  *  it is re-run, exactly as test/app/boot.test.ts re-runs entries/theme-init). */
 async function importDashboardEntry(search: string, hash = ''): Promise<void> {
-  document.body.innerHTML = '<div id="dash"></div>';
+  document.body.innerHTML = '<a class="skip-link" href="#ki-main">Skip</a><div id="dash"></div>';
   location.search = search;
   location.hash = hash;
   vi.resetModules();
@@ -57,6 +56,25 @@ describe('MapLibre is asked for when Karta is likely, not on the first idle mome
     document.getElementById('dash')!.append(el);
     return el;
   }
+
+  it('focuses main without native fragment navigation, retaining modified clicks', async () => {
+    await importDashboardEntry('?lagano=1', '#layer=u-pokretu&kind=route&id=6');
+    const main = document.createElement('main');
+    main.id = 'ki-main'; main.tabIndex = -1;
+    main.scrollIntoView = vi.fn();
+    document.getElementById('dash')!.append(main);
+    const link = document.querySelector<HTMLAnchorElement>('.skip-link')!;
+    const before = location.href;
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 });
+    link.dispatchEvent(click);
+    expect(click.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(main);
+    expect(main.scrollIntoView).toHaveBeenCalledOnce();
+    expect(location.href).toBe(before);
+    const modified = new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true });
+    link.dispatchEvent(modified);
+    expect(modified.defaultPrevented).toBe(false);
+  });
 
   it('asks for nothing at load and schedules no idle prefetch', async () => {
     const idle = vi.fn();
@@ -114,9 +132,10 @@ function stubNetwork() {
 
 /** The entry with the real mountDashboard and a city store whose start is counted. */
 async function importRealEntry(hash: string, search = '?lagano=1') {
+  localStorage.setItem('vidikovac-locale', 'hr');
   const city = fakeCityStore();
   const start = vi.spyOn(city, 'start');
-  document.body.innerHTML = '<div id="dash"></div>';
+  document.body.innerHTML = '<a class="skip-link" href="#ki-main">Skip</a><div id="dash"></div>';
   location.search = search;
   location.hash = hash;
   vi.resetModules();
@@ -138,12 +157,12 @@ describe('the app opens at once, with no code (rework 2026-12)', () => {
   });
   const settle = async (): Promise<void> => { for (let i = 0; i < 20; i += 1) await new Promise((done) => setTimeout(done, 0)); };
 
-  it('an empty fragment mounts Sada on Trg bana J. Jelačića, opens no socket, asks nothing of /api/scan and starts the city store once', async () => {
+  it('an empty fragment mounts city-wide Sada, opens no socket, asks nothing of /api/scan and starts the city store once', async () => {
     const { start } = await importRealEntry('');
     await settle();
     expect(document.querySelector('[data-testid=dash]')).not.toBeNull();
-    // The title is ZET's text, vetted once the lazily loaded text policy is in hand (city/feed.ts externalTextReady).
-    await vi.waitFor(() => expect(document.querySelector('[data-testid=sada-place]')?.textContent).toBe('Trg bana J. Jelačića'), { timeout: 10_000 });
+    await vi.waitFor(() => expect(document.querySelector('#layer-title-grad-sada')?.textContent).toBe('Sada'));
+    expect(document.querySelector('[data-testid=sada-place]')).toBeNull();
     expect(document.querySelector('.ki-empty')).toBeNull();
     expect(net.sockets).not.toHaveBeenCalled();
     expect(net.urls().some((url) => url.includes('/api/scan'))).toBe(false);
@@ -163,30 +182,60 @@ describe('the app opens at once, with no code (rework 2026-12)', () => {
   it('?DEV opens the same app with no code and no DEV session request', async () => {
     await importRealEntry('', '?lagano=1&DEV');
     await settle();
-    await vi.waitFor(() => expect(document.querySelector('[data-testid=sada-place]')?.textContent).toBe('Trg bana J. Jelačića'), { timeout: 10_000 });
+    await vi.waitFor(() => expect(document.querySelector('#layer-title-grad-sada')?.textContent).toBe('Sada'));
+    expect(document.querySelector('[data-testid=sada-place]')).toBeNull();
     expect(document.documentElement.dataset.dev).toBe('1');
     expect(net.urls().some((url) => url.includes('/api/dev/'))).toBe(false);
     delete document.documentElement.dataset.dev;
   });
 });
 
-describe('an old link opens the right view (review focus 1)', () => {
+it('forwards owner aborts and server Retry-After through the entry’s feed adapter', async () => {
+  await importDashboardEntry('?lagano=1');
+  const { mountDashboard: currentMount } = await import('../../app/src/dashboard');
+  const adapt = vi.mocked(currentMount).mock.lastCall?.[1].fetchData!;
+  let received: AbortSignal | null | undefined;
+  let release!: (response: Response) => void;
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementationOnce((_input, init) => {
+    received = init?.signal;
+    return new Promise(resolve => { release = resolve; });
+  }).mockResolvedValueOnce(Response.json({}, { status: 429, headers: { 'retry-after': '60' } }));
+  try {
+    const owner = new AbortController();
+    const onRetryAfter = vi.fn();
+    const first = adapt('zet-rt', { signal: owner.signal, onRetryAfter });
+    const refusal = first.catch(error => error);
+    owner.abort();
+    release(Response.json({ module: 'zet-rt', items: [] }));
+    expect(received?.aborted).toBe(true);
+    expect(await refusal).toMatchObject({ name: 'AbortError' });
+    const after = Date.now() + 60_000;
+    await expect(adapt('zet-rt', { signal: new AbortController().signal, onRetryAfter })).rejects.toMatchObject({ status: 429 });
+    expect(onRetryAfter).toHaveBeenCalledTimes(1);
+    expect(onRetryAfter.mock.calls[0]?.[0]).toBeGreaterThanOrEqual(after);
+  } finally { fetch.mockRestore(); }
+});
+
+it('uses the existing polite toast for save-limit feedback from the shell', async () => {
+  await importDashboardEntry('?lagano=1');
+  const { mountDashboard: currentMount } = await import('../../app/src/dashboard');
+  const deps = vi.mocked(currentMount).mock.lastCall?.[1];
+  expect(deps?.onSaveLimit).toBeTypeOf('function');
+  deps!.i18n.setLocale('en');
+  deps!.onSaveLimit!('You can save up to 12 items. Remove one to save another.');
+  const toast = document.querySelector('.toast-info[role="status"]');
+  expect(toast?.querySelector('.toast-message')?.textContent).toBe('You can save up to 12 items. Remove one to save another.');
+  expect(toast?.querySelector('[data-toast-dismiss]')?.getAttribute('aria-label')).toBe('Dismiss notification');
+  (toast?.querySelector('[data-toast-dismiss]') as HTMLElement | null)?.click();
+});
+
+describe('public fragment ownership at the entry', () => {
   afterEach(() => { vi.restoreAllMocks(); });
-
-  it('drops the room, the ticket and the label from a /d/ fragment before the dashboard reads it, keeping the layer and the selection', async () => {
+  it('hands the legacy URL to the dashboard adapter without an independent history write', async () => {
     const replace = vi.spyOn(history, 'replaceState');
-    await importDashboardEntry('?lagano=1', '#room=AB&ticket=x&label=Kavana&layer=kultura&kind=event&id=7');
-    expect(location.hash).toBe('#layer=kultura&kind=event&id=7');
-    expect(replace).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(mountDashboard).mock.lastCall?.[1].location?.hash).toBe('#layer=kultura&kind=event&id=7');
-  });
-
-  it('opens Sada for the retired Sigurnost layer, and leaves a current fragment and the address alone', async () => {
-    await importDashboardEntry('?lagano=1', '#layer=sigurnost');
-    expect(location.hash).toBe('#layer=grad-sada');
-    const replace = vi.spyOn(history, 'replaceState');
-    await importDashboardEntry('?lagano=1', '#layer=zrak-i-nebo');
-    expect(location.hash).toBe('#layer=zrak-i-nebo');
+    const hash = '#room=AB&ticket=x&label=Kavana&layer=u-pokretu&kind=stop&id=106_1';
+    await importDashboardEntry('?lagano=1', hash);
+    expect(vi.mocked(mountDashboard).mock.lastCall?.[1].location?.hash).toBe(hash);
     expect(replace).not.toHaveBeenCalled();
   });
 });

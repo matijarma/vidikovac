@@ -3,13 +3,13 @@ import { ct } from './strings';
 import { escapeHtml as e,escapeAttribute as a } from '../ui/dom/escape';
 import { zagrebTime } from '../format';
 import { distanceM } from '../../../shared/city/geo';
-import { defaultLocation } from './location';
+import { usableOrigin } from './location';
 import { airIndexLabel } from './air';
 import { zagrebDateTimeWithYear } from '../format';
 export function conditionsMarkup(ctx:LayerContext):string {
   const live=ctx.city?.live;if(!live)return '';
-  const ref=ctx.location??defaultLocation();
-  const air=live.air.slice().sort((x,y)=>distanceM(ref,x)-distanceM(ref,y));
+  const ref=ctx.locationSnapshot ? usableOrigin(ctx.locationSnapshot,ctx.now) : null;
+  const air=live.air.slice().sort((x,y)=>(ref ? distanceM(ref,x)-distanceM(ref,y) : 0) || x.name.localeCompare(y.name,'hr') || x.id.localeCompare(y.id));
   const airSource=live.sources.find(s=>s.id==='air');
   const riverSource=live.sources.find(s=>s.id==='river');
   const rows=air.slice(0,6).map(s=>{

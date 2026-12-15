@@ -1,13 +1,13 @@
 // A second projection of the existing integrator, not a second engine.
 // The schema renderer is dynamically imported only when its slot is requested.
-import { toLonLat, type XY } from '../../../shared/motion/geo';
+import type { XY } from '../../../shared/motion/geo';
 import { loadNetwork, type GraphNetwork, type Network } from '../../../shared/motion/network';
 import '../../../shared/kiosk/external-text';
 import { vetExternal } from '../../../shared/kiosk/external-text-boundary';
 import { createSchemaPlacer, decodeSchema, pointAt, type Schema, type SchemaPlacement, type SchemaStop } from '../../../shared/motion/schema';
 import { createDefaultI18n } from '../i18n/create-default-i18n';
 import {
-  bearingOf, pointsToFixes, vehicleKind, vehicleLabel,
+  pointsToFixes, projectVehicleInfo,
   type CityMapHandle, type CityMapOptions, type FitPadding, type MapSelection, type MapStatus,
 } from '../map/city-map';
 import { DENSITY, tone } from '../ui/canvas';
@@ -102,7 +102,7 @@ export function createSchemaMap(options: CityMapOptions, deps: SchemaMapDeps = {
     (options.selectedRoute ? { kind: 'route', id: options.selectedRoute } : options.selectedStop ? { kind: 'stop', id: options.selectedStop } : null);
   let following = options.follow ?? null, stop = options.stop ?? null, padding = options.fitPadding ?? {};
   let modes = options.modes ?? null;
-  let lineFocus = options.lineFocus === true;
+  let lineFocus = options.lineFocus ?? null;
   /** The focused route the static layer was last painted for: a selected
    *  vehicle's line becomes knowable only once the model places it, and the
    *  diagram follows that the way the city map does -- one repaint on the
@@ -150,14 +150,22 @@ export function createSchemaMap(options: CityMapOptions, deps: SchemaMapDeps = {
     water: tone(container, '--tone-tint-transit', 'Canvas'),
   });
   const selectedVehicle = (): string | null => selection?.kind === 'vehicle' ? selection.id : null;
-  /** The line the diagram is about, the city map's rule exactly: the selected
-   *  route, or the route of the selected vehicle as the model draws it. */
-  const focusedRoute = (): string | null => {
-    if (selection?.kind === 'route') return selection.id;
-    const id = selectedVehicle();
-    if (id === null) return null;
-    return lastDrawn.find(v => v.id === id)?.routeId ?? null;
-  };
+  /** Keep the diagram's dimming, and only apply it to a line the artwork has. */
+  function focusedRoute(): string | null {
+    if (!lineFocus || !trams()) return null;
+    const id = selectedVehicle() ?? (typeof following === 'string' ? following : null);
+    const route = selection?.kind === 'route' ? selection.id : down ? null : lastDrawn.find(v => v.id === id)?.routeId;
+    return route && schema?.lines.some((line) => line.route === route) ? route : null;
+  }
+  function syncFocus(): void {
+    const route = focusedRoute();
+    if (route !== focusedPainted) paintStatic(route);
+  }
+  function endFollow(): void {
+    following = null;
+    syncFocus();
+    options.onUserMove?.(null);
+  }
   const chooser = interactive ? createSchemaChooser({ host: element, canvas: vehicleCanvas, i18n,
     onSelect: selectVehicle }) : null;
   function choices(ids?: ReadonlySet<string>): SchemaChoice[] {
@@ -191,10 +199,10 @@ export function createSchemaMap(options: CityMapOptions, deps: SchemaMapDeps = {
   function canvasHint(): string {
     return `${i18n.t('motion.canvasHint')} ${i18n.t('transport.schemaKeys')}`;
   }
-  function layout(): SchemaLayout | null {
+  function layout(focus = focusedRoute()): SchemaLayout | null {
     if (!schema || !pan) return null;
     return { schema, viewport: viewport(), density, w: routesCanvas.width, h: routesCanvas.height, labels: labels(),
-      trams: trams(), lineFocus, focusedRoute: lineFocus ? focusedRoute() : null,
+      trams: trams(), lineFocus: focus !== null, focusedRoute: focus,
       selectedRoute: selection?.kind === 'route' ? selection.id : null,
       selectedStop: selection?.kind === 'stop' ? stopForId(selection.id)?.name : null,
       screenStop: screenStop()?.name, labelMinPx: !interactive ? PREVIEW_LABEL_MIN_PX : undefined,
@@ -238,6 +246,7 @@ export function createSchemaMap(options: CityMapOptions, deps: SchemaMapDeps = {
       networkBlocked = true;
       container.dataset.networkStale = 'true';
       net = null; model = null; placer = null; lastDrawn = [];
+      syncFocus();
       paintMarks();
       a11y?.reconcile(lastDrawn);
       // At startup the load below reports the (null) network itself.
@@ -254,6 +263,7 @@ export function createSchemaMap(options: CityMapOptions, deps: SchemaMapDeps = {
         installNetwork(graph);
         model!.update(pointsToFixes(points), now());
         lastDrawn = model!.step(now());
+        syncFocus();
         a11y?.reconcile(lastDrawn);
         options.onNetwork?.(net);
         if (active()) loop.nudge();
@@ -277,9 +287,9 @@ export function createSchemaMap(options: CityMapOptions, deps: SchemaMapDeps = {
     const p = placer?.place(v.path, v.s);
     return p && (v.routeId === undefined || p.line === v.routeId) ? p : null;
   }
-  function paintStatic(): void {
-    const l = layout();
-    focusedPainted = lineFocus ? focusedRoute() : null;
+  function paintStatic(focus = focusedRoute()): void {
+    const l = layout(focus);
+    focusedPainted = focus;
     if (staticContext && l) {
       element.dataset.labels = String(l.labels);
       element.dataset.scale = String(l.viewport.scale);
@@ -354,7 +364,7 @@ export function createSchemaMap(options: CityMapOptions, deps: SchemaMapDeps = {
     if (resync) model?.resync(); // back after the page was away (motion/loop.ts RESYNC_GAP_MS)
     if (!active() || !model || !element.isConnected) return false;
     lastDrawn = model.step(time);
-    if (lineFocus && focusedRoute() !== focusedPainted) paintStatic();
+    syncFocus();
     followNow();
     const changed = paintMarks();
     frames++;
@@ -388,6 +398,10 @@ export function createSchemaMap(options: CityMapOptions, deps: SchemaMapDeps = {
   }
   function select(next: MapSelection | null, move = false): void {
     chooser?.close();
+    if (lineFocus !== null) {
+      if (typeof following === 'string' && (next?.kind !== 'vehicle' || next.id !== following)) following = null;
+      if (following === true && next?.kind !== 'route') following = null;
+    }
     selection = next;
     a11y?.select(next?.kind === 'vehicle' ? next.id : null);
     if (move) fit('selection');
@@ -415,7 +429,7 @@ export function createSchemaMap(options: CityMapOptions, deps: SchemaMapDeps = {
     const candidates = schemaHitCandidates(lastMarks, point, density, tolerance);
     if (candidates.length === 0) { tapEmpty(point); return; }
     if (candidates.length === 1) { selectVehicle(candidates[0].id); return; }
-    following = null; options.onUserMove?.(null);
+    endFollow();
     const v = pan.snapshot(), max = v.fit * MAX_ZOOM_FROM_FIT;
     if (v.scale < max - 1e-6) {
       pan.centreOn(pan.toWorld(p), Math.min(max, v.scale * CROWDED_ZOOM_STEP));
@@ -470,7 +484,7 @@ export function createSchemaMap(options: CityMapOptions, deps: SchemaMapDeps = {
     pan = createPanZoom(vehicleCanvas, {
       box, interactive, reducedMotion: options.reducedMotion, padding: paddingWithMargin(), document: doc, now,
       onChange: viewportChanged,
-      onUserMove() { chooser?.close(); following = null; options.onUserMove?.(null); },
+      onUserMove() { chooser?.close(); endFollow(); },
       onTap: tapAt,
     });
     a11y = mountSceneAccessibility({
@@ -499,9 +513,9 @@ export function createSchemaMap(options: CityMapOptions, deps: SchemaMapDeps = {
       if (destroyed) return;
       points = next;
       if (!down) fold();
-      // The workspace reads vehicles() in this same poll render. Expose
-      // newly folded evidence now, not one poll after the next frame paints.
+      // Keep visual vehicle detail current when the scene isn't paused.
       if (model && !paused && !down) lastDrawn = model.step(now());
+      syncFocus();
       a11y?.reconcile(lastDrawn);
       if (active()) loop.nudge();
     },
@@ -522,7 +536,14 @@ export function createSchemaMap(options: CityMapOptions, deps: SchemaMapDeps = {
     },
     select: (next, opts) => { if (!destroyed) select(next, opts?.fit === true); },
     selection: () => selection,
-    follow(target) { if (destroyed) return; following = target; followNow(); if (active()) loop.nudge(); },
+    follow(target) {
+      if (destroyed) return;
+      following = target;
+      if (lineFocus !== null && typeof target === 'string') select({ kind: 'vehicle', id: target });
+      else syncFocus();
+      followNow();
+      if (active()) loop.nudge();
+    },
     following: () => following,
     resize,
     setModes(next) { if (destroyed) return; modes = next; paintStatic(); paintMarks(); a11y?.reconcile(lastDrawn); refreshWords(); if (active()) loop.nudge(); },
@@ -533,7 +554,7 @@ export function createSchemaMap(options: CityMapOptions, deps: SchemaMapDeps = {
     setFeedState(state) {
       if (destroyed) return;
       const wasDown = down; down = state === 'down' || state === 'loading';
-      if (down) { chooser?.close(); loop.stop(); }
+      if (down) { chooser?.close(); loop.stop(); syncFocus(); }
       else if (wasDown) { fold(); if (active()) loop.start(); }
       else if (active()) loop.nudge();
     },
@@ -555,12 +576,7 @@ export function createSchemaMap(options: CityMapOptions, deps: SchemaMapDeps = {
     camera: () => null,
     status: () => status,
     network: (): Network | null => net,
-    vehicles: () => lastDrawn.map(v => {
-      const [lon, lat] = toLonLat(v.p);
-      return { id: v.id, routeId: v.routeId, short: vehicleLabel(v), kind: vehicleKind(v.type), type: v.type,
-        lon, lat, bearing: v.heading ? bearingOf(v.heading) : null, confidence: v.confidence, held: v.held === true,
-        onShape: v.onShape, ...(v.headsign === undefined ? {} : { headsign: v.headsign }), ...(v.nextStopId === undefined ? {} : { nextStopId: v.nextStopId }) };
-    }),
+    vehicles: () => lastDrawn.map(projectVehicleInfo),
     setView() {}, setOutline() {}, setEmphasis() {}, setClosuresVisible() {},
   };
 }

@@ -44,7 +44,9 @@ test.describe('Bar', () => {
     await play(page).click();
     await expect(play(page)).toHaveText('Pokreni');
     await expect(page).toHaveURL(/[?&]t=2026-09-28T0[78]:\d\d&brzina=600(?:&|$)/);
-    const stopped = await plateTime(page).textContent();
+    // Pause writes the frozen instant to the URL synchronously; the plate paints on the next frame.
+    const stopped = new URL(page.url()).searchParams.get('t')!.slice(11, 16);
+    await expect(plateTime(page)).toHaveText(stopped);
     await page.waitForTimeout(1200);
     await expect(plateTime(page)).toHaveText(stopped!);
     await expect(status(page)).toHaveText(new RegExp(`^Pauzirano: pon 28\\. 9\\. u ${stopped}\\.$`));

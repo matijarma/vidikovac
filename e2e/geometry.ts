@@ -33,7 +33,7 @@
 //                  link in running text, whose width is its word's, is
 //                  measured by height (plan, "Spacing": provenance links are
 //                  inline-block with vertical padding to a 44 px box).
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 
 // --- thresholds, the one place they are written down ---------------------------
 /** No visible text below this on a phone, except attribution lines. */
@@ -289,4 +289,25 @@ export function ruleViolations(page: Page, spec: RuleSpec): Promise<RuleViolatio
 /** The geometry rules alone, as sentences; `[]` means the shell holds. */
 export async function geometryIssues(page: Page, opts: GeometryOptions): Promise<string[]> {
   return (await ruleViolations(page, { geometry: opts })).map((v) => v.detail);
+}
+
+/** Rows outside the initial phone content area, bounded by the actual sticky header and tab bar. Check count separately. */
+export function outsidePhoneContent(rows: Locator): Promise<string[]> {
+  const { header, tabbar } = PHONE_SHELL;
+  return rows.evaluateAll((els, { header, tabbar, edge }) => {
+    const top = document.querySelector(header)?.getBoundingClientRect().bottom;
+    const bottom = document.querySelector(tabbar)?.getBoundingClientRect().top;
+    if (top === undefined || bottom === undefined || bottom <= top) return ['no space between the header and the tab bar'];
+    if (scrollY !== 0) return [`the page scrolled to y=${scrollY}`];
+    return els.flatMap((el, i) => {
+      const rect = el.getBoundingClientRect();
+      const inside = rect.height > 2 && rect.width > 2 && rect.top >= top - edge && rect.bottom <= bottom + edge
+        && rect.left >= -edge && rect.right <= innerWidth + edge;
+      if (!inside) return [`row ${i + 1}: y=${Math.round(rect.top)}–${Math.round(rect.bottom)}, expected within ${Math.round(top)}–${Math.round(bottom)}`];
+      // A row's box can be inside the viewport but clipped by an ancestor or covered by another surface.
+      const uncovered = [rect.left + 1, rect.right - 1].every(x => [rect.top + 1, rect.bottom - 1]
+        .every(y => el.contains(document.elementFromPoint(x, y))));
+      return uncovered ? [] : [`row ${i + 1} is clipped or covered`];
+    });
+  }, { header, tabbar, edge: EDGE_TOLERANCE_PX });
 }

@@ -1,8 +1,8 @@
 // The OpenStreetMap opening hours behind the "U blizini" open row (docs/history/upgrade-2026-10-plan/U3.md S1, S6): the
-// derived database app/public/data/osm-hours.json (ODbL 1.0, cut by scripts/osm-hours.mjs), fetched once a session
-// like the stop's last-run file (core/lastrun.ts) and decoded by shared/city/osm-hours.ts. A down answer (refused,
-// unreachable, not the file) reads as null and is asked for again an hour later, never on every paint. The same
-// index names the venues the gazetteer (shared/city/venues.ts) places an event without a point at.
+// derived database app/public/data/osm-hours.json (ODbL 1.0, cut by scripts/osm-hours.mjs), decoded by
+// shared/city/osm-hours.ts. Visible pages revalidate at most daily; a failed answer retries after an hour,
+// never on every paint. Last-good venue names survive errors; the extract's own age gates opening claims.
+// The same index names venues the gazetteer (shared/city/venues.ts) places an event without a point at.
 import type { FeedSnapshots } from './contracts';
 import type { FeedItem, ModuleSnapshot } from '../../../worker/feed/schema';
 import type { Place } from '../../../shared/city/types';
@@ -20,30 +20,31 @@ export const OSM_HOURS_CREDIT = Object.freeze({
   licence: 'ODbL 1.0',
 });
 
+/** A long-lived visible page checks for a new static release at most once a day. */
+export const OPEN_HOURS_REVALIDATE_MS = 24 * 60 * 60 * 1000;
 let held: OsmHoursIndex | null = null;
+let heldAt: number | null = null;
 let pending: Promise<OsmHoursIndex | null> | null = null;
 let downAt: number | null = null;
 
-/**
- * The index, fetched once: a decoded file is kept for the session, a down answer is remembered for
- * OPEN_HOURS_RETRY_MS and answered null meanwhile, a request in flight is joined. `now` defaults to the wall clock.
- */
-export function loadOpenHours(fetchImpl: typeof fetch = fetch, now: number = Date.now()): Promise<OsmHoursIndex | null> {
-  if (held) return Promise.resolve(held);
+/** Last-good names remain useful after an error; source-age rules separately gate opening claims. */
+export function loadOpenHours(fetchImpl: typeof fetch = fetch, now: number = Date.now(), options: { paused?: boolean } = {}): Promise<OsmHoursIndex | null> {
+  if (options.paused || (typeof document !== 'undefined' && document.hidden) || !Number.isFinite(now)) return Promise.resolve(held);
   if (pending) return pending;
-  if (downAt !== null && now - downAt < OPEN_HOURS_RETRY_MS) return Promise.resolve(null);
+  if (downAt !== null && now - downAt < OPEN_HOURS_RETRY_MS) return Promise.resolve(held);
+  if (held && heldAt !== null && now - heldAt < OPEN_HOURS_REVALIDATE_MS) return Promise.resolve(held);
   pending = (async () => {
     try {
-      const response = await fetchImpl(OPEN_HOURS_URL);
+      const response = await fetchImpl(OPEN_HOURS_URL, { cache: 'no-cache' });
       return response.ok ? decodeOsmHours(await response.json()) : null;
     } catch {
       return null;
     }
-  })().then((index) => {
+  })().then(index => {
     pending = null;
-    held = index;
-    downAt = index ? null : now;
-    return index;
+    if (index) { held = index; heldAt = now; downAt = null; }
+    else downAt = now;
+    return held;
   });
   return pending;
 }

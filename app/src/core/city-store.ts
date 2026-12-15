@@ -1,202 +1,264 @@
 import { emptyCity, type CityState, type CatalogueManifest, type CatalogueChunk, type CityLive } from '../../../shared/city/types';
 import { canonicalPlaces } from '../../../shared/city/events';
-import { watchPageReturn, type PageLifecycle } from './page-return';
+import { requestJson } from '../api';
+import { isPageHidden, watchPageReturn, type PageLifecycle } from './page-return';
+
 export interface CityStore {
   snapshot(): CityState;
   start(): Promise<void>;
   ensure(ids: readonly string[]): Promise<void>;
   refresh(): Promise<void>;
   subscribe(fn: () => void): () => void;
-  pause(): void;
+  pause(value?: boolean): void;
   destroy(): void;
 }
-/** One store per surface. Static chunks are never polled with vehicle ticks.
- * Search and device geography never leave the browser. */
-/** A failed chunk is retried on its own: Retry-After when the server gives one,
- * otherwise 15 s doubling to 10 min; the last good places stay on screen. */
+
+export interface CityStoreOptions extends PageLifecycle {
+  /** External owners apply visibility via pause and call refresh on return. The normal cadence and retries remain here. */
+  lifecycle?: 'independent' | 'external';
+}
+
 const CHUNK_RETRY_BASE_MS = 15_000, CHUNK_RETRY_MAX_MS = 600_000;
-/** A failed live poll is asked again early, 5 s, 15 s and 30 s after the failures, then the interval alone carries
- * on: a cold Worker that missed the first answer (release smoke run 4, the client's 15 s timeout) left the wall
- * without its BAJS census for 48 s (round 5, phone finding B1). Bounded, so a ten-minute outage costs three requests
- * beyond the interval's (review N1); a Retry-After the server sends stretches every wait; a hidden tab retries nothing
- * (the interval asks once the tab is seen again). */
 const EARLY_RETRY_MS: readonly number[] = [5_000, 15_000, 30_000];
-/** A good manifest is fresh for five minutes; a failed one is asked again by the next poll a minute after the attempt,
- * never by the early retries (they ask for the live stations alone, review N1) and never before Retry-After. */
 const MANIFEST_FRESH_MS = 300_000, MANIFEST_RETRY_MS = 60_000;
-/** The live stations' own beat. */
-const LIVE_POLL_MS = 60_000;
-/** A page seen again asks for the live stations at once (lane tab-return: a hidden page skips the minute's poll, and
- * the BAJS counts aged past their three minutes before the next tick came, up to a minute after the return), unless
- * it asked this recently: a quick look at another tab costs no request. The interval restarts from that answer. */
-const RETURN_ASK_AFTER_MS = 10_000;
-class CityHttpError extends Error {
-  constructor(readonly retryAfterMs: number | null) { super('city-unavailable'); }
-}
-function retryAfterMs(response: Response): number | null {
-  const value = response.headers.get('retry-after');
-  if (!value) return null;
-  const seconds = Number(value);
-  if (Number.isFinite(seconds)) return Math.max(0, seconds * 1000);
-  const at = Date.parse(value);
-  return Number.isFinite(at) ? Math.max(0, at - Date.now()) : null;
-}
-export function createCityStore(fetcher: typeof fetch = fetch, lifecycle?: PageLifecycle): CityStore {
-  let state = emptyCity(), stopped = false, paused = false, started = false, refreshing = false;
-  /** When the live stations were last asked for, and whether the page is out of view (it asks again on its return). */
-  let liveAskedAt = -Infinity, away = false;
-  /** The next live answer is awaited while one is in flight or the page is away: the counts in hand stand until it comes. */
-  const markAwaited = (): void => { const next = refreshing || away; if (Boolean(state.liveAwaited) !== next) state = { ...state, liveAwaited: next }; };
-  let unwatch: (() => void) | null = null;
-  const listeners = new Set<() => void>(), pending = new Map<string, Promise<void>>();
-  const chunks = new Map<string, CatalogueChunk>();
-  const retryAt = new Map<string, number>(), failures = new Map<string, number>();
-  const retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  const clearRetries = () => { retryTimers.forEach(t => clearTimeout(t)); retryTimers.clear(); };
-  const wanted = new Set<string>(['culture', 'water']);
-  let timer: ReturnType<typeof setInterval> | undefined;
-  let manifestTime = 0;
-  /** The last attempt at the manifest (success or failure) and the one request in flight, so the start's live poll and its manifest never double it. */
-  let manifestAskedAt = 0, manifestPending: Promise<boolean> | null = null;
-  /** Retry-After: no poll before this instant. */
-  let notBefore = 0;
-  const noteRetryAfter = (error: unknown): void => { if (error instanceof CityHttpError && error.retryAfterMs !== null) notBefore = Math.max(notBefore, Date.now() + error.retryAfterMs); };
-  const hidden = (): boolean => typeof document !== 'undefined' && document.hidden === true;
-  let earlyTimer: ReturnType<typeof setTimeout> | undefined, earlyRetries = 0;
-  const clearEarly = () => { if (earlyTimer !== undefined) { clearTimeout(earlyTimer); earlyTimer = undefined; } };
-  /** One early retry at a time, three steps at most since the last answer, each no sooner than Retry-After allows. */
-  const scheduleEarly = () => {
-    if (stopped || paused || earlyTimer !== undefined || earlyRetries >= EARLY_RETRY_MS.length) return;
-    const delay = Math.max(EARLY_RETRY_MS[earlyRetries]!, notBefore - Date.now());
-    earlyRetries++;
-    earlyTimer = setTimeout(() => { earlyTimer = undefined; if (!hidden()) void refresh(); }, delay);
-  };
-  const manifestDue = (): boolean => manifestTime === 0 ? Date.now() - manifestAskedAt >= MANIFEST_RETRY_MS : Date.now() - manifestTime > MANIFEST_FRESH_MS;
+const LIVE_POLL_MS = 60_000, RETURN_ASK_AFTER_MS = 10_000;
+// Browser timers take a signed 32-bit delay. A server deadline itself is never shortened.
+const timerDelay = (at: number) => Math.min(2_147_483_647, Math.max(0, at - Date.now()));
+
+type Timer = ReturnType<typeof setTimeout>;
+
+/** One store per surface. Static chunks are never polled with vehicle ticks. */
+export function createCityStore(fetcher: typeof fetch = fetch, options: CityStoreOptions = {}): CityStore {
+  const independent = options.lifecycle !== 'external';
+  let state = emptyCity(), stopped = false, paused = false, started = false;
+  let away = independent && isPageHidden(options.doc);
+  let epoch = new AbortController();
+  let unwatch: (() => void) | undefined;
+  const active = () => !stopped && !paused && !away && (!independent || !isPageHidden(options.doc));
+  const current = (generation: AbortController) => epoch === generation && active();
+  const listeners = new Set<() => void>();
   const emit = () => { if (!stopped) listeners.forEach(fn => fn()); };
-  /** The catalogue and the live stations come after the page's answer on a narrow link (the fetch priority hint). */
-  async function request<T>(url: string): Promise<T> {
-    const response = await fetcher(url, { signal: AbortSignal.timeout(15_000), priority: 'low' });
-    if (!response.ok) throw new CityHttpError(retryAfterMs(response));
-    return response.json() as Promise<T>;
+  const pending = new Map<string, Promise<void>>();
+  const chunks = new Map<string, CatalogueChunk>();
+  const wanted = new Set<string>(['culture', 'water']);
+  const retryAt = new Map<string, number>(), failures = new Map<string, number>();
+  const chunkTimers = new Map<string, Timer>();
+  let pollTimer: ReturnType<typeof setInterval> | undefined;
+  let liveTimer: Timer | undefined;
+  let liveRetryAt: number | null = null, earlyRetries = 0;
+  let refreshing = false, liveAskedAt = -Infinity;
+  let manifestTime: number | null = null, manifestAskedAt: number | null = null;
+  let manifestPending: Promise<void> | null = null;
+  /** A Retry-After on either live or manifest stretches the next city poll, not the independent chunk backoffs. */
+  let notBefore = 0;
+  const noteRetryAfter = (deadline: number): void => { notBefore = Math.max(notBefore, deadline); };
+
+  function updateFlags(): void {
+    const loading = manifestPending !== null || pending.size > 0;
+    const liveAwaited = refreshing || away;
+    if (loading !== state.loading || liveAwaited !== Boolean(state.liveAwaited)) state = { ...state, loading, liveAwaited };
   }
-  const rebuild = () => {
-    const all = [...chunks.values()];
-    state = { ...state, places: canonicalPlaces(all.flatMap(c => c.data.places)), streets: all.flatMap(c => c.data.streets),
-      paths: all.flatMap(c => c.data.paths), settlements: all.flatMap(c => c.data.settlements) };
-  };
+
+  function suspend(): void {
+    const previous = epoch;
+    epoch = new AbortController();
+    if (pollTimer !== undefined) { clearInterval(pollTimer); pollTimer = undefined; }
+    clearTimeout(liveTimer); liveTimer = undefined;
+    for (const timer of chunkTimers.values()) clearTimeout(timer);
+    chunkTimers.clear();
+    pending.clear();
+    if (refreshing) liveAskedAt = -Infinity;
+    refreshing = false;
+    if (manifestPending) manifestAskedAt = null;
+    manifestPending = null;
+    previous.abort();
+    updateFlags();
+    emit();
+  }
+
+  const request = <T>(url: string, generation: AbortController, retry: (deadline: number) => void) =>
+    requestJson<T>(url, { signal: generation.signal, priority: 'low' }, fetcher, deadline => {
+      if (current(generation)) retry(deadline);
+    });
+
+  const sourceFor = (id: string) => state.manifest?.sources.find(source => source.id === id);
+  function armChunk(id: string): void {
+    if (!active() || chunkTimers.has(id) || pending.has(id) || state.loaded.includes(id) || !sourceFor(id)?.chunks.some(c => !c.part)) return;
+    const at = retryAt.get(id) ?? Date.now();
+    chunkTimers.set(id, setTimeout(() => {
+      chunkTimers.delete(id);
+      if (Date.now() < at) armChunk(id);
+      else void ensure([id]);
+    }, timerDelay(at)));
+  }
+
   async function ensure(ids: readonly string[]): Promise<void> {
+    if (stopped) return;
     ids.forEach(id => wanted.add(id));
-    if (stopped || paused || !state.manifest) return;
-    await Promise.all(ids.map(async id => {
-      if (state.loaded.includes(id)) return;
-      if ((retryAt.get(id) ?? 0) > Date.now()) return;
+    if (!active() || !state.manifest) return;
+    const generation = epoch;
+    await Promise.all([...new Set(ids)].map(async id => {
+      if (!current(generation) || state.loaded.includes(id)) return;
       if (pending.has(id)) return pending.get(id);
-      const source = state.manifest!.sources.find(s => s.id === id);
-      if (!source || source.chunks.length === 0) return;
-      state={...state,loading:true};
+      if ((retryAt.get(id) ?? 0) > Date.now()) { armChunk(id); return; }
+      const parts = sourceFor(id)?.chunks.filter(c => !c.part);
+      if (!parts?.length) return;
+      clearTimeout(chunkTimers.get(id)); chunkTimers.delete(id);
       const run = (async () => {
+        let hinted: number | undefined;
         try {
           const fetched: CatalogueChunk[] = [];
-          for (const part of source.chunks.filter(c => !c.part)) {
-            const data = await request<CatalogueChunk>(`/api/city/chunks/${part.hash}.json`);
+          for (const part of parts) {
+            const { body: data } = await request<CatalogueChunk>(`/api/city/chunks/${part.hash}.json`, generation, deadline => {
+              hinted = deadline;
+              retryAt.set(id, deadline);
+            });
+            if (!current(generation)) return;
             if (data.schema !== 1 || data.source?.id !== id || !Array.isArray(data.data?.places)) throw new Error('city-invalid-chunk');
             fetched.push(data);
           }
-          if (stopped || paused) return;
-          for (const [key, c] of chunks) if (c.source.id === id) chunks.delete(key);
-          fetched.forEach((c,i) => chunks.set(`${id}:${i}`, c));
+          for (const [key, chunk] of chunks) if (chunk.source.id === id) chunks.delete(key);
+          fetched.forEach((chunk, i) => chunks.set(`${id}:${i}`, chunk));
           failures.delete(id); retryAt.delete(id);
-          state = { ...state, loaded: [...new Set([...state.loaded, id])], errors: state.errors.filter(e => e !== id) };
-          rebuild();
-        } catch (error) {
+          const all = [...chunks.values()];
+          state = { ...state, loaded: [...new Set([...state.loaded, id])], errors: state.errors.filter(e => e !== id),
+            places: canonicalPlaces(all.flatMap(c => c.data.places)), streets: all.flatMap(c => c.data.streets),
+            paths: all.flatMap(c => c.data.paths), settlements: all.flatMap(c => c.data.settlements) };
+        } catch {
+          if (!current(generation)) return;
           const attempt = (failures.get(id) ?? 0) + 1;
           failures.set(id, attempt);
-          const hinted = error instanceof CityHttpError ? error.retryAfterMs : null;
-          const delay = Math.min(CHUNK_RETRY_MAX_MS, hinted ?? CHUNK_RETRY_BASE_MS * 2 ** (attempt - 1));
-          retryAt.set(id, Date.now() + delay);
-          if (!stopped && !paused) {
-            state = { ...state, errors: [...new Set([...state.errors, id])] };
-            clearTimeout(retryTimers.get(id));
-            retryTimers.set(id, setTimeout(() => { retryTimers.delete(id); void ensure([id]); }, delay));
-          }
+          retryAt.set(id, hinted ?? Date.now() + Math.min(CHUNK_RETRY_MAX_MS, CHUNK_RETRY_BASE_MS * 2 ** (attempt - 1)));
+          state = { ...state, errors: [...new Set([...state.errors, id])] };
         } finally {
-          pending.delete(id);
-          if(!stopped&&!paused){state={...state,loading:pending.size>0};emit();}
+          if (current(generation)) {
+            pending.delete(id);
+            if (retryAt.has(id)) armChunk(id);
+            updateFlags(); emit();
+          }
         }
       })();
       pending.set(id, run);
+      updateFlags();
       return run;
     }));
   }
+
+  function armLiveRetry(): void {
+    clearTimeout(liveTimer); liveTimer = undefined;
+    if (!started || !active() || liveRetryAt === null) return;
+    const at = Math.max(liveRetryAt, notBefore);
+    liveTimer = setTimeout(() => {
+      liveTimer = undefined;
+      if (!active()) return;
+      if (Date.now() < at) armLiveRetry();
+      else void refresh();
+    }, timerDelay(at));
+  }
+
+  const manifestDue = () => manifestTime !== null ? Date.now() - manifestTime > MANIFEST_FRESH_MS
+    : manifestAskedAt === null || Date.now() - manifestAskedAt >= MANIFEST_RETRY_MS;
+
   async function refresh(): Promise<void> {
-    if (stopped || paused || refreshing || Date.now() < notBefore) return;
+    if (!active() || refreshing) return;
+    if (Date.now() < notBefore) { liveRetryAt = Math.max(liveRetryAt ?? 0, notBefore); armLiveRetry(); return; }
+    liveRetryAt = null;
+    clearTimeout(liveTimer); liveTimer = undefined;
+    const generation = epoch;
     refreshing = true;
     liveAskedAt = Date.now();
-    markAwaited();
+    updateFlags();
     let failed = false;
     try {
-      const live = await request<CityLive>('/api/city/live');
+      const { body: live } = await request<CityLive>('/api/city/live', generation, noteRetryAfter);
+      if (!current(generation)) return;
       if (live.schema !== 1 || !Array.isArray(live.bikes) || !Array.isArray(live.sources)) throw new Error('city-invalid-live');
-      if (!stopped && !paused) state = { ...state, live, liveAt: Date.now(), errors: state.errors.filter(e=>e !== 'live') };
-    } catch (error) {
+      state = { ...state, live, liveAt: Date.now(), errors: state.errors.filter(e => e !== 'live') };
+    } catch {
+      if (!current(generation)) return;
       failed = true;
-      noteRetryAfter(error);
-      if (!stopped && !paused) state = { ...state, errors: [...new Set([...state.errors, 'live'])],
-        live: state.live ? { ...state.live, sources: state.live.sources.map(s=>({...s,status:s.status==='down'?'down':'stale'})) } : null };
-    } finally { refreshing = false; markAwaited(); emit(); }
-    if (manifestDue()) await manifest();
-    if (failed) scheduleEarly(); else earlyRetries = 0;
+      state = { ...state, errors: [...new Set([...state.errors, 'live'])],
+        live: state.live ? { ...state.live, sources: state.live.sources.map(s => ({ ...s, status: s.status === 'down' ? 'down' : 'stale' })) } : null };
+    } finally {
+      if (current(generation)) { refreshing = false; updateFlags(); emit(); }
+    }
+    if (!current(generation)) return;
+    if (failed && earlyRetries < EARLY_RETRY_MS.length) {
+      liveRetryAt = Date.now() + EARLY_RETRY_MS[earlyRetries++]!;
+      armLiveRetry();
+    } else if (!failed) earlyRetries = 0;
+    if (manifestDue() && Date.now() >= notBefore) await manifest();
   }
-  /** Resolves false when the manifest could not be read; one request at a time. */
-  function manifest(): Promise<boolean> {
+
+  /** One manifest request at a time, separate from the lifetime of the chunks it discovers. */
+  function manifest(): Promise<void> {
     if (manifestPending) return manifestPending;
+    const generation = epoch;
+    manifestAskedAt = Date.now();
     manifestPending = (async () => {
-      manifestAskedAt = Date.now();
       try {
-        const next = await request<CatalogueManifest>('/api/city/manifest');
+        const { body: next } = await request<CatalogueManifest>('/api/city/manifest', generation, noteRetryAfter);
+        if (!current(generation)) return;
         if (next.schema !== 1 || !Array.isArray(next.sources)) throw new Error('city-invalid-manifest');
-        if (stopped || paused) return true;
-        const previous = state.manifest;
-        const changed = state.loaded.filter(id => JSON.stringify(previous?.sources.find(s=>s.id===id)?.chunks) !== JSON.stringify(next.sources.find(s=>s.id===id)?.chunks));
-        state = { ...state, manifest: next, loaded: state.loaded.filter(id=>!changed.includes(id)), errors: state.errors.filter(e=>e!=='manifest') };
+        const changed = state.loaded.filter(id => JSON.stringify(sourceFor(id)?.chunks) !== JSON.stringify(next.sources.find(s => s.id === id)?.chunks));
+        state = { ...state, manifest: next, loaded: state.loaded.filter(id => !changed.includes(id)), errors: state.errors.filter(e => e !== 'manifest') };
         manifestTime = Date.now();
-        await ensure([...new Set([...wanted, ...changed])]);
-        return true;
-      } catch (error) {
-        noteRetryAfter(error);
-        manifestTime = 0;
-        if (!stopped && !paused) state = { ...state, errors: [...new Set([...state.errors, 'manifest'])] };
-        return false;
+      } catch {
+        if (!current(generation)) return;
+        manifestTime = null;
+        state = { ...state, errors: [...new Set([...state.errors, 'manifest'])] };
+        return;
       } finally {
-        manifestPending = null;
-        if(!stopped&&!paused){state = { ...state, loading: pending.size>0 }; emit();}
+        if (current(generation)) { manifestPending = null; updateFlags(); emit(); }
       }
+      if (current(generation)) await ensure([...wanted]);
     })();
+    updateFlags();
     return manifestPending;
   }
-  const armInterval = (): void => {
-    if (timer) clearInterval(timer);
-    timer = setInterval(() => { if (typeof document === 'undefined' || !document.hidden) void refresh(); }, LIVE_POLL_MS);
-  };
-  /** Seen again: the stations at once (their counts stand while the answer is on its way), the minute's beat from here. */
-  const onReturn = (): void => {
+
+  function arm(): void {
+    if (!started || !active()) return;
+    if (pollTimer === undefined) pollTimer = setInterval(() => { void refresh(); }, LIVE_POLL_MS);
+    armLiveRetry();
+    for (const id of wanted) armChunk(id);
+  }
+
+  const onReturn = (awayMs: number): void => {
     away = false;
-    if (stopped || paused || !started) { markAwaited(); return; }
-    if (Date.now() - liveAskedAt >= RETURN_ASK_AFTER_MS && !refreshing) { if (timer) armInterval(); void refresh(); return; }
-    markAwaited();
-    emit();
+    const ask = started && active() && (awayMs === Infinity || Date.now() - liveAskedAt >= RETURN_ASK_AFTER_MS);
+    arm();
+    if (ask) void refresh();
+    else { updateFlags(); emit(); }
   };
+
   return {
     snapshot: () => state, ensure, refresh,
     async start() {
       if (started || stopped) return;
-      started = true; state = { ...state, loading: true };
-      unwatch ??= watchPageReturn({ hide: () => { away = true; markAwaited(); }, show: onReturn }, lifecycle);
+      started = true;
+      if (independent) {
+        away = isPageHidden(options.doc);
+        unwatch = watchPageReturn({ hide: () => { away = true; suspend(); }, show: onReturn }, options);
+      }
+      updateFlags();
+      if (!active()) return;
+      arm();
       await Promise.all([manifest(), refresh()]);
-      if (!stopped && !paused) armInterval();
     },
-    subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
-    pause() { paused = true; if (timer) clearInterval(timer); clearRetries(); clearEarly(); unwatch?.(); unwatch = null; },
-    destroy() { stopped = true; if (timer) clearInterval(timer); clearRetries(); clearEarly(); unwatch?.(); unwatch = null; listeners.clear(); },
+    subscribe(fn) { if (!stopped) listeners.add(fn); return () => listeners.delete(fn); },
+    pause(value = true) {
+      if (stopped || paused === value) return;
+      paused = value;
+      if (value) suspend();
+      else { arm(); if (independent && started && active()) void refresh(); }
+    },
+    destroy() {
+      if (stopped) return;
+      stopped = true;
+      unwatch?.();
+      listeners.clear();
+      suspend();
+    },
   };
 }

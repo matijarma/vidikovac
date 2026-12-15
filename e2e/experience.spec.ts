@@ -1,19 +1,17 @@
 import { expect, test, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import { analyzeAtRest } from './axe-at-rest';
-import { appReady, experienceSnapshots, FIXTURE_DASHBOARD, fixtureUrl, installExperienceFixture } from './experience-fixtures';
+import { appReady, chooseFixtureStop, experienceSnapshots, FIXTURE_DASHBOARD, FIXTURE_STOP, fixtureUrl, installExperienceFixture } from './experience-fixtures';
 import type { LayerId } from '../shared/layers';
 import { FIXTURE_NOW } from '../test/feed/fixture-contexts';
 import { DESKTOP_MIN_PX } from './lib';
+import { outsidePhoneContent } from './geometry';
 
 /** Every workspace the app keeps (rework 2026-12: the Sigurnost layer goes; DHMZ warnings and EMSC stay under Zrak i nebo). */
 const LAYERS: LayerId[] = ['grad-sada', 'u-pokretu', 'zrak-i-nebo', 'uprava-i-pravo', 'kultura'];
 /** The desk's pair (WP4 step 8): Sada's feed and Karta's map side by side, in this order. */
 const DESK_PAIR: readonly LayerId[] = ['grad-sada', 'u-pokretu'];
-/** Sada's promise at 390×844: the three departures at the chosen stop are on the first screen without a scroll, above the tab bar (WP4). */
-const SADA_FOLD_PX = 700;
-const SADA_DEPARTURES_IN_FOLD = 3;
-/** Sada's rows at the chosen stop (the probe of brief §15.6); the fixture's board gives them at FIXTURE_NOW. */
+/** Sada's rows at an explicitly chosen stop; the fixture's board gives them at FIXTURE_NOW. */
 const SADA_DEPARTURES = '[data-testid=day-departures] > li.sada-departure';
 
 /**
@@ -44,7 +42,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 1000
       const app = await installExperienceFixture(page, snapshots);
       await page.goto(FIXTURE_DASHBOARD);
       await appReady(page);
-      await expect(page.getByTestId('sada-place')).toBeVisible();
+      await expect(page.getByTestId('now-rows').locator('[data-kind=event]').first()).toBeVisible();
       for (const layer of LAYERS) {
         await openLayer(page, layer);
         // The desk is the phone, wider (WP4 step 8): Sada or Karta opens the .ki-desk pair, Sada then Karta and
@@ -67,28 +65,29 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 1000
       expect(app.forbidden).toEqual([]);
     });
 
-    test('Sada reads the place, one sentence, the departures and U blizini in that order, with no time filters and no date line', async ({ page }) => {
-      await installExperienceFixture(page, await experienceSnapshots());
-      await page.goto(FIXTURE_DASHBOARD);
-      await expect(page.getByTestId('sada-place')).toHaveText(/\S/);
-      await expect(page.locator(SADA_DEPARTURES).first()).toBeVisible();
-      // Sada's own list: the desk pair shows Karta's beside it (chunk E), so the probe is scoped to the feed.
-      await expect(page.locator('#layer-grad-sada [data-testid=nearby]')).toBeVisible();
-      const order = await page.locator('#layer-grad-sada').evaluate((sada) => {
-        const parts = ['sada-place', 'sada-sentence', 'day-departures', 'nearby'];
-        const nodes = parts.map((id) => sada.querySelector(`[data-testid="${id}"]`));
-        return {
-          missing: parts.filter((_, i) => !nodes[i]),
-          inOrder: nodes.every((node, i) => i === 0 || !node || !nodes[i - 1] || Boolean(nodes[i - 1]!.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING)),
-          filters: sada.querySelectorAll('[data-filter-key="tb-col"]').length,
-          clock: sada.querySelectorAll('.day-clock, .day-date').length,
-        };
+    test('Sada without an origin reads conditions then today’s programme, with no guessed boarding, time filters or date line', async ({ page }) => {
+      const fixture = await installExperienceFixture(page, await experienceSnapshots());
+      const boardingRequests: string[] = [];
+      page.on('request', (request) => {
+        if (new URL(request.url()).pathname === '/api/city/departures') boardingRequests.push(request.url());
       });
-      expect(order.missing, 'the place, the sentence, the departures and U blizini are all on Sada').toEqual([]);
-      expect(order.inOrder, 'Sada reads place, sentence, departures, then U blizini (WP4 step 3)').toBe(true);
-      expect(order.filters, 'Sada has no time filters any more').toBe(0);
-      expect(order.clock, 'Sada has no date line or clock of its own [O-12]').toBe(0);
+      await page.goto(FIXTURE_DASHBOARD);
+      const sada = page.getByRole('region', { name: 'Sada', exact: true });
+      await expect(page.getByRole('button', { name: 'Promijeni lokaciju: Cijeli grad' })).toBeVisible();
+      const weather = sada.getByTestId('now-conditions').locator('[data-kind=weather]');
+      await expect(weather).toContainText('DHMZ');
+      await expect(weather.locator('time')).toHaveAttribute('datetime', /\d{4}-\d\d-\d\dT/);
+      const today = sada.getByTestId('now-opportunities');
+      await expect(today).toHaveAttribute('data-scope', 'city');
+      await expect(today.getByTestId('now-rows').locator('[data-kind=event][data-source]').first().getByRole('link')).toBeVisible();
+      await expect(today.getByRole('link', { name: 'Sva događanja' })).toBeVisible();
+      const sections = sada.locator(':scope > [data-testid=now-conditions], :scope > [data-testid=now-opportunities]');
+      expect(await sections.evaluateAll((els) => els.map((el) => el.getAttribute('data-testid')))).toEqual(['now-conditions', 'now-opportunities']);
+      await expect(sada.locator('[data-testid=sada-place], [data-testid=sada-sentence], [data-testid=sada-map-band], [data-testid=nearby], [data-testid=day-departures]')).toHaveCount(0);
+      await expect(sada.locator('[data-filter-key=tb-col], .day-clock, .day-date')).toHaveCount(0);
       await expect(page.getByTestId('dash-view')).not.toContainText(/Ovdje i sada|Što slijedi|Sada u gradu/);
+      expect(boardingRequests, 'no request for a guessed boarding stop').toEqual([]);
+      expect(fixture.forbidden, 'no request for a rotating sentence or a session').toEqual([]);
     });
 
     test('source outages never claim no warnings and retain usable navigation', async ({ page }) => {
@@ -171,32 +170,31 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 1000
   });
 }
 
-test('phone overview gives the city the first viewport and passes accessibility checks', async ({ page }) => {
+test('phone overview fits the chosen stop’s departures into the first viewport and passes accessibility checks', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
+  await chooseFixtureStop(page);
   await installExperienceFixture(page, await experienceSnapshots());
   await page.goto(FIXTURE_DASHBOARD);
-  await expect(page.getByTestId('sada-place')).toBeVisible();
-  await expect(page.getByTestId('day-departures'), 'the departures must have their board before the fold is measured').not.toHaveAttribute('aria-busy', 'true');
+  await expect(page.getByRole('heading', { name: FIXTURE_STOP.name, exact: true })).toBeVisible();
   const rows = page.locator(SADA_DEPARTURES);
-  await expect.poll(async () => {
-    const boxes = await rows.evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().toJSON() as { top: number; bottom: number }));
-    return boxes.filter((box) => box.top < SADA_FOLD_PX && box.bottom > 0).length;
-  }, { message: `at least ${SADA_DEPARTURES_IN_FOLD} departures (${SADA_DEPARTURES}) must reach into the first ${SADA_FOLD_PX} px` }).toBeGreaterThanOrEqual(SADA_DEPARTURES_IN_FOLD);
+  await expect(rows).toHaveCount(3);
+  await expect.poll(() => outsidePhoneContent(rows), { message: 'all three departures fit above the tab bar without scrolling' }).toEqual([]);
   const results = await analyzeAtRest(page, () => new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze());
   expect(results.violations.filter((violation) => violation.impact === 'serious' || violation.impact === 'critical')).toEqual([]);
 });
 
-test('text zoom keeps the place, the departures and U blizini without horizontal overflow', async ({ page }) => {
+test('text zoom keeps the chosen stop, its departures and today’s programme without horizontal overflow', async ({ page }) => {
   const width = 1440;
   await page.setViewportSize({ width, height: 1000 });
+  await chooseFixtureStop(page);
   await installExperienceFixture(page, await experienceSnapshots());
   await page.goto(FIXTURE_DASHBOARD);
-  await expect(page.getByTestId('sada-place')).toBeVisible();
+  const sada = page.getByRole('region', { name: 'Sada', exact: true });
   for (const zoom of [100, 125, 200]) {
     await page.addStyleTag({ content: `html { font-size: ${zoom}% !important; }` });
-    await expect(page.getByTestId('sada-place')).toBeVisible();
-    await expect(page.locator(SADA_DEPARTURES).first()).toBeVisible();
-    await expect(page.locator('#layer-grad-sada [data-testid=nearby]')).toBeVisible();
+    await expect(sada.getByRole('heading', { name: FIXTURE_STOP.name, exact: true })).toBeVisible();
+    await expect(sada.locator(SADA_DEPARTURES).first()).toBeVisible();
+    await expect(sada.getByTestId('now-rows').locator('[data-kind=event]').first()).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width + 1);
   }
 });

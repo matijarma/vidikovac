@@ -1,8 +1,9 @@
+import { XMLValidator } from 'fast-xml-parser';
 import type { FetchContext, Severity } from '../schema';
 import type { FeedPayload, ItemInput } from '../payload';
 import { compactData } from '../payload';
 import { parseXml, xmlArray, xmlText } from '../xml';
-import { isoOrUndefined } from '../time';
+import { isCalendarDate, isoOrUndefined } from '../time';
 
 // DHMZ publishes one CAP 1.2 document for the whole country, with one <info>
 // block per region and per language. Zagreb is EMMA_ID HR002; the areaDesc is a
@@ -39,18 +40,61 @@ interface CapInfo {
   instruction?: unknown;
   area?: CapArea | CapArea[];
 }
-interface CapDocument {
-  alert?: { identifier?: unknown; sent?: unknown; info?: CapInfo | CapInfo[] };
+interface CapAlert {
+  '@_xmlns'?: unknown;
+  identifier?: unknown;
+  sender?: unknown;
+  sent?: unknown;
+  status?: unknown;
+  scope?: unknown;
+  msgType?: unknown;
+  info?: CapInfo | CapInfo[];
 }
 
 const ARRAY_PATHS = ['alert.info', 'alert.info.area', 'alert.info.area.geocode'];
+const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
+const text = (value: unknown): value is string => typeof value === 'string' && value.trim() !== '';
+const DATE_TIME = /^(\d{4})-(\d{2})-(\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+function capTime(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const parts = DATE_TIME.exec(value);
+  if (!parts || !isCalendarDate({ year: Number(parts[1]), month: Number(parts[2]), day: Number(parts[3]) })) return undefined;
+  return isoOrUndefined(value);
+}
+
+/** Validate the DHMZ public warning profile and fields we interpret, before finding Zagreb. */
+function validAlert(value: unknown): value is CapAlert {
+  if (!record(value) || value['@_xmlns'] !== 'urn:oasis:names:tc:emergency:cap:1.2' || value['#text'] !== undefined
+    || !text(value.identifier) || !text(value.sender) || !capTime(value.sent)
+    || value.status !== 'Actual' || value.scope !== 'Public' || (value.msgType !== 'Alert' && value.msgType !== 'Update')) return false;
+  const infos = xmlArray(value.info);
+  return infos.length > 0 && infos.every(info => {
+    if (!record(info) || info['#text'] !== undefined || !text(info.event) || !text(info.severity)
+      || (info.severity !== 'Unknown' && !Object.prototype.hasOwnProperty.call(CAP_SEVERITY, info.severity))) return false;
+    for (const field of ['onset', 'expires']) if (info[field] !== undefined && !capTime(info[field])) return false;
+    for (const field of ['language', 'certainty', 'urgency', 'description', 'instruction']) {
+      if (info[field] !== undefined && typeof info[field] !== 'string') return false;
+    }
+    const areas = xmlArray(info.area);
+    return areas.length > 0 && areas.every(area => {
+      if (!record(area) || area['#text'] !== undefined || !text(area.areaDesc)) return false;
+      return xmlArray(area.geocode).every(code => record(code) && code['#text'] === undefined && text(code.valueName) && text(code.value));
+    });
+  });
+}
 
 export function parseDhmzCap(xml: string): FeedPayload {
-  const alert = parseXml<CapDocument>(xml, { arrayPaths: ARRAY_PATHS }).alert;
-  const identifier = xmlText(alert?.identifier) || 'cap';
+  if (XMLValidator.validate(xml) !== true) throw new Error('dhmz-cap-invalid-xml');
+  const document = parseXml<{ alert?: unknown }>(xml, { arrayPaths: ARRAY_PATHS });
+  const alert = document.alert;
+  if (Object.keys(document).some(key => key !== 'alert' && !key.startsWith('?')) || !validAlert(alert)) {
+    throw new Error('dhmz-cap-invalid-document');
+  }
+  const identifier = xmlText(alert.identifier);
   const idSeen = new Map<string, number>();
 
-  const zagrebInfos = xmlArray(alert?.info).filter((info) => zagrebArea(info) !== null);
+  const zagrebInfos = xmlArray(alert.info).filter((info) => zagrebArea(info) !== null);
   // DHMZ carries the same warning once per language (hr, en, ...) as sibling
   // <info> blocks; without this, every Zagreb warning rendered twice. Keep
   // only the Croatian block(s); fall back to the first block when none of the
@@ -81,7 +125,7 @@ export function parseDhmzCap(xml: string): FeedPayload {
     };
   });
 
-  return { items, ...(isoOrUndefined(xmlText(alert?.sent)) ? { sourceUpdatedAt: isoOrUndefined(xmlText(alert?.sent)) } : {}) };
+  return { items, sourceUpdatedAt: capTime(alert.sent) };
 }
 
 // The document-level <identifier> is one per whole national file, and

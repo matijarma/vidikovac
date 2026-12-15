@@ -9,13 +9,14 @@
 // the update icon (ShellState.pwa).
 import type { LayerId } from '../../../shared/layers';
 import { devMarkSlot } from '../core/dev-mode';
-import type { NotifyFlags, NotifyKey } from '../core/notify-store';
 import type { PwaView } from '../core/sw-client';
 import { zagrebTime } from '../format';
 import type { I18n } from '../i18n/i18n';
 import { escapeAttribute, escapeHtml } from '../ui/dom/escape';
 import { iconMarkup, type IconName } from '../ui/icons';
 import type { WeatherStatus } from './weather-status';
+import type { LocationSnapshot } from '../city/location';
+import { locationControlMarkup } from './location-sheet';
 
 export type Surface = 'phone' | 'desktop';
 /** A phone tab: a domain, a shell surface and never a LayerId (D9). */
@@ -43,15 +44,13 @@ export interface ShellState {
   lastRefresh: number | null;
   mapFull: boolean;
   surface: Surface;
-  notify: NotifyFlags;
-  notifyActive: number;
-  notifyKeys: readonly NotifyKey[];
   /**
    * The status line's reserved area for the installable app (rework 2026-12, lane L10): markup keyed
    * `data-key="pwa"`, an icon-only control or mark with a 44 px target, no border and no new row. Absent, the area
    * holds no node and takes no width.
    */
   pwa?: string;
+  location?: { snapshot: LocationSnapshot; now: number };
 }
 
 /**
@@ -94,8 +93,9 @@ export function statusLineMarkup(i18n: I18n, s: ShellState): string {
   const wordmark = wordmarkMarkup(i18n, { href: '#layer=grad-sada', layer: 'grad-sada' }) + devMarkSlot();
   const weather = weatherChipMarkup(i18n, s);
   const pwa = s.pwa ?? '';
-  if (s.surface === 'phone') return `${wordmark}${weather}${pwa}`;
-  return `${wordmark}${weather}<div class="ki-status-space" data-key="space"></div>${pwa}${moreButtonMarkup(i18n, s)}`;
+  const location = s.location ? `<div class="ki-location" data-key="location">${locationControlMarkup(i18n, s.location.snapshot, s.location.now)}</div>` : '';
+  if (s.surface === 'phone') return `${wordmark}${weather}${location}${pwa}`;
+  return `${wordmark}${weather}${location}<div class="ki-status-space" data-key="space"></div>${pwa}${moreButtonMarkup(i18n, s)}`;
 }
 
 /**

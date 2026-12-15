@@ -60,7 +60,7 @@ export const PLACE_NAMES_ZOOM = 13;
  *  as something important). A tap still opens the station's board, as a tap
  *  on a stop opens the stop's (city/markup.ts, map-pointer.ts). */
 export const RAIL_CATEGORY = 'rail';
-export function cityLayers(p:OverlayPalette, selected:string|null,scale=1,labels:CityLabels|boolean='all'):StyleLayerLike[] {
+export function cityLayers(p:OverlayPalette, selected:string|null,scale=1,labels:CityLabels|boolean='all',isolatedRouteId?:string|null):StyleLayerLike[] {
   const mode:CityLabels=labels===true?'all':labels===false?'none':labels;
   const isBike=['==',['get','category'],'bikes'];
   const isRail=['==',['get','category'],RAIL_CATEGORY];
@@ -87,7 +87,7 @@ export function cityLayers(p:OverlayPalette, selected:string|null,scale=1,labels
   const alpha=['interpolate',['linear'],['zoom'],STOP_ZOOM-0.01,['case',isRail,0,1],STOP_ZOOM,['case',isRail,0.5,1],14,1];
   const placeStroke=['case',small,1,2];
   const stroke=['interpolate',['linear'],['zoom'],STOP_ZOOM,['case',isRail,0.8,placeStroke],16,['case',isRail,1.6,placeStroke]];
-  return [
+  const layers: StyleLayerLike[] = [
     {id:'city-path-lines',type:'line',source:CITY_PATHS,paint:{'line-color':p.bike,'line-width':2*scale,'line-dasharray':[2,2]}},
     {id:'city-place-dots',type:'circle',source:CITY_POINTS,paint:{
       'circle-radius':radius,'circle-color':color,'circle-stroke-color':['case',isRail,p.stopStroke,p.halo],
@@ -117,4 +117,6 @@ export function cityLayers(p:OverlayPalette, selected:string|null,scale=1,labels
     {id:'city-place-selection',type:'circle',source:CITY_POINTS,filter:['==',['get','id'],selected??''],
       paint:{'circle-radius':20*scale,'circle-opacity':0,'circle-stroke-color':p.selection,'circle-stroke-width':3}},
   ];
+  // Layout visibility, not opacity: these features neither render nor occupy symbol placement.
+  return isolatedRouteId == null ? layers : layers.map((layer) => ({ ...layer, layout: { ...layer.layout, visibility: 'none' } }));
 }

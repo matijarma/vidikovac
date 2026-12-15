@@ -24,6 +24,14 @@ import { escapeHtml as e, escapeAttribute as a } from '../ui/dom/escape';
 import { iconMarkup } from '../ui/icons';
 import { cancelledTrips, externalTextReady, liveFixes, railNearest, railPlaceName, RAIL_SHORT_NAME } from './feed';
 import { resolvePlace, type PlaceContext } from './place';
+import type { NowSelection } from './now';
+
+/** No boarding is different from an unavailable catalogue for a real chosen origin. */
+export function nowDeparturesBlock(ctx: LayerContext, answer: NowSelection): string {
+  if (answer.boarding) return departuresBlock(ctx, answer.boarding.place, { heading: true });
+  if (answer.scope.kind === 'city' || (ctx.stops && !ctx.stopsDown)) return '';
+  return `<p class="city-meta" data-testid="now-transport-status" role="status">${e(ctx.stopsDown ? downText(ctx) : ctx.i18n.t('status.loading'))}</p>`;
+}
 
 export { departureRow };
 
@@ -105,7 +113,7 @@ export function departuresBlock(ctx: LayerContext, place: PlaceContext, opts: De
     body = emptyRow(ctx.stopsDown ? downText(ctx) : null);
   } else {
     const ids = platformIds(stop, ctx.stops);
-    ctx.boards?.ensure('zet', ids, ctx.onLocalData);
+    if (!ctx.networkPaused) ctx.boards?.ensure('zet', ids, ctx.onLocalData);
     const held = ids.map((id) => ctx.boards?.get('zet', id)).filter((b): b is DepartureBoard => Boolean(b));
     // Live only while the feed is (city/feed.ts liveFixes): no live time during an outage or off a stale fix.
     const answer = arrivalsAt(held, liveFixes(ctx.snapshots['zet-rt'], ctx.now), ctx.now, {
@@ -133,7 +141,7 @@ export function departuresBlock(ctx: LayerContext, place: PlaceContext, opts: De
   const label = trains ? i18n.t('sada.trainsAt', { station: stationName })
     : stopName !== null ? i18n.t('sada.departuresAt', { stop: stopName }) : i18n.t('arrivals.title');
   const heading = trains ? `<h3 class="sada-departures-title">${e(label)}</h3>`
-    : opts.heading && stopName !== null && stopName.trim() !== place.name.trim() ? `<h3 class="sada-departures-title">${e(stopName)}</h3>` : '';
+    : opts.heading && stopName !== null ? `<h3 class="sada-departures-title">${e(stopName)}</h3>` : '';
   // The train toggle (owner, 5 Oct 2026: "small, subtle"): a 44 px quiet icon button with the train glyph alone, its
   // name in the aria-label and the title; pressed in the brand tint while the trains show. With a heading it ends the
   // heading's row; without one it takes no row of its own: the list keeps a 44 px rail at its end (data-rail) and the

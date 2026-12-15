@@ -12,6 +12,8 @@ import hr from '../../app/src/i18n/hr.json';
 import { createDefaultI18n } from '../../app/src/i18n/create-default-i18n';
 import { airIndexLabel } from '../../app/src/city/air';
 import { conditionsMarkup, consultationsMarkup } from '../../app/src/city/conditions';
+import { dayOpportunities } from '../../app/src/city/day';
+import { discover } from '../../app/src/city/discovery';
 import { bikeCount } from '../../app/src/city/strings';
 import { renderLayer } from '../../app/src/layers';
 import type { LayerContext } from '../../app/src/layers/types';
@@ -30,6 +32,35 @@ const LIVE: CityLive = {
 };
 const ctx = (locale: 'hr' | 'en'): LayerContext => ({ i18n: createDefaultI18n(locale), snapshots: {}, now: NOW, city: { ...emptyCity(), live: LIVE } });
 const CATALOGUE = { hr, en } as const;
+
+describe('no-origin city answers', () => {
+  it('orders air stations by name without an origin, but by actual distance with a fixed point', () => {
+    const context = ctx('hr');
+    context.city = { ...emptyCity(), live: { ...LIVE, air: [
+      { ...LIVE.air[0]!, id: 'near', name: 'Zrinjevac', lon: 15.9773, lat: 45.8131 },
+      { ...LIVE.air[0]!, id: 'far', name: 'Dubrava', lon: 16.1, lat: 45.84 },
+    ] } };
+    let html = conditionsMarkup(context);
+    expect(html.indexOf('Dubrava')).toBeLessThan(html.indexOf('Zrinjevac'));
+    context.locationSnapshot = { choice: { mode: 'fixed', point: { lon: 15.9773, lat: 45.8131 } }, device: null };
+    html = conditionsMarkup(context);
+    expect(html.indexOf('Zrinjevac')).toBeLessThan(html.indexOf('Dubrava'));
+  });
+  it('does not invent a nearest bicycle station in none or unavailable-device mode', () => {
+    const context = ctx('hr');
+    context.city = { ...emptyCity(), live: { ...LIVE, sources: [...LIVE.sources, source('bajs')], bikes: [{ id: 'bike', name: 'Trg', lon: 15.9773, lat: 45.8131, bikes: 3, docks: 4, capacity: 7, installed: true, renting: true, returning: true, observedAt: new Date(NOW).toISOString() }] } };
+    expect(dayOpportunities(context)).not.toContain('BAJS');
+    context.locationSnapshot = { choice: { mode: 'device' }, device: { status: 'unavailable', fix: null } };
+    expect(dayOpportunities(context)).not.toContain('BAJS');
+    context.locationSnapshot = { choice: { mode: 'fixed', point: { lon: 15.9773, lat: 45.8131 } }, device: null };
+    expect(dayOpportunities(context)).toContain('BAJS');
+  });
+  it('has explicit city-wide discovery rather than a centre with a huge radius', () => {
+    const city = { ...emptyCity(), places: [{ id: 'far', name: 'Voda', category: 'water' as const, sourceId: 'water', sourceRecord: 'far', lon: 16.3, lat: 45.9 }] };
+    const result = discover(city, [], { group: 'useful', category: '', query: '', window: 'today', center: null, radius: 0, now: NOW });
+    expect(result.places.map(place => place.id)).toEqual(['far']);
+  });
+});
 
 describe('air index classes', () => {
   it.each(['hr', 'en'] as const)('%s: names the six classes from city.airIndex-1…6', (locale) => {

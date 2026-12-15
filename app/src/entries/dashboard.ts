@@ -1,12 +1,11 @@
 // Page entry for /, the app (rework 2026-12: what /d/ was, without codes or sessions). With the theme module in
-// <head> these are the page's only two scripts, both external. It reads an old link's fragment once
-// (core/legacy-fragment.ts), mounts the dashboard on the real core stores at once, and wires the exports
+// <head> these are the page's only two scripts, both external. It mounts the dashboard on the real core
+// stores at once and wires the exports
 // (clipboard, share sheet, calendar, GeoJSON, print) with the source line travelling in every one of them.
 import type { FeedItem, ModuleSnapshot } from '../../../worker/feed/schema';
 import { fetchData } from '../api';
 import { bootPage } from '../boot';
 import { readDevMode, showDev } from '../core/dev-mode';
-import { mapLegacyFragment } from '../core/legacy-fragment';
 import { createMapModeStore } from '../core/map-mode-store';
 import { startServiceWorker } from '../core/sw-client';
 import { mountDashboard } from '../dashboard';
@@ -33,10 +32,16 @@ import '../ui/map.css';
 
 const { i18n, theme, toasts } = bootPage({ page: 'dashboard' });
 const root = document.querySelector<HTMLElement>('#dash')!;
-// An old /d/ or /s/ link arrives here with its session's keys in the fragment (the redirects keep it): they go
-// before anything reads it, and the layer and the selection stay.
-const legacy = mapLegacyFragment(location.hash);
-if (legacy !== location.hash) history.replaceState(null, '', `${location.pathname}${location.search}${legacy}`);
+// The fragment belongs to public navigation. A normal skip activation moves only
+// focus/scroll; leave modified clicks to the browser (including opening a new tab).
+document.querySelector<HTMLAnchorElement>('a[href="#ki-main"]')?.addEventListener('click', event => {
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  const main = root.querySelector<HTMLElement>('#ki-main');
+  if (!main) return;
+  event.preventDefault();
+  main.focus({ preventScroll: true });
+  main.scrollIntoView();
+});
 // DEV (core/dev-mode.ts): the query flag alone; the same app with the "Kaj ima?dev" mark (OD13), never counted.
 const dev = readDevMode(location.search);
 if (dev) void showDev(i18n, globalThis.matchMedia?.('(min-width: 60rem)').matches ? 'desktop' : 'phone');
@@ -108,15 +113,18 @@ mountDashboard(root, {
   onRepaint: repaintOn(theme),
   mapFactory: createMapRenderer,
   mapMode,
+  geolocation: navigator.geolocation,
+  permissions: navigator.permissions,
   location,
   history,
   matchMedia: (query) => globalThis.matchMedia(query),
   pwa,
-  fetchData: async (module) => {
-    const snapshot = await fetchData(module);
+  fetchData: async (module, options) => {
+    const snapshot = await fetchData(module, undefined, options);
     snapshots.set(module, snapshot);
     return snapshot;
   },
+  onSaveLimit: (message) => { toasts.push({ message, variant: 'info', dismissLabel: dismissLabel() }); },
   onCopy: (text, attribution) => {
     void copyWithAttribution(text, attribution).then((ok) => toast(ok ? 'export.copied' : 'export.copyFailed', ok ? 'success' : 'danger'));
   },

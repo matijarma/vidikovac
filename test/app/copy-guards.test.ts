@@ -342,7 +342,7 @@ describe('the groups city.nearby.* and city.sentence.* (WP1)', () => {
     expect(en.city.nearby.pill).toBe('{km} km · ~{min} min');
     expect(hr.city.nearby.always).toBe('uvijek');
     expect(hr.city.nearby.outageNote).toBe('ZET trenutačno ne šalje položaje vozila; polasci su iz voznog reda, bez potvrde.');
-    expect(hr.city.sentence.kicker).toEqual({ promet: 'Promet', kultura: 'Kultura', vrijeme: 'Vrijeme', bicikli: 'Bicikli', nocas: 'Noćas', radovi: 'Radovi' });
+    expect(hr.city.sentence.vehicles_few).toBe('{count} vozila'); // archived sentence utilities remain intact
   });
 
   it.each([['hr', HR], ['en', EN]] as const)('%s: no ellipsis, never "unavailable" as a headline, never "zid"', (name, catalogue) => {

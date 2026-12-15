@@ -1,9 +1,9 @@
-// The phone's place (companion WP4 step 1, [O-26], [O-65]): a saved stop,
-// then the tram stop near the reference, else the bus stop, else the point
-// itself; nothing at all is Trg bana J. Jelačića with its departures from
-// 106_1. There is no screen any more (rework 2026-12). Distances are built along a meridian from one reference point.
+// Keep the legacy phone-place regression cases until its callers migrate.
+// The optional-origin resolver has its own contract below. Distances are built
+// along a meridian from one reference point.
 import { describe, expect, it } from 'vitest';
-import { BUS_NEAR_M, DEFAULT_PLACE_NAME, DEPARTURES_STOP_M, TRAM_NEAR_M, resolvePlace } from '../../app/src/city/place';
+import { BUS_NEAR_M, DEFAULT_PLACE_NAME, DEPARTURES_STOP_M, TRAM_NEAR_M, resolveOriginPlace, resolvePlace } from '../../app/src/city/place';
+import { usableOrigin } from '../../app/src/city/location';
 import type { LocationContext } from '../../app/src/city/location';
 import type { ScreenStop } from '../../app/src/core/contracts';
 import type { SavedRef } from '../../app/src/core/saved-store';
@@ -85,5 +85,44 @@ describe('resolvePlace', () => {
     expect(place).toMatchObject({ kind: 'city', name: 'Trg bana J. Jelačića', departuresStop: null });
     // Nothing at all is Trg bana J. Jelačića, its departures from 106_1 once the catalogue is in hand.
     expect(resolvePlace({ stops: [TRG_2, TRG] }).departuresStop).toBe(TRG);
+  });
+});
+
+describe('resolveOriginPlace', () => {
+  it('has no place or board with no usable origin, even with the default stop loaded', () => {
+    expect(resolveOriginPlace({ origin: null, stops: [TRG, TRG_2] })).toBeNull();
+  });
+
+  it('keeps an arbitrary fixed point exact rather than snapping to a tram or boarding stop', () => {
+    const bus = at('b1', 'Autobusna', 120, ['101']);
+    const tram = at('t1', 'Tramvajska', 350, ['6']);
+    const origin = usableOrigin({ choice: { mode: 'fixed', point: REF, label: 'Ilica 10' }, device: null }, 0);
+    expect(resolveOriginPlace({ origin, stops: [tram, bus] })).toEqual({
+      ...REF, name: 'Ilica 10', kind: 'fixed', stop: null, departuresStop: bus,
+    });
+  });
+
+  it('keeps the selected platform within range without replacing the original fixed coordinates after a catalogue update', () => {
+    const stop = at('t1', 'Odabrana', 200, ['6']);
+    const nearer = at('b1', 'Bliža', 50, ['101']);
+    const origin = { ...REF, stopId: 't1', mode: 'fixed' as const };
+    expect(resolveOriginPlace({ origin, stops: [nearer, stop] })).toEqual({
+      ...REF, name: 'Odabrana', kind: 'fixed', stop, departuresStop: stop,
+    });
+    const far = at('t1', 'Odabrana', 801, ['6']);
+    expect(resolveOriginPlace({ origin, stops: [far, nearer] })).toMatchObject({
+      ...REF, stop: far, departuresStop: nearer,
+    });
+  });
+
+  it('boards only within 800 m and leaves an unnamed device point unnamed', () => {
+    const origin = { ...REF, mode: 'device' as const };
+    const within = at('b1', 'Autobusna', 799, ['101']);
+    const outside = at('b2', 'Autobusna', 801, ['101']);
+    expect(resolveOriginPlace({ origin, stops: [outside, within] })).toEqual({
+      ...REF, name: '', kind: 'device', stop: null, departuresStop: within,
+    });
+    expect(resolveOriginPlace({ origin, stops: [outside] })?.departuresStop).toBeNull();
+    expect(resolveOriginPlace({ origin })?.departuresStop).toBeNull();
   });
 });

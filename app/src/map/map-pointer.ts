@@ -41,6 +41,8 @@ export interface PointerHost {
   selection(): MapSelection | null;
   /** The reader chose (or, with null, cleared): selected on the map and reported. */
   choose(next: MapSelection | null): void;
+  /** Only an explicit point-pick mode consumes a tap before ordinary selection. */
+  pickPoint?(point: { lon: number; lat: number }): boolean;
   /** The place's own stop (LAYERS.screenStop's one feature), null without one. */
   ownStop?(): { id: string; name: string; lon: number; lat: number } | null;
   /** A drawn line is a target (CityMapOptions.pickRoutes, /snimka/): read after the platforms, before the closures. */
@@ -170,6 +172,8 @@ export function bindCityMapPointer(m: PointerMap, l: PointerIds, host: PointerHo
   const canvas = m.getCanvas();
   m.on('click', (event) => {
     if (!host.styled() || !event.point) return;
+    const point = host.pickPoint ? m.unproject?.(event.point) : null;
+    if (point && host.pickPoint?.({ lon: point.lng, lat: point.lat })) return;
     const picked = pick(event.point);
     if (picked?.kind === 'cluster') {
       openCluster(picked.ids, event.point);

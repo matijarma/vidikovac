@@ -6,7 +6,7 @@ import type { MapPoint } from '../map/city-map';
 import {bikeAvailability} from '../../../shared/city/bikes';
 import { groupWifi, placeSearchText } from './search';
 export type CityGroup = 'living' | 'transport' | 'culture' | 'useful' | 'heritage';
-export interface DiscoveryOptions { group: CityGroup; category: string; window: ActivityWindow; query: string; center: {lon:number;lat:number}; radius: number; now:number;bikeMode?:'rent'|'return' }
+export interface DiscoveryOptions { group: CityGroup; category: string; window: ActivityWindow; query: string; center: {lon:number;lat:number} | null; radius: number; now:number;bikeMode?:'rent'|'return' }
 export interface Discovery {
   places: Place[]; events: LocatedEvent[]; count: number;
   points: MapPoint[]; streets: StreetStory[];
@@ -46,7 +46,7 @@ export function discover(state: CityState, items: readonly FeedItem[], o: Discov
       const text=placeSearchText(p);
       return query.split(' ').every(word=>text.includes(word));
     }
-    if(!located(p)||distanceM(o.center,p)>o.radius) return false;
+    if(o.center && (!located(p)||distanceM(o.center,p)>o.radius)) return false;
     if(o.category) {
       if(o.category==='bikes')return p.sourceId==='bajs';
       if(o.category==='air')return p.sourceId==='air';
@@ -66,7 +66,7 @@ export function discover(state: CityState, items: readonly FeedItem[], o: Discov
       const available=Number(Boolean(useful(b)))-Number(Boolean(useful(a)));if(available)return available;
     }
     if(o.group==='living'&&!query){const activity=Number(venues.has(b.id))-Number(venues.has(a.id));if(activity)return activity;}
-    return (located(a)?distanceM(o.center,a):Infinity)-(located(b)?distanceM(o.center,b):Infinity)||a.name.localeCompare(b.name,'hr');
+    return (o.center ? (located(a)?distanceM(o.center,a):Infinity)-(located(b)?distanceM(o.center,b):Infinity) : 0)||a.name.localeCompare(b.name,'hr')||a.id.localeCompare(b.id);
   });
   if(o.group==='living'&&!query){
     let heritage=0,bikes=0;

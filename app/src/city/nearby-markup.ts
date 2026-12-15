@@ -29,6 +29,54 @@ import { ct } from './strings';
 // candidate), the wire shape of a request (modelSentenceFacts), the reading of an answer (readWrittenSentences)
 // and the templates, so dashboard.ts never imports city/sentence.ts on /d/.
 export { nearbyHead, nearbyPill, selectNearby };
+export { selectNow, presentNow } from './now';
+import type { NowRow, NowSelection } from './now';
+import { zagrebDateTime, zagrebTime } from '../format';
+
+const NOW_PUBLISHERS = new Set(['kulturpunkt', 'etnografski', 'kvartovske', 'skupstina', 'komunalne', 'zet-novosti', 'zet-promet', 'kultura-zagreb', 'kgz']);
+
+/** Machine identities stay in data attributes; the reader sees the existing publisher names. */
+function nowSourceName(i18n: I18n, row: NowRow): string {
+  if (NOW_PUBLISHERS.has(row.source)) return i18n.t(`events.sources.${row.source}`);
+  if (row.module.startsWith('dhmz-')) return 'DHMZ';
+  if (row.module === 'prometnice') return 'Grad Zagreb';
+  if (row.module === 'kultura-zg') return i18n.t('events.sources.kultura-zagreb');
+  if (row.module === 'programi') return i18n.t('events.sources.kgz');
+  return i18n.t('events.source');
+}
+
+/** Source-backed answers reuse the row/detail action contract, without borrowing proximity headings. */
+export function nowRowMarkup(i18n: I18n, row: NowRow): string {
+  const layer = row.kind === 'weather' || row.kind === 'warning' ? 'zrak-i-nebo' : row.selection ? rowLayer(row.selection) : undefined;
+  const clock = row.atMs === null ? '' : row.kind === 'event' ? zagrebTime(row.atMs) : zagrebDateTime(row.atMs);
+  const timeText = row.kind === 'weather' ? i18n.t('weather.observedAt', { time: clock })
+    : row.kind === 'notice' ? i18n.t('now.publishedAt', { time: clock })
+    : row.kind === 'closure' ? i18n.t('panels.until', { time: clock }) : clock;
+  const ongoing = (row.kind === 'event' && row.ongoing) || (row.kind === 'closure' && row.endKnown === false);
+  const when = ongoing ? e(i18n.t('now.ongoing'))
+    : row.kind === 'event' && row.precision !== 'time' ? e(i18n.t('now.today'))
+    : row.atMs === null ? '' : `<time datetime="${a(new Date(row.atMs).toISOString())}">${e(timeText)}</time>`;
+  const body = `<span class="nearby-when">${when}</span><span class="nearby-main"><strong class="nearby-title">${e(row.title)}</strong>${row.sub ? `<span class="nearby-sub">${e(row.sub)}</span>` : ''}<span class="city-meta">${e(nowSourceName(i18n, row))}${row.state === 'stale' ? ` · ${e(i18n.t('city.stale'))}` : ''}${row.distanceM !== undefined ? ` · ${e(String(Math.round(row.distanceM)))} m` : ''}</span></span>`;
+  const link = row.kind === 'notice' && row.href ? `<a class="nearby-link" href="${a(row.href)}" rel="noopener noreferrer" target="_blank">${body}</a>`
+    : layer ? `<a class="nearby-link" href="${a(selectionHref(layer, row.selection))}" data-action="nav" data-layer="${layer}"${row.selection ? ` data-selection="${a(JSON.stringify(row.selection))}"` : ''}>${body}</a>` : body;
+  return `<li class="nearby-row now-row" data-key="${a(row.id)}" data-id="${a(row.id)}" data-kind="${row.kind}" data-source="${a(row.source)}" data-module="${row.module}" data-state="${row.state}">${link}</li>`;
+}
+
+export function nowConditionsMarkup(i18n: I18n, answer: NowSelection): string {
+  const warning = answer.sources['dhmz-cap'];
+  const unavailable = warning !== 'live';
+  if (!answer.conditions.length && !unavailable) return '';
+  return `<section class="now-conditions" data-key="now-conditions" data-testid="now-conditions"><h3 class="visually-hidden">${e(i18n.t('now.conditions'))}</h3><ol class="nearby-rows">${answer.conditions.map(row => nowRowMarkup(i18n, row)).join('')}</ol>${unavailable ? `<p class="city-meta" data-testid="now-warning-status">${e(i18n.t(warning === 'stale' ? 'now.warningsUnconfirmed' : 'now.warningsUnavailable'))} <a href="#layer=zrak-i-nebo" data-action="nav" data-layer="zrak-i-nebo">${e(i18n.t('layers.zrak-i-nebo'))}</a></p>` : ''}</section>`;
+}
+
+export function nowOpportunitiesMarkup(i18n: I18n, answer: NowSelection): string {
+  const responding = CULTURE_MODULES.some(module => answer.sources[module] === 'live' || answer.sources[module] === 'stale');
+  return `<section class="now-opportunities" data-key="now-opportunities" data-testid="now-opportunities" data-scope="${answer.scope.kind}"><h3>${e(i18n.t('now.today'))}</h3>${answer.opportunities.length ? `<ol class="nearby-rows" data-testid="now-rows">${answer.opportunities.map(row => nowRowMarkup(i18n, row)).join('')}</ol>` : `<p class="city-meta">${e(i18n.t(responding ? 'now.noEvents' : 'now.eventsUnavailable'))}</p>`}<a class="btn-quiet" href="#layer=kultura" data-action="nav" data-layer="kultura">${e(i18n.t('now.allEvents'))}</a><a class="btn-quiet" href="#layer=uprava-i-pravo" data-action="nav" data-layer="uprava-i-pravo">${e(i18n.t('now.cityInfo'))}</a></section>`;
+}
+
+export function nowSectionMarkup(i18n: I18n, answer: NowSelection): string {
+  return nowConditionsMarkup(i18n, answer) + nowOpportunitiesMarkup(i18n, answer);
+}
 export { createSentenceSequence, modelSentenceFacts, templateSentences, SENTENCE_HOLD_MS, SENTENCE_NO_REPEAT_MS, SENTENCE_REFRESH_MS } from './sentence';
 export { readWrittenSentences } from '../../../shared/kiosk/sentence';
 
@@ -36,11 +84,11 @@ export { readWrittenSentences } from '../../../shared/kiosk/sentence';
 export const PHONE_SENTENCE_BUDGET = 80;
 
 /** The modules whose items the phone's Kultura layer opens: dogadanja and, since U3, the City's programme and the libraries'. */
-const CULTURE_MODULES: readonly string[] = ['dogadanja', 'kultura-zg', 'programi'];
+const CULTURE_MODULES = ['dogadanja', 'kultura-zg', 'programi'] as const;
 
 /** Where a row's subject opens on the phone: an event in Događanja, everything else on Karta. */
 export function rowLayer(selection: PublicSelection): LayerId {
-  return selection.kind === 'item' && CULTURE_MODULES.includes(String(selection.module)) ? 'kultura' : 'u-pokretu';
+  return selection.kind === 'item' && CULTURE_MODULES.some(module => module === selection.module) ? 'kultura' : 'u-pokretu';
 }
 
 /**

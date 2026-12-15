@@ -3,12 +3,9 @@
 // the page is offline. Never an automatic reload: the one reload follows the press, on the controllerchange the
 // press causes. The first worker claiming an open page changes the controller too, and reloads nothing.
 //
-// Offline is the browser's own word (navigator.onLine) or the worker's: while it answers the live routes from its
-// cache it posts NET_MESSAGE with ok:false and the time of the copy, and ok:true once the network answers again.
-
-/** The message the worker posts after each live request (sw.ts). */
-export const NET_MESSAGE = 'kajima-net';
-export const SKIP_WAITING = 'SKIP_WAITING';
+// The worker reports transport status per resource; the browser’s own offline state is independent.
+import { NET_MESSAGE, parseCacheTime, SKIP_WAITING } from '../sw/messages';
+export { NET_MESSAGE, SKIP_WAITING } from '../sw/messages';
 const SW_URL = '/sw.js';
 /** A tab left open is asked about a new build this often, besides each return to the page. */
 const UPDATE_EVERY_MS = 30 * 60_000;
@@ -16,10 +13,18 @@ const UPDATE_EVERY_MS = 30 * 60_000;
 export interface PwaView {
   /** No network: the browser says so, or the worker is serving cached copies. */
   offline: boolean;
-  /** When the data on screen was last live, as the worker's cached copy says; null when unknown. */
+  /** Optional cache-write time for a specifically identified answer; aggregate views omit it. */
   dataAt: number | null;
   /** A newer build is installed and waits for a press. */
   updateReady: boolean;
+}
+
+export interface SwClientView extends PwaView {
+  browserOffline: boolean;
+  /** Each stale/unavailable resource and the cache-write time it reported, if any. */
+  staleResources: ReadonlyMap<string, number | null>;
+  /** A controlling old worker reported an unattributable failure. */
+  legacyStale: boolean;
 }
 
 interface WorkerLike {
@@ -36,7 +41,7 @@ interface RegistrationLike {
 export interface SwContainerLike {
   controller: unknown;
   register(url: string, options?: RegistrationOptions): Promise<RegistrationLike | undefined>;
-  addEventListener(type: 'controllerchange' | 'message', cb: (event: { data?: unknown }) => void): void;
+  addEventListener(type: 'controllerchange' | 'message', cb: (event: { data?: unknown; source?: unknown }) => void): void;
 }
 interface EventSourceLike { addEventListener(type: string, cb: () => void): void }
 
@@ -52,9 +57,9 @@ export interface SwClientDeps {
 }
 
 export interface SwClient {
-  snapshot(): PwaView;
+  snapshot(): SwClientView;
   /** Every change of the view; returns the unsubscribe. */
-  subscribe(cb: (view: PwaView) => void): () => void;
+  subscribe(cb: (view: SwClientView) => void): () => void;
   onUpdateWaiting(cb: () => void): () => void;
   onOfflineChange(cb: (offline: boolean, dataAt: number | null) => void): () => void;
   /** The press: the waiting worker takes over, and the page reloads once when it has. Nothing waiting, nothing. */
@@ -62,37 +67,60 @@ export interface SwClient {
 }
 
 export function createSwClient(deps: SwClientDeps): SwClient {
-  const listeners = new Set<(view: PwaView) => void>();
-  let browserOffline = !deps.online();
-  let workerStale = false;
-  let dataAt: number | null = null;
+  const listeners = new Set<(view: SwClientView) => void>();
+  const staleResources = new Map<string, number | null>();
+  let browserOffline = !deps.online(), legacyStale = false;
   let waiting: WorkerLike | null = null;
   let registration: RegistrationLike | null = null;
-  let reloadOnTakeover = false;
+  let requestedWorker: WorkerLike | null = null;
   let reloaded = false;
+  const container = deps.container;
+  let controller = container?.controller;
 
-  const view = (): PwaView => ({ offline: browserOffline || workerStale, dataAt, updateReady: waiting !== null });
+  const view = (): SwClientView => ({
+    offline: browserOffline || legacyStale || staleResources.size > 0,
+    dataAt: null, updateReady: waiting !== null,
+    browserOffline, legacyStale, staleResources: new Map(staleResources),
+  });
   const emit = (): void => { const v = view(); for (const cb of [...listeners]) cb(v); };
-  const subscribe = (cb: (v: PwaView) => void): (() => void) => { listeners.add(cb); return () => { listeners.delete(cb); }; };
+  const subscribe = (cb: (v: SwClientView) => void): (() => void) => { listeners.add(cb); return () => { listeners.delete(cb); }; };
 
   deps.win.addEventListener('online', () => { browserOffline = !deps.online(); emit(); });
   deps.win.addEventListener('offline', () => { browserOffline = !deps.online(); emit(); });
 
-  const container = deps.container;
+  function syncController(): boolean {
+    if (controller === container?.controller) return false;
+    controller = container?.controller;
+    const wasStale = legacyStale || staleResources.size > 0;
+    staleResources.clear();
+    legacyStale = false;
+    return wasStale;
+  }
+
   if (container) {
     container.addEventListener('message', (event) => {
-      const data = event.data as { type?: unknown; ok?: unknown; at?: unknown } | null | undefined;
+      const data = event.data as { type?: unknown; resource?: unknown; ok?: unknown; at?: unknown } | null | undefined;
       if (!data || data.type !== NET_MESSAGE || typeof data.ok !== 'boolean') return;
-      const stale = !data.ok;
-      const at = typeof data.at === 'string' ? Date.parse(data.at) : NaN;
-      const nextAt = stale && Number.isFinite(at) ? Math.max(at, dataAt ?? 0) : stale ? dataAt : null;
-      if (stale === workerStale && nextAt === dataAt) return;
-      workerStale = stale;
-      dataAt = nextAt;
-      emit();
+      if (!container.controller || event.source !== container.controller) return;
+      let changed = syncController();
+      if (typeof data.resource === 'string' && data.resource.length > 0) {
+        if (data.ok) changed = staleResources.delete(data.resource) || changed;
+        else {
+          const at = parseCacheTime(data.at);
+          if (staleResources.get(data.resource) !== at) { staleResources.set(data.resource, at); changed = true; }
+        }
+      } else if (data.resource === undefined && !data.ok && !legacyStale) {
+        // An anonymous success cannot prove which anonymous answer recovered, even on an old worker.
+        legacyStale = true;
+        changed = true;
+      }
+      if (changed) emit();
     });
     container.addEventListener('controllerchange', () => {
-      if (!reloadOnTakeover || reloaded) return;
+      const changed = syncController();
+      if (waiting !== null && waiting === controller) setWaiting(null);
+      else if (changed) emit();
+      if (requestedWorker === null || requestedWorker !== controller || reloaded) return;
       reloaded = true;
       deps.reload();
     });
@@ -121,7 +149,7 @@ export function createSwClient(deps: SwClientDeps): SwClient {
     });
   }
 
-  const check = (): void => { void registration?.update().catch(() => {}); };
+  const check = (): void => { if (deps.doc.visibilityState === 'visible') void registration?.update().catch(() => {}); };
 
   function register(): void {
     if (!container) return;
@@ -153,8 +181,8 @@ export function createSwClient(deps: SwClientDeps): SwClient {
       return subscribe(fire);
     },
     applyUpdate() {
-      if (!waiting) return;
-      reloadOnTakeover = true;
+      if (!waiting || requestedWorker === waiting) return;
+      requestedWorker = waiting;
       waiting.postMessage({ type: SKIP_WAITING });
     },
   };

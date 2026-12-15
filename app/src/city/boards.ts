@@ -6,11 +6,10 @@
 // wants all of them at once.
 //
 // Fetching and remembering only. What the boards mean is arrivals.ts's job,
-// and when to ask is the caller's: this module never polls by itself, and a
-// caller that must go quiet (a frozen session, say) simply stops calling
-// `ensure` -- the cache has no gate of its own.
+// and when to ask is the caller's: this module never polls by itself.
 
 import type { DepartureBoard } from '../../../shared/city/types';
+import { retryAfterAt } from '../api';
 import { STALE_HEADER } from '../sw/routes';
 
 export type BoardOperator = DepartureBoard['operator'];
@@ -36,6 +35,8 @@ export interface BoardCache {
    *  caller that asked for a platform is notified, not only the one whose
    *  call started the request. */
   ensure(operator: BoardOperator, stopIds: readonly string[], onChange?: () => void): void;
+  /** Suspend transport without forgetting held boards or platform deadlines. */
+  pause?(value: boolean): void;
   destroy(): void;
 }
 
@@ -75,37 +76,42 @@ export function createBoardCache(options: BoardCacheOptions = {}): BoardCache {
   const timeoutMs = options.timeoutMs ?? TIMEOUT_MS;
 
   const boards = new Map<string, DepartureBoard>();
-  const times = new Map<string, number>();
-  /** Per in-flight platform, everyone waiting to hear that it settled. One
-   *  request serves every surface that asked for it, so one request has to
-   *  answer all of them: keeping only the first caller's callback silently
-   *  left the others un-rendered. */
-  const waiting = new Map<string, Set<() => void>>();
-  let disposed = false;
+  const nextAt = new Map<string, number>();
+  const retryAt = new Map<string, number>();
+  // All surfaces that joined a platform's one request hear its settlement.
+  const pending = new Map<string, { callbacks: Set<() => void>; abort(): void }>();
+  let disposed = false, paused = false;
+  const abortPending = (): void => {
+    const requests = [...pending.values()];
+    pending.clear();
+    for (const request of requests) request.abort();
+  };
 
   const keyOf = (operator: BoardOperator, stopId: string): string => `${operator}:${stopId}`;
 
   function load(operator: BoardOperator, stopId: string, onChange?: () => void): void {
+    if (disposed || paused) return;
     const key = keyOf(operator, stopId);
-    const listeners = waiting.get(key);
-    if (listeners) {
-      // Already in flight: join the answer rather than asking again.
-      if (onChange) listeners.add(onChange);
+    const previous = pending.get(key);
+    if (previous) {
+      if (onChange) previous.callbacks.add(onChange);
       return;
     }
-    if (disposed || now() - (times.get(key) ?? -Infinity) < ttlMs) return;
-    waiting.set(key, new Set(onChange ? [onChange] : []));
-    // An explicit controller rather than AbortSignal.timeout: the timer is
-    // then ours to stop the moment the answer is in, instead of one per
-    // request ticking on to twelve seconds after it is no longer wanted.
+    if (now() < Math.max(nextAt.get(key) ?? -Infinity, retryAt.get(key) ?? -Infinity)) return;
+    retryAt.delete(key);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(new Error('schedule-timeout')), timeoutMs);
+    const request = { callbacks: new Set(onChange ? [onChange] : []), abort: () => { clearTimeout(timer); controller.abort(); } };
+    pending.set(key, request);
     // The board is the answer the page opens with: ahead of the feeds on a narrow link (the fetch priority hint).
     void fetchImpl(`/api/city/departures?operator=${operator}&stop=${encodeURIComponent(stopId)}`, { signal: controller.signal, priority: 'high' })
       .then(async (response) => {
+        if (pending.get(key) !== request || controller.signal.aborted) throw controller.signal.reason;
+        const deadline = retryAfterAt(response.headers?.get('retry-after') ?? null, now());
+        if (deadline !== null) retryAt.set(key, deadline);
         if (!response.ok) throw new Error('schedule-down');
         const body: unknown = await response.json();
-        if (!isBoard(body)) throw new Error('schedule-malformed');
+        if (!isBoard(body) || controller.signal.aborted) throw new Error('schedule-malformed');
         // The service worker's cached copy (sw/sw.ts): the last board heard, marked stale, never a live one.
         return response.headers?.get(STALE_HEADER) === '1' && body.status === 'live' ? { ...body, status: 'stale' as const } : body;
       })
@@ -114,9 +120,8 @@ export function createBoardCache(options: BoardCacheOptions = {}): BoardCache {
       .catch(() => downBoard(operator, stopId, now()))
       .then((board) => {
         clearTimeout(timer);
-        const heard = waiting.get(key) ?? new Set<() => void>();
-        waiting.delete(key);
-        if (disposed) return;
+        if (pending.get(key) !== request) return;
+        pending.delete(key);
         // The board is stored BEFORE anyone is told about it. A listener that
         // throws used to land in the catch above and demote a good board to a
         // down placeholder, firing twice on the way; nothing a listener does
@@ -138,8 +143,8 @@ export function createBoardCache(options: BoardCacheOptions = {}): BoardCache {
         if (kept) boards.set(key, held.status === 'stale' ? held : { ...held, status: 'stale' });
         else boards.set(key, board);
         // A down or refused answer counts as current only for DOWN_RETRY_MS; a stored one for the TTL.
-        times.set(key, kept || board.status === 'down' ? at - ttlMs + Math.min(DOWN_RETRY_MS, ttlMs) : at);
-        for (const listener of heard) { try { listener(); } catch { /* the surface's fault, not the cache's */ } }
+        nextAt.set(key, at + (kept || board.status === 'down' ? Math.min(DOWN_RETRY_MS, ttlMs) : ttlMs));
+        for (const listener of request.callbacks) { try { listener(); } catch { /* the surface's fault, not the cache's */ } }
       });
   }
 
@@ -148,11 +153,17 @@ export function createBoardCache(options: BoardCacheOptions = {}): BoardCache {
     ensure(operator, stopIds, onChange) {
       for (const stopId of stopIds) load(operator, stopId, onChange);
     },
+    pause(value) {
+      if (disposed || paused === value) return;
+      paused = value;
+      if (paused) abortPending();
+    },
     destroy() {
       disposed = true;
+      abortPending();
       boards.clear();
-      times.clear();
-      waiting.clear();
+      nextAt.clear();
+      retryAt.clear();
     },
   };
 }

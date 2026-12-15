@@ -8,7 +8,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import { analyzeAtRest } from './axe-at-rest';
-import { appReady, experienceSnapshots, FIXTURE_DASHBOARD, installExperienceFixture } from './experience-fixtures';
+import { appReady, chooseFixtureStop, experienceSnapshots, FIXTURE_DASHBOARD, FIXTURE_STOP, installExperienceFixture } from './experience-fixtures';
 import { DESKTOP_MIN_PX } from './lib';
 
 const WINDOWS = [{ width: 1440, height: 900 }, { width: 1920, height: 1080 }] as const;
@@ -24,7 +24,7 @@ async function open(page: Page): Promise<void> {
   await installExperienceFixture(page, await experienceSnapshots());
   await page.goto(FIXTURE_DASHBOARD);
   await appReady(page);
-  await expect(page.getByTestId('sada-place')).toBeVisible();
+  await expect(page.getByTestId('now-rows').locator('[data-kind=event]').first()).toBeVisible();
 }
 
 const box = async (page: Page, selector: string) => page.locator(selector).first().boundingBox();
@@ -36,15 +36,29 @@ for (const window of WINDOWS) for (const zoom of ZOOMS) {
 
     test('the map stays a map beside Sada, and nothing is listed twice', async ({ page }) => {
       await open(page);
-      expect(await page.evaluate(() => document.documentElement.scrollWidth), 'no horizontal scroll').toBeLessThanOrEqual(viewport.width + 1);
+      const departures = page.getByTestId('day-departures');
+      await expect(departures).toHaveCount(0);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth), 'no horizontal scroll without an origin').toBeLessThanOrEqual(viewport.width + 1);
       if (viewport.width < DESKTOP_MIN_PX) {
         // Below the shell's breakpoint the phone layout takes over: one layer, the tab bar.
         await expect(page.locator('.ki-desk')).toHaveCount(0);
         await expect(page.locator('.ki-tabbar')).toBeVisible();
         return;
       }
+      const workspace = page.getByTestId('transport-workspace');
+      const strong = workspace.getByTestId('transport-peek').locator('strong');
+      await expect(strong).toHaveText('Cijeli grad');
+      const lines = await strong.evaluate((el) => el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).fontSize));
+      expect(lines, 'the default city context takes one line in the idle bar').toBeLessThan(2.2);
+
+      await chooseFixtureStop(page);
+      await page.reload();
+      const cells = departures.locator(':scope > li.sada-departure');
+      await expect(page.locator('#layer-grad-sada .sada-departures-title')).toHaveText(FIXTURE_STOP.name);
+      await expect(cells).toHaveCount(3);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth), 'no horizontal scroll with a fixed origin').toBeLessThanOrEqual(viewport.width + 1);
       await expect(page.locator('.ki')).toHaveAttribute('data-stage', 'desk');
-      await expect(page.getByTestId('transport-workspace')).toHaveAttribute('data-idle', 'true');
+      await expect(workspace).toHaveAttribute('data-idle', 'true');
       const sada = (await box(page, '#layer-grad-sada'))!;
       const karta = (await box(page, '[data-testid=transport-workspace]'))!;
       const map = (await box(page, '[data-testid=transport-map]'))!;
@@ -53,23 +67,26 @@ for (const window of WINDOWS) for (const zoom of ZOOMS) {
       expect(map.width, 'the board never takes the map\'s width').toBeGreaterThanOrEqual(karta.width - 4);
       expect(map.height / karta.height, 'the idle board is a bar under the map').toBeGreaterThanOrEqual(MAP_MIN_SHARE_OF_COLUMN);
       expect(map.x, 'the map stands beside Sada').toBeGreaterThanOrEqual(sada.x + sada.width);
-      // The idle bar never squeezes the place's name onto several lines.
-      const strong = page.locator('[data-testid=transport-peek] strong');
-      await expect(strong).toHaveText(/\S/);
-      // Measured in one turn: the peek is re-set on every render, so a handle may meet a replaced node.
-      const lines = await page.evaluate(() => {
-        const el = document.querySelector('[data-testid=transport-peek] strong')!;
-        return el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).fontSize);
-      });
-      expect(lines, 'the place\'s name on one line in the idle bar').toBeLessThan(2.2);
-      // One "U blizini" on the page: Sada's (F3).
-      await expect(page.locator('[data-testid=nearby]')).toHaveCount(1);
-      await expect(page.locator('[data-testid=transport-workspace] [data-kind=departure]')).toHaveCount(0);
-      // R1 (D1): the desk's Sada draws its departures as one row of up to three cells, side by side.
-      const cells = page.locator('[data-testid=day-departures][data-line="1"] > li.sada-departure');
-      await expect.poll(() => cells.count(), { message: 'the desk\'s departures line holds 1 to 3 cells' }).toBeGreaterThanOrEqual(1);
+      // A fixed label includes the mode and the name. It may wrap, but it cannot be clipped or displace the controls.
+      await expect(strong).toContainText(FIXTURE_STOP.name);
+      await expect(strong).toBeInViewport({ ratio: 1 });
+      const strip = (await workspace.getByTestId('transport-sheet').boundingBox())!;
+      for (const item of [strong, workspace.getByTestId('transport-search'), workspace.locator('[data-action=toggle-sheet]')]) {
+        await expect(item).toBeVisible();
+        const rect = (await item.boundingBox())!;
+        expect(rect.x, 'idle strip contains its label and controls').toBeGreaterThanOrEqual(strip.x - 1);
+        expect(rect.y).toBeGreaterThanOrEqual(strip.y - 1);
+        expect(rect.x + rect.width).toBeLessThanOrEqual(strip.x + strip.width + 1);
+        expect(rect.y + rect.height).toBeLessThanOrEqual(strip.y + strip.height + 1);
+      }
+      expect(await strong.evaluate((el) => el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1), 'fixed label is not clipped').toBe(true);
+      // City opportunities and the chosen stop's departures both belong to Sada, not to the adjacent idle sheet (F3).
+      await expect(page.getByTestId('now-opportunities')).toHaveCount(1);
+      await expect(page.locator('#layer-grad-sada [data-testid=now-opportunities]')).toBeVisible();
+      await expect(page.locator('[data-testid=transport-workspace] .now-row, [data-testid=transport-workspace] [data-kind=departure]')).toHaveCount(0);
+      // R1 (D1): the desk's departures are three side-by-side cells.
+      await expect(departures).toHaveAttribute('data-line', '1');
       const tops = await cells.evaluateAll((els) => els.map((el) => el.getBoundingClientRect().top));
-      expect(tops.length).toBeLessThanOrEqual(3);
       expect(Math.max(...tops) - Math.min(...tops), 'the cells stand on one row').toBeLessThanOrEqual(2);
     });
   });

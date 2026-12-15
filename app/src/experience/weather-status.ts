@@ -4,6 +4,7 @@
 // there is no second builder and no second wording. Without an observation,
 // with a down source or without a numeric temperature the group is null and
 // the clock stands alone: never a dash, never a zero.
+import { weatherSnapshotAt } from '../../../shared/city/weather-freshness';
 import type { FeedSnapshots } from '../core/contracts';
 import { zagrebDayKey, zagrebTime } from '../format';
 import type { I18n } from '../i18n/i18n';
@@ -25,14 +26,14 @@ export interface WeatherStatus {
   tempShort: string;
   /** Today's sunset in Zagreb, 'HH:MM'. */
   sunset: string;
-  /** The last good copy is shown: the source stopped answering. */
+  /** The last known reading is shown: its source failed or the observation has aged. */
   stale: boolean;
   /** condition, temperature, "zalazak HH:MM" and, when stale, the badge's word: the label the caller puts on the link. */
   aria: string;
 }
 
 export function weatherStatus(i18n: I18n, snapshots: FeedSnapshots, now: number): WeatherStatus | null {
-  const snapshot = snapshots['dhmz-now'];
+  const snapshot = weatherSnapshotAt(snapshots['dhmz-now'], now);
   if (!snapshot || snapshot.status === 'down') return null;
   const observation = snapshot.items[0];
   const temp = dataNumber(observation, 'temp');

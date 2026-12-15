@@ -415,7 +415,11 @@ describe('a tram on its way to the depot', () => {
     // A live row reads the tram's own path.
     const viaVodnikova = net.paths.findIndex((p, i) => p.route === '17' && net.stopsOnPath(i).at(-1)?.stop.name === 'Ljubljanica'
       && net.stopsOnPath(i).some((e) => e.stop.name === 'Vodnikova'));
-    expect(depotVia(i18n, net, { ...row('17', 'ST'), vehicleId: 'st', live: true }, ids('Vodnikova'), [{ ...st, path: viaVodnikova }])).toBe('preko stajališta Tehnički muzej');
+    const tracked = { ...row('17', 'ST'), vehicleId: 'st', live: true };
+    const fix = { id: 'st', path: net.paths[viaVodnikova]!.id, network: net.graphHash };
+    expect(depotVia(i18n, net, tracked, ids('Vodnikova'), [fix])).toBe('preko stajališta Tehnički muzej');
+    expect(depotVia(i18n, net, tracked, ids('Vodnikova'), [{ ...fix, network: 'wrong-graph' }])).toBeNull();
+    expect(depotVia(i18n, net, tracked, ids('Vodnikova'), [])).toBeNull();
   });
 
   it('draws the turn as a quiet second line under the depot on the stop sheet row', () => {

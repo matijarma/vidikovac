@@ -1,49 +1,75 @@
-// The page coming back into view (lane tab-return, 30 Sep): a tab brought to the front again, a phone unlocked, a
-// page restored from the back-forward cache. While a page is away the browser runs no animation frame, throttles its
-// timers, and on a phone runs nothing at all; what it drew last is stale the moment it is seen again. The motion loop
-// (motion/loop.ts), the city store and both surfaces' polls listen here so that a return re-seeds and re-asks at once
-// instead of waiting for the next beat.
+// One foreground return per absence, including a back-forward cache restore. Multiple consumers
+// listen here; each decides whether that absence warrants new data or a fresh render.
 
 /** Where the lifecycle events come from: the page's own document and window by default, any pair in a test. */
 export interface PageLifecycle {
-  doc?: { readonly visibilityState?: string; addEventListener?(type: string, fn: () => void): void; removeEventListener?(type: string, fn: () => void): void } | null;
+  doc?: { readonly visibilityState?: string; readonly hidden?: boolean; addEventListener?(type: string, fn: () => void): void; removeEventListener?(type: string, fn: () => void): void } | null;
   win?: { addEventListener?(type: string, fn: (event: { persisted?: boolean }) => void): void; removeEventListener?(type: string, fn: (event: { persisted?: boolean }) => void): void } | null;
   now?: () => number;
 }
 
 export interface PageReturnHandlers {
-  /** The page went out of view. */
   hide?(): void;
-  /** The page is in view again after `awayMs` (Infinity when the away time is unknown: a bfcache restore). */
+  /** The page is in view again after `awayMs` (Infinity for a bfcache restore). */
   show(awayMs: number): void;
 }
 
-/** Listens for the page leaving and returning; the answer unsubscribes. Without a document it listens to nothing. */
+const pageDocument = (doc: PageLifecycle['doc']) => doc === undefined ? (typeof document === 'undefined' ? null : document) : doc;
+
+export function isPageHidden(doc?: PageLifecycle['doc']): boolean {
+  const current = pageDocument(doc);
+  return current?.visibilityState === undefined ? current?.hidden === true : current.visibilityState === 'hidden';
+}
+
+/** An initially hidden page is tracked, but does not get a synthetic hide callback. */
 export function watchPageReturn(handlers: PageReturnHandlers, lifecycle: PageLifecycle = {}): () => void {
-  const doc = lifecycle.doc === undefined ? (typeof document === 'undefined' ? null : document) : lifecycle.doc;
+  const doc = pageDocument(lifecycle.doc);
   const win = lifecycle.win === undefined ? (typeof window === 'undefined' ? null : window) : lifecycle.win;
   const now = lifecycle.now ?? Date.now;
-  let hiddenAt: number | null = doc?.visibilityState === 'hidden' ? now() : null;
-  const onVisibility = (): void => {
-    if (doc?.visibilityState === 'hidden') {
-      if (hiddenAt === null) { hiddenAt = now(); handlers.hide?.(); }
-      return;
-    }
-    if (hiddenAt === null) return;
-    const away = Math.max(0, now() - hiddenAt);
+  const managesHide = handlers.hide !== undefined;
+  let hiddenAt: number | null = isPageHidden(doc) ? now() : null;
+  let cachedDeparture = false, restoredWhileHidden = false, awaitingPairedPageShow = false;
+  let justReturned = false;
+  const hide = (): void => {
+    if (hiddenAt !== null) return;
+    hiddenAt = now();
+    justReturned = awaitingPairedPageShow = false;
+    handlers.hide?.();
+  };
+  const show = (away: number): void => {
     hiddenAt = null;
+    cachedDeparture = restoredWhileHidden = false;
     handlers.show(away);
   };
-  // A page restored from the back-forward cache was frozen whole, for as long as the reader was elsewhere.
-  const onPageShow = (event: { persisted?: boolean }): void => {
-    if (!event?.persisted) return;
-    hiddenAt = null;
-    handlers.show(Infinity);
+  const onVisibility = (): void => {
+    if (isPageHidden(doc)) { hide(); return; }
+    if (hiddenAt === null) return;
+    const restored = cachedDeparture || restoredWhileHidden;
+    awaitingPairedPageShow = cachedDeparture && !restoredWhileHidden;
+    if (managesHide) {
+      justReturned = true;
+      queueMicrotask(() => { justReturned = false; });
+    }
+    show(restored ? Infinity : Math.max(0, now() - hiddenAt));
   };
-  if (typeof doc?.addEventListener === 'function') doc.addEventListener('visibilitychange', onVisibility);
-  if (typeof win?.addEventListener === 'function') win.addEventListener('pageshow', onPageShow);
+  const onPageHide = (event: { persisted?: boolean }): void => {
+    cachedDeparture = event.persisted === true;
+    hide();
+  };
+  const onPageShow = (event: { persisted?: boolean }): void => {
+    if (!event.persisted) { justReturned = awaitingPairedPageShow = false; return; }
+    if (isPageHidden(doc)) { hide(); restoredWhileHidden = true; return; }
+    if (awaitingPairedPageShow || justReturned) { awaitingPairedPageShow = false; return; }
+    show(Infinity);
+  };
+  // Lifecycle owners need pagehide to suspend even without a hidden event and to pair bfcache
+  // events across tasks. Show-only consumers (such as the animation loop) keep two listeners.
+  doc?.addEventListener?.('visibilitychange', onVisibility);
+  if (managesHide) win?.addEventListener?.('pagehide', onPageHide);
+  win?.addEventListener?.('pageshow', onPageShow);
   return () => {
-    if (typeof doc?.removeEventListener === 'function') doc.removeEventListener('visibilitychange', onVisibility);
-    if (typeof win?.removeEventListener === 'function') win.removeEventListener('pageshow', onPageShow);
+    doc?.removeEventListener?.('visibilitychange', onVisibility);
+    if (managesHide) win?.removeEventListener?.('pagehide', onPageHide);
+    win?.removeEventListener?.('pageshow', onPageShow);
   };
 }

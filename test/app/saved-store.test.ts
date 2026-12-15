@@ -37,13 +37,19 @@ describe('createSavedStore', () => {
     store.add({ kind: 'stop', id: '200_1' });
     expect(store.list()).toEqual([{ kind: 'stop', id: '200_1' }]);
   });
-  it('stops at SAVED_MAX and ignores a 13th distinct ref', () => {
-    const store = createSavedStore({ storage: fakeStorage() });
-    for (let i = 0; i < SAVED_MAX; i += 1) store.add({ kind: 'route', id: String(i) });
-    expect(store.list()).toHaveLength(SAVED_MAX);
-    store.add({ kind: 'route', id: 'overflow' });
-    expect(store.list()).toHaveLength(SAVED_MAX);
-    expect(store.has('route', 'overflow')).toBe(false);
+  it('reports a distinct thirteenth bookmark without altering storage or announcing a change', () => {
+    const storage = fakeStorage();
+    const store = createSavedStore({ storage });
+    const firstTwelve = Array.from({ length: 12 }, (_, i): SavedRef => ({ kind: 'route', id: String(i) }));
+    const seen: (readonly SavedRef[])[] = [];
+    store.subscribe(list => seen.push(list));
+    for (const ref of firstTwelve) expect(store.add(ref)).toBe('added');
+    expect(store.add({ kind: 'route', id: 'overflow' })).toBe('limit');
+    expect(store.add(firstTwelve[0]!)).toBe('exists');
+    expect(store.add({ kind: 'stop', id: 'invalid id' })).toBe('invalid');
+    expect(store.list()).toEqual(firstTwelve);
+    expect(JSON.parse(storage.raw[SAVED_STORAGE_KEY]!)).toEqual(firstTwelve);
+    expect(seen).toHaveLength(13);
   });
   it('remove() drops a saved ref and is a silent no-op otherwise', () => {
     const store = createSavedStore({ storage: fakeStorage() });

@@ -65,6 +65,44 @@ describe('feed store', () => {
     expect(store.snapshot().snapshots['dhmz-now']?.fetchedAt).toBe('2026-09-12T12:01:00Z');
     expect(store.snapshot().loading.size).toBe(0);
   });
+  it('aborts active requests on pause and destroy and leaves no loading behind', async () => {
+    const requests: AbortSignal[] = [];
+    const store = createFeedStore({ fetchData: (_id, options) => new Promise((_resolve, reject) => {
+      if (!options) { reject(new Error('missing request options')); return; }
+      requests.push(options.signal);
+      options.signal.addEventListener('abort', () => reject(options.signal.reason));
+    }) });
+    const first = store.refresh(['dhmz-now']);
+    expect(requests).toHaveLength(1);
+    store.pause(true);
+    expect(requests[0]?.aborted).toBe(true);
+    await first;
+    store.pause(false);
+    const second = store.refresh(['dhmz-now']);
+    store.destroy();
+    expect(requests[1]?.aborted).toBe(true);
+    await second;
+    expect(store.snapshot().loading.size).toBe(0);
+    expect(store.snapshot().errors).toEqual({});
+  });
+  it('respects each module’s deadline across pause and resume without blocking other modules', async () => {
+    let now = 1_000;
+    const calls: string[] = [];
+    const store = createFeedStore({ now: () => now, fetchData: async (id, options) => {
+      calls.push(id);
+      if (id === 'dhmz-now') options?.onRetryAfter(61_000);
+      return { ...weather, module: id };
+    } });
+    await store.refresh(['dhmz-now']);
+    store.pause(true);
+    now = 60_999;
+    store.pause(false);
+    await store.refresh(['dhmz-now', 'dhmz-cap']);
+    expect(calls).toEqual(['dhmz-now', 'dhmz-cap']);
+    now = 61_000;
+    await store.refresh(['dhmz-now']);
+    expect(calls).toEqual(['dhmz-now', 'dhmz-cap', 'dhmz-now']);
+  });
   it('marks previously successful subsources stale after the whole client request fails', async () => {
     const composite = { ...weather, sources: { observation: { status: 'live' as const, itemCount: 0, fetchedAt: weather.fetchedAt } } };
     const store = createFeedStore({

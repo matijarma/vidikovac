@@ -1,10 +1,11 @@
 import type { CityState, Place, StreetStory, DepartureBoard } from '../../../shared/city/types';
 import { located, distanceM } from '../../../shared/city/geo';
 import { airIndexLabel } from './air';
+import type { AirDetailsEntry } from './air-details';
 import type { LocatedEvent } from '../../../shared/city/events';
 import type { I18n } from '../i18n/i18n';
 import { escapeHtml as e, escapeHtml as escapePhone, escapeAttribute as a } from '../ui/dom/escape';
-import { zagrebTime, zagrebWeekdayDate } from '../format';
+import { zagrebDateTime, zagrebTime, zagrebWeekdayDate } from '../format';
 import { ct } from './strings';
 import { publicItemKey } from '../core/contracts';
 import {bikeAvailability} from '../../../shared/city/bikes';
@@ -50,10 +51,31 @@ export function placesMarkup(i18n:I18n,places:readonly Place[],events:readonly L
 export function eventLinks(i18n:I18n,events:readonly LocatedEvent[],interactive=true):string {
   if (!interactive) events = events.filter(x => vetExternal('title', x.item.title, 'row') !== null);
   const tag=interactive?'button':'div';
-  const publishers:Record<string,string>={kulturpunkt:'Kulturpunkt · CC BY-SA 3.0 HR',etnografski:'Etnografski muzej',kvartovske:'Grad Zagreb · Otvorena dozvola'};
-  return events.map(x=>`<${tag} class="city-event"${interactive?` type="button" data-action="nav" data-layer="kultura" data-selection="${a(JSON.stringify({kind:'item',module:'dogadanja',id:publicItemKey('dogadanja',x.item.id)}))}"`:''}><time>${e(x.ongoing?ct(i18n,'ongoing'):x.item.data?.precision==='time'?`${zagrebWeekdayDate(x.item.at!)} · ${zagrebTime(x.item.at!)}`:zagrebWeekdayDate(x.item.at!))}</time><strong>${e(x.item.title)}</strong><span class="city-meta">${e(publishers[String(x.item.data?.source)]??ct(i18n,'source'))}${interactive?' ↗':''}${x.location==='multiple'?` · ${ct(i18n,'multiVenue')}`:''}</span></${tag}>`).join('');
+  const publishers:Record<string,string>={kulturpunkt:'Kulturpunkt · CC BY-SA 3.0 HR',etnografski:'Etnografski muzej',kvartovske:'Grad Zagreb · Otvorena dozvola','kultura-zagreb':i18n.t('events.sources.kultura-zagreb'),kgz:i18n.t('events.sources.kgz')};
+  return events.map(x=>`<${tag} class="city-event"${interactive?` type="button" data-action="nav" data-layer="kultura" data-selection="${a(JSON.stringify({kind:'item',module:x.item.module,id:publicItemKey(x.item.module,x.item.id)}))}"`:''}><time>${e(x.ongoing?ct(i18n,'ongoing'):x.item.data?.precision==='time'?`${zagrebWeekdayDate(x.item.at!)} · ${zagrebTime(x.item.at!)}`:zagrebWeekdayDate(x.item.at!))}</time><strong>${e(x.item.title)}</strong><span class="city-meta">${e(publishers[String(x.item.data?.source)]??ct(i18n,'source'))}${interactive?' ↗':''}${x.location==='multiple'?` · ${ct(i18n,'multiVenue')}`:''}</span></${tag}>`).join('');
 }
-export function placeDetail(i18n:I18n,p:Place,state:CityState,events:readonly LocatedEvent[],saved=false,publicDisplay=false,reference?:DistanceReference):string {
+function observedTime(i18n: I18n, time: string | undefined): string {
+  return time && Number.isFinite(Date.parse(time)) ? `${e(ct(i18n, 'observed'))} <time datetime="${a(time)}">${e(zagrebDateTime(time))}</time>` : '';
+}
+
+function airDetailsMarkup(i18n: I18n, station: string, entry: AirDetailsEntry): string {
+  let body: string;
+  if (entry.status === 'unavailable') {
+    body = `<p class="city-meta" role="status">${e(i18n.t('status.down'))}</p><button type="button" class="btn-ghost t-action" data-action="retry-air-details" data-id="${a(station)}" data-observation="${a(entry.observationId ?? '')}">${e(i18n.t('status.retry'))}</button>`;
+  } else if (entry.status === 'ready') {
+    const readings = entry.data.pollutants.map((row) => {
+      const value = row.value === null ? ct(i18n, 'unknown') : `${row.value.toLocaleString(intlLocale(i18n), { maximumFractionDigits: 20 })} µg/m³`;
+      const observed = observedTime(i18n, row.observedAt ?? entry.data.observedAt);
+      return `<div><dt>${e(row.name)}</dt><dd>${e(value)}${observed ? ` <span class="city-meta">· ${observed}</span>` : ''}</dd></div>`;
+    }).join('');
+    body = readings ? `<dl class="city-facts">${readings}</dl>` : `<p class="city-meta">${e(ct(i18n, 'unknown'))}</p>`;
+  } else {
+    body = `<p class="city-meta" role="status">${e(i18n.t('status.loading'))}</p>`;
+  }
+  return `<div data-city-air="${a(station)}">${body}</div>`;
+}
+
+export function placeDetail(i18n:I18n,p:Place,state:CityState,events:readonly LocatedEvent[],saved=false,publicDisplay=false,reference?:DistanceReference,airDetails?:AirDetailsEntry):string {
   if (publicDisplay && vetExternal('name', p.name, 'row') === null) return '';
   // The public component's default text escape checks every optional field,
   // including facts/provenance. The phone keeps its own escape for its fixed
@@ -73,7 +95,10 @@ export function placeDetail(i18n:I18n,p:Place,state:CityState,events:readonly Lo
   // (§13 #14) and never an empty cell; the phone keeps its "?".
   const count=(mode:'rent'|'return'):string=>{const value=bikeAvailability(p,mode);return publicDisplay&&value==='?'?'–':e(value);};
   const bike=p.sourceId==='bajs'?`<div class="city-bike-values"><div><strong class="city-bike-count">${count('rent')}</strong><span>${e(ct(i18n,'available'))}</span></div><div><strong class="city-bike-count">${count('return')}</strong><span>${e(ct(i18n,'returns'))}</span></div></div>${bikeMeta}`:'';
-  const air=p.sourceId==='air'?`<p>${e(ct(i18n,'air'))}: ${e(airIndexLabel(i18n,p.facts?.index))}</p>${publicDisplay?'':`<p class="city-meta">${e(ct(i18n,'airNote'))} ${p.updatedAt?`${ct(i18n,'observed')} ${zagrebTime(p.updatedAt)}`:''}</p><div data-city-air="${a(p.sourceRecord)}"></div>`}`:'';
+  const indexObserved = p.sourceId === 'air' && !publicDisplay ? observedTime(i18n, p.updatedAt) : '';
+  const air = p.sourceId === 'air'
+    ? `<p data-air-index>${e(ct(i18n, 'air'))}: ${e(airIndexLabel(i18n, p.facts?.index))}${indexObserved ? ` <span class="city-meta">· ${indexObserved}</span>` : ''}</p>${publicDisplay ? '' : `<p class="city-meta">${e(ct(i18n, 'airNote'))}</p>${airDetails ? airDetailsMarkup(i18n, p.sourceRecord, airDetails) : ''}`}`
+    : '';
   return `<article class="city-detail" data-testid="city-detail" data-place-id="${a(p.id)}">
     ${publicDisplay?'':`<button type="button" class="btn-quiet" data-action="clear-selection">${e(ct(i18n,'back'))}</button>`}
     <p class="city-kicker">${e(placeCategory(i18n,p))}</p><h3 tabindex="-1" id="city-detail-title">${nameHtml}</h3>

@@ -36,7 +36,7 @@ describe('parseDhmzCap', () => {
   it('maps every CAP severity word and falls back to info', () => {
     expect(CAP_SEVERITY).toEqual({ Minor: 'minor', Moderate: 'moderate', Severe: 'severe', Extreme: 'extreme' });
     const minimal = parseDhmzCap(
-      `<alert><identifier>X</identifier><info><language>hr</language><event>Test</event>` +
+      `<alert xmlns="urn:oasis:names:tc:emergency:cap:1.2"><sender>https://meteo.hr</sender><sent>2026-09-11T06:24:07Z</sent><status>Actual</status><msgType>Alert</msgType><scope>Public</scope><identifier>X</identifier><info><language>hr</language><event>Test</event>` +
         `<severity>Unknown</severity><area><areaDesc>Zagrebačka regija</areaDesc></area></info></alert>`,
     );
     expect(minimal.items[0].severity).toBe('info');
@@ -46,7 +46,7 @@ describe('parseDhmzCap', () => {
 
   it('yields nothing when no block names Zagreb', () => {
     const other = parseDhmzCap(
-      `<alert><identifier>Y</identifier><info><language>hr</language><event>Test</event>` +
+      `<alert xmlns="urn:oasis:names:tc:emergency:cap:1.2"><sender>https://meteo.hr</sender><sent>2026-09-11T06:24:07Z</sent><status>Actual</status><msgType>Alert</msgType><scope>Public</scope><identifier>Y</identifier><info><language>hr</language><event>Test</event>` +
         `<severity>Severe</severity><area><areaDesc>Osječka regija</areaDesc>` +
         `<geocode><valueName>EMMA_ID</valueName><value>HR005</value></geocode></area></info></alert>`,
     );
@@ -59,7 +59,7 @@ describe('parseDhmzCap', () => {
     // fixture already carries a thunderstorm warning and a rain warning as
     // separate <info> blocks, just not both for Zagreb in this instance).
     const both = parseDhmzCap(
-      `<alert><identifier>Z</identifier>` +
+      `<alert xmlns="urn:oasis:names:tc:emergency:cap:1.2"><sender>https://meteo.hr</sender><sent>2026-09-11T06:24:07Z</sent><status>Actual</status><msgType>Alert</msgType><scope>Public</scope><identifier>Z</identifier>` +
         `<info><language>hr</language><event>Grmljavinska oluja</event><onset>2026-09-11T00:00:00+02:00</onset>` +
         `<severity>Moderate</severity><area><areaDesc>Zagrebačka regija</areaDesc>` +
         `<geocode><valueName>EMMA_ID</valueName><value>HR002</value></geocode></area></info>` +
@@ -75,7 +75,7 @@ describe('parseDhmzCap', () => {
 
   it('still yields unique ids when even event and onset coincide', () => {
     const identical = parseDhmzCap(
-      `<alert><identifier>Z</identifier>` +
+      `<alert xmlns="urn:oasis:names:tc:emergency:cap:1.2"><sender>https://meteo.hr</sender><sent>2026-09-11T06:24:07Z</sent><status>Actual</status><msgType>Alert</msgType><scope>Public</scope><identifier>Z</identifier>` +
         `<info><language>hr</language><event>Grmljavinska oluja</event><onset>2026-09-11T00:00:00+02:00</onset>` +
         `<severity>Moderate</severity><area><areaDesc>Zagrebačka regija</areaDesc></area></info>` +
         `<info><language>hr</language><event>Grmljavinska oluja</event><onset>2026-09-11T00:00:00+02:00</onset>` +
@@ -88,6 +88,35 @@ describe('parseDhmzCap', () => {
       'Z:hr:Grmljavinska oluja@2026-09-11T00:00:00+02:00',
       'Z:hr:Grmljavinska oluja@2026-09-11T00:00:00+02:00#2',
     ]);
+  });
+});
+
+describe('CAP validity before geographic filtering', () => {
+  it.each([
+    '<html><body>Maintenance</body></html>',
+    '<response><status>ok</status></response>',
+    '<alert/>',
+    xml.replace('</alert>', ''),
+    '<alert>temporarily unavailable</alert>',
+    xml.replace('urn:oasis:names:tc:emergency:cap:1.2', 'urn:unrelated'),
+    xml.replace(/<identifier>.*?<\/identifier>/s, ''),
+    xml.replace(/<sent>.*?<\/sent>/s, '<sent>unknown</sent>'),
+    xml.replace('<status>Actual</status>', '<status>Test</status>'),
+    xml.replace(/<info>[\s\S]*<\/info>/, ''),
+    xml.replace('<event>', '<event><broken>').replace('</event>', '</broken></event>'),
+    xml.replace(/<area>[\s\S]*?<\/area>/, '<area>missing structure</area>'),
+    xml.replace(/<valueName>EMMA_ID<\/valueName>/, '<valueName/>'),
+    xml.replace(/<expires>.*?<\/expires>/, '<expires>invalid date</expires>'),
+    xml.replace(/<sent>.*?<\/sent>/, '<sent>2026-02-30T06:24:07Z</sent>'),
+    xml.replace(/<expires>.*?<\/expires>/, '<expires>0</expires>'),
+    xml + '<foreign/>',
+  ])('refuses a foreign or malformed warning document instead of confirming no warnings', badXml => {
+    expect(() => parseDhmzCap(badXml)).toThrow();
+  });
+
+  it('accepts a valid national document with no Zagreb blocks as confirmed empty', () => {
+    const elsewhere = xml.replaceAll('HR002', 'HR005').replaceAll('Zagrebačka regija', 'Osječka regija');
+    expect(parseDhmzCap(elsewhere)).toMatchObject({ items: [], sourceUpdatedAt: '2026-09-11T06:24:07.000Z' });
   });
 });
 

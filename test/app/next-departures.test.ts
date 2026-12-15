@@ -72,11 +72,11 @@ describe('departuresBlock', () => {
     expect(host.querySelector('section.sada-departures')?.getAttribute('aria-label')).toBe('Sljedeći polasci, Trg bana J. Jelačića');
   });
 
-  it('names the stop above its rows only when asked and when the stop is not the place itself', () => {
+  it('names the stop above its rows when requested, including a directly chosen stop', () => {
     const cache = boards([board('200_1', 'live', [3])]);
     const named = dom(departuresBlock(ctx({ boards: cache }), place(OTHER, { kind: 'city', name: 'Trg bana J. Jelačića', stop: null }), { heading: true }));
     expect(text(named.querySelector('h3.sada-departures-title'))).toBe('Kvaternikov trg');
-    expect(dom(departuresBlock(ctx({ boards: cache }), place(OTHER), { heading: true })).querySelector('h3')).toBeNull();
+    expect(text(dom(departuresBlock(ctx({ boards: cache }), place(OTHER), { heading: true })).querySelector('h3'))).toBe('Kvaternikov trg');
     expect(dom(departuresBlock(ctx({ boards: cache }), place(OTHER, { name: 'Trg bana J. Jelačića' }))).querySelector('h3')).toBeNull();
   });
 
@@ -138,8 +138,8 @@ describe('nextDepartures (the old entry point, until Sada calls departuresBlock)
     expect(dom(nextDepartures(ctx({ boards: cache, saved }))).querySelector('section')?.getAttribute('aria-label')).toBe('Sljedeći polasci, Kvaternikov trg');
     const city = dom(nextDepartures(ctx({ boards: cache })));
     expect(city.querySelector('section')?.getAttribute('aria-label')).toBe('Sljedeći polasci, Trg bana J. Jelačića');
-    // The place is the stop here, so no heading repeats it.
-    expect(city.querySelector('h3')).toBeNull();
+    // The board is self-labelled even when the chosen context is that stop.
+    expect(text(city.querySelector('h3'))).toBe('Trg bana J. Jelačića');
   });
 });
 

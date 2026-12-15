@@ -34,6 +34,7 @@
 import { publicItemKey, type PublicSelection, type ScreenStop } from '../core/contracts';
 import type { MapMode } from '../core/map-mode-store';
 import { loadStops } from '../core/screens';
+import { loadRouteStops, type RouteStopIndex } from '../core/route-stops';
 import type { LayerContext } from '../layers/types';
 import type { CityMapHandle, FitPadding, MapCamera, MapLine, MapPoint, MapSelection, MapStatus, VehicleInfo } from '../map/city-map';
 import { routeDelayMap } from '../motion/fixes';
@@ -43,14 +44,16 @@ import { escapeHtml as esc } from '../ui/dom/escape';
 import { iconMarkup } from '../ui/icons';
 import { discover, dynamicPlaces, type Discovery } from '../city/discovery';
 import { CURATED_WALL, curatedCityPoints, programmeItems } from '../city/curated';
-import { resolvePlace, type PlaceContext } from '../city/place';
+import { resolveOriginPlace, type PlaceContext } from '../city/place';
+import { locationLabel } from '../experience/location-sheet';
 import { ct } from '../city/strings';
 import { searchCity, type CitySearchResult } from '../city/search';
 import { placeCategory } from '../city/markup';
-import { defaultLocation, type LocationContext } from '../city/location';
+import { usableOrigin, isLocationPoint, type LocationContext } from '../city/location';
 import { placeDetail, streetDetail, departuresMarkup } from '../city/markup';
 import { createBoardCache, type BoardCache, type BoardOperator } from '../city/boards';
-import { arrivalsAt } from '../../../shared/city/arrivals';
+import { createAirDetailsCache } from '../city/air-details';
+import { arrivalsAt, type ArrivalRow } from '../../../shared/city/arrivals';
 import { emptyCity, type CityPath, type DepartureBoard } from '../../../shared/city/types';
 import { locatedEvents, type ActivityWindow } from '../../../shared/city/events';
 import { DEFAULT_FRAME_STOPS, frameLinesOf, frameRadiusM, frameStopsFrom, type FrameStop } from '../../../shared/city/frame';
@@ -60,7 +63,8 @@ import { FIT_MIN_ZOOM, FRAME_MIN_ZOOM, FRAME_PADDING_PX, frameView, markZoomFor 
 import { reconcile } from '../ui/dom/reconcile';
 import { REFIT_SETTLE_MS } from '../ui/canvas';
 import { routeCatalogue, routeEntry, routeStopSequence, stopGroupById, stopGroupsFromCatalogue, stopGroupsFromNetwork } from './catalogue';
-import { cancelledTrips, externalTextReady, feedLive } from '../city/feed';
+import { cancelledTrips, externalTextReady, feedLive, liveFixes } from '../city/feed';
+import { platformIds } from '../common/arrivals';
 import { vetExternal } from '../../../shared/kiosk/external-text-boundary';
 import { aboutExpected, positionsUnavailable, serviceNumbers, serviceStateOf } from '../../../shared/city/service-state';
 import type { ExternalTextKind } from '../../../shared/kiosk/external-text';
@@ -110,12 +114,26 @@ export interface WorkspaceDeps {
   createBoards?: () => BoardCache;
 }
 
+export interface TransportPresentation {
+  query: string;
+  scroll: number;
+  focus: string;
+  activeOption: string | null;
+  detent?: import('./sheet').Detent;
+  camera: MapCamera | null;
+  folds: Fold[];
+}
+
 export interface TransportWorkspace {
   readonly element: HTMLElement;
   render(input: WorkspaceInput): void;
+  capturePresentation(): TransportPresentation;
+  restorePresentation(saved: TransportPresentation | undefined, focusSelection: boolean): void;
+  dismissTransient(): boolean;
 }
 
 const registry = new WeakMap<object, TransportWorkspace>();
+export function mountedTransportWorkspace(maps: object): TransportWorkspace | undefined { return registry.get(maps); }
 
 /** The page's workspace, keyed by its map slots (one per page, stable for its life); a context without slots gets its own. */
 export function workspaceFor(ctx: LayerContext, deps: WorkspaceDeps = {}): TransportWorkspace {
@@ -231,6 +249,7 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
           <button type="button" class="btn-quiet icon-btn t-sheet-toggle" id="${id}-sheet" data-action="toggle-sheet" aria-expanded="false" aria-controls="${ids.body}">${iconMarkup('chevron-down')}</button>
         </div>
         <div class="transport-toolbar" data-testid="transport-toolbar">
+          <button type="button" class="btn-quiet icon-btn t-device-location" data-action="use-device-location" data-testid="map-use-device" hidden>${iconMarkup('map-pin')}</button>
           <div class="t-search">
             <label class="visually-hidden" for="${ids.search}" data-ref="search-label"></label>
             <input id="${ids.search}" class="t-search-input" type="search" role="combobox" aria-expanded="false" aria-controls="${ids.results}" aria-autocomplete="list" aria-describedby="${id}-hint" autocomplete="off" spellcheck="false" data-testid="transport-search">
@@ -283,6 +302,8 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
   let net: Network | null = null;
   let groups: StopGroup[] | null = null;
   let catalogueRequested = false;
+  let routeStopIndex: RouteStopIndex | null | undefined;
+  let routeStopsPending = false;
   let handle: CityMapHandle | null = null;
   /** The public selection the page last reported (ctx.view) and the one this workspace last relayed: only a
    *  change the page made itself (history, a paired screen) is applied, and a page that never echoes the relay
@@ -296,11 +317,13 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
   let sheet: SheetController | null = null;
   let lastFull = false;
   let lastStageHeight = -1;
-  /** The centre of the map the person last moved to: the reference a search's distances are measured from. */
-  let cityCenter: {lon:number;lat:number}|null = null;
-  const referenceLocation = (): LocationContext => cityCenter
-    ? {...cityCenter,kind:'area',name:''}
-    : ctx().location??defaultLocation();
+  /** A camera is only a viewport. All distance claims use the shared, age-checked origin. */
+  const currentOrigin = () => ctx().locationSnapshot ? usableOrigin(ctx().locationSnapshot!, ctx().now) : null;
+  const referenceLocation = (): LocationContext | null => {
+    const origin = currentOrigin();
+    return origin ? { ...origin, kind: origin.mode === 'device' ? 'device' : 'area', name: origin.label ?? '' } : null;
+  };
+  let centerOnFix = false;
   /** The frame the camera last took (the place, its circle and the stage's size), and whether the person has moved the map since. */
   let framedKey: string | null = null;
   /** The mark zoom the last frame asked the map for (map/frame.ts markZoomFor): null where the marks' own thresholds draw them. */
@@ -318,8 +341,9 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
   let streetRequested=false;
   let disposed=false;
   let disposalRegistered=false;
-  const pollutants=new Map<string,string>();
-  const pollutantPending=new Set<string>();
+  const airDetails = createAirDetailsCache();
+  let pendingAirRetry: { station: string; observationId: string | null } | undefined;
+  const onAirSettled = () => { if (!disposed) renderSheet(); };
   /** One request per platform per minute, answered to every reader that asked
    *  for it (city/boards.ts). This workspace's own, and destroyed with it. */
   const boards: BoardCache = (deps.createBoards ?? createBoardCache)();
@@ -329,7 +353,7 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
    *  search result, never a filter. */
   function discovery(): Discovery {
     const c=ctx();
-    return discover(cityState(),c.snapshots.dogadanja?.items??[],{
+    return discover(cityState(),programmeItems(c.snapshots),{
       group:'living',category:'',query,window:'today',
       center:referenceLocation(),radius:5000,now:c.now});
   }
@@ -343,9 +367,9 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
   }
   /** The place Karta is framed on and its sheet is titled with: the page's (city/place.ts, the one Sada is
    *  titled with), else resolved here from what this context knows (a unit context). */
-  function placeNow(): PlaceContext {
+  function placeNow(): PlaceContext | null {
     const c=ctx();
-    return c.place ?? resolvePlace({ saved: c.saved, stops: c.stops, location: c.location });
+    return c.locationSnapshot ? resolveOriginPlace({ origin: currentOrigin(), stops: c.stops }) : c.place ?? null;
   }
   /** The page's "U blizini" list (ctx.nearby), asked once per render however often the sheet paints. */
   function nearbyList(): ReturnType<NonNullable<LayerContext['nearby']>> {
@@ -371,6 +395,12 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
    *  open selection or a followed vehicle. */
   function frameCamera(): void {
     const place = placeNow();
+    if (!place) {
+      // A Zagreb overview is camera state only; it is never passed to distance or boarding selectors.
+      if (framedKey === null && !camera) { camera = { center: [15.98, 45.81], zoom: FRAME_MIN_ZOOM }; framedKey = 'city'; }
+      return;
+    }
+    if (place.kind === 'device' && framedKey !== null && !centerOnFix) return;
     const radiusM = frameRadius(place);
     // Before the page lays the stage out (the first render happens off the document) a phone's stage stands in;
     // the stage's own first layout frames again at its real size.
@@ -381,7 +411,8 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
     const covered = mode === 'landscape' ? fitPadding().right ?? 0 : 0;
     const key = `${place.lon.toFixed(5)},${place.lat.toFixed(5)}|${Math.round(radiusM / 10)}|${Math.round(width / 40)}x${Math.round(height / 40)}|${mode}|${Math.round(covered / 40)}`;
     if (key === framedKey) return;
-    if (framedKey !== null && (movedSinceFrame || selection || following || query)) return;
+    if (!centerOnFix && framedKey !== null && (movedSinceFrame || selection || following || query)) return;
+    centerOnFix = false;
     framedKey = key;
     movedSinceFrame = false;
     // The desk's Karta shares the window with Sada: in a narrow window its canvas is a column, and the circle is
@@ -526,23 +557,46 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
     );
   }
 
+  /** Keep one data request in flight; a failure stays visible until the reader retries. */
+  function ensureRouteStops(): void {
+    if (disposed || routeStopsPending || routeStopIndex !== undefined) return;
+    routeStopsPending = true;
+    void loadRouteStops().then((index) => {
+      routeStopsPending = false;
+      if (disposed) return;
+      routeStopIndex = index;
+      renderSheet();
+    });
+  }
+
+  const indexedStopName = (id: string): string | undefined =>
+    routeStopIndex && Object.hasOwn(routeStopIndex.stops, id) ? routeStopIndex.stops[id] : undefined;
   const groupFor = (stopId: string): StopGroup | undefined => (groups ? stopGroupById(groups, stopId) : undefined);
 
   /** Route and stop reach the paired screen and the history (core/view-store.ts); a vehicle or a closure clears them there.
    *  A breadth mark's row (F5) reaches neither: it is this page's alone, and the history keeps what it had. */
-  function relay(sel: MapSelection | null): void {
+  function relay(sel: MapSelection | null, intent?: 'drill' | 'peer'): void {
     if (isNearbyMark(sel)) return;
     const pub = toPublic(sel);
     const key = JSON.stringify(pub);
     if (key === relayedKey) return;
     relayedKey = key;
-    ctx().navigate?.('u-pokretu', pub);
+    if (intent) ctx().navigate?.('u-pokretu', pub, intent);
+    else ctx().navigate?.('u-pokretu', pub);
   }
 
   /** The one place the selection changes: state, the sheet's detent, the map, the paired screen, then the sheet's content.
    *  A selection lifts the sheet to half, never leaves it at peek; a stop opens it, so its three departures and "Vozni red"
    *  are in the viewport at once (§11, §16.4): the board is the answer, the map is one chevron away. */
-  function setSelection(next: MapSelection | null, opts: { fit?: boolean; relay?: boolean } = {}): void {
+  function setSelection(next: MapSelection | null, opts: { fit?: boolean; relay?: boolean; intent?: 'drill' } = {}): boolean | void {
+    centerOnFix = false;
+    if (ctx().locationPicker?.active) return true;
+    if (ctx().navigationBack && opts.relay !== false && next && !isNearbyMark(next)) {
+      const view = ctx().view;
+      const peer = view?.layer === 'u-pokretu' && Boolean(view.selection);
+      relay(next, opts.intent ?? (peer ? 'peer' : 'drill'));
+      return true;
+    }
     if (next && query) {
       browseReturn = { query, scroll: body.scrollTop };
       ctx().setFilter?.('city-scroll',String(body.scrollTop));
@@ -556,7 +610,7 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
     updateCityMap();
     syncCityPaths();
     folds.delete('stops');
-    if (next?.kind !== 'vehicle' && following) {
+    if (following && (next?.kind !== 'vehicle' || next.id !== following)) {
       following = null;
       handle?.follow?.(null);
     }
@@ -566,7 +620,7 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
     const opens = next?.kind === 'stop' && mode === 'phone';
     if (next) sheet?.set(opens ? 'open' : 'half');
     handle?.select?.(next, { fit: opens ? false : opts.fit });
-    if (opts.relay !== false) relay(next);
+    if (opts.relay !== false && !ctx().navigationBack) relay(next, opts.intent);
     if (query) {
       query = '';
       searchInput.value = '';
@@ -596,10 +650,14 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
   }
 
   function setFollowing(vehicleId: string | null): void {
+    centerOnFix = false;
     following = vehicleId;
     if (vehicleId) {
       selection = { kind: 'vehicle', id: vehicleId };
-      relay(selection);
+      if (ctx().navigationBack) {
+        const view = ctx().view;
+        relay(selection, view?.layer === 'u-pokretu' && view.selection ? 'peer' : 'drill');
+      } else relay(selection);
     }
     handle?.follow?.(vehicleId);
     renderSheet();
@@ -815,7 +873,12 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
     let peekText: string | null = null;
     /** The peek line's text kind: the detail's own (a name, or a title for a vehicle's composed line), fixed copy otherwise. */
     let peekKind: ExternalTextKind = 'title';
-    if (query) {
+    const picker = ctx().locationPicker;
+    if (picker?.active) {
+      peekHtml = esc(i18n.t('location.pickMap'));
+      html = `<div class="location-pick" data-testid="location-pick"><p>${esc(i18n.t('location.pickHint'))}</p>${picker.point ? `<p class="city-meta">${esc(String(picker.point.lat))}, ${esc(String(picker.point.lon))}</p>` : ''}<button type="button" class="btn btn-primary" data-action="confirm-location-pick"${picker.point ? '' : ' disabled'}>${esc(i18n.t('location.confirm'))}</button><button type="button" class="btn-quiet" data-action="cancel-location-pick">${esc(i18n.t('location.cancel'))}</button></div>`;
+      searchInput.setAttribute('aria-expanded', 'false');
+    } else if (query) {
       cityData=discovery();
       // Every result's name and detail are third-party text (GTFS, the registers): vetted by kind before the row is drawn,
       // and a result whose name fails the row rule is not offered at all.
@@ -841,7 +904,6 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
         // Gone between polls (an evicted vehicle, a lifted closure): the selection ends with it.
         selection = null;
         handle?.select?.(null);
-        relay(null);
       }
       if (detail) {
         [html, peekText, peekKind] = detail;
@@ -852,6 +914,10 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
         peekHtml = esc(peekText);
       } else {
         [html, peekHtml] = nearbySheet();
+        if (ctx().navigationBack && ctx().view?.layer === 'u-pokretu' && ctx().view?.selection) {
+          // Lost feed data does not remove the public frame or its way back.
+          html = `<button type="button" class="btn-quiet" id="t-clear-selection" data-action="clear-selection">${esc(i18n.t('common.back'))}</button>` + html;
+        }
       }
     }
     if (query && activeOption) searchInput.setAttribute('aria-activedescendant', activeOption);
@@ -864,19 +930,6 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
     if(activeOption)document.getElementById(activeOption)?.scrollIntoView?.({block:'nearest'});
     element.dataset.searching=String(Boolean(query));
     element.dataset.idle=String(html==='');
-    for(const slot of content.querySelectorAll<HTMLElement>('[data-city-air]')){
-      const station=slot.dataset.cityAir!;
-      if(pollutants.has(station))slot.innerHTML=pollutants.get(station)!;
-      else if(!disposed&&!pollutantPending.has(station)){
-        pollutantPending.add(station);
-        void fetch(`/api/city/air?station=${encodeURIComponent(station)}`,{signal:AbortSignal.timeout(12000)})
-          .then(r=>{if(!r.ok)throw new Error('air-down');return r.json();})
-          .then(result=>{if(disposed)return;const rows=Array.isArray(result.pollutants)?result.pollutants:[];
-            pollutants.set(station,`<dl class="city-facts">${rows.map((r:{name:string;value:number|null})=>`<div><dt>${esc(r.name)}</dt><dd>${r.value===null?ct(i18n,'unknown'):esc(String(r.value))+' µg/m³'}</dd></div>`).join('')}</dl>`);renderSheet();})
-          .catch(()=>{pollutants.set(station,`<p class="city-meta">${ct(i18n,'unavailable')}</p>`);})
-          .finally(()=>pollutantPending.delete(station));
-      }
-    }
     for(const slot of content.querySelectorAll<HTMLElement>('[data-city-departures]')){
       const operator=slot.dataset.cityDepartures as BoardOperator,stopId=slot.dataset.stop!;
       ensureBoards(operator,[stopId]);const board=(ctx().boards??boards).get(operator,stopId);
@@ -893,7 +946,9 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
     const c = ctx();
     const list = nearbyList();
     // The place's name is the catalogue's or the operator's text: vetted before the peek says it.
-    const peekHtml = `<strong>${esc(vetExternal('name', placeNow().name, 'row') ?? '')}</strong>${list ? `<span class="t-peek-pill">${esc(list.pill)}</span>` : ''}`;
+    const title = c.locationSnapshot ? locationLabel(c.i18n, c.locationSnapshot, c.now) : placeNow()?.name ?? c.i18n.t('location.none');
+    const peekHtml = `<strong>${esc(title)}</strong>`;
+    if (c.nowList) return [c.pair ? '' : c.nowList(KARTA_NEARBY_ROWS)?.html ?? `<p>${esc(c.i18n.t('status.loading'))}</p>`, peekHtml];
     // The desk pair (round 2, desktop F3): Sada beside the map already lists these rows, so the sheet under the map is
     // the place's name, its circle and the search, and grows only for what the person looks up or taps.
     if (c.pair) return ['', peekHtml];
@@ -927,7 +982,21 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
         }
         const p=[...cityState().places,...dynamicPlaces(cityState(),c.now)].find(p=>p.id===sel.id);
         if(!p){c.ensureCity?.(['culture','heritage','water','toilets','sport','dogs','recycling','markets','wifi','cycle-parking','garages','charging','hz-schedule']);return [`<article class="city-detail"><button class="btn-quiet" data-action="clear-selection">${ct(i18n,'back')}</button><p>${ct(i18n,cityState().loading?'loading':'notFound')}</p></article>`,ct(i18n,'selected'),'title'];}
-        return [placeDetail(i18n,p,cityState(),locatedEvents(c.snapshots.dogadanja?.items??[],cityState().places,c.now,PROGRAMME_WINDOW),c.saved?.has('place',p.id),false,referenceLocation()),p.name,'name'];
+        const observationId = p.updatedAt ?? null;
+        let air;
+        if (p.sourceId === 'air') {
+          const station = p.sourceRecord;
+          if (!c.networkPaused) {
+            if (pendingAirRetry?.station === station) {
+              if (pendingAirRetry.observationId === observationId) airDetails.retry(station, observationId);
+              pendingAirRetry = undefined;
+            }
+            airDetails.ensure(station, observationId, onAirSettled);
+          }
+          air = airDetails.get(station, observationId) ?? { observationId, status: 'loading' as const, fetchedAt: null };
+        }
+        const chooseLocation = c.locationActions && isLocationPoint(p) ? `<button type="button" class="btn-quiet" data-action="use-location">${esc(i18n.t('location.use'))}</button>` : '';
+        return [placeDetail(i18n,p,cityState(),locatedEvents(programmeItems(c.snapshots),cityState().places,c.now,PROGRAMME_WINDOW),c.saved?.has('place',p.id),false,referenceLocation() ?? undefined,air) + chooseLocation,p.name,'name'];
       }
       case 'street': {
         const s=cityState().streets.find(s=>s.id===sel.id);
@@ -938,41 +1007,46 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
         const route = routeEntry(sel.id);
         const onRoute = vehiclesOnRoute(vehicles, sel.id);
         const directions = new Map(onRoute.map((v): [string, string] => [v.id, vehicleDirection(i18n, net, v)]));
-        const html = routeDetailMarkup(i18n, { route, vehicles: onRoute, directions, delay: delays().get(sel.id), stops: net ? routeStopSequence(net, sel.id) : [], hasNetwork: net !== null, stopsOpen: folds.has('stops'), lineFocus: lineFocusRow(), saved: c.saved?.has('route', route.id) ?? false });
+        if (!net) ensureRouteStops();
+        const indexed = routeStopIndex && Object.hasOwn(routeStopIndex.routes, sel.id) ? routeStopIndex.routes[sel.id] : [];
+        const stops = net ? routeStopSequence(net, sel.id) : indexed.map((id) => ({ id, name: indexedStopName(id)! }));
+        const stopsStatus = net || routeStopIndex ? 'ready' : routeStopIndex === null ? 'unavailable' : 'loading';
+        const html = routeDetailMarkup(i18n, { route, vehicles: onRoute, directions, delay: delays().get(sel.id), stops, stopsStatus, stopsOpen: folds.has('stops'), lineFocus: lineFocusRow(), saved: c.saved?.has('route', route.id) ?? false });
         return [html, route.long ? `${route.short} · ${route.long}` : tr(i18n, 'routeTitle', { short: route.short }), 'name'];
       }
       case 'stop': {
+        const catalogueStop = c.stops?.find((stop) => stop.id === sel.id);
         const group: StopGroup = groupFor(sel.id) ?? {
           id: sel.id,
-          ids: sel.ids ? [...sel.ids] : [sel.id],
-          name: sel.id,
-          lon: Number.NaN,
-          lat: Number.NaN,
-          routes: [],
+          ids: sel.ids ? [...sel.ids] : [...platformIds({ id: sel.id, name: catalogueStop?.name }, c.stops)],
+          name: catalogueStop?.name ?? indexedStopName(sel.id) ?? sel.id,
+          lon: catalogueStop?.lon ?? Number.NaN,
+          lat: catalogueStop?.lat ?? Number.NaN,
+          routes: catalogueStop ? [...catalogueStop.routes] : [],
         };
         // Every platform of the named stop, not only the one that was tapped:
         // the 6 leaves from one side and the 11 from the other, and the rider
         // waiting here wants both. The merge itself is arrivalsAt's.
         ensureBoards('zet', group.ids);
         const held = boardsFor('zet', group.ids);
-        // Live only while the feed is (city/feed.ts feedLive, the wall's rule): no live time during an outage or once
-        // the feed's last word is older than the twin keeps a fix.
-        const live = feedLive(c.snapshots['zet-rt'], c.now) ? vehicles : [];
-        // A trip ZET's no-service alerts name leaves both lists (the twin already left out any a vehicle carries).
-        const cancelled = cancelledTrips(c.snapshots['zet-rt']);
+        // Use the current report even when the open sheet pauses the scene, just as Sada does.
+        const snapshot = c.snapshots['zet-rt'];
+        const live = liveFixes(snapshot, c.now);
+        const cancelled = cancelledTrips(snapshot);
         const next = arrivalsAt(held, live, c.now, { stopIds: group.ids, rows: STOP_ARRIVAL_ROWS, cancelled });
         // "Vozni red" is the timetable: the same boards read without the fleet.
         const timetable = arrivalsAt(held, [], c.now, { stopIds: group.ids, rows: STOP_ARRIVAL_ROWS, cancelled }).rows;
         const serviceNote = stopServiceNote(i18n, c.snapshots['zet-rt'], c.now);
         // Where each pull-in among the rows leaves its line (shared/city/depot-run.ts).
-        const via = new Map<string, string>();
+        const via = new Map<ArrivalRow, string>();
         for (const r of [...next.rows, ...timetable]) {
-          if (!r.depot || via.has(r.tripId)) continue;
-          const words = depotVia(i18n, net, r, group.ids, vehicles);
-          if (words) via.set(r.tripId, words);
+          if (!r.depot) continue;
+          const words = depotVia(i18n, net, r, group.ids, live);
+          if (words) via.set(r, words);
         }
         const html = stopDetailMarkup(i18n, { stop: group, routes: group.routes.map(routeEntry), counts: countByRoute(vehicles), delays: delays(), saved: c.saved?.has('stop', group.id) ?? false, arrivals: next.rows, via, timetable, arrivalsStatus: next.status, cancelledRoutes: next.cancelledRoutes, now: c.now, serviceNote, positionsUnavailable: positionsUnavailable(c.snapshots['zet-rt'], c.now) });
-        return [html, `${tr(i18n, 'stop')} ${group.name}`, 'name'];
+        const chooseLocation = c.locationActions && isLocationPoint(catalogueStop ?? group) ? `<button type="button" class="btn-quiet" data-action="use-location">${esc(i18n.t('location.use'))}</button>` : '';
+        return [html + chooseLocation, `${tr(i18n, 'stop')} ${group.name}`, 'name'];
       }
       case 'vehicle': {
         const v = vehicles.find((x) => x.id === sel.id);
@@ -1012,15 +1086,57 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
     stage.scrollTop = 0;
   }
 
-  function choose(kind: string | undefined, value: string): void {
-    if (kind === 'select-route') setSelection({ kind: 'route', id: value }, { fit: true });
-    else if (kind === 'select-stop') setSelection({ kind: 'stop', id: value }, { fit: true });
-    else if (kind === 'select-vehicle') setSelection({ kind: 'vehicle', id: value }, { fit: true });
-    else if (kind === 'select-closure') setSelection({ kind: 'closure', id: value }, { fit: true });
-    else if (kind === 'select-place') setSelection({ kind:'place',id:value },{fit:true});
-    else if (kind === 'select-street') setSelection({kind:'street',id:value});
+  function choose(kind: string | undefined, value: string, child = false): void {
+    const opts = { fit: true, intent: child ? 'drill' as const : undefined };
+    let deferred: boolean | void;
+    if (kind === 'select-route') deferred = setSelection({ kind: 'route', id: value }, opts);
+    else if (kind === 'select-stop') deferred = setSelection({ kind: 'stop', id: value }, opts);
+    else if (kind === 'select-vehicle') deferred = setSelection({ kind: 'vehicle', id: value }, opts);
+    else if (kind === 'select-closure') deferred = setSelection({ kind: 'closure', id: value }, opts);
+    else if (kind === 'select-place') deferred = setSelection({ kind: 'place', id: value }, opts);
+    else if (kind === 'select-street') deferred = setSelection({ kind: 'street', id: value });
     else return;
-    focusDetail();
+    if (!deferred) focusDetail();
+  }
+
+  function closeSelection(): void {
+    if (ctx().navigationBack && !isNearbyMark(selection) && ctx().view?.layer === 'u-pokretu' && ctx().view?.selection) ctx().navigationBack?.();
+    else setSelection(null, { relay: !ctx().navigationBack });
+  }
+
+  function dismissTransient(): boolean {
+    if (!query && document.activeElement !== searchInput) return false;
+    if (query) clearSearch();
+    searchInput.blur();
+    if (sheet?.detent() === 'open' && !selection) sheet.down();
+    return true;
+  }
+
+  function capturePresentation(): TransportPresentation {
+    const focused = document.activeElement;
+    return { query, scroll: body.scrollTop, activeOption, folds: [...folds], detent: sheet?.detent(),
+      focus: focused instanceof HTMLElement && element.contains(focused) ? focused.id : '',
+      camera: movedSinceFrame ? handle?.camera?.() ?? camera : null };
+  }
+
+  function restorePresentation(saved: TransportPresentation | undefined, focusSelection: boolean): void {
+    query = saved?.query ?? '';
+    searchInput.value = query;
+    activeOption = saved?.activeOption ?? null;
+    browseReturn = null;
+    folds.clear();
+    for (const fold of saved?.folds ?? []) folds.add(fold);
+    if (saved?.detent) sheet?.set(saved.detent, { animate: false });
+    if (saved?.camera && mapMode === 'map') {
+      camera = saved.camera;
+      movedSinceFrame = true;
+      handle?.setView?.({ ...camera, frame: true });
+    }
+    if (query) ensureCatalogue();
+    renderSheet();
+    updateCityMap();
+    if (focusSelection && !saved?.focus) focusDetail();
+    body.scrollTop = saved?.scroll ?? 0;
   }
 
   function clearSearch(): void {
@@ -1045,13 +1161,23 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
     const action = target.dataset.action;
     const value = target.dataset.id ?? '';
     if (action?.startsWith('select-')) {
-      choose(action, value);
+      choose(action, value, action === 'select-stop' && selection?.kind === 'route' && Boolean(target.closest('[data-testid=route-stops]')));
       return;
     }
     switch (action) {
+      case 'use-device-location': centerOnFix = true; ctx().locationActions?.useDevice(); break;
+      case 'confirm-location-pick': ctx().locationPicker?.confirm(); renderSheet(); break;
+      case 'cancel-location-pick': ctx().locationPicker?.cancel(); renderSheet(); break;
+      case 'use-location': {
+        const c = ctx();
+        const record = selection?.kind === 'stop' ? c.stops?.find(stop => stop.id === selection!.id) ?? groupFor(selection.id)
+          : selection?.kind === 'place' ? [...cityState().places, ...dynamicPlaces(cityState(), c.now)].find(place => place.id === selection!.id) : undefined;
+        if (record && isLocationPoint(record)) c.locationActions?.setFixed({ point: { lon: record.lon, lat: record.lat }, label: record.name, ...(selection?.kind === 'stop' ? { stopId: selection.id } : {}) });
+        break;
+      }
       case 'city-more': cityLimit+=20;renderSheet();break;
       case 'clear-selection':
-        setSelection(null);
+        closeSelection();
         break;
       case 'follow':
         setFollowing(value);
@@ -1080,6 +1206,21 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
         if (sheet) sheet.cycle();
         else ctx().mapView?.toggle();
         break;
+      case 'retry-air-details': {
+        const observationId = target.dataset.observation || null;
+        if (ctx().networkPaused) pendingAirRetry = { station: value, observationId };
+        else {
+          airDetails.retry(value, observationId);
+          renderSheet();
+        }
+        break;
+      }
+      case 'retry-route-stops':
+        if (selection?.kind === 'route' && !net && routeStopIndex === null) {
+          routeStopIndex = undefined;
+          renderSheet();
+        }
+        break;
       case 'toggle-fold': {
         const fold = target.dataset.fold as Fold | undefined;
         if (!fold) break;
@@ -1101,6 +1242,7 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
     sheet?.set('open', { animate: false });
   });
   searchInput.addEventListener('input', () => {
+    centerOnFix = false;
     query = searchInput.value;
     browseReturn = null;
     ctx().setFilter?.('city-query',query);
@@ -1129,14 +1271,23 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
       if (!el) return;
       event.preventDefault();
       choose(el.dataset.action, el.dataset.id ?? '');
-    } else if (event.key === 'Escape' && (query || selection)) {
+    } else if (event.key === 'Escape' && (query || selection || ctx().navigationBack)) {
       event.preventDefault();
       event.stopPropagation();
-      if (query) clearSearch();
-      else setSelection(null);
+      if (query || !selection) {
+        if (ctx().navigationBack) dismissTransient(); else clearSearch();
+      } else closeSelection();
     }
   });
 
+  element.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || !input) return;
+    const picker = ctx().locationPicker;
+    if (picker?.active) { event.preventDefault(); event.stopPropagation(); picker.cancel(); return; }
+    if (event.target instanceof Node && mapRegion.contains(event.target) && ctx().navigationBack && ctx().view?.selection) {
+      event.preventDefault(); event.stopPropagation(); closeSelection();
+    }
+  }, true);
   // Escape anywhere in the sheet clears the selection, else steps the sheet one detent down; the map handles its own
   // (city-map.ts) and reports through onSelect, and the page's full-map Escape (dashboard.ts) is left to bubble.
   element.addEventListener('keydown', (event) => {
@@ -1145,7 +1296,7 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
     if (selection) {
       event.preventDefault();
       event.stopPropagation();
-      setSelection(null);
+      closeSelection();
       return;
     }
     if (sheet && ctx().mapView?.full !== true && sheet.detent() !== 'peek') {
@@ -1189,7 +1340,12 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
         theme: c.screen?.theme,
         locale: i18n.getLocale(),
         // The map's own stop, the ring it draws largest: the place's departures stop (Sada's band does the same).
-        stop: placeNow().departuresStop ?? null,
+        stop: placeNow()?.departuresStop ?? null,
+        origin: currentOrigin(),
+        onPickPoint: point => {
+          if (epoch !== mapEpoch || !ctx().locationPicker?.active) return false;
+          ctx().locationPicker?.choose(point); renderSheet(); return true;
+        },
         selection,
         follow: following,
         modes: modesArg(),
@@ -1207,7 +1363,7 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
         markZoom: renderer === 'map' ? frameMarks : null,
         // A breadth mark without a place of its own (R0; `nearby:<row id>`) opens its row in the sheet (F5), but stays on
         // this page: no history entry, no relay to a paired screen (worker/public-selection.ts refuses the id anyway).
-        onSelect: (sel) => { if (epoch === mapEpoch) setSelection(sel, isNearbyMark(sel) ? { relay: false } : {}); },
+        onSelect: (sel) => { if (epoch === mapEpoch && (sel || !ctx().navigationBack || !ctx().view?.selection)) setSelection(sel, isNearbyMark(sel) ? { relay: false } : {}); },
         resolveStreet:(name,point)=>matchStreet(name,point,cityState().streets,cityState().settlements)?.id??null,
         onStatus: (next) => {
           if (epoch !== mapEpoch) return;
@@ -1224,7 +1380,7 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
         onUserMove: (cam) => {
           if (epoch !== mapEpoch) return;
           if (cam !== null && renderer === 'map') { camera = cam; movedSinceFrame = true; }
-          if(cam){cityCenter={lon:cam.center[0],lat:cam.center[1]};ctx().setLocation?.(referenceLocation());}
+          centerOnFix = false;
           updateCityMap();
           renderSheet();
           if (following) {
@@ -1271,7 +1427,7 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
       else { query=remembered; searchInput.value=query; restoreSearchSheet=Boolean(query); }
     }
     if(c.onDispose&&!disposalRegistered){
-      disposalRegistered=true;c.onDispose(()=>{disposed=true;if(refitTimer!==null)clearTimeout(refitTimer);boards.destroy();sheet?.destroy();resizeObserver?.disconnect();window.removeEventListener('resize',onStageBox);deskMedia?.removeEventListener?.('change',onMedia);landscapeMedia?.removeEventListener?.('change',onMedia);});
+      disposalRegistered=true;c.onDispose(()=>{disposed=true;if(refitTimer!==null)clearTimeout(refitTimer);boards.destroy();airDetails.destroy();sheet?.destroy();resizeObserver?.disconnect();window.removeEventListener('resize',onStageBox);deskMedia?.removeEventListener?.('change',onMedia);landscapeMedia?.removeEventListener?.('change',onMedia);});
     }
     if(c.city&&!streetRequested&&!c.lightweight){streetRequested=true;c.ensureCity?.(['streets','settlements']);}
     askCity();
@@ -1292,17 +1448,21 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
     const key = JSON.stringify(pub);
     let changed = false;
     let returnScroll: number | null = null;
-    if (key !== viewKey) {
+    if (key !== viewKey || (pub?.kind === 'item' && !selection)) {
       viewKey = key;
       // The page reports something new; unless it is the echo of this workspace's own relay, it is the person's
       // history or a paired screen speaking, and it wins.
-      if (key !== relayedKey) {
+      if (c.navigationBack || key !== relayedKey) {
+        centerOnFix = false;
         const vehicles = next.points.filter((p) => p.at !== undefined).map((p) => p.id);
         const closures = closureItems(c.snapshots.prometnice).map((item) => item.id);
         const incoming = fromPublic(pub, { vehicles, closures }, groups);
         if (incoming || selection) {
           selection = incoming;
-          following = null;
+          if (following) {
+            following = null;
+            handle?.follow?.(null);
+          }
           changed = true;
           if(!incoming&&browseReturn){
             query=browseReturn.query;searchInput.value=query;
@@ -1314,11 +1474,23 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
       }
     }
     // A selection the page brought lifts the sheet to half like any other, before the map fits to it.
-    if (changed && selection) sheet?.set('half');
+    if (changed && selection) {
+      if (c.navigationBack) { query = ''; searchInput.value = ''; activeOption = null; }
+      sheet?.set(c.navigationBack && selection.kind === 'stop' ? 'open' : 'half');
+    }
     // The frame first, so a map made on this render opens on it.
     frameCamera();
     syncMap(c, next.points, next.lines);
     handle?.setModes?.(modesArg());
+    const pickedPoint = c.locationPicker?.active ? c.locationPicker.point : null;
+    handle?.setOrigin?.(pickedPoint ? { ...pickedPoint, mode: 'fixed' } : currentOrigin());
+    handle?.setStop?.(placeNow()?.departuresStop ?? null);
+    const deviceButton = q<HTMLButtonElement>('[data-action=use-device-location]');
+    deviceButton.hidden = !c.locationActions;
+    deviceButton.setAttribute('aria-label', c.i18n.t('location.device'));
+    deviceButton.setAttribute('aria-pressed', String(c.locationSnapshot?.choice.mode === 'device'));
+    deviceButton.title = c.locationSnapshot ? locationLabel(c.i18n, c.locationSnapshot, c.now) : c.i18n.t('location.device');
+    if (c.locationPicker?.active) sheet?.set('half');
     if(c.city) {
       const selected=selection?.kind==='place'?cityState().places.find(p=>p.id===selection!.id):null;
       handle?.setOutline?.(selected?.polygons?{id:selected.id,polygons:selected.polygons}:null);
@@ -1327,12 +1499,12 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
     // Reference chunks are loaded on explicit discovery, never all on map boot.
     // An outage is no evidence of motion: the map holds every vehicle where it is until the feed is live again.
     handle?.setFeedState?.(c.snapshots['zet-rt']?.status ?? 'down');
-    if (changed) handle?.select?.(selection, { fit: selection !== null });
+    if (changed) handle?.select?.(selection, { fit: selection !== null && !(c.navigationBack && mode === 'phone' && selection.kind === 'stop') });
     onStageBox();
     renderSheet();
     syncMotion();
     if(returnScroll!==null)body.scrollTop=returnScroll;
   }
 
-  return { element, render };
+  return { element, render, capturePresentation, restorePresentation, dismissTransient };
 }

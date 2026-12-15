@@ -12,11 +12,19 @@ import type { DepartureBoard } from '../shared/city/types';
 
 export type FixtureState = 'ready' | 'empty' | 'down' | 'stale';
 
-/** The app's default place: Trg bana J. Jelačića lies in Gornji grad – Medveščak by the City's own boundary data (R-DG19). */
+/** The fixtures' boarding stop, not the app's default location. */
 export const FIXTURE_STOP: ScreenStop = {
   id: '106_1', name: 'Trg bana J. Jelačića', lon: 15.97726, lat: 45.81286,
   routes: ['6', '11', '12', '13', '14', '17'], district: 'gornji-grad-medvescak',
 };
+
+/** Explicitly choose the fixture stop before opening the app in tests that need boarding or a fixed map origin. */
+export async function chooseFixtureStop(page: Page): Promise<void> {
+  await page.addInitScript((stop) => localStorage.setItem('kajima:location:v1', JSON.stringify({
+    version: 1, migrationComplete: true,
+    choice: { mode: 'fixed', point: { lon: stop.lon, lat: stop.lat }, label: stop.name, stopId: stop.id },
+  })), FIXTURE_STOP);
+}
 /** The on-duty pharmacy nearest FIXTURE_STOP as worker/hitno/ljekarne.ts writes it: its label and its address, either of which the footer may print. */
 export const FIXTURE_PHARMACY_ADDRESSES: readonly string[] = Object.freeze(['Trg bana J. Jelačića 3', 'Trg bana Josipa Jelačića 3']);
 

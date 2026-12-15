@@ -94,12 +94,10 @@ describe('dashboard.css phone shell', () => {
     expect(head).toContain('min-block-size: var(--ki-top)');
     expect(head).toContain('padding-block-start: env(safe-area-inset-top, 0px)');
     expect(head).toContain('background: var(--tone-surface-1)');
-    // The wordmark, the DEV mark's area (empty and 0 wide outside DEV, OD13), the weather chip at the start of the
-    // flexible column, then the area kept for the offline and update icon (rework 2026-12: the pill, Podijeli grad and
-    // the shield went with the sessions).
-    expect(head).toContain('grid-template-columns: auto auto minmax(0, 1fr) auto;');
+    // Wordmark, optional DEV mark, weather, a shrinkable location control, and PWA status.
+    expect(head).toContain('grid-template-columns: auto auto auto minmax(44px, 1fr) auto;');
     // Named areas, one row (5 Oct 2026: a chip placed by column number met a hard-coded column and the row wrapped).
-    expect(head).toContain("grid-template-areas: 'wordmark dev weather pwa';");
+    expect(head).toContain("grid-template-areas: 'wordmark dev weather location pwa';");
     expect(rule('.ki-head::after')).toContain('block-size: 2px');
     // Lit by the slow-fetch mark alone (dashboard.ts SLOW_FETCH_MS), never by data-loading: a poll that answers in time shows no line.
     expect(rule(".ki[data-slow='true'] .ki-head::after")).toContain('opacity: 1');
@@ -141,6 +139,9 @@ describe('dashboard.css header controls', () => {
     expect(CSS).toContain(".ki-head > [data-key='wordmark'] { grid-area: wordmark; }");
     expect(CSS).toContain(".ki-head > [data-key='weather'] { grid-area: weather; justify-self: start; }");
     expect(CSS).toContain(".ki-head > [data-key='pwa'] { grid-area: pwa; }");
+    expect(rule('.ki-location')).toContain('grid-area:location');
+    expect(rule('.location-control')).toContain('min-block-size:44px');
+    expect(rule('.location-control')).toContain('min-inline-size:44px');
     expect(CSS).not.toMatch(/\[data-key='(?:weather|pwa|space|more)'\] \{ grid-column:/);
     expect(CSS).not.toMatch(/\.ki-(?:session|share|safety)\b|\.session-ended|\.banner-notice|\.ki-empty|\.dialog-share|\.share-|\.present-/);
   });
@@ -169,11 +170,11 @@ describe('dashboard.css desktop (60rem and up)', () => {
     expect(rule('.ki-main', wide)).toContain('padding-inline: var(--sp-8)');
     expect(rule('.ki-banners', wide)).toContain('padding-inline: var(--sp-8)');
   });
-  it('keeps the status line a real box with six columns on one row, each control placed by its key; the tab bar leaves; nothing places by a retired area name', () => {
+  it('keeps the status line a real box with seven columns on one row, each control placed by its key; the tab bar leaves; nothing places by a retired area name', () => {
     expect(rule('.ki-head', DESKTOP)).not.toContain('display: contents');
-    // Six with the DEV mark's area: the desk pair stands Karta beside Sada on the page, so the header carries no way into it (WP4 chunk E).
-    expect(rule('.ki-head', DESKTOP)).toContain('grid-template-columns: auto auto auto minmax(0, 1fr) auto auto;');
-    expect(rule('.ki-head', DESKTOP)).toContain("grid-template-areas: 'wordmark dev weather space pwa more';");
+    // Seven with DEV and the bounded location control; Karta remains beside Sada, not in the header.
+    expect(rule('.ki-head', DESKTOP)).toContain('grid-template-columns: auto auto auto minmax(44px, 18rem) minmax(0, 1fr) auto auto;');
+    expect(rule('.ki-head', DESKTOP)).toContain("grid-template-areas: 'wordmark dev weather location space pwa more';");
     expect(rule('.ki-head', DESKTOP)).not.toContain('grid-template-rows');
     for (const key of ['space', 'more'] as const) expect(DESKTOP).toContain(`.ki-head > [data-key='${key}'] { grid-area: ${key}; }`);
     expect(DESKTOP).not.toContain("[data-key='karta']");

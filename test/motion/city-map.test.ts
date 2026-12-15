@@ -1689,6 +1689,201 @@ describe('selection and status', () => {
     expect(vehiclesToGeoJson(drawn, { project, focusedRoute: '2' }).features[0]!.properties.routeId).toBe('');
   });
 
+  const bikeAtTram: MapPoint = { ...A, id: 'bajs-1', at: undefined, title: 'BAJS Trg', place: 'city', props: { category: 'bikes', badge: '7' } };
+  const venue: MapPoint = { ...bikeAtTram, id: 'gavella', lon: 15.969, title: 'Gavella', props: { category: 'culture', badge: '3', eventCount: 3 } };
+  const bus: MapPoint = { ...A, id: 'vehicle:2', lon: 15.98, type: 3, routeId: '150', title: '150' };
+  const layoutOf = (m: FakeMap, id: string) => {
+    const change = m.layout[id];
+    const original = m.layers.find((layer) => layer.id === id)?.layout as { visibility?: string } | undefined;
+    return (change && Object.hasOwn(change, 'visibility') ? change.visibility : original?.visibility) ?? 'visible';
+  };
+  const cityMarksVisible = (m: FakeMap) => cityPlaces.CITY_LAYERS.filter((id) => layoutOf(m, id) !== 'none');
+
+  it('draws the explicit origin independently of route isolation and never starts an isolated GPS control', async () => {
+    const GeolocateControl = vi.fn();
+    const library = { ...cityLib, GeolocateControl };
+    const { map, handle } = await harness({ lib: library, points: [A], extra: { origin: { lon: 15.97, lat: 45.81, mode: 'fixed' }, lineFocus: true } });
+    expect(GeolocateControl).not.toHaveBeenCalled();
+    expect((map.getSource('context-origin')?.data as FC).features[0]?.properties.mode).toBe('fixed');
+    handle.select!({ kind: 'route', id: '6' });
+    expect(layoutOf(map, 'context-origin-marker')).toBe('visible');
+    handle.setOrigin!({ lon: 16.01, lat: 45.82, mode: 'device' });
+    expect((map.getSource('context-origin')?.calls.at(-1) as FC).features[0]?.properties.mode).toBe('device');
+    handle.setOrigin!(null);
+    expect((map.getSource('context-origin')?.calls.at(-1) as FC).features).toEqual([]);
+    handle.destroy();
+  });
+
+  it('isolates tram and bus routes without discarding the city or overwriting the bike presentation', async () => {
+    const writePreference = vi.spyOn(Storage.prototype, 'setItem');
+    const stop = { id: 'screen-stop', name: 'Trg bana J. Jelačića', lon: 15.976, lat: 45.813 };
+    const libWithLocation = { ...cityLib, GeolocateControl: class extends FakeControl {} };
+    const { map, handle, frame, tickTimers, vehicles } = await harness({ lib: libWithLocation, loadNetwork: async () => NET,
+      points: [A, bus, bikeAtTram, venue], extra: { lineFocus: true, cityLabels: 'venues', stop, origin: { ...stop, mode: 'fixed' }, theme: 'light' } });
+    const paths = [{ ...CLOSURE, id: 'bike-path', title: 'Biciklistička staza' }];
+    handle.setCityPaths!(paths); // workspace's “always” presentation, not a preference write
+    const savedPaths = map.getSource('city-paths')!.calls.at(-1);
+    const original = cityMarksVisible(map);
+    const originalPoi = layoutOf(map, 'pois');
+    const roadLabel = map.layers.find((layer) => layer.id.startsWith('roads_labels'))!.id;
+    expect(map.controls.find(control => control instanceof libWithLocation.GeolocateControl)).toBeUndefined();
+    expect(layoutOf(map, 'context-origin-marker')).toBe('visible');
+    expect(map.controls.some((c) => (c as FakeControl).options.customAttribution === basemap.MAP_ATTRIBUTION_HTML)).toBe(true);
+    expect(original).toContain('city-path-lines');
+    expect(original).toContain('city-place-badges');
+    expect(originalPoi).toBe('visible');
+    for (const route of ['6', '150']) {
+      handle.select!({ kind: 'route', id: route });
+      tickTimers(); frame(100);
+      expect(cityMarksVisible(map)).toEqual([]);
+      expect(layoutOf(map, 'pois')).toBe('none');
+      expect(layoutOf(map, roadLabel)).not.toBe('none');
+      expect(layoutOf(map, overlays.LAYERS.networkTram)).toBe('none');
+      expect(filterOf(map, overlays.LAYERS.networkSelected)).toEqual(['all', ['==', ['get', 'route'], route], ['get', 'main']]);
+      expect(filterOf(map, overlays.LAYERS.stopsRoute)).toEqual(['in', route, ['get', 'lines']]);
+      expect((map.getSource(overlays.SOURCES.screenStop)!.data as FC).features[0]?.properties.id).toBe(stop.id);
+      expect(layoutOf(map, overlays.LAYERS.screenStop)).toBe('visible');
+      expect(layoutOf(map, 'context-origin-marker')).toBe('visible');
+      expect((map.getSource('context-origin')!.data as FC).features[0]?.properties.mode).toBe('fixed');
+      expect((vehicles().calls.at(-1) as FC).features.some((f) => f.properties.routeId === route)).toBe(true);
+      expect(map.getSource('city-paths')!.calls.at(-1)).toBe(savedPaths);
+      handle.setLineFocus!(false);
+      expect(cityMarksVisible(map)).toEqual(original);
+      expect(layoutOf(map, 'pois')).toBe(originalPoi);
+      handle.setLineFocus!(true);
+      expect(cityMarksVisible(map)).toEqual([]);
+    }
+    handle.update([A, bus, { ...bikeAtTram, props: { category: 'bikes', badge: '2' } }, venue], []);
+    handle.setTheme!('dark');
+    handle.setLocale!('en');
+    expect(cityMarksVisible(map)).toEqual([]);
+    expect(layoutOf(map, 'pois')).toBe('none');
+    expect((map.getSource('city-places')!.calls.at(-1) as FC).features.map((f) => f.properties.badge)).toEqual(['2', '3']);
+    handle.select!(null);
+    expect(cityMarksVisible(map)).toEqual(original);
+    expect(layoutOf(map, 'pois')).toBe(originalPoi);
+    handle.select!({ kind: 'route', id: 'not-a-route' });
+    expect(cityMarksVisible(map)).toEqual(original);
+    expect(layoutOf(map, overlays.LAYERS.networkTram)).toBe('visible');
+    expect(writePreference).not.toHaveBeenCalled();
+  });
+
+  it('reapplies the latest focus and theme when MapLibre rebuilds its style after context loss', async () => {
+    const { map, handle } = await harness({ lib: cityLib, loadNetwork: async () => NET,
+      points: [bikeAtTram], extra: { lineFocus: false, selection: { kind: 'route', id: '6' }, theme: 'light' } });
+    const writes = vi.spyOn(map, 'setLayoutProperty');
+    const layers = map.layers.length;
+    map.fire('webglcontextlost');
+    handle.setLineFocus!(true);
+    handle.setTheme!('dark');
+    expect(writes).not.toHaveBeenCalled(); // the MapLibre style does not exist until restored
+    map.fire('webglcontextrestored');
+    map.fire('style.load'); // serialized style restored with its sources and layers
+    expect(map.layers).toHaveLength(layers);
+    expect(cityMarksVisible(map)).toEqual([]);
+    expect(layoutOf(map, 'pois')).toBe('none');
+    expect(map.paint.background?.['background-color']).toBe(basemap.flavorFor('dark').background);
+    handle.select!(null);
+    expect(cityMarksVisible(map)).toContain('city-place-dots');
+    expect(layoutOf(map, 'pois')).toBe('visible');
+  });
+
+  it('finishes a lit route fade interrupted by a style rebuild', async () => {
+    const fades: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => fades.push(cb));
+    try {
+      const { map, handle } = await harness({ lib: cityLib, loadNetwork: async () => NET, extra: { lineFocus: true } });
+      handle.select!({ kind: 'route', id: '6' });
+      expect(map.paint['network-selected']?.['line-opacity']).toBe(0);
+      map.fire('webglcontextlost');
+      const frozen = fades.splice(0);
+      for (const cb of frozen) cb(T0);
+      expect(map.paint['network-selected']?.['line-opacity']).toBe(0);
+      map.fire('style.load');
+      for (const cb of fades.splice(0)) cb(T0);
+      expect(map.paint['network-selected']?.['line-opacity']).toBe(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('cannot hit a hidden BAJS marker instead of a visible stop, even with stale rendered tiles', async () => {
+    const { map, handle, selections } = await harness({ lib: cityLib, loadNetwork: async () => NET,
+      points: [bikeAtTram], extra: { lineFocus: true, selection: { kind: 'route', id: '6' } } });
+    const point = { x: 300, y: 300 };
+    map.rendered = [
+      { layer: { id: 'city-place-dots' }, properties: { id: 'bajs-1' } },
+      { layer: { id: overlays.LAYERS.stopsRoute }, properties: { id: 'stop-6', name: 'Remiza' } },
+    ];
+    map.fire('click', { point });
+    expect(selections.at(-1)).toMatchObject({ kind: 'stop', id: 'stop-6' });
+    handle.select!({ kind: 'route', id: '6' });
+    handle.setLineFocus!(false);
+    map.fire('click', { point });
+    expect(selections.at(-1)).toEqual({ kind: 'place', id: 'bajs-1' });
+  });
+
+  it('repositions stationary vehicle pills when counted city obstacles are hidden and restored', async () => {
+    class ProjectedMap extends FakeMap {
+      unproject({ x, y }: { x: number; y: number }) { return { lng: 15.9 + x / this.pxPerDegree, lat: 45.9 - y / this.pxPerDegree }; }
+    }
+    const { handle, frame, vehicles } = await harness({ lib: { ...cityLib, Map: ProjectedMap }, loadNetwork: async () => NET,
+      points: [A, bikeAtTram], extra: { zoom: 14, center: [A.lon, A.lat], lineFocus: false } });
+    const moved = (data: unknown) => Number((data as FC).features.find((f) => f.properties.id === A.id)?.properties.moved ?? 0);
+    expect(moved(vehicles().data)).toBeGreaterThan(0);
+    frame(); // the ordinary push is already displaced; toggling must replace it while paused
+    handle.select!({ kind: 'route', id: '6' });
+    handle.pause();
+    handle.setLineFocus!(true);
+    frame();
+    expect(moved(vehicles().calls.at(-1))).toBe(0);
+    handle.setLineFocus!(false);
+    frame();
+    expect(moved(vehicles().calls.at(-1))).toBeGreaterThan(0);
+  });
+
+  it('updates isolation when the followed vehicle arrives, changes line, expires, or loses its feed', async () => {
+    const { map, handle, frame, clock } = await harness({ lib: cityLib, loadNetwork: async () => NET,
+      points: [bikeAtTram], extra: { lineFocus: true, follow: A.id } });
+    expect(cityMarksVisible(map)).toContain('city-place-dots');
+    handle.update([{ ...A, at: clock() }, bikeAtTram], []);
+    frame(100);
+    expect(cityMarksVisible(map)).toEqual([]);
+    expect(filterOf(map, 'network-selected')).toEqual(['all', ['==', ['get', 'route'], '6'], ['get', 'main']]);
+    handle.update([{ ...bus, id: A.id, at: clock() }, bikeAtTram], []);
+    frame(100);
+    expect(filterOf(map, 'network-selected')).toEqual(['all', ['==', ['get', 'route'], '150'], ['get', 'main']]);
+    handle.update([bikeAtTram], []);
+    frame(181_000);
+    expect(cityMarksVisible(map)).toContain('city-place-dots');
+    expect(layoutOf(map, 'network-tram')).toBe('visible');
+    handle.update([{ ...A, at: clock() }, bikeAtTram], []);
+    frame(100);
+    expect(cityMarksVisible(map)).toEqual([]);
+    handle.setFeedState!('down');
+    expect(cityMarksVisible(map)).toContain('city-place-dots');
+    expect(layoutOf(map, 'network-tram')).toBe('visible');
+  });
+
+  it('releases stale vehicle isolation on a refresh even while the sheet has paused motion', async () => {
+    const { map, handle, frame, clock, container, vehicles } = await harness({ lib: cityLib, loadNetwork: async () => NET,
+      points: [A, bikeAtTram], extra: { lineFocus: true, selection: { kind: 'vehicle', id: A.id } } });
+    frame();
+    expect(cityMarksVisible(map)).toEqual([]);
+    handle.pause();
+    const frames = container.dataset.frames;
+    handle.update([{ ...bus, id: A.id, at: clock() }, bikeAtTram], []);
+    frame(100);
+    expect(filterOf(map, 'network-selected')).toEqual(['all', ['==', ['get', 'route'], '150'], ['get', 'main']]);
+    expect(cityMarksVisible(map)).toEqual([]);
+    frame(181_000);
+    handle.update([bikeAtTram], []);
+    frame();
+    expect(container.dataset.frames).toBe(frames);
+    expect(cityMarksVisible(map)).toContain('city-place-dots');
+    expect((vehicles().calls.at(-1) as FC).features).toEqual([]);
+  });
+
   it('a surface that never asked for line focus draws what it always drew: the pinned mode ink on the lit route and a mixed cluster still nameless', async () => {
     // The kiosk passes no `lineFocus` at all (transport/workspace.ts), and
     // round F's constraint is that its picture does not move. Two trams on

@@ -1,4 +1,14 @@
 {
+  "location": {
+    "fixEvidence": "Točnost: {accuracy} m · Starost mjerenja: {seconds} s",
+    "title": "Lokacija za preporuke", "change": "Promijeni lokaciju", "none": "Cijeli grad", "fixed": "Odabrano mjesto", "device": "Lokacija uređaja", "acquiring": "Traženje lokacije uređaja", "unavailable": "Lokacija uređaja nije dostupna",
+    "privacy": "Odabir i pretraga ostaju na ovom uređaju. Karta, pretraga i spremljene stavke ne mijenjaju lokaciju.",
+    "search": "Pronađi stajalište, mjesto ili ulicu", "exactPoint": "Ili upiši točnu točku. Koordinate se ne šalju poslužitelju.", "latitude": "Geografska širina", "longitude": "Geografska dužina", "label": "Naziv (neobavezno)", "confirm": "Koristi ovu lokaciju", "pickMap": "Odaberi točku na karti", "streetPoint": "Za ovu ulicu nije poznata točna točka. Upiši koordinate ili odaberi točku na karti.", "invalidCoordinates": "Upiši valjanu širinu od −90 do 90 i dužinu od −180 do 180.", "pickHint": "Dodirni točku na karti, zatim potvrdi.", "cancel": "Odustani", "use": "Koristi ovu lokaciju", "refresh": "Osvježi preporuke za novu lokaciju"
+  },
+  "now": {
+    "publishedAt": "objavljeno {time}",
+    "today": "Danas", "ongoing": "U tijeku", "conditions": "Uvjeti i promjene", "warningsUnavailable": "Podaci o vremenskim upozorenjima nisu dostupni.", "warningsUnconfirmed": "Aktualna upozorenja nisu potvrđena; prikazani su posljednji podaci.", "noEvents": "U dostupnom programu nema drugih današnjih događanja.", "eventsUnavailable": "Program događanja trenutačno nije dostupan.", "allEvents": "Sva događanja", "cityInfo": "Gradske informacije"
+  },
   "common": {
     "appName": "Kaj ima?",
     "copy": "Kopiraj",
@@ -66,6 +76,7 @@
     "skip": "Prijeđi na sadržaj",
     "detailBack": "Natrag na popis",
     "weatherLabel": "{weather}. Otvori Vrijeme.",
+    "rootBackHint": "Pritisni još jednom za izlaz.",
     "documentTitle": "{app} · {layer}",
     "resumeRefresh": "Nastavi osvježavanje"
   },
@@ -340,20 +351,7 @@
   "kvart": {
     "saveRoute": "Spremi liniju {id}",
     "saveStop": "Spremi stajalište {name}",
-    "unsave": "Ukloni iz spremljenog",
-    "notifyOn_one": "{count} obavijest uključena",
-    "notifyOn_few": "{count} obavijesti uključene",
-    "notifyOn_other": "{count} obavijesti uključeno",
-    "notifyOff": "isključeno"
-  },
-  "notify": {
-    "title": "Isticanje u aplikaciji",
-    "delays": "Kašnjenja dulja od 5 min na spremljenim linijama",
-    "works": "Radovi u gradu",
-    "waste": "Odvoz sutra",
-    "dhmz": "Upozorenja DHMZ-a",
-    "note": "Ništa se ne šalje: uključena obavijest samo ističe pločice u ovom pregledniku.",
-    "bellLabel": "Isticanje u aplikaciji: {state}"
+    "unsave": "Ukloni iz spremljenog"
   },
   "directory": {
     "domains": "Domene",
@@ -366,6 +364,7 @@
     "saved": "Spremljeno",
     "savedEmpty": "Spremi liniju, stajalište ili mjesto na karti. Ovdje ih možeš ponovno otvoriti na ovom uređaju.",
     "savedRecord": "Spremljeni zapis {id}",
+    "savedLimit": "Možeš spremiti najviše {count} stavki. Ukloni jednu da spremiš novu.",
     "route": "Linija",
     "stop": "Stajalište",
     "remove": "Ukloni",
@@ -475,14 +474,6 @@
       "tomorrow": "sutra"
     },
     "sentence": {
-      "kicker": {
-        "promet": "Promet",
-        "kultura": "Kultura",
-        "vrijeme": "Vrijeme",
-        "bicikli": "Bicikli",
-        "nocas": "Noćas",
-        "radovi": "Radovi"
-      },
       "departureIn": "Tramvaj {route}, smjer {to}, polazi za {n} min.",
       "departureAt": "Tramvaj {route}, smjer {to}, polazi u {time}.",
       "busIn": "Autobus {route}, smjer {to}, polazi za {n} min.",
@@ -667,7 +658,6 @@
     "trainsShow": "Prikaži vlakove, {station}",
     "transitShow": "Prikaži tramvaje i autobuse",
     "noTrains": "Danas više nema vlakova.",
-    "mapBand": "Karta oko mjesta {place}. Otvori Kartu.",
     "viewSchema": "Shema",
     "viewMap": "Karta",
     "openInEvents": "Otvori u Događanjima",

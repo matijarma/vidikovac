@@ -7,7 +7,7 @@
 import type { ScreenStop } from '../core/contracts';
 import { ZET_ROUTES } from '../data/routes';
 import { toLonLat } from '../../../shared/motion/geo';
-import { mainShapes, type Network } from '../../../shared/motion/network';
+import { mainShapes, type Network } from '../../../shared/motion/network-client';
 import { compareRouteShort, sortRoutes, type RouteEntry, type StopGroup } from './search';
 
 let routes: RouteEntry[] | null = null;

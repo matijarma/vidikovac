@@ -551,7 +551,9 @@ export interface OverlayOptions {
    *  a quieter line, it is one the reader is not looking for -- while every
    *  pill still draws, so no tram ever disappears from the map. */
   lineFocus?: boolean;
-
+  /** The live renderer's resolved isolation, separate from selection ink.
+   *  Explicit null means inactive; omission retains the legacy lineFocus/focus contract. */
+  isolatedRouteId?: string | null;
 }
 
 /** A pill layer. Overlap is on for both the capsule and the number, at every
@@ -702,9 +704,11 @@ export function overlayLayers(p: OverlayPalette, options: OverlayOptions = {}): 
   // is what the map draws, whether the reader asked for it by number or by
   // tapping a tram on it. Off, the focus is still handed in (the selected
   // route's own colour), but it changes nothing but that colour.
-  const focus = (options.lineFocus === true ? options.focus : null) ?? null;
+  const isolatedRouteId = options.isolatedRouteId !== undefined
+    ? options.isolatedRouteId
+    : (options.lineFocus === true ? options.focus?.routeId : null) ?? null;
   /** The route the pills, the dots and the network layer are about. */
-  const litRoute = focus?.routeId ?? selectedRoute;
+  const litRoute = isolatedRouteId ?? selectedRoute;
   const alpha = vehicleOpacity(litRoute);
   const inks = pillInks(p, litRoute);
   const filters = selectionFilters(sel);
@@ -721,12 +725,12 @@ export function overlayLayers(p: OverlayPalette, options: OverlayOptions = {}): 
   const visible = (on: boolean): Record<string, unknown> => ({ visibility: on ? 'visible' : 'none' });
   const closures = visible(options.closuresVisible !== false);
   /** Under line focus the plain network is gone, not faded, so 0.14 never applies. */
-  const dimmed = focus === null && sel?.kind === 'route';
+  const dimmed = isolatedRouteId === null && sel?.kind === 'route';
   /** The pills' own filter in front, so the mode toggle hides the arrows with their pill. */
   const twoWayFilter: Expr = ['all', vehicleFilter(modes, selectedVehicle), ['get', 'cluster'], ['get', 'twoWay']];
   const mark: Expr = MARK_IMAGE;
   /** Draw the enabled network modes unless line focus is active. */
-  const drawn = (kind: 'tram' | 'bus'): boolean => focus === null && kinds.includes(kind);
+  const drawn = (kind: 'tram' | 'bus'): boolean => isolatedRouteId === null && kinds.includes(kind);
   const network = (id: string, kind: 'tram' | 'bus', color: string, width: Expr, opacity: Expr | number = NETWORK_OPACITY): StyleLayerLike => ({
     id,
     type: 'line',
@@ -746,8 +750,8 @@ export function overlayLayers(p: OverlayPalette, options: OverlayOptions = {}): 
    *  nor line under it is the same clutter by another means. Focus off, every
    *  stop the modes admit, exactly as before. The focused line's stops are
    *  those of its normal route (`lines`), never a depot run's. */
-  const stopRoutes = focus ? [focus.routeId] : null;
-  const stopsBy = focus ? 'lines' : 'routes';
+  const stopRoutes = isolatedRouteId === null ? null : [isolatedRouteId];
+  const stopsBy = isolatedRouteId === null ? 'routes' : 'lines';
   const inFrame: Expr = ['in', ['get', 'id'], ['literal', [...(options.frameStopIds ?? [])]]];
   const stops: Expr = options.frameStopIds !== undefined
       // The desk's presented frame (DESK_FRAME_UNTIL_ZOOM): the frame's stops below it, every stop from it.

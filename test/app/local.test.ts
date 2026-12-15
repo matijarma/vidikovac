@@ -102,7 +102,7 @@ describe('formatting for a screen read from steps away', () => {
 
 describe('local content from the teaser', () => {
   it('reads the observation into a reading, a condition, three details and its own time (for freshness, never for print)', () => {
-    const w = weatherNow(MODULES, hr, 'hr');
+    const w = weatherNow(MODULES, hr, 'hr', NOW);
     expect(w.state).toBe('live');
     expect(w.temperature).toBe('21,4 °C');
     expect(w.condition).toBe('vedro');
@@ -110,13 +110,13 @@ describe('local content from the teaser', () => {
     expect(w.details).toEqual(['vlaga 55 %', 'vjetar sjeverozapad 2,3 m/s', '1016 hPa']);
     expect(w.observedMs).toBe(Date.parse('2026-09-11T12:00:00Z'));
     expect(w).not.toHaveProperty('observedAt');
-    expect(weatherNow(MODULES.filter((m) => m.module !== 'dhmz-now'), hr, 'hr').state).toBe('loading');
+    expect(weatherNow(MODULES.filter((m) => m.module !== 'dhmz-now'), hr, 'hr', NOW).state).toBe('loading');
     const dash = MODULES.map((m) => (m.module === 'dhmz-now' ? snap('dhmz-now', [item('dhmz-now', 'o1', 'observation', 'Zagreb-Maksimir', { at: '2026-09-11T12:00:00Z', data: { temp: 11.2, weather: '-' } })]) : m));
-    expect(weatherNow(dash, hr, 'hr').condition).toBe(''); // DHMZ's "-" is "nothing to report", not a word
-    expect(weatherNow(MODULES.map((m) => (m.module === 'dhmz-now' ? { ...m, status: 'down' as const } : m)), hr, 'hr').state).toBe('down');
+    expect(weatherNow(dash, hr, 'hr', NOW).condition).toBe(''); // DHMZ's "-" is "nothing to report", not a word
+    expect(weatherNow(MODULES.map((m) => (m.module === 'dhmz-now' ? { ...m, status: 'down' as const } : m)), hr, 'hr', NOW).state).toBe('down');
   });
   it('reads the wind in the app\u2019s compass words', () => {
-    const wind = (data: Record<string, string | number>) => weatherNow(MODULES.map((m) => (m.module === 'dhmz-now' ? snap('dhmz-now', [item('dhmz-now', 'o1', 'observation', 'Zagreb-Maksimir', { at: '2026-09-11T12:00:00Z', data })]) : m)), hr, 'hr').details;
+    const wind = (data: Record<string, string | number>) => weatherNow(MODULES.map((m) => (m.module === 'dhmz-now' ? snap('dhmz-now', [item('dhmz-now', 'o1', 'observation', 'Zagreb-Maksimir', { at: '2026-09-11T12:00:00Z', data })]) : m)), hr, 'hr', NOW).details;
     // Wind: calm only at exactly zero; a speed without a direction is still a speed; a direction is the app's compass word.
     expect(wind({ temp: 11, windSpeed: 0, windDir: 'C' })).toEqual(['bez vjetra']);
     expect(wind({ temp: 11, windSpeed: 0.3, windDir: 'NW' })).toEqual(['vjetar sjeverozapad 0,3 m/s']);

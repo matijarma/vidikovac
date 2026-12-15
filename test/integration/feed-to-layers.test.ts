@@ -45,6 +45,7 @@ const TRG_BOARD: DepartureBoard = {
 };
 const sadaCtx = (): LayerContext => ({
   ...ctx(), stops: [TRG],
+  locationSnapshot: { choice: { mode: 'fixed', point: { lon: TRG.lon, lat: TRG.lat }, label: TRG.name, stopId: TRG.id }, device: null },
   boards: { ensure: () => {}, get: (_op, id) => (id === TRG.id ? TRG_BOARD : undefined), destroy: () => {} },
 });
 await loadSadaFeed();
@@ -63,11 +64,11 @@ describe('every layer renders the real feed output', () => {
     expect(clean(weather)).not.toContain(DASH);
   });
 
-  it('grad-sada never renders the unavailable word or a dash: every source is live, so Sada is the place, its departures and U blizini, nothing on its way', () => {
+  it('renders real feed conditions and explicit fixed-stop departures without unavailable fields or time placeholders', () => {
     const section = renderLayer('grad-sada', sadaCtx());
     expect(section.querySelectorAll('[data-testid=day-departures] > li.sada-departure').length).toBeGreaterThanOrEqual(1);
-    expect(section.querySelector('[data-testid=nearby]')).not.toBeNull();
-    expect(section.querySelectorAll('[data-testid=nearby] li.nearby-row').length).toBeGreaterThan(0);
+    expect(section.querySelector('[data-testid=now-opportunities]')?.getAttribute('data-scope')).toBe('nearby');
+    expect(section.querySelectorAll('[data-testid=now-conditions] li.nearby-row').length).toBeGreaterThan(0);
     expect(section.querySelectorAll('[aria-busy="true"], [data-action=retry], .skeleton')).toHaveLength(0);
     expect(clean(section)).not.toContain(UNAVAILABLE);
     // A dash where a time should stand is the placeholder this guards against; titles and subs are the
@@ -75,6 +76,13 @@ describe('every layer renders the real feed output', () => {
     const figures = section.querySelectorAll('.sada-departure .t-eta, .nearby-when, .nearby-pill');
     expect(figures.length).toBeGreaterThan(0);
     for (const figure of figures) expect(clean(figure), figure.outerHTML).not.toContain(DASH);
+  });
+
+  it('does not board a supplied stop/board without a chosen origin', () => {
+    const section = renderLayer('grad-sada', { ...sadaCtx(), locationSnapshot: { choice: { mode: 'none' }, device: null } });
+    expect(section.querySelector('[data-testid=day-departures]')).toBeNull();
+    expect(section.querySelector('[data-testid=now-opportunities]')?.getAttribute('data-scope')).toBe('city');
+    expect(section.querySelector('[data-testid=sada-place]')).toBeNull();
   });
 
   it('shows today’s forecast as a real range', () => {
@@ -204,6 +212,15 @@ describe('the October 2026 modules reach the phone from their real fixtures', ()
     expect(credits.some((credit) => credit.includes('Izvor: Knjižnice grada Zagreba; neslužbeni prikaz'))).toBe(true);
     for (const credit of credits) expect(credit).not.toMatch(/[{}]/);
     expect(clean(kultura)).not.toContain(UNAVAILABLE);
+  });
+
+  it('lists today’s real parsed programme in city-wide Sada opportunities', () => {
+    const section = renderLayer('grad-sada', { ...october(), locationSnapshot: { choice: { mode: 'none' }, device: null } });
+    const opportunities = section.querySelector('[data-testid=now-opportunities]')!;
+    expect(opportunities.getAttribute('data-scope')).toBe('city');
+    expect(opportunities.querySelectorAll('li.nearby-row').length).toBeGreaterThan(0);
+    expect(clean(opportunities)).toContain('Guru za kulturu');
+    expect(clean(opportunities)).not.toContain(UNAVAILABLE);
   });
 
   it('credits every one of the three on Sada with its time filled in, brace-free, and no removed relay', () => {

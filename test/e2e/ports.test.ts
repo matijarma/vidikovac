@@ -1,8 +1,6 @@
-// One variable moves the whole local harness: E2E_PORT names the app server,
-// the short-session server takes the next port and both devtools inspectors
-// keep their old distance, so a second Playwright run on the host (from another
-// checkout) meets the first on no port. Both managed servers explicitly
-// disable remote bindings, so an AI binding cannot request production access.
+// E2E_PORT moves the local app and its inspector together. Keep the existing
+// port derivation's reserved slots compatible, but launch only the app server.
+// Local bindings and the explicit ZET upstream prevent remote collection.
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PlaywrightTestConfig } from '@playwright/test';
@@ -69,27 +67,14 @@ describe('playwright.config.ts', () => {
     return { baseURL: loaded.use?.baseURL, servers: servers as { command: string; url?: string }[] };
   }
 
-  it('without E2E_PORT starts the classic servers with remote bindings disabled', async () => {
-    const { baseURL, servers } = await config(undefined);
-    expect(baseURL).toBe('http://localhost:8787');
-    expect(servers.map((s) => [s.command, s.url])).toEqual([
-      [`npm run build && npm run dev -- --local --port 8787 --inspector-port 9229 --var APP_ENV:test --var DEPLOYMENT_MODE:live --var HISTORY_CANONICAL_FROM:1970-01-01 ${NO_ZET}`, 'http://localhost:8787/api/health'],
-      [
-        `node scripts/require-app-build.mjs && npx wrangler dev --local --port 8788 --inspector-port 9230 --var APP_ENV:test --var DEPLOYMENT_MODE:live --var HISTORY_CANONICAL_FROM:1970-01-01 ${NO_ZET} --var SESSION_MINUTES:0.2 --persist-to .wrangler/state-e2e-short`,
-        'http://localhost:8788/api/health',
-      ],
-    ]);
-  });
-
-  it('with E2E_PORT=8797 moves both servers, both inspectors and the base URL', async () => {
-    const { baseURL, servers } = await config('8797');
-    expect(baseURL).toBe('http://localhost:8797');
-    expect(servers.map((s) => [s.command, s.url])).toEqual([
-      [`npm run build && npm run dev -- --local --port 8797 --inspector-port 9239 --var APP_ENV:test --var DEPLOYMENT_MODE:live --var HISTORY_CANONICAL_FROM:1970-01-01 ${NO_ZET}`, 'http://localhost:8797/api/health'],
-      [
-        `node scripts/require-app-build.mjs && npx wrangler dev --local --port 8798 --inspector-port 9240 --var APP_ENV:test --var DEPLOYMENT_MODE:live --var HISTORY_CANONICAL_FROM:1970-01-01 ${NO_ZET} --var SESSION_MINUTES:0.2 --persist-to .wrangler/state-e2e-short`,
-        'http://localhost:8798/api/health',
-      ],
+  it.each([
+    [undefined, 'http://localhost:8787', 8787, 9229],
+    ['8797', 'http://localhost:8797', 8797, 9239],
+  ] as const)('starts just the app and its inspector at E2E_PORT=%s', async (port, origin, appPort, inspectorPort) => {
+    const { baseURL, servers } = await config(port);
+    expect(baseURL).toBe(origin);
+    expect(servers.map(s => [s.command, s.url])).toEqual([
+      [`npm run build && npm run dev -- --local --port ${appPort} --inspector-port ${inspectorPort} --var APP_ENV:test --var DEPLOYMENT_MODE:live --var HISTORY_CANONICAL_FROM:1970-01-01 ${NO_ZET}`, `${origin}/api/health`],
     ]);
   });
 

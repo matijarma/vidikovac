@@ -8,7 +8,8 @@ import en from '../../app/src/i18n/en.json';
 import hr from '../../app/src/i18n/hr.json';
 import { createI18n, type MessageCatalog } from '../../app/src/i18n/i18n';
 
-type Listener = (event: { data?: unknown }) => void;
+type Message = { data?: unknown; source?: unknown };
+type Listener = (event: Message) => void;
 
 class FakeWorker {
   state = 'installed';
@@ -36,7 +37,9 @@ function fakeContainer(registration: FakeRegistration, controlled: boolean) {
     registered: [] as string[],
     async register(url: string) { container.registered.push(url); return registration; },
     addEventListener(type: string, cb: Listener) { (listeners.get(type) ?? listeners.set(type, new Set()).get(type)!).add(cb); },
-    emit(type: string, event: { data?: unknown } = {}) { for (const cb of listeners.get(type) ?? []) cb(event); },
+    emit(type: string, event: Message = {}) {
+      for (const cb of listeners.get(type) ?? []) cb(type === 'message' ? { source: container.controller, ...event } : event);
+    },
   };
   return container;
 }
@@ -78,7 +81,7 @@ describe('createSwClient', () => {
 
   it('does nothing, and never throws, where there is no service worker or registration is refused', async () => {
     const none = createSwClient({ container: null, online: () => true, win: fakeWindow(), doc: { readyState: 'complete', visibilityState: 'visible', addEventListener() {} }, reload: vi.fn(), setInterval: () => 0 });
-    expect(none.snapshot()).toEqual({ offline: false, dataAt: null, updateReady: false });
+    expect(none.snapshot()).toMatchObject({ offline: false, dataAt: null, updateReady: false });
     const refused = { controller: null, async register() { throw new Error('blocked'); }, addEventListener() {} };
     const client = createSwClient({ container: refused as unknown as SwContainerLike, online: () => true, win: fakeWindow(), doc: { readyState: 'complete', visibilityState: 'visible', addEventListener() {} }, reload: vi.fn(), setInterval: () => 0 });
     await flush();
@@ -148,6 +151,10 @@ describe('createSwClient', () => {
     client.applyUpdate();
     expect(next.posted).toEqual([{ type: 'SKIP_WAITING' }]);
     expect(reload).not.toHaveBeenCalled();
+    container.controller = new FakeWorker();
+    container.emit('controllerchange');
+    expect(reload).not.toHaveBeenCalled();
+    container.controller = next;
     container.emit('controllerchange');
     container.emit('controllerchange');
     expect(reload).toHaveBeenCalledTimes(1);
@@ -173,6 +180,23 @@ describe('createSwClient', () => {
     expect(registration.updates).toBe(1);
   });
 
+  it('does not request worker updates on the hidden periodic tick', async () => {
+    vi.useFakeTimers();
+    try {
+      const registration = new FakeRegistration();
+      const container = fakeContainer(registration, true);
+      const doc = Object.assign(new EventTarget(), { readyState: 'complete', visibilityState: 'visible' });
+      createSwClient({ container, online: () => true, win: fakeWindow(), doc, reload: vi.fn(), setInterval });
+      await Promise.resolve();
+      doc.visibilityState = 'hidden';
+      await vi.advanceTimersByTimeAsync(30 * 60_000);
+      expect(registration.updates).toBe(0);
+      doc.visibilityState = 'visible';
+      doc.dispatchEvent(new Event('visibilitychange'));
+      expect(registration.updates).toBe(1);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('follows the browser offline and back', async () => {
     const { win, client } = setup({ online: false });
     const changes: boolean[] = [];
@@ -186,17 +210,59 @@ describe('createSwClient', () => {
     expect(changes).toEqual([true, false, true]);
   });
 
-  it('marks the page offline, with the age of the data, while the worker serves cached copies', async () => {
+  it('keeps A stale after B succeeds and clears A only with its own success', () => {
     const { container, client } = setup();
-    await flush();
+    const a = '/api/data/dhmz-now', b = '/api/data/zet-rt';
     const at = '2026-12-05T13:02:00.000Z';
-    container.emit('message', { data: { type: NET_MESSAGE, ok: false, at } });
-    expect(client.snapshot()).toMatchObject({ offline: true, dataAt: Date.parse(at) });
+    container.emit('message', { data: { type: NET_MESSAGE, resource: a, ok: false, at } });
+    container.emit('message', { data: { type: NET_MESSAGE, resource: b, ok: true } });
+    expect(client.snapshot().offline).toBe(true);
+    expect(client.snapshot().staleResources).toEqual(new Map([[a, Date.parse(at)]]));
+    expect(client.snapshot().dataAt).toBeNull();
+    container.emit('message', { data: { type: NET_MESSAGE, resource: a, ok: true } });
+    expect(client.snapshot().offline).toBe(false);
+    container.emit('message', { data: { type: 'other', resource: a, ok: false } });
+    expect(client.snapshot().offline).toBe(false);
+  });
+
+  it('keeps departure operator/stop failures and invalid cache times independent', () => {
+    const { container, client } = setup();
+    const a = '/api/city/departures?operator=zet&stop=101', b = '/api/city/departures?operator=zet&stop=102';
+    const c = '/api/city/departures?operator=hz&stop=101';
+    const send = (resource: string, ok: boolean, at?: string) => container.emit('message', { data: { type: NET_MESSAGE, resource, ok, at } });
+    const at = '2026-12-05T13:02:00Z';
+    send(a, false, at); send(b, false, '5'); send(c, false, 'not-a-date');
+    expect(client.snapshot().staleResources).toEqual(new Map([[a, Date.parse(at)], [b, null], [c, null]]));
+    send(a, true);
+    expect(client.snapshot()).toMatchObject({ offline: true, dataAt: null, staleResources: new Map([[b, null], [c, null]]) });
+    send(b, true); send(c, true);
+    expect(client.snapshot().offline).toBe(false);
+  });
+
+  it('respects browser offline even after every identified resource recovers', () => {
+    const { container, win, client } = setup({ online: false });
+    const resource = '/api/city/live';
+    container.emit('message', { data: { type: NET_MESSAGE, resource, ok: false } });
+    container.emit('message', { data: { type: NET_MESSAGE, resource, ok: true } });
+    expect(client.snapshot()).toMatchObject({ offline: true, browserOffline: true, staleResources: new Map() });
+    win.online = true;
+    win.emit('online');
+    expect(client.snapshot().offline).toBe(false);
+  });
+
+  it('retains an old worker’s anonymous failure until replacement and ignores retired-worker messages', () => {
+    const { container, reload, client } = setup();
+    const old = container.controller;
+    container.emit('message', { data: { type: NET_MESSAGE, ok: false, at: '2026-12-05T13:02:00Z' } });
+    container.emit('message', { data: { type: NET_MESSAGE, resource: '/api/city/live', ok: true } });
     container.emit('message', { data: { type: NET_MESSAGE, ok: true } });
-    expect(client.snapshot().offline).toBe(false);
-    // Anything else on the channel is not ours.
-    container.emit('message', { data: { type: 'other', ok: false } });
-    expect(client.snapshot().offline).toBe(false);
+    expect(client.snapshot()).toMatchObject({ offline: true, legacyStale: true, dataAt: null });
+    container.emit('message', { data: { type: NET_MESSAGE, resource: '/api/city/manifest', ok: false } });
+    container.controller = new FakeWorker();
+    container.emit('controllerchange');
+    container.emit('message', { source: old, data: { type: NET_MESSAGE, ok: false } });
+    expect(client.snapshot()).toMatchObject({ offline: false, legacyStale: false, staleResources: new Map() });
+    expect(reload).not.toHaveBeenCalled();
   });
 });
 

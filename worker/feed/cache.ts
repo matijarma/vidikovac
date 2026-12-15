@@ -14,6 +14,7 @@
 //   keeps its key. The twin's module is never persisted: the twin holds its own
 //   state, and its snapshot changes every ten seconds.
 
+import { WEATHER_OBSERVATION_MAX_AGE_MS, weatherObservationAt, weatherObservationState } from '../../shared/city/weather-freshness';
 import type { FetchContext, ModuleId, ModuleSnapshot, ModuleSpec } from './schema';
 import { MODULES, moduleSpec } from './registry';
 import { DOGADANJA_AVAILABILITY_IDS } from './modules/dogadanja';
@@ -99,6 +100,30 @@ function liveSeconds(spec: ModuleSpec, snapshot: ModuleSnapshot, nowMs: number):
   return Math.min(VALID_UNTIL_CAP_SECONDS, Math.max(1, Math.ceil((until - nowMs) / 1000)));
 }
 
+function lastGoodExpiry(spec: ModuleSpec, snapshot: ModuleSnapshot | null, nowMs: number): number | undefined {
+  if (!snapshot) return undefined;
+  const fetchedAt = Date.parse(snapshot.fetchedAt);
+  if (!Number.isFinite(fetchedAt)) return undefined;
+  const until = fetchedAt + spec.maxStale * 1000;
+  if (spec.id === 'dhmz-now') {
+    // Also guard pre-gate rows loaded after a restart: evidence already old or
+    // invalid when downloaded was never good, no matter how recent the fetch.
+    if (nowMs >= until || fetchedAt > nowMs || !Array.isArray(snapshot.items) || snapshot.items.length === 0
+      || weatherObservationState(weatherObservationAt(snapshot), fetchedAt) !== 'fresh') return undefined;
+  } else if (nowMs > until) return undefined;
+  return until;
+}
+
+/** Floor weather TTLs so a sub-second remainder cannot cross an evidence deadline. */
+function weatherTtl(until: number, nowMs: number): number {
+  return Math.max(0, Math.floor((until - nowMs) / 1000));
+}
+
+function cacheHit(id: ModuleId, entry: Current, nowMs: number): boolean {
+  return nowMs < entry.freshUntilMs && (id !== 'dhmz-now' || entry.snapshot.status === 'down'
+    || Date.parse(weatherObservationAt(entry.snapshot) ?? '') <= nowMs);
+}
+
 /** A last-good copy re-served as stale: its own sources no longer live, its coverage limited. */
 function asStale(lastGood: ModuleSnapshot, nowMs: number, maxStale: number, flag: boolean): ModuleSnapshot {
   const fetchedAt = Date.parse(lastGood.fetchedAt);
@@ -140,8 +165,10 @@ export class FeedCache {
   async get(id: ModuleId): Promise<Served> {
     const nowMs = this.now().getTime();
     const current = this.current.get(id);
-    if (current && nowMs < current.freshUntilMs) {
-      return { ...current, ttl: Math.max(1, Math.ceil((current.freshUntilMs - nowMs) / 1000)) };
+    if (current && cacheHit(id, current, nowMs)) {
+      const ttl = id === 'dhmz-now' ? weatherTtl(current.freshUntilMs, nowMs)
+        : Math.max(1, Math.ceil((current.freshUntilMs - nowMs) / 1000));
+      return { ...current, ttl };
     }
     const refresh = this.refresh(id);
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -150,17 +177,27 @@ export class FeedCache {
       new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), this.waitMs); }),
     ]);
     clearTimeout(timer);
-    if (waited) return waited;
+    if (waited) return this.serveRefreshed(id, waited);
     const spec = moduleSpec(id);
     const lastGood = await this.readLastGood(id);
-    const fetchedAt = lastGood ? Date.parse(lastGood.fetchedAt) : Number.NaN;
-    if (!lastGood || !Number.isFinite(fetchedAt) || nowMs - fetchedAt > spec.maxStale * 1000) {
+    const fallbackNow = this.now().getTime();
+    const expiry = lastGoodExpiry(spec, lastGood, id === 'dhmz-now' ? fallbackNow : nowMs);
+    if (!lastGood || expiry === undefined) {
       // Nothing usable to fall back on: the upstream timeout bounds the wait.
-      return refresh;
+      return this.serveRefreshed(id, await refresh);
     }
     this.options.background?.(refresh.catch(() => undefined));
-    const snapshot = asStale(lastGood, this.now().getTime(), spec.maxStale, true);
-    return { snapshot, ttl: STALE_TTL_SECONDS, body: JSON.stringify(snapshot) };
+    const snapshot = asStale(lastGood, fallbackNow, spec.maxStale, true);
+    const ttl = id === 'dhmz-now' ? Math.min(STALE_TTL_SECONDS, weatherTtl(expiry, fallbackNow)) : STALE_TTL_SECONDS;
+    return { snapshot, ttl, body: JSON.stringify(snapshot) };
+  }
+
+  private serveRefreshed(id: ModuleId, result: Current): Served | Promise<Served> {
+    if (id !== 'dhmz-now') return result;
+    const nowMs = this.now().getTime();
+    // Persistence or a joined refresh can finish right as the observation expires.
+    if (!cacheHit(id, result, nowMs)) return this.get(id);
+    return { ...result, ttl: weatherTtl(result.freshUntilMs, nowMs) };
   }
 
   /** Several modules at once, in the order asked; one failing never takes the others down. */
@@ -182,35 +219,48 @@ export class FeedCache {
     return task;
   }
 
-  private remember(id: ModuleId, snapshot: ModuleSnapshot, seconds: number, nowMs: number): Current {
-    const entry: Current = { snapshot, ttl: seconds, body: JSON.stringify(snapshot), freshUntilMs: nowMs + seconds * 1000 };
+  private remember(id: ModuleId, snapshot: ModuleSnapshot, seconds: number, nowMs: number, deadline = Infinity): Current {
+    const freshUntilMs = Math.min(nowMs + seconds * 1000, deadline);
+    const entry: Current = { snapshot, ttl: seconds, body: JSON.stringify(snapshot), freshUntilMs };
     this.current.set(id, entry);
     return entry;
   }
 
   private async load(spec: ModuleSpec): Promise<Current> {
-    const now = this.now();
-    const nowMs = now.getTime();
+    const started = this.now();
+    const weather = spec.id === 'dhmz-now';
     try {
       const fresh = await spec.fetcher(this.options.context(spec));
+      const now = weather ? this.now() : started;
+      const nowMs = now.getTime();
+      let deadline = Infinity;
+      if (weather) {
+        const at = weatherObservationAt(fresh);
+        if (!at || fresh.items.length === 0 || weatherObservationState(at, nowMs) !== 'fresh') {
+          throw new Error('dhmz-now-observation-unavailable');
+        }
+        deadline = Date.parse(at) + WEATHER_OBSERVATION_MAX_AGE_MS;
+      }
       // A composite module is stale when one of its sources is; the twin's module
       // is not (R-TE5): its status is the twin's, its source's silence its own.
       const partial = spec.degradeOnSources !== false && Object.values(fresh.sources ?? {}).some((source) => source.status !== 'live');
       let snapshot: ModuleSnapshot = { ...fresh, status: partial ? 'stale' : 'live', ...(partial ? { staleSince: now.toISOString() } : {}) };
       if (partial) snapshot = recoverPartialSources(snapshot, await this.readLastGood(spec.id), nowMs, spec.maxStale);
-      const entry = this.remember(spec.id, snapshot, partial ? Math.min(STALE_TTL_SECONDS, spec.ttl) : liveSeconds(spec, snapshot, nowMs), nowMs);
+      const seconds = partial ? Math.min(STALE_TTL_SECONDS, spec.ttl) : liveSeconds(spec, snapshot, nowMs);
+      const entry = this.remember(spec.id, snapshot, seconds, nowMs, deadline);
       this.lastGood.set(spec.id, snapshot);
       await this.persist(spec, snapshot, entry.body, nowMs);
       this.options.count(spec.id, partial ? 'partial' : 'ok');
       return entry;
     } catch {
       const lastGood = await this.readLastGood(spec.id);
-      const fetchedAt = lastGood ? Date.parse(lastGood.fetchedAt) : Number.NaN;
-      // maxStale is measured from the last good fetch, not from the first failure:
-      // data nobody could refresh for an hour is useless even if it failed a second ago.
-      if (lastGood && Number.isFinite(fetchedAt) && nowMs - fetchedAt <= spec.maxStale * 1000) {
+      const now = weather ? this.now() : started;
+      const nowMs = now.getTime();
+      const expiry = lastGoodExpiry(spec, lastGood, nowMs);
+      // maxStale is measured from the last good fetch, not from the first failure.
+      if (lastGood && expiry !== undefined) {
         this.options.count(spec.id, 'stale');
-        return this.remember(spec.id, asStale(lastGood, nowMs, spec.maxStale, false), STALE_TTL_SECONDS, nowMs);
+        return this.remember(spec.id, asStale(lastGood, nowMs, spec.maxStale, false), STALE_TTL_SECONDS, nowMs, weather ? expiry : Infinity);
       }
       this.options.count(spec.id, 'error');
       return this.remember(spec.id, downSnapshot(spec, now), STALE_TTL_SECONDS, nowMs);

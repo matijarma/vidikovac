@@ -14,16 +14,22 @@ export const TRANSPORT_TAB_WORD = 'Karta';
 
 const shell = (over: Partial<ShellState> = {}): ShellState => ({
   layer: 'grad-sada', directory: false, paused: false, loading: false, weather: null, lastRefresh: null, mapFull: false, surface: 'phone',
-  notify: {} as ShellState['notify'], notifyActive: 0, notifyKeys: [],
   ...over,
 });
 
+it('phone keyboard order puts location before the rightmost PWA control, matching the visual order', () => {
+  const root = document.createElement('div');
+  root.innerHTML = statusLineMarkup(createDefaultI18n('hr'), shell({ location: { snapshot: { choice: { mode: 'none' }, device: null }, now: Date.now() }, pwa: '<div data-key="pwa"><button data-action="pwa-update">Update</button></div>' }));
+  const actions = [...root.querySelectorAll<HTMLElement>('a, button')].map(node => node.dataset.action);
+  expect(actions.indexOf('location')).toBeLessThan(actions.indexOf('pwa-update'));
+});
+
 describe('the map has one word: Karta', () => {
-  it('layers.u-pokretu is TRANSPORT_TAB_WORD in hr, "Map" in en, and the kicker keeps Promet', () => {
+  it('layers.u-pokretu is TRANSPORT_TAB_WORD in hr, "Map" in en, with explicit city-wide context', () => {
     expect(TRANSPORT_TAB_WORD).toBe('Karta');
     expect(hr.layers['u-pokretu']).toBe(TRANSPORT_TAB_WORD);
     expect(en.layers['u-pokretu']).toBe('Map');
-    expect(hr.city.sentence.kicker.promet).toBe('Promet');
+    expect(hr.location.none).toBe('Cijeli grad');
   });
   it('the phone tab and the layer read the same word; the desk header carries no link into Karta', () => {
     const i18n = createDefaultI18n('hr');
