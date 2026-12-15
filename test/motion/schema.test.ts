@@ -82,7 +82,7 @@ it('places both real directions of 8 and 35 continuously beyond Zapruđe, includ
   const net = decodeNetwork(read('zet-network.json')), schema = decodeSchema(read('zet-schema.json'));
   const placer = createSchemaPlacer(schema, net);
   const southern = ['Zapruđe', 'Ukrajinska', 'Murati', 'Kamenarka'];
-  for (const [route, laneX] of [['8', 702.5], ['35', 709]] as const) {
+  for (const [route, laneX] of [['8', 671.75], ['35', 678]] as const) {
     const line = schema.lines.find(l => l.route === route);
     expect(line, route).toBeDefined();
     const seen = new Set<number>();
@@ -100,17 +100,28 @@ it('places both real directions of 8 and 35 continuously beyond Zapruđe, includ
       for (const stop of stops) {
         const circle = pointAt(line!, stop.u);
         expect(placer.place(idx, stop.s), `${path.id}: ${stop.name}`).toMatchObject(circle);
-        expect(circle.x, `${path.id}: ${stop.name}`).toBeCloseTo(laneX, 2);
+        expect(circle.x, `${path.id}: ${stop.name}`).toBeCloseTo(route === '35' && stop.name === 'Zapruđe' ? 691.77 : laneX, 2);
       }
       for (let k = 1; k < stops.length; k++) {
         const a = stops[k - 1], b = stops[k];
         if (a.name === b.name) continue; // Two Zapruđe platforms on the same diagram circle.
         const points = [.01, .25, .5, .75, .99].map(t => placer.place(idx, a.s + (b.s - a.s) * t));
+        const crossesJog = route === '35' && [a.name, b.name].includes('Zapruđe');
         for (const p of points) {
           expect(p, path.id).not.toBeNull();
-          expect(p).toMatchObject({ line: route, chord: false, sign: b.u > a.u ? 1 : -1, track: { x: 0, y: 1 } });
-          expect(p!.x, path.id).toBeCloseTo(laneX, 2);
+          expect(p).toMatchObject({ line: route, chord: false, sign: b.u > a.u ? 1 : -1 });
+          if (crossesJog) {
+            expect([{ x: 0, y: 1 }, { x: -1, y: 0 }]).toContainEqual(p!.track);
+            if (p!.track!.x === -1) expect(p!.y).toBeCloseTo(732.82, 2);
+            else expect(p!.x).toBeCloseTo(p!.y < 732.82 ? 691.77 : 678, 2);
+            expect(p!.x).toBeGreaterThanOrEqual(678);
+            expect(p!.x).toBeLessThanOrEqual(691.77);
+          } else {
+            expect(p!.track).toEqual({ x: 0, y: 1 });
+            expect(p!.x, path.id).toBeCloseTo(laneX, 2);
+          }
         }
+        if (crossesJog) expect(points.some(p => p!.track!.x === -1), `${path.id}: traverses the square jog`).toBe(true);
         for (let j = 1; j < points.length; j++) {
           expect(Math.hypot(points[j]!.x - points[j - 1]!.x, points[j]!.y - points[j - 1]!.y), path.id).toBeGreaterThan(0);
         }

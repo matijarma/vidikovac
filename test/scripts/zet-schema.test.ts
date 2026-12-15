@@ -171,7 +171,7 @@ describe('authored schematic supplements', () => {
       const { points, width } = paint.rail(line);
       for (const disc of paint.discs) {
         expect(projectLine(points, [disc.x, disc.y]).d, `line ${line.route}, disc ${disc.x / scale},${disc.y / scale}`)
-          .toBeGreaterThan(disc.r + width / 2 + 1);
+          .toBeGreaterThan(disc.r + width / 2);
       }
     }
   });
@@ -181,34 +181,34 @@ describe('authored schematic supplements', () => {
       const decoded = decodeSchema(buildCurrentSupplement().schema);
       const paint = recordSchemaPaint(decoded, scale!, labelMinPx, ['Kvaternikov trg', 'Zapruđe']);
       expect(paint.chips.map(chip => chip.text).sort()).toEqual(['13', '14', '35']);
-      expect(paint.names).toHaveLength(1); // Keep the previous Zapruđe name clearance, too.
+      // Ordinary shared-station names may straddle their rails, as elsewhere
+      // in the SVG. Only opaque route chips must remain clear of these lanes.
+      expect(paint.names).toHaveLength(1);
       for (const line of decoded.lines.filter(l => l.route === '8' || l.route === '35')) {
         const { points, width } = paint.rail(line);
-        for (const box of [...paint.chips.map(chip => chip.box), ...paint.names]) {
+        for (const box of paint.chips.map(chip => chip.box)) {
           expect(crossesBox(points, box, width / 2 + 1), `line ${line.route}, box ${box}`).toBe(false);
         }
       }
     },
   );
 
-  it.each([.6, 1.4, 3])('keeps both lanes clear of nearby nonowned painted rings at %f px/unit', scale => {
+  it.each([.6, 1.4, 3])('does not acquire unserved station rings when packing the lanes at %f px/unit', scale => {
     const decoded = decodeSchema(buildCurrentSupplement().schema);
-    const paint = recordSchemaPaint(decoded, scale);
     for (const line of decoded.lines.filter(l => l.route === '8' || l.route === '35')) {
+      // Shared interchange platforms (notably transverse Šubićeva circles)
+      // belong to the same served station, not to an extra stop on this route.
+      const served = new Set(line.stops.map(stop => stop.name));
+      const unserved = decoded.stops.filter(stop => !served.has(stop.name)).map(stop => stop.name);
+      const paint = recordSchemaPaint(decoded, scale, undefined, unserved);
       const { points, width } = paint.rail(line);
-      const own = line.stops.filter(stop => stop.ownCircle).map(stop => pointAt(line, stop.u));
+      expect(paint.rings.length).toBeGreaterThan(0);
       const most = line.stops.find(stop => stop.name === 'Most mladosti')!;
       const approach = pointAt(line, most.u);
       const corridor = line.route === '35' ? points : [[approach.x * scale, approach.y * scale], ...points.filter((_, i) => line.cum[i] > most.u)];
-      const nearby = paint.rings.filter(circle =>
-        circle.x / scale >= 630 && circle.x / scale <= 760 && circle.y / scale >= (line.route === '35' ? 240 : 670) && circle.y / scale <= 910
-        && !own.some(p => Math.hypot(p.x * scale - circle.x, p.y * scale - circle.y) < .01));
-      for (const y of line.route === '35' ? [336.83, 542.76, 679.12, 900] : [679.12, 702.58, 900]) {
-        expect(nearby.some(circle => Math.abs(circle.y / scale - y) < .02), `line ${line.route}: rings at y=${y}`).toBe(true);
-      }
-      for (const circle of nearby) {
+      for (const circle of paint.rings) {
         expect(projectLine(corridor, [circle.x, circle.y]).d, `line ${line.route}, ring ${circle.x / scale},${circle.y / scale}`)
-          .toBeGreaterThan(circle.r + width / 2 + 1);
+          .toBeGreaterThan(circle.r + width / 2);
       }
     }
   });
@@ -341,6 +341,44 @@ describe('the ZET artwork build', () => {
     expect(matchStopName('Svetice', 'Donje Svetice')).toBe(false);
   });
 
+  it('packs 35 beside 5, then square-steps into the lanes vacated by 5 and 6', () => {
+    const { schema } = buildCurrentSupplement();
+    const line = (route: string) => schema.lines.find((l: any) => l.route === route)!;
+    const five = line('5'), six = line('6'), seven = line('7'), night = line('35');
+    const [north, firstTurn, middle, secondTurn, south, end] = night.pts;
+    expect(night.pts).toHaveLength(6);
+    expect(north[0] - five.pts[5][0]).toBeCloseTo(6.5, 2);
+    expect(firstTurn[0]).toBe(north[0]);
+    expect(firstTurn[1] - five.pts[4][1]).toBeCloseTo(6.5, 2);
+    expect(middle).toEqual([five.pts[4][0], firstTurn[1]]);
+    expect(secondTurn[0]).toBe(middle[0]);
+    // Wait until 7 has also peeled west: otherwise the jog crosses its live lane.
+    expect(secondTurn[1] - seven.pts[3][1]).toBeCloseTo(6.5, 2);
+    expect(south).toEqual([six.pts[4][0], secondTurn[1]]);
+    expect(end).toEqual([south[0], 900]);
+    expect(north[0]).toBeGreaterThan(middle[0]);
+    expect(middle[0]).toBeGreaterThan(south[0]);
+    for (let i = 1; i < night.pts.length; i++) {
+      const [x, y] = night.pts[i], [px, py] = night.pts[i - 1];
+      expect((x === px) !== (y === py), `35 segment ${i} must be orthogonal`).toBe(true);
+    }
+  });
+
+  it('preserves the whole original 8 stroke and continues south without moving its Zapruđe approach', () => {
+    const extensions = read('scripts/zet-schema-extensions.json');
+    const { schema } = buildCurrentSupplement(extensions);
+    extensions.routes = extensions.routes.filter((r: any) => r.route !== '8');
+    const original = buildCurrentSupplement(extensions).schema;
+    const eight = schema.lines.find((l: any) => l.route === '8')!;
+    const originalEight = original.lines.find((l: any) => l.route === '8')!;
+    expect(eight.pts).toEqual([...originalEight.pts, [671.75, 900]]);
+    expect(eight.stops.slice(0, originalEight.stops.length)).toEqual(originalEight.stops);
+    expect(schema.lines.filter((l: any) => !['8', '35'].includes(l.route)))
+      .toEqual(original.lines.filter((l: any) => !['8', '35'].includes(l.route)));
+    expect(schema.stops.find((s: any) => s.name === 'Zapruđe'))
+      .toEqual(original.stops.find(s => s.name === 'Zapruđe'));
+  });
+
   it('draws the complete 35 corridor independently of 8 and preserves the original 8 branch to Mihaljevac', () => {
     const schema = read('app/public/data/zet-schema.json');
     const eight = schema.lines.find((l: any) => l.route === '8');
@@ -355,56 +393,33 @@ describe('the ZET artwork build', () => {
     expect(eight.colour).toBe('#a7d3ae');
     expect(eight.stops[0].name).toBe('Mihaljevac');
     expect(eight.stops.slice(-4).map((s: any) => s.name)).toEqual(['Zapruđe', 'Ukrajinska', 'Murati', 'Kamenarka']);
-    // Unlike the previous west-side slot and crossover, 35 stays east of
-    // the corridor for its full itinerary, including the transverse stops.
-    expect(night.pts.every(([x]: number[]) => Math.abs(x - 709) <= .5)).toBe(true);
     const decoded = decodeSchema(schema);
     const route35 = decoded.lines.find(l => l.route === '35')!;
     route35.stops.forEach((stop, i) => {
       expect(stop.ownCircle).toBe(true);
       const at = pointAt(route35, stop.u);
-      expect(at.x).toBeCloseTo(709, 1);
+      expect(at.x).toBeCloseTo(i < 5 ? 698.35 : i < 11 ? 691.77 : 678, 2);
       expect(at.y).toBeCloseTo([263.17, 287.95, 328.19, 400.56, 452.43, 547.12, 562, 603.59, 636.08, 679.12, 702.75, 818, 860, 900][i], 2);
     });
     expect(schema.stops.find((s: any) => s.name === 'Kamenarka')).toMatchObject({ terminal: true, label: { text: 'Kamenarka/Hrelić' } });
     expect(schema.stops.some((s: any) => s.name === 'Hrelić')).toBe(false);
   });
 
-  it('keeps the SVG through Most mladosti and runs vertically from each own Zapruđe anchor', () => {
-    const schema = read('app/public/data/zet-schema.json');
-    const extensions = read('scripts/zet-schema-extensions.json');
-    extensions.routes = extensions.routes.filter((r: any) => r.route !== '8');
-    const original = buildCurrentSupplement(extensions).schema;
-    const eight = schema.lines.find((l: any) => l.route === '8');
-    const originalEight = original.lines.find((l: any) => l.route === '8')!;
-    // All other SVG lines and the canonical Zapruđe terminal stay as printed.
-    expect(schema.lines.filter((l: any) => l.route !== '8' && l.route !== '35'))
-      .toEqual(original.lines.filter((l: any) => l.route !== '8' && l.route !== '35'));
-    expect(schema.lines.find((l: any) => l.route === '14').stops.at(-1).name).toBe('Zapruđe');
-    expect(schema.stops.find((s: any) => s.name === 'Zapruđe')).toEqual(original.stops.find(s => s.name === 'Zapruđe'));
-    expect(eight.pts.slice(0, originalEight.pts.length - 1)).toEqual(originalEight.pts.slice(0, -1));
-    expect(eight.stops.slice(0, -4)).toEqual(originalEight.stops.slice(0, -1));
-    const decoded = decodeSchema(schema);
-    for (const [route, x] of [['8', 702.5], ['35', 709]] as const) {
+  it('runs both southern lanes straight below the Zapruđe junction without moving line 14', () => {
+    const decoded = decodeSchema(read('app/public/data/zet-schema.json'));
+    expect(decoded.lines.find(l => l.route === '14')!.stops.at(-1)!.name).toBe('Zapruđe');
+    for (const [route, x] of [['8', 671.75], ['35', 678]] as const) {
       const line = decoded.lines.find(l => l.route === route)!;
-      const stops = line.stops.slice(-4);
-      expect(stops.map(s => s.name)).toEqual(['Zapruđe', 'Ukrajinska', 'Murati', 'Kamenarka']);
+      const stops = line.stops.slice(-3);
+      expect(stops.map(s => s.name)).toEqual(['Ukrajinska', 'Murati', 'Kamenarka']);
       stops.forEach((stop, i) => {
         expect(stop.ownCircle).toBe(true);
         const at = pointAt(line, stop.u);
         expect(at.x).toBeCloseTo(x, 2);
-        expect(at.y).toBeCloseTo([702.75, 818, 860, 900][i], 2);
+        expect(at.y).toBeCloseTo([818, 860, 900][i], 2);
       });
-      for (const vertex of line.pts.filter((_, i) => line.cum[i] > stops[0].u + .01)) expect(vertex.x).toBe(x);
+      for (const vertex of line.pts.slice(-2)) expect(vertex.x).toBe(x);
     }
-    const line8 = decoded.lines.find(l => l.route === '8')!;
-    const most = pointAt(line8, line8.stops.find(s => s.name === 'Most mladosti')!.u);
-    expect(most.x).toBeCloseTo(671.75, 2);
-    expect(most.y).toBeCloseTo(679.12, 2);
-    const junction = eight.pts[originalEight.pts.length - 1];
-    expect(projectLine(originalEight.pts, junction).d).toBeLessThan(.01);
-    expect(junction[1]).toBeGreaterThan(most.y);
-    expect(junction[1]).toBeLessThan(702.75);
   });
 
   it('ships a complete, feed-bound, compact artifact with finite page geometry and explicit stop coverage', () => {

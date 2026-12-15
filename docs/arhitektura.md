@@ -315,12 +315,14 @@ koje nacrt ima, a ugrađena mreža nema, ostaju kao kontekst.
 prometa, autorske točke u koordinatama stranice, kružiće/sidra po liniji te
 kanonske nazive i prikazne oznake. Geometrija nije preuzeta iz ZET-ova PDF-a:
 redoslijed stajališta provjeren je službenim voznim redovima, a raspored poteza
-odluka je sheme. Linija 35 od Kvaternikova trga do Kamenarke ostaje skroz desno
-na x=709, između poprečnih kružića kod Šubićeve i Držićeve. Svih 14 stajališta
-zadržava prijašnje redoslijed i visine. Linija 8 zadržava izvorni potez kroz
-Most mladosti, a mijenja samo kratak prilaz prije Zapruđa: od y=685,5 prelazi
-na x=702,5 kod vlastitog kružića na y=702,75. Od Zapruđa preko Ukrajinske i
-Murata do Kamenarke oba poteza idu ravno prema jugu, na razmaku od 6,5 jedinica.
+odluka je sheme. Linija 35 počinje na x=698,35, jedan uobičajeni razmak desno
+od linije 5. Nakon skretanja linije 5 na zapad kratkim pravokutnim pomakom
+na y=522,83 preuzima njezino oslobođeno mjesto (x=691,77). Ispod odvajanja
+linija u Zapruđu, na y=732,82, još jednim pomakom zapad–jug preuzima mjesto
+linije 6 (x=678). Svih 14 stajališta zadržava redoslijed i visine. Linija 8
+zadržava cijeli izvorni SVG potez, uključujući prilaz Zapruđu, i od izvornog
+kraja na x=671,75 nastavlja ravno na jug, bez dijagonale ili bočnog pomaka.
+Ispod zapruđskog čvora oba poteza idu ravno do Kamenarke, na razmaku 6,25 jedinica.
 Zapruđe ostaje okretište linije 14 na izvornom mjestu. Kanonski ključ ostaje
 `Kamenarka`, oznaka je `Kamenarka/Hrelić`; zasebno stajalište „Hrelić” ne postoji.
 Visina stranice od 970 jedinica ostavlja mjesta završnoj oznaci i brojevima 8/35.
