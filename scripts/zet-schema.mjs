@@ -329,6 +329,8 @@ function prepareSupplement(art, net, routes, overrides, supplement) {
     if (seen.has(r.route)) fail(`duplicate authored route ${r.route}`);
     seen.add(r.route);
     if (!['extend', 'new'].includes(r.kind)) fail(`invalid route kind ${r.route}`);
+    if (Object.hasOwn(r, 'underlay') && (r.kind !== 'new' || typeof r.underlay !== 'boolean')) fail(`invalid underlay on ${r.route}; expected a boolean on a new route`);
+    if (Object.hasOwn(r, 'startChip') && (r.kind !== 'new' || r.startChip !== 'right')) fail(`invalid startChip on ${r.route}; expected 'right' on a new route`);
     if (!Array.isArray(r.pts) || r.pts.length < 2 || r.pts.some(p => !validPoint(p))) fail(`invalid geometry points on ${r.route}`);
     if (r.pts.some((p, i) => i && distance(p, r.pts[i - 1]) < .01)) fail(`zero length geometry on ${r.route}`);
     if (r.kind === 'new' && (typeof r.night !== 'boolean' || !/^#[0-9a-f]{6}$/i.test(r.colour ?? '') || !Number.isFinite(r.width) || r.width <= 0)) fail(`invalid new route style ${r.route}`);
@@ -397,6 +399,7 @@ function prepareSupplement(art, net, routes, overrides, supplement) {
   for (const r of supplement.routes) {
     if (r.kind === 'new') {
       lines.push({ route: r.route, night: r.night, colour: r.colour, width: r.width, pts: r.pts.map(p => p.map(round)), stops: [],
+        ...(Object.hasOwn(r, 'startChip') ? { startChip: r.startChip } : {}),
         evidence: { source: 'authored', ...provenance, termini: routes.find(route => route.route === r.route).termini } });
     } else {
       const line = lines.find(l => l.route === r.route);
@@ -419,7 +422,10 @@ function prepareSupplement(art, net, routes, overrides, supplement) {
       line.evidence.extension = provenance;
     }
   }
-  lines.sort((a, b) => ids.indexOf(a.route) - ids.indexOf(b.route));
+  // The schematic paints in wire order; partition underlays without changing
+  // feed order within either group or exposing the authoring flag on the wire.
+  const underlay = new Set(supplement.routes.filter(r => r.underlay === true).map(r => r.route));
+  lines.sort((a, b) => Number(underlay.has(b.route)) - Number(underlay.has(a.route)) || ids.indexOf(a.route) - ids.indexOf(b.route));
   return { lines, box, routes: supplement.routes, stops: supplement.stops, tails };
 }
 

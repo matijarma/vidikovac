@@ -308,6 +308,8 @@ interface TerminalChip {
   colour: string;
   /** Measured in planNames, where the chip font is the one in the context. */
   w: number;
+  /** Optional screen-space centre, offset from the own endpoint in planNames. */
+  at?: XY;
 }
 
 /** One name that will be painted, already measured and placed. */
@@ -343,16 +345,19 @@ function labelPx(units: number, scale: number, density: number, capPx: number, l
 
 /** The lines that begin or end at this stop, one chip each, deduped by
  *  route: two directions of one line are one number on the tab. */
-function terminalChips(layout: SchemaLayout, name: string): TerminalChip[] {
+function terminalChips(layout: SchemaLayout, name: string, point: (p: XY) => XY): TerminalChip[] {
   const chips: TerminalChip[] = [];
   const seen = new Set<string>();
   for (const line of layout.schema.lines) {
     const first = line.stops[0], last = line.stops[line.stops.length - 1];
     if (seen.has(line.route) || (first?.name !== name && last?.name !== name)) continue;
     seen.add(line.route);
-    chips.push({ text: layout.routeShort(line.route), colour: line.colour, w: 0 });
+    chips.push({ text: layout.routeShort(line.route), colour: line.colour, w: 0,
+      ...(first?.name === name && line.startChip === 'right' ? { at: point(pointAt(line, first.u)) } : {}),
+    });
   }
-  return chips;
+  // Paint stacking is independent of the terminal's familiar number order.
+  return chips.sort((a, b) => a.text.localeCompare(b.text, 'hr', { numeric: true }));
 }
 
 function overlaps(a: LabelBox, b: LabelBox, gap: number): boolean {
@@ -404,17 +409,22 @@ function planNames(ctx: SchemaContext, layout: SchemaLayout, point: (p: XY) => X
     for (const row of rows) width = Math.max(width, ctx.measureText(row).width);
     const advance = px * LABEL_ROW_ADVANCE;
     const at = point(stop);
-    const chips = terminal ? terminalChips(layout, stop.name) : [];
+    const chips = terminal ? terminalChips(layout, stop.name, point) : [];
     const chipPx = Math.max(px * CHIP_HEIGHT_EM * CHIP_TEXT_RATIO, minPx);
     const chipHeight = chipPx / CHIP_TEXT_RATIO;
-    let chipsWidth = 0;
+    let chipsWidth = 0, grouped = 0;
     if (chips.length > 0) {
       ctx.font = chipFont(chipPx);
       for (const chip of chips) {
         chip.w = ctx.measureText(chip.text).width + CHIP_PAD_EM * chipPx;
-        chipsWidth += chip.w;
+        if (chip.at) {
+          chip.at.x += terminalDiscRadius(stop, scale, density) + CHIP_GAP_PX * density + chip.w / 2;
+        } else {
+          chipsWidth += chip.w;
+          grouped++;
+        }
       }
-      chipsWidth += (chips.length - 1) * CHIP_GAP_PX * density;
+      chipsWidth += Math.max(0, grouped - 1) * CHIP_GAP_PX * density;
     }
     // An ordinary name straddles its stop and lets the ring show through
     // the halo; a terminal's disc is too large for that, so its capitals
@@ -430,12 +440,18 @@ function planNames(ctx: SchemaContext, layout: SchemaLayout, point: (p: XY) => X
     const box: LabelBox = {
       x0: at.x - reach, x1: at.x + reach,
       // A terminal's box covers its disc, its name and its chips.
-      y0: Math.min(top, at.y - disc), y1: chips.length > 0 ? chipY + chipHeight / 2 : nameBottom,
+      y0: Math.min(top, at.y - disc), y1: grouped > 0 ? chipY + chipHeight / 2 : nameBottom,
     };
+    // Endpoint-side chips take part in the same collision pass rather than
+    // silently painting over another stop name outside the grouped row.
+    const boxes = [box, ...chips.flatMap(chip => chip.at ? [{
+      x0: chip.at.x - chip.w / 2, x1: chip.at.x + chip.w / 2,
+      y0: chip.at.y - chipHeight / 2, y1: chip.at.y + chipHeight / 2,
+    }] : [])];
     // Every surface chooses (F4, and F6b for the public screen): a name laid
     // over another name is not more information, it is two unreadable names.
-    if (placed.some(other => overlaps(other, box, gap))) continue;
-    placed.push(box);
+    if (boxes.some(candidate => placed.some(other => overlaps(other, candidate, gap)))) continue;
+    placed.push(...boxes);
     plans.push({ rows, terminal, px, x: at.x, y: firstRow, advance, chips, chipPx, chipHeight, chipsWidth, chipY });
   }
   return plans;
@@ -513,12 +529,13 @@ function paintChips(ctx: SchemaContext, plans: readonly NamePlan[], tones: Schem
     let x = plan.x - plan.chipsWidth / 2;
     for (const chip of plan.chips) {
       if (vetExternal('headsign', chip.text, 'row') === null) continue;
-      roundRectPath(ctx, x, plan.chipY - plan.chipHeight / 2, chip.w, plan.chipHeight, CHIP_RADIUS_PX * density);
+      const centre = chip.at ?? { x: x + chip.w / 2, y: plan.chipY };
+      roundRectPath(ctx, centre.x - chip.w / 2, centre.y - plan.chipHeight / 2, chip.w, plan.chipHeight, CHIP_RADIUS_PX * density);
       ctx.fillStyle = chip.colour;
       ctx.fill();
       ctx.fillStyle = chipTextTone(chip.colour, tones);
-      ctx.fillText(chip.text, x + chip.w / 2, plan.chipY);
-      x += chip.w + CHIP_GAP_PX * density;
+      ctx.fillText(chip.text, centre.x, centre.y);
+      if (!chip.at) x += chip.w + CHIP_GAP_PX * density;
     }
   }
 }

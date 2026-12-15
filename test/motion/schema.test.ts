@@ -81,7 +81,8 @@ it('places both real directions of 8 and 35 continuously beyond Zapruđe, includ
   const read = (name: string) => JSON.parse(readFileSync(resolve(import.meta.dirname, '../../app/public/data', name), 'utf8'));
   const net = decodeNetwork(read('zet-network.json')), schema = decodeSchema(read('zet-schema.json'));
   const placer = createSchemaPlacer(schema, net);
-  const southern = ['Zapruđe', 'Ukrajinska', 'Murati', 'Kamenarka'];
+  const newStopRows = new Map([['Ukrajinska', 765], ['Murati', 795], ['Kamenarka', 825]]);
+  const southern = ['Zapruđe', ...newStopRows.keys()];
   for (const [route, laneX] of [['8', 671.75], ['35', 678]] as const) {
     const line = schema.lines.find(l => l.route === route);
     expect(line, route).toBeDefined();
@@ -101,6 +102,8 @@ it('places both real directions of 8 and 35 continuously beyond Zapruđe, includ
         const circle = pointAt(line!, stop.u);
         expect(placer.place(idx, stop.s), `${path.id}: ${stop.name}`).toMatchObject(circle);
         expect(circle.x, `${path.id}: ${stop.name}`).toBeCloseTo(route === '35' && stop.name === 'Zapruđe' ? 691.77 : laneX, 2);
+        const y = newStopRows.get(stop.name);
+        if (y !== undefined) expect(circle.y, `${path.id}: ${stop.name}`).toBeCloseTo(y, 2);
       }
       for (let k = 1; k < stops.length; k++) {
         const a = stops[k - 1], b = stops[k];

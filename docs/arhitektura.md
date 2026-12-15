@@ -316,17 +316,26 @@ prometa, autorske točke u koordinatama stranice, kružiće/sidra po liniji te
 kanonske nazive i prikazne oznake. Geometrija nije preuzeta iz ZET-ova PDF-a:
 redoslijed stajališta provjeren je službenim voznim redovima, a raspored poteza
 odluka je sheme. Linija 35 počinje na x=698,35, jedan uobičajeni razmak desno
-od linije 5. Nakon skretanja linije 5 na zapad kratkim pravokutnim pomakom
-na y=522,83 preuzima njezino oslobođeno mjesto (x=691,77). Ispod odvajanja
-linija u Zapruđu, na y=732,82, još jednim pomakom zapad–jug preuzima mjesto
-linije 6 (x=678). Svih 14 stajališta zadržava redoslijed i visine. Linija 8
-zadržava cijeli izvorni SVG potez, uključujući prilaz Zapruđu, i od izvornog
-kraja na x=671,75 nastavlja ravno na jug, bez dijagonale ili bočnog pomaka.
-Ispod zapruđskog čvora oba poteza idu ravno do Kamenarke, na razmaku 6,25 jedinica.
-Zapruđe ostaje okretište linije 14 na izvornom mjestu. Kanonski ključ ostaje
-`Kamenarka`, oznaka je `Kamenarka/Hrelić`; zasebno stajalište „Hrelić” ne postoji.
-Visina stranice od 970 jedinica ostavlja mjesta završnoj oznaci i brojevima 8/35.
-Postojeći renderer izvodi brojeve okretišta iz prvog/zadnjeg stajališta linije.
+od linije 5. Kod Držićeve skreće zapad–jug na y=549,26, 6,5 jedinica južno
+od najnižeg od četiri istočna poteza, i preuzima oslobođeno mjesto linije 5
+(x=691,77). Sidro Držićeva ostaje na visini y=547,12, prije skretanja. Ispod
+odvajanja linija u Zapruđu, na y=732,82, još jednim pomakom zapad–jug preuzima
+mjesto linije 6 (x=678). Linija 8 zadržava cijeli izvorni SVG potez, uključujući
+prilaz Zapruđu, i od izvornog kraja na x=671,75 nastavlja ravno na jug, bez
+dijagonale ili bočnog pomaka. Ispod zapruđskog čvora oba poteza idu ravno do
+Kamenarke, na razmaku 6,25 jedinica. Tri nova stajališta slijede u razmacima
+od 30 jedinica: Ukrajinska na y=765, Murati na y=795 i Kamenarka na y=825.
+Taj odmak čuva naziv Ukrajinske od preklapanja s oznakom i čipom okretišta
+Zapruđe pri mjerilu od 1,4 px po jedinici. Zapruđe ostaje okretište linije 14
+na izvornom mjestu. Kanonski ključ ostaje `Kamenarka`, oznaka je
+`Kamenarka/Hrelić`; zasebno stajalište „Hrelić” ne postoji. Visina stranice od
+895 jedinica zadržava 70 jedinica prostora ispod okretišta.
+Autorski `underlay: true` stavlja potez linije 35 ispod izvornih poteza na
+križanjima, bez promjene njihova međusobnog redoslijeda. Dodatno polje
+`startChip: 'right'` u artefaktu verzije 1 smješta samo početni čip 35 desno
+od početne točke te linije na Kvaternikovu trgu; oznaka okretišta ostaje zajednička, a
+završni čipovi 8 i 35 ostaju grupirani kod Kamenarke. Obje su postavke dopune
+dopuštene samo na novom autorskom potezu (`kind: 'new'`).
 
 Dopuna se spaja prije projekcije stajališta i provjere staza. Izvorni potezi
 zadržavaju dokaz `svg`, produžetak ima vlastito podrijetlo, a novi potez 35
@@ -346,7 +355,7 @@ liniji, bez širenja tolerancije pridruživanja susjednim potezima. Regresije
 bez preglednika provjeravaju stvarno nacrtane kružiće, terminalne diskove i
 neprozirne čipove, uključujući Kvaternikov trg i Zapruđe. Način crtanja imena
 ostaje isti. Granice ostaju 65 KB nekomprimirano / 20 KB gzip; dopunjeni
-artefakt mjeri 59.289 / 10.865 bajtova.
+artefakt mjeri 59.339 / 10.883 bajtova.
 
 **Smještaj vozila.** Integrator izlaže postojeći indeks staze `Drawn.path` i luk
 `Drawn.s`, poslije vlastitog ograničenja reda vozila. Ni plan, ni brzina, ni

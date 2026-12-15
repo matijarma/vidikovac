@@ -6,42 +6,44 @@
     "https://www.zet.hr/UserDocsImages/Tramvajske%20linije%20-%20vozni%20red/8%20od%2010%2012%2026.pdf?vel=133286",
     "https://www.zet.hr/UserDocsImages/Tramvajske%20linije%20-%20vozni%20red/35.pdf?vel=127996"
   ],
-  "note": "Authored page-space supplement, not geometry extracted from the historical SVG and not geographic coordinates. Service and stop order are verified by the ZET opening announcement and timetables effective 10 December 2026. Line 35 starts one normal slot right of 5 (x=698.35), steps west then south at y=522.83 into 5's vacated slot (x=691.77), and steps west then south at y=732.82, below the Zapruđe branching lanes, into 6's vacated slot (x=678). All steps are right angles. Line 8 retains its entire original SVG stroke and continues directly south from its original Zapruđe endpoint (x=671.75), without a sideways approach or southeast diagonal. The southern lines are 6.25 page units apart. Stop rows stay in place. Zapruđe retains its existing canonical label, terminal disc and line-14 chip. Hrelić is destination branding; Kamenarka remains the canonical stop. Green 8 and night-blue 35 retain the original artwork palette. Future service changes must review this supplement against the normalized feed, not silently exclude routes or stops.",
-  "box": [1190.5512, 970],
+  "note": "Authored page-space supplement, not geometry extracted from the historical SVG and not geographic coordinates. Service and stop order are verified by the ZET opening announcement and timetables effective 10 December 2026. Line 35 starts one normal slot right of 5 (x=698.35) with its starting chip beside its own endpoint. It runs below the original strokes at crossings, steps west then south at y=549.26, 6.5 units below the lowest eastbound rail, into 5's vacated slot (x=691.77), then steps west at y=732.82, below the Zapruđe branching lanes, into 6's vacated slot (x=678). All steps are right angles. Line 8 retains its entire original SVG stroke and continues directly south from its original Zapruđe endpoint (x=671.75), without a sideways approach or southeast diagonal. The southern lines are 6.25 page units apart; the three new stops are 30 page units apart. Zapruđe retains its existing canonical label, terminal disc and line-14 chip. Hrelić is destination branding; Kamenarka remains the canonical stop. Green 8 and night-blue 35 retain the original artwork palette. Future service changes must review this supplement against the normalized feed, not silently exclude routes or stops.",
+  "box": [1190.5512, 895],
   "routes": [
     {
       "route": "8",
       "kind": "extend",
-      "pts": [[671.75, 702.75], [671.75, 900]],
+      "pts": [[671.75, 702.75], [671.75, 825]],
       "stops": [
         { "name": "Zapruđe", "point": [671.75, 702.75] },
-        { "name": "Ukrajinska", "point": [671.75, 818] },
-        { "name": "Murati", "point": [671.75, 860] },
-        { "name": "Kamenarka", "point": [671.75, 900] }
+        { "name": "Ukrajinska", "point": [671.75, 765] },
+        { "name": "Murati", "point": [671.75, 795] },
+        { "name": "Kamenarka", "point": [671.75, 825] }
       ]
     },
     {
       "route": "35",
       "kind": "new",
+      "underlay": true,
+      "startChip": "right",
       "night": true,
       "colour": "#2f2483",
       "width": 2.38,
-      "pts": [[698.35, 263.17], [698.35, 522.83], [691.77, 522.83], [691.77, 732.82], [678, 732.82], [678, 900]],
+      "pts": [[698.35, 263.17], [698.35, 549.26], [691.77, 549.26], [691.77, 732.82], [678, 732.82], [678, 825]],
       "stops": [
         { "name": "Kvaternikov trg", "point": [698.35, 263.17] },
         { "name": "Tržnica Kvatrić", "point": [698.35, 287.95] },
         { "name": "Šubićeva", "point": [698.35, 328.19] },
         { "name": "Trg P. Krešimira", "point": [698.35, 400.56] },
         { "name": "Autobusni kol.", "point": [698.35, 452.43] },
-        { "name": "Držićeva", "point": [691.77, 547.12] },
+        { "name": "Držićeva", "point": [698.35, 547.12] },
         { "name": "Držićeva-petlja", "point": [691.77, 562] },
         { "name": "Folnegovićevo", "point": [691.77, 603.59] },
         { "name": "Borovje", "point": [691.77, 636.08] },
         { "name": "Most mladosti", "point": [691.77, 679.12] },
         { "name": "Zapruđe", "point": [691.77, 702.75] },
-        { "name": "Ukrajinska", "point": [678, 818] },
-        { "name": "Murati", "point": [678, 860] },
-        { "name": "Kamenarka", "point": [678, 900] }
+        { "name": "Ukrajinska", "point": [678, 765] },
+        { "name": "Murati", "point": [678, 795] },
+        { "name": "Kamenarka", "point": [678, 825] }
       ]
     }
   ],
@@ -52,15 +54,15 @@
     },
     {
       "name": "Ukrajinska", "terminal": false, "r": 2.21,
-      "label": { "text": "Ukrajinska", "x": 724, "y": 820, "rot": 0, "rows": 1, "anchor": "start" }
+      "label": { "text": "Ukrajinska", "x": 724, "y": 767, "rot": 0, "rows": 1, "anchor": "start" }
     },
     {
       "name": "Murati", "terminal": false, "r": 2.21,
-      "label": { "text": "Murati", "x": 724, "y": 862, "rot": 0, "rows": 1, "anchor": "start" }
+      "label": { "text": "Murati", "x": 724, "y": 797, "rot": 0, "rows": 1, "anchor": "start" }
     },
     {
       "name": "Kamenarka", "terminal": true, "r": 2.94,
-      "label": { "text": "Kamenarka/Hrelić", "x": 724, "y": 918, "rot": 0, "rows": 1, "anchor": "start" }
+      "label": { "text": "Kamenarka/Hrelić", "x": 724, "y": 843, "rot": 0, "rows": 1, "anchor": "start" }
     }
   ]
 }

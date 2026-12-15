@@ -607,6 +607,47 @@ describe('paintSchema (F4: flat names, a collision pass and terminal chips)', ()
     expect(over('#fff481')).toBe(tones.ink);
   });
 
+  it.each([[1.4, 1], [3, 2]])('anchors an opted-in starting chip beside its own endpoint at scale %s, density %s', (scale, density) => {
+    const schema = decodeSchema({ ...ART, lines: [ART.lines[0], {
+      ...ART.lines[1], startChip: 'right', pts: [[40, 20], [190, 20]],
+      stops: [{ u: 0, name: 'Črnomerec', ownCircle: true }, { u: 150, name: 'Borongaj', ownCircle: true }],
+    }] });
+    const { ctx, calls } = recorder();
+    const census = paintSchema(ctx, layout(scale, {
+      schema, density, viewport: { x: 17, y: 29, scale, width: 1200, height: 500 },
+    }), TONES);
+    const chips = calls.filter(c => c.op === 'fillText' && c.args[0] === '2');
+    expect(chips).toHaveLength(2);
+    const start = chips.find(c => c.args[2] === (20 * scale + 29) * density);
+    expect(start, 'starting chip uses its line endpoint, not the shared station label').toBeDefined();
+    expect(start!.args[1] as number).toBeGreaterThan((40 * scale + 17) * density);
+    expect(calls.some(c => c.op === 'fillText' && c.args[0] === '1'
+      && c.args[1] === (10 * scale + 17) * density)).toBe(true);
+    const endName = calls.find(c => c.op === 'fillText' && c.args[0] === 'BORONGAJ')!;
+    const end = chips.find(c => c !== start)!;
+    expect(end.args[2] as number).toBeGreaterThan(endName.args[2] as number);
+    expect(census.chips).toBe(4);
+  });
+
+  it('keeps terminal chip order stable when a route is painted underneath others', () => {
+    const schema = decodeSchema({ ...ART, lines: [...ART.lines].reverse() });
+    const chips = inked(paint(1.4, { schema })).filter(text => text === '1' || text === '2');
+    expect(chips).toEqual(['1', '2', '1', '2']);
+  });
+
+  it('reserves collision space for endpoint-side chips as well as grouped chips', () => {
+    const schema = decodeSchema({ ...ART, lines: [ART.lines[0], {
+      ...ART.lines[1], startChip: 'right', pts: [[40, 20], [190, 20]],
+      stops: [{ u: 0, name: 'Črnomerec', ownCircle: true }, { u: 150, name: 'Borongaj', ownCircle: true }],
+    }], stops: ART.stops.map(stop => stop.name === 'Alfa' ? { ...stop, x: 53, y: 20 } : stop) });
+    expect(inked(paint(1.4, { schema }))).not.toContain('Alfa');
+    expect(inked(paint(6, { schema }))).toContain('Alfa');
+  });
+
+  it.each(['left', true, null])('rejects an unsupported starting-chip placement %s', startChip => {
+    expect(() => decodeSchema({ ...ART, lines: [{ ...ART.lines[0], startChip }] })).toThrow(/startChip/);
+  });
+
   it('marks a terminal with a disc over the ordinary ring and a chip per line ending there', () => {
     const calls = paint(LABEL_MIN_PX_PER_UNIT);
     // r (2) x scale (1.4) is under the 4 CSS px floor the disc is built on.

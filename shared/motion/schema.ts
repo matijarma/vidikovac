@@ -32,6 +32,8 @@ export interface RawSchemaLine {
   night: boolean;
   colour: string;
   width: number;
+  /** Opt-in chip beside this line's starting endpoint, not the shared name. */
+  startChip?: 'right';
   pts: [number, number][];
   /** Ascending arc order; names need not be unique. */
   stops: SchemaLineStop[];
@@ -159,9 +161,11 @@ export function decodeSchema(raw: unknown): Schema {
       previousU = u;
       return { u: Math.min(u, len), name: text(stop.name, `${stopField}.name`), ownCircle: boolean(stop.ownCircle, `${stopField}.ownCircle`) };
     });
+    if (line.startChip !== undefined && line.startChip !== 'right') invalid(`${field}.startChip`);
     return {
       route, night: boolean(line.night, `${field}.night`), colour: text(line.colour, `${field}.colour`),
       width: number(line.width, `${field}.width`, Number.MIN_VALUE), pts, cum, len, stops,
+      ...(line.startChip === 'right' ? { startChip: line.startChip } : {}),
     };
   });
   const stops = array(r.stops, 'stops').map((value, i): SchemaStop => {
