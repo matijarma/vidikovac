@@ -8,7 +8,7 @@ import { decodeNetwork } from '../../shared/motion/network';
 import { createSchemaPlacer, decodeSchema, LOOP_PATH_DIRECTION, matchSchemaPath, pointAt } from '../../shared/motion/schema';
 import { pinFor } from '../fixtures/reviewed-feeds';
 import '../../shared/kiosk/external-text';
-import { paintSchema, type SchemaContext } from '../../app/src/motion/schema-paint';
+import { LABEL_MIN_PX_PER_UNIT, paintSchema, PREVIEW_LABEL_MIN_PX, PREVIEW_LABEL_SCALE, type SchemaContext } from '../../app/src/motion/schema-paint';
 
 const root = resolve(import.meta.dirname, '../..');
 const read = (path: string) => JSON.parse(readFileSync(resolve(root, path), 'utf8'));
@@ -27,24 +27,30 @@ type PaintBox = [number, number, number, number];
 /** Run the real static painter without a browser. Its measured font stand-in
  * matches the existing schematic painter tests (0.6 em/glyph); all disc radii,
  * label positions and opaque chip bounds come from actual paint operations. */
-function recordSchemaPaint(schema: ReturnType<typeof decodeSchema>, scale: number, labelMinPx?: number, stopNames: string[] | null = ['Zapruđe']) {
-  const terminal = schema.stops.find(stop => stop.name === 'Zapruđe')!;
-  type Circle = { x: number; y: number; r: number };
-  const discs: Circle[] = [], circles: Circle[] = [];
-  const chips: PaintBox[] = [], names: PaintBox[] = [], rows: PaintBox[] = [];
+function recordSchemaPaint(schema: ReturnType<typeof decodeSchema>, scale: number, labelMinPx?: number, stopNames?: string[]) {
+  type Circle = { x: number; y: number; r: number; outlined?: boolean };
+  const circles: Circle[] = [];
+  const chips: { text: string; box: PaintBox }[] = [], names: PaintBox[] = [];
+  const strokes: { colour: string; points: number[][]; width: number }[] = [];
   let points: number[][] = [], filled: PaintBox | undefined, circle: Circle | undefined, paintedCircle: Circle | undefined;
   const bounds = (): PaintBox => [Math.min(...points.map(p => p[0])), Math.min(...points.map(p => p[1])), Math.max(...points.map(p => p[0])), Math.max(...points.map(p => p[1]))];
   const ctx = {
-    font: '', lineWidth: 1,
+    font: '', lineWidth: 1, strokeStyle: '',
     clearRect() {}, save() {}, restore() {}, fillRect() {}, rect() {}, clip() {}, closePath() {}, strokeText() {},
-    stroke() { if (paintedCircle) paintedCircle.r = circle!.r + this.lineWidth / 2; },
-    beginPath() { points = []; circle = undefined; paintedCircle = undefined; },
+    stroke() {
+      if (paintedCircle) {
+        paintedCircle.r += this.lineWidth / 2;
+        paintedCircle.outlined = true;
+      } else if (!circle && points.length > 1) {
+        strokes.push({ colour: this.strokeStyle, points, width: this.lineWidth });
+      }
+    },
+    beginPath() { points = []; filled = undefined; circle = undefined; paintedCircle = undefined; },
     moveTo(x: number, y: number) { points.push([x, y]); },
     lineTo(x: number, y: number) { points.push([x, y]); },
-    arc(x: number, y: number, r: number, start: number, end: number) {
+    arc(x: number, y: number, r: number) {
       circle = points.length === 0 ? { x, y, r } : undefined;
       points.push([x - r, y - r], [x + r, y + r]);
-      if (start === 0 && end === Math.PI * 2 && Math.abs(x - terminal.x * scale) < .001 && Math.abs(y - terminal.y * scale) < .001) discs.push({ x, y, r });
     },
     fill() {
       filled = bounds();
@@ -52,23 +58,28 @@ function recordSchemaPaint(schema: ReturnType<typeof decodeSchema>, scale: numbe
     },
     measureText(text: string) { return { width: text.length * .6 * Number(/([\d.]+)px/.exec(this.font)![1]) }; },
     fillText(text: string, x: number, y: number) {
-      if (/^\d+$/.test(text) && filled) chips.push(filled);
-      if (!/^\d+$/.test(text)) {
+      if (/^\d+$/.test(text) && filled) chips.push({ text, box: filled });
+      if (text === 'ZAPRUĐE') {
         const px = Number(/([\d.]+)px/.exec(this.font)![1]), half = this.measureText(text).width / 2, halo = this.lineWidth / 2;
-        const box: PaintBox = [x - half - halo, y - px / 2 - halo, x + half + halo, y + px / 2 + halo];
-        rows.push(box);
-        if (text === 'ZAPRUĐE') names.push(box);
+        names.push([x - half - halo, y - px / 2 - halo, x + half + halo, y + px / 2 + halo]);
       }
     },
   };
-  // Select the obstacles under review (or all stop rings) without relying on
-  // whether an unrelated neighbour wins label collision. Keep ALL lines: the
-  // real painter still derives the correct chips from their endpoints.
+  // Isolate terminal labels from the name collision pass, but keep ALL
+  // routes in the painter so their endpoints determine the chip rows.
   paintSchema(ctx as unknown as SchemaContext, {
-    schema: { ...schema, stops: stopNames ? schema.stops.filter(stop => stopNames.includes(stop.name)) : schema.stops }, viewport: { x: 0, y: 0, scale, width: 5000, height: 5000 },
-    w: 5000, h: 5000, density: 1, labels: scale >= 1.4, trams: true, labelMinPx, routeShort: route => route,
+    schema: { ...schema, stops: stopNames ? schema.stops.filter(stop => stopNames.includes(stop.name)) : schema.stops }, viewport: { x: 0, y: 0, scale, width: 6000, height: 6000 },
+    w: 6000, h: 6000, density: 1, labels: scale >= LABEL_MIN_PX_PER_UNIT, trams: true, labelMinPx, routeShort: route => route,
   }, { ink: '#111111', halo: '#ffffff', water: '#cad7ef' });
-  return { discs, chips, names, circles, rows };
+  return {
+    discs: circles.filter(circle => !circle.outlined), rings: circles.filter(circle => circle.outlined), chips, names,
+    rail(line: ReturnType<typeof decodeSchema>['lines'][number]) {
+      const stroke = strokes.find(s => s.colour === line.colour && s.points.length === line.pts.length
+        && s.points.every(([x, y], i) => x === line.pts[i].x * scale && y === line.pts[i].y * scale));
+      expect(stroke, `painted line ${line.route}`).toBeDefined();
+      return stroke!;
+    },
+  };
 }
 
 function crossesBox(points: number[][], box: PaintBox, padding: number) {
@@ -137,58 +148,99 @@ function supplementFixture() {
   return { art, net, routes, overrides, extensions, build };
 }
 
-describe('authored schematic supplements', () => {
-  it.each([.6, .8, 1.4, 2, 3])('keeps 35 clear of the painted Zapruđe fit-disc envelope at %f px/unit', scale => {
-    const { schema } = buildCurrentSupplement(), decoded = decodeSchema(schema);
-    const line = schema.lines.find((line: any) => line.route === '35')!;
-    const points = line.pts.map((p: number[]) => p.map(n => n * scale));
-    const { discs } = recordSchemaPaint(decoded, scale);
-    expect(discs.length).toBeGreaterThan(0);
-    for (const disc of discs) expect(projectLine(points, [disc.x, disc.y]).d).toBeGreaterThan(disc.r + line.width * scale / 2 + 1);
+function tailReplacementFixture() {
+  const f = supplementFixture();
+  f.art.lines[0].pts.splice(1, 0, [75, 20]);
+  f.art.circles.push({ x: 85, y: 20, r: 2, half: null });
+  f.art.labels.push({ ...f.art.labels[0], text: 'Most mladosti', x: 85, glyphs: [{ box: [85, 9, 90, 15] }] });
+  f.net.stops.push({ name: 'Most mladosti', onEdge: [0] });
+  const extension = Object.assign(f.extensions.routes[0], {
+    replaceTail: { endpoint: [110, 20], stop: 'Zapruđe' },
+    pts: [[90, 20], [120, 60], [120, 140]],
+    stops: f.extensions.routes[0].stops.map((s, i) => ({ ...s, point: [120, [60, 80, 100, 140][i]] })),
   });
+  return { ...f, extension };
+}
 
-  it.each([[1.4, undefined], [2, undefined], [3, undefined], [5, undefined], [1.4, 24], [24 / 7.92, 24]])(
-    'keeps 35 outside painted Zapruđe name/chip bounds at %f px/unit with label floor %s', (scale, labelMinPx) => {
-      const { schema } = buildCurrentSupplement(), decoded = decodeSchema(schema);
-      const line = schema.lines.find((line: any) => line.route === '35')!;
-      const points = line.pts.map((p: number[]) => p.map(n => n * scale!));
-      const { chips, names } = recordSchemaPaint(decoded, scale!, labelMinPx);
-      expect(chips).toHaveLength(1); // Only 14 still terminates here; 8/35 continue.
-      expect(names).toHaveLength(1);
-      for (const box of [...chips, ...names]) expect(crossesBox(points, box, line.width * scale! / 2 + 1)).toBe(false);
-    },
-  );
-
-  it.each([.6, 1.4, 3])('keeps the 35 crossover clear of every nearby nonowned painted ring at %f px/unit', scale => {
-    const { schema } = buildCurrentSupplement(), decoded = decodeSchema(schema);
-    const line = decoded.lines.find(line => line.route === '35')!;
-    const points = line.pts.map(p => [p.x * scale, p.y * scale]);
-    const own = line.stops.filter(stop => stop.ownCircle).map(stop => pointAt(line, stop.u));
-    const nearby = recordSchemaPaint(decoded, scale, undefined, null).circles.filter(circle =>
-      circle.x / scale >= 630 && circle.x / scale <= 760 && circle.y / scale >= 610 && circle.y / scale <= 850
-      && !own.some(p => Math.hypot(p.x * scale - circle.x, p.y * scale - circle.y) < .01));
-    expect(nearby.length).toBeGreaterThan(10); // Includes all four other Most mladosti rings, not just one.
-    for (const circle of nearby) {
-      expect(projectLine(points, [circle.x, circle.y]).d, `ring ${circle.x / scale},${circle.y / scale}`)
-        .toBeGreaterThan(circle.r + line.width * scale / 2 + 1);
+describe('authored schematic supplements', () => {
+  it.each([.6, .8, 1.4, 2, 3])('keeps both lanes clear of painted Kvaternikov trg and Zapruđe discs at %f px/unit', scale => {
+    const decoded = decodeSchema(buildCurrentSupplement().schema);
+    const paint = recordSchemaPaint(decoded, scale, undefined, ['Kvaternikov trg', 'Zapruđe']);
+    expect(paint.discs).toHaveLength(2);
+    for (const line of decoded.lines.filter(l => l.route === '8' || l.route === '35')) {
+      const { points, width } = paint.rail(line);
+      for (const disc of paint.discs) {
+        expect(projectLine(points, [disc.x, disc.y]).d, `line ${line.route}, disc ${disc.x / scale},${disc.y / scale}`)
+          .toBeGreaterThan(disc.r + width / 2 + 1);
+      }
     }
   });
 
-  it.each([[1.4, undefined], [3, undefined], [1.4, 24]])(
-    'keeps the lateral crossover between nearby label rows at %f px/unit with floor %s', (scale, labelMinPx) => {
-      const { schema } = buildCurrentSupplement(), decoded = decodeSchema(schema);
-      const line = schema.lines.find((line: any) => line.route === '35')!;
-      const lateral = line.pts.slice(1).map((b: number[], i: number) => [line.pts[i], b])
-        .filter(([a, b]: number[][]) => a[1] > 610 && b[1] < 710 && b[0] - a[0] > 20);
-      expect(lateral).toHaveLength(1);
-      const { rows } = recordSchemaPaint(decoded, scale!, labelMinPx, ['Borovje', 'Most mladosti']);
-      expect(rows).toHaveLength(3);
-      for (const row of rows) {
-        const points = lateral[0].map((p: number[]) => p.map(n => n * scale!));
-        expect(crossesBox(points, row, line.width * scale! / 2 + 1)).toBe(false);
+  it.each([[LABEL_MIN_PX_PER_UNIT, undefined], [2, undefined], [3, undefined], [5, undefined], [PREVIEW_LABEL_SCALE, PREVIEW_LABEL_MIN_PX]])(
+    'keeps both lanes clear of terminal chips at %f px/unit with label floor %s', (scale, labelMinPx) => {
+      const decoded = decodeSchema(buildCurrentSupplement().schema);
+      const paint = recordSchemaPaint(decoded, scale!, labelMinPx, ['Kvaternikov trg', 'Zapruđe']);
+      expect(paint.chips.map(chip => chip.text).sort()).toEqual(['13', '14', '35']);
+      expect(paint.names).toHaveLength(1); // Keep the previous Zapruđe name clearance, too.
+      for (const line of decoded.lines.filter(l => l.route === '8' || l.route === '35')) {
+        const { points, width } = paint.rail(line);
+        for (const box of [...paint.chips.map(chip => chip.box), ...paint.names]) {
+          expect(crossesBox(points, box, width / 2 + 1), `line ${line.route}, box ${box}`).toBe(false);
+        }
       }
     },
   );
+
+  it.each([.6, 1.4, 3])('keeps both lanes clear of nearby nonowned painted rings at %f px/unit', scale => {
+    const decoded = decodeSchema(buildCurrentSupplement().schema);
+    const paint = recordSchemaPaint(decoded, scale);
+    for (const line of decoded.lines.filter(l => l.route === '8' || l.route === '35')) {
+      const { points, width } = paint.rail(line);
+      const own = line.stops.filter(stop => stop.ownCircle).map(stop => pointAt(line, stop.u));
+      const most = line.stops.find(stop => stop.name === 'Most mladosti')!;
+      const approach = pointAt(line, most.u);
+      const corridor = line.route === '35' ? points : [[approach.x * scale, approach.y * scale], ...points.filter((_, i) => line.cum[i] > most.u)];
+      const nearby = paint.rings.filter(circle =>
+        circle.x / scale >= 630 && circle.x / scale <= 760 && circle.y / scale >= (line.route === '35' ? 240 : 670) && circle.y / scale <= 910
+        && !own.some(p => Math.hypot(p.x * scale - circle.x, p.y * scale - circle.y) < .01));
+      for (const y of line.route === '35' ? [336.83, 542.76, 679.12, 900] : [679.12, 702.58, 900]) {
+        expect(nearby.some(circle => Math.abs(circle.y / scale - y) < .02), `line ${line.route}: rings at y=${y}`).toBe(true);
+      }
+      for (const circle of nearby) {
+        expect(projectLine(corridor, [circle.x, circle.y]).d, `line ${line.route}, ring ${circle.x / scale},${circle.y / scale}`)
+          .toBeGreaterThan(circle.r + width / 2 + 1);
+      }
+    }
+  });
+
+  it('cuts only the identified SVG tail and replaces its named endpoint occurrence', () => {
+    const f = tailReplacementFixture(), before = JSON.stringify(f.art);
+    const { schema, report } = f.build();
+    expect(schema.lines[0].pts).toEqual([[10, 20], [75, 20], [90, 20], [120, 60], [120, 140]]);
+    const line = decodeSchema(schema).lines[0];
+    expect(line.stops.map(stop => [stop.name, pointAt(line, stop.u)])).toEqual([
+      ['Mihaljevac', { x: 10, y: 20 }], ['Most mladosti', { x: 85, y: 20 }], ['Zapruđe', { x: 120, y: 60 }],
+      ['Ukrajinska', { x: 120, y: 80 }], ['Murati', { x: 120, y: 100 }], ['Kamenarka', { x: 120, y: 140 }],
+    ]);
+    expect(JSON.stringify(f.art)).toBe(before);
+    expect(report.lines[0]).toMatchObject({ source: 'svg', votes: ['8', '8'], extension: { effectiveFrom: '2026-12-10' } });
+    f.art.badges = [];
+    expect(f.build).toThrow(/unresolved stroke/);
+  });
+
+  it.each([
+    ['a stale source endpoint', (f: ReturnType<typeof tailReplacementFixture>) => { f.extension.replaceTail.endpoint[0] = 109; }, /SVG endpoint/i],
+    ['an off-stroke cut', (f: ReturnType<typeof tailReplacementFixture>) => { f.extension.pts[0] = [90, 21]; }, /SVG final segment/i],
+    ['a cut outside the final segment', (f: ReturnType<typeof tailReplacementFixture>) => { f.extension.pts[0] = [70, 20]; }, /SVG final segment/i],
+    ['a cut that discards an earlier stop', (f: ReturnType<typeof tailReplacementFixture>) => { f.extension.pts[0] = [80, 20]; }, /tail.*Most mladosti/i],
+    ['a different stop in place of the SVG endpoint', (f: ReturnType<typeof tailReplacementFixture>) => {
+      f.extension.replaceTail.stop = f.extension.stops[0].name = 'Most mladosti';
+    }, /tail.*Zapruđe/i],
+  ] as const)('rejects %s for a tail replacement', (_description, mutate, error) => {
+    const f = tailReplacementFixture();
+    mutate(f);
+    expect(f.build).toThrow(error);
+  });
 
   it('rejects swapped authored anchor names against the real normalized feed itinerary', () => {
     const extensions = read('scripts/zet-schema-extensions.json');
@@ -303,25 +355,56 @@ describe('the ZET artwork build', () => {
     expect(eight.colour).toBe('#a7d3ae');
     expect(eight.stops[0].name).toBe('Mihaljevac');
     expect(eight.stops.slice(-4).map((s: any) => s.name)).toEqual(['Zapruđe', 'Ukrajinska', 'Murati', 'Kamenarka']);
-    const original = identifyLines(extractArtwork(readFileSync(resolve(root, 'zet-zagreb-tram-lines-map.svg'), 'utf8'), read('scripts/zet-schema-overrides.json')),
-      schema.lines.filter((l: any) => l.route !== '35').map((l: any) => ({ route: l.route, termini: [] })), read('scripts/zet-schema-overrides.json'));
-    const originalEight = original.find((l: any) => l.route === '8')!;
-    expect(eight.pts.slice(0, originalEight.pts.length)).toEqual(originalEight.pts);
-    // Zapruđe remains a terminus for other lines, not for the extended 8.
-    expect(schema.lines.find((l: any) => l.route === '14').stops.at(-1).name).toBe('Zapruđe');
+    // Unlike the previous west-side slot and crossover, 35 stays east of
+    // the corridor for its full itinerary, including the transverse stops.
+    expect(night.pts.every(([x]: number[]) => Math.abs(x - 709) <= .5)).toBe(true);
+    const decoded = decodeSchema(schema);
+    const route35 = decoded.lines.find(l => l.route === '35')!;
+    route35.stops.forEach((stop, i) => {
+      expect(stop.ownCircle).toBe(true);
+      const at = pointAt(route35, stop.u);
+      expect(at.x).toBeCloseTo(709, 1);
+      expect(at.y).toBeCloseTo([263.17, 287.95, 328.19, 400.56, 452.43, 547.12, 562, 603.59, 636.08, 679.12, 702.75, 818, 860, 900][i], 2);
+    });
     expect(schema.stops.find((s: any) => s.name === 'Kamenarka')).toMatchObject({ terminal: true, label: { text: 'Kamenarka/Hrelić' } });
     expect(schema.stops.some((s: any) => s.name === 'Hrelić')).toBe(false);
+  });
+
+  it('keeps the SVG through Most mladosti and runs vertically from each own Zapruđe anchor', () => {
+    const schema = read('app/public/data/zet-schema.json');
+    const extensions = read('scripts/zet-schema-extensions.json');
+    extensions.routes = extensions.routes.filter((r: any) => r.route !== '8');
+    const original = buildCurrentSupplement(extensions).schema;
+    const eight = schema.lines.find((l: any) => l.route === '8');
+    const originalEight = original.lines.find((l: any) => l.route === '8')!;
+    // All other SVG lines and the canonical Zapruđe terminal stay as printed.
+    expect(schema.lines.filter((l: any) => l.route !== '8' && l.route !== '35'))
+      .toEqual(original.lines.filter((l: any) => l.route !== '8' && l.route !== '35'));
+    expect(schema.lines.find((l: any) => l.route === '14').stops.at(-1).name).toBe('Zapruđe');
+    expect(schema.stops.find((s: any) => s.name === 'Zapruđe')).toEqual(original.stops.find(s => s.name === 'Zapruđe'));
+    expect(eight.pts.slice(0, originalEight.pts.length - 1)).toEqual(originalEight.pts.slice(0, -1));
+    expect(eight.stops.slice(0, -4)).toEqual(originalEight.stops.slice(0, -1));
     const decoded = decodeSchema(schema);
-    for (const name of ['Ukrajinska', 'Murati', 'Kamenarka']) {
-      const positions = ['8', '35'].map(route => {
-        const line = decoded.lines.find(l => l.route === route)!;
-        const stop = line.stops.find(s => s.name === name)!;
+    for (const [route, x] of [['8', 702.5], ['35', 709]] as const) {
+      const line = decoded.lines.find(l => l.route === route)!;
+      const stops = line.stops.slice(-4);
+      expect(stops.map(s => s.name)).toEqual(['Zapruđe', 'Ukrajinska', 'Murati', 'Kamenarka']);
+      stops.forEach((stop, i) => {
         expect(stop.ownCircle).toBe(true);
-        return pointAt(line, stop.u);
+        const at = pointAt(line, stop.u);
+        expect(at.x).toBeCloseTo(x, 2);
+        expect(at.y).toBeCloseTo([702.75, 818, 860, 900][i], 2);
       });
-      expect(Math.abs(positions[0].x - positions[1].x)).toBeCloseTo(6.5, 1);
-      expect(Math.abs(positions[0].y - positions[1].y)).toBeLessThan(.02);
+      for (const vertex of line.pts.filter((_, i) => line.cum[i] > stops[0].u + .01)) expect(vertex.x).toBe(x);
     }
+    const line8 = decoded.lines.find(l => l.route === '8')!;
+    const most = pointAt(line8, line8.stops.find(s => s.name === 'Most mladosti')!.u);
+    expect(most.x).toBeCloseTo(671.75, 2);
+    expect(most.y).toBeCloseTo(679.12, 2);
+    const junction = eight.pts[originalEight.pts.length - 1];
+    expect(projectLine(originalEight.pts, junction).d).toBeLessThan(.01);
+    expect(junction[1]).toBeGreaterThan(most.y);
+    expect(junction[1]).toBeLessThan(702.75);
   });
 
   it('ships a complete, feed-bound, compact artifact with finite page geometry and explicit stop coverage', () => {

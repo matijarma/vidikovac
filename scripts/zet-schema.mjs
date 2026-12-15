@@ -311,7 +311,8 @@ function prepareSupplement(art, net, routes, overrides, supplement) {
   if (new Set(ids).size !== ids.length || ids.length !== trams.length || trams.some(id => !ids.includes(id))) {
     throw new Error('Route coverage must equal the normalized feed tram-route set');
   }
-  if (!supplement) return { lines: identifyLines(art, routes, overrides), box: art.box, routes: [], stops: [] };
+  const tails = new Map();
+  if (!supplement) return { lines: identifyLines(art, routes, overrides), box: art.box, routes: [], stops: [], tails };
   const fail = message => { throw new Error(`Schema supplement: ${message}`); };
   const text = v => typeof v === 'string' && v.trim().length > 0;
   if (supplement.version !== 1 || !/^\d{4}-\d{2}-\d{2}$/.test(supplement.effectiveFrom ?? '')
@@ -344,7 +345,16 @@ function prepareSupplement(art, net, routes, overrides, supplement) {
       if (round(hit.u) <= previous) fail(`non-monotone stop anchors on ${r.route}`);
       previous = round(hit.u);
     }
-    if (distance(r.stops[0].point, r.pts[0]) > .02 || distance(r.stops.at(-1).point, r.pts.at(-1)) > .02) fail(`endpoint anchors missing on ${r.route}`);
+    if (r.replaceTail !== undefined) {
+      // The first point is the SVG cut, not a stop. The first stop explicitly
+      // replaces the old endpoint's occurrence, on the new side of the cut.
+      const first = r.stops[0];
+      if (r.kind !== 'extend' || !validPoint(r.replaceTail?.endpoint) || first.name !== r.replaceTail.stop
+        || projectLine(r.pts, first.point).u <= .02) fail(`invalid tail replacement on ${r.route}`);
+    } else if (distance(r.stops[0].point, r.pts[0]) > .02) {
+      fail(`endpoint anchors missing on ${r.route}`);
+    }
+    if (distance(r.stops.at(-1).point, r.pts.at(-1)) > .02) fail(`endpoint anchors missing on ${r.route}`);
     if (r.kind === 'new') {
       // A newly authored simple line has one ordered occurrence per name.
       // Increasing coordinates alone do not prove that the NAMES are in feed
@@ -390,13 +400,27 @@ function prepareSupplement(art, net, routes, overrides, supplement) {
         evidence: { source: 'authored', ...provenance, termini: routes.find(route => route.route === r.route).termini } });
     } else {
       const line = lines.find(l => l.route === r.route);
-      if (!line || distance(line.pts.at(-1), r.pts[0]) > .01) fail(`extension junction must equal SVG endpoint for ${r.route}`);
-      line.pts = [...line.pts, ...r.pts.slice(1).map(p => p.map(round))];
+      const endpoint = line.pts.at(-1), continuation = r.pts.slice(1).map(p => p.map(round));
+      if (r.replaceTail) {
+        if (distance(endpoint, r.replaceTail.endpoint) > .01) fail(`stale SVG endpoint for tail replacement on ${r.route}`);
+        const cut = projectLine(line.pts, r.pts[0]);
+        const endU = line.pts.slice(1).reduce((u, p, i) => u + distance(line.pts[i], p), 0);
+        if (cut.d > .01 || endU - cut.u <= .01 || endU - cut.u >= distance(line.pts.at(-2), endpoint) - .01) {
+          fail(`tail cut must be inside the SVG final segment on ${r.route}`);
+        }
+        tails.set(r.route, { original: line.pts, cutU: cut.u, endU, stop: r.replaceTail.stop });
+        // Use the exact projection so the retained part of the last SVG
+        // segment (and the arcs of all its earlier stops) does not move.
+        line.pts = [...line.pts.slice(0, -1), cut.point, ...continuation];
+      } else {
+        if (distance(endpoint, r.pts[0]) > .01) fail(`extension junction must equal SVG endpoint for ${r.route}`);
+        line.pts = [...line.pts, ...continuation];
+      }
       line.evidence.extension = provenance;
     }
   }
   lines.sort((a, b) => ids.indexOf(a.route) - ids.indexOf(b.route));
-  return { lines, box, routes: supplement.routes, stops: supplement.stops };
+  return { lines, box, routes: supplement.routes, stops: supplement.stops, tails };
 }
 
 export function buildSchema(art, net, routes, overrides, builtAt, extensions) {
@@ -491,18 +515,36 @@ export function buildSchema(art, net, routes, overrides, builtAt, extensions) {
     }
   }
   for (const line of lines) {
+    const tail = supplement.tails.get(line.route);
+    let replacedU;
     for (const record of assigned) {
       if (record.route ? record.route !== line.route : line.evidence.source === 'authored') continue;
-      const hits = record.group.members.map(c => ({ c, hit: projectLine(line.pts, [c.x, c.y]) })).sort((a, b) => a.hit.d - b.hit.d);
+      // Historical groups are still projected on the original stroke. The
+      // new approach must neither move an earlier stop nor pick up an
+      // unrelated nearby circle; only its declared route-scoped anchors count.
+      const source = tail && !record.route ? tail.original : line.pts;
+      const hits = record.group.members.map(c => ({ c, hit: projectLine(source, [c.x, c.y]) })).sort((a, b) => a.hit.d - b.hit.d);
       const own = hits.find(h => h.hit.d <= 2.5);
       // A corridor group's span is evidence, not a blanket proximity radius:
       // only project onto a parallel line within half one route's spacing.
-      const groupHit = projectLine(line.pts, [record.group.x, record.group.y]);
+      const groupHit = projectLine(source, [record.group.x, record.group.y]);
       const span = Math.max(...record.group.members.map(c => distance([record.group.x, record.group.y], [c.x, c.y])));
       const hit = own?.hit ?? (groupHit.d <= span + 3 ? groupHit : null);
+      if (tail && record.route && (!own || hit.u <= tail.cutU)) {
+        throw new Error(`Schema supplement: tail anchor ${record.name} must project after the cut on ${line.route}`);
+      }
       if (!hit) continue;
+      if (tail && !record.route && hit.u > tail.cutU) {
+        if (record.name !== tail.stop || !own || tail.endU - hit.u > 2.5
+          || (replacedU !== undefined && Math.abs(replacedU - hit.u) >= 1)) {
+          throw new Error(`Schema supplement: tail cut on ${line.route} would discard ${record.name}, not its declared SVG endpoint occurrence`);
+        }
+        replacedU ??= hit.u;
+        continue;
+      }
       line.stops.push({ u: round(hit.u), name: record.name, ownCircle: Boolean(own) });
     }
+    if (tail && replacedU === undefined) throw new Error(`Schema supplement: tail endpoint occurrence ${tail.stop} not found on ${line.route}`);
     line.stops.sort((a, b) => a.u - b.u || a.name.localeCompare(b.name, 'hr'));
     line.stops = line.stops.filter((s, i, list) => !list.slice(0, i).some(p => p.name === s.name && Math.abs(p.u - s.u) < 1));
     if (line.stops.length < 2) throw new Error(`Route ${line.route}: fewer than two mapped diagram stops`);

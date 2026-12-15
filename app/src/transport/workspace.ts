@@ -1320,6 +1320,7 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
     }
     mapMode = renderer;
     const epoch = mapEpoch;
+    const canClearSelection = (): boolean => epoch === mapEpoch && (!ctx().navigationBack || !ctx().view?.selection);
     const i18n = c.i18n;
     const reports = points.filter((p) => p.at !== undefined).length;
     // The diagram omits buses, closures and unplaceable trams, so the geographic
@@ -1363,7 +1364,19 @@ export function createTransportWorkspace(deps: WorkspaceDeps = {}): TransportWor
         markZoom: renderer === 'map' ? frameMarks : null,
         // A breadth mark without a place of its own (R0; `nearby:<row id>`) opens its row in the sheet (F5), but stays on
         // this page: no history entry, no relay to a paired screen (worker/public-selection.ts refuses the id anyway).
-        onSelect: (sel) => { if (epoch === mapEpoch && (sel || !ctx().navigationBack || !ctx().view?.selection)) setSelection(sel, isNearbyMark(sel) ? { relay: false } : {}); },
+        zoomBikeDetails: renderer === 'map',
+        // A history-backed detail closes only through Back, not through an empty-map hit.
+        canClearSelection,
+        onSelect: (sel) => {
+          if (epoch !== mapEpoch) return;
+          if (!sel && !canClearSelection()) {
+            // A renderer without a pre-clear veto reports after clearing its own selection.
+            handle?.select?.(selection);
+            if (following && handle?.following?.() !== following) handle?.follow?.(following);
+            return;
+          }
+          setSelection(sel, isNearbyMark(sel) ? { relay: false } : {});
+        },
         resolveStreet:(name,point)=>matchStreet(name,point,cityState().streets,cityState().settlements)?.id??null,
         onStatus: (next) => {
           if (epoch !== mapEpoch) return;

@@ -27,6 +27,15 @@ describe('the map layers are valid MapLibre style (the style spec validator)', (
       }
     }
   });
+  it('validates both live bike detail modes with MapLibre’s style validator', () => {
+    for (const face of faces) for (const detail of ['zoom', 'expanded'] as const) {
+      for (const labels of ['all', 'venues', 'none'] as const) for (const isolatedRouteId of [null, '6']) {
+        const layers = cityLayers(basemap.overlayPalette(face), 'bajs-1', 1, labels, isolatedRouteId, detail);
+        expect(layers.some((l) => l.id === 'city-bike-dots')).toBe(true);
+        expect(problems(layers), `${face} ${detail} ${labels} ${isolatedRouteId}`).toEqual([]);
+      }
+    }
+  });
   it('the overlay layers with the default options', () => {
     for (const face of faces) expect(problems(overlayLayers(basemap.overlayPalette(face))), face).toEqual([]);
   });

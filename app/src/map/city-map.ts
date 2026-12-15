@@ -30,7 +30,7 @@ import type { MotionMetadata } from '../../../shared/motion/wire';
 import { ROUTE_TYPE_TRAM } from '../motion/schematic';
 import { vehicleKind, type VehicleKind } from './vehicle-mark';
 import { tr } from '../transport/strings';
-import type { CityLabels } from './city-layers';
+import type { BikeDetail, BikePresentation, CityLabels } from './city-layers';
 import type { BasemapStyleOptions, MapTheme, OverlayPalette, StyleLayerLike, StyleOp } from './basemap';
 import type { GlyphMode, OverlayOptions } from './overlays';
 import { idsInFrame, frameRadiusFor, type FrameCircle } from './frame';
@@ -395,7 +395,7 @@ export interface MapCamera {
   zoom: number;
 }
 
-/** A camera update and its optional stop or route selection. */
+/** A camera update. Omitted selection and follow inputs leave their current state alone. */
 export interface MapView {
   center?: [number, number];
   zoom?: number;
@@ -409,10 +409,11 @@ export interface MapView {
   /** The camera is a frame (map/frame.ts frameView): the centre lands at the canvas centre, whatever covers the
    *  map, in one step (lane p-map3). Without it a centre lands in the uncovered part and the camera eases. */
   frame?: boolean;
-  selectedRoute?: string;
-  selectedStop?: string;
+  /** Used when `selection` is omitted; a route wins if both are supplied. */
+  selectedRoute?: string | null;
+  selectedStop?: string | null;
   selection?: MapSelection | null;
-  follow?: boolean;
+  follow?: boolean | null;
   /** Which kinds of city point this chapter lights; null lights every one. */
   emphasis?: readonly PlaceKind[] | null;
 }
@@ -514,6 +515,8 @@ export interface CityMapOptions {
    *  'none' on the unframed window onto the whole city. true and false are
    *  the older switch for 'all' and 'none'. Changed live with setCityLabels. */
   cityLabels?: CityLabels | boolean;
+  /** Live Karta uses compact BAJS dots at wide zoom; other surfaces keep their own presentation. */
+  zoomBikeDetails?: boolean;
   /** How far from a mark a tap may land and still pick it, CSS px. The public
    *  screen raises it: a finger on a wall is not a mouse on a desk, and its
    *  stop rings are small at city zoom. Default HIT_TOLERANCE_PX. */
@@ -527,6 +530,8 @@ export interface CityMapOptions {
   fitPadding?: FitPadding;
   /** A tap on a drawn line (lit or the base network) selects the route (map-pointer.ts); absent, a line is not a target. */
   pickRoutes?: boolean;
+  /** Can an empty hit clear the selection? Explicit handle calls are unaffected. */
+  canClearSelection?: () => boolean;
   /** Pointer selection on the map: a vehicle, a stop, a closure, or nothing. */
   onSelect?: (selection: MapSelection | null) => void;
   origin?: ResolvedOrigin | null;
@@ -661,7 +666,7 @@ export function withTimers(factory: MapFactory | undefined, setTimer: (fn: () =>
 
 /** The slice of MapLibre and the style builder this wrapper drives; maplibre-entry.ts exports it. */
 type MaplibreEntry = typeof import('./maplibre-entry');
-type CityLayerExports = 'CITY_POINTS' | 'CITY_PATHS' | 'CITY_LAYERS' | 'CITY_SELECTION' | 'cityLayers';
+type CityLayerExports = 'CITY_POINTS' | 'CITY_PATHS' | 'CITY_LAYERS' | 'CITY_SELECTION' | 'CITY_BIKE_DOTS' | 'cityLayers' | 'bikePresentationAt';
 /** Transport-only renderer adapters may omit the city layer family. */
 type MaplibreModule = Omit<MaplibreEntry, CityLayerExports>
   & (Pick<MaplibreEntry, CityLayerExports> | Partial<Record<CityLayerExports, never>>);
@@ -868,6 +873,25 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
   let theme: MapTheme = options.theme ?? documentTheme(doc);
   let locale = options.locale ?? 'hr';
   let selection: MapSelection | null = options.selection ?? viewSelection(options.selectedRoute, options.selectedStop);
+  let bikeDetail = selectedBikeDetail();
+
+  function selectedBikeDetail(): BikeDetail | undefined {
+    if (!options.zoomBikeDetails) return undefined;
+    const selected = selection?.kind === 'place' ? selection.id : null;
+    return selected !== null && points.some((p) => p.id === selected && p.place === 'city' && p.props?.category === 'bikes'
+      && Number.isFinite(p.lon) && Number.isFinite(p.lat)) ? 'expanded' : 'zoom';
+  }
+
+  function syncBikeDetail(): boolean {
+    const next = selectedBikeDetail();
+    if (next === bikeDetail) return false;
+    bikeDetail = next;
+    return true;
+  }
+
+  function bikePresentation(m: MapApi): BikePresentation | undefined {
+    return bikeDetail === undefined ? undefined : lib?.bikePresentationAt?.(bikeDetail, m.getZoom());
+  }
   /** A vehicle id, or true for the selected route's vehicles (a kiosk mirroring a phone's route). */
   let following: string | boolean | null = options.follow ?? null;
   let routeFollowAt = -Infinity;
@@ -1144,7 +1168,7 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
 
   /** The census key for the map as it stands: zoom, selection, "has any marks" and the evidence version. */
   function probeKeyOf(m: MapApi): string {
-    return `${m.getZoom().toFixed(2)}|${selection ? `${selection.kind}:${selection.id}` : ''}|${probeHasMarks ? 1 : 0}|${probeVersion}`;
+    return `${m.getZoom().toFixed(2)}|${bikePresentation(m) ?? ''}|${selection ? `${selection.kind}:${selection.id}` : ''}|${probeHasMarks ? 1 : 0}|${probeVersion}`;
   }
 
   /** The point features a name layer's source was last handed, for
@@ -1180,7 +1204,7 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
   function stepAside(m: MapApi, l: MaplibreModule, project: ((lonLat: [number, number]) => { x: number; y: number }) | undefined): Pick<VehicleGeoJsonOptions, 'discs' | 'unproject'> {
     if (focusApplied.isolatedRouteId !== null || !project || !m.unproject) return {};
     const back = m.unproject;
-    return { discs: l.discObstacles(points, project, scale), unproject: (p) => { const ll = back.call(m, p); return [ll.lng, ll.lat]; } };
+    return { discs: l.discObstacles(points, project, scale, bikePresentation(m)), unproject: (p) => { const ll = back.call(m, p); return [ll.lng, ll.lat]; } };
   }
   /** One frame: the model stepped to `t`, the source pushed at 12 Hz when it changed, the camera kept on a followed vehicle. */
   function draw(t: number, resync = false): boolean {
@@ -1378,14 +1402,15 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
   /** Places and closures do not move: re-set at once on every update. */
   /** What the three static sources were last set from: a poll that moved only the vehicles re-tiles none of them. */
   let staticSignature = '';
-  function applyStatic(): void {
-    if (!styled || !lib) return;
+  function applyStatic(): boolean {
+    if (!styled || !lib) return false;
     const signature = JSON.stringify([points.filter((p) => p.at === undefined), lines]);
-    if (signature === staticSignature) return;
+    if (signature === staticSignature) return false;
     staticSignature = signature;
     setData(lib.SOURCES.places, lib.pointsToGeoJson(points.filter(p=>p.place!=='city')));
     if (lib.CITY_POINTS) setData(lib.CITY_POINTS, lib.pointsToGeoJson(points.filter(p=>p.place==='city')));
     setData(lib.SOURCES.closures, lib.linesToGeoJson(lines));
+    return true;
   }
 
   function installNetwork(network: Network | null): void {
@@ -1610,6 +1635,7 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
       scale: () => scale,
       overlays: () => overlays,
       cityOverlays: () => cityOverlays,
+      bikePresentation: () => bikePresentation(created),
       sourcePoints: (id) => sourcePoints(l, id),
     });
     destroyCensus = census.destroy;
@@ -1634,8 +1660,12 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
         selection: () => selection,
         ownStop: () => stop,
         ...(options.pickRoutes === true ? { pickRoutes: () => true } : {}),
-        pickPlaceLayers: () => stageLayers.filter((s) => s.applied && s.spec.pick === 'place').map((s) => s.applied!.id),
+        pickPlaceLayers: () => [
+          ...(bikeDetail && focusApplied.isolatedRouteId === null && l.CITY_BIKE_DOTS ? [l.CITY_BIKE_DOTS] : []),
+          ...stageLayers.filter((s) => s.applied && s.spec.pick === 'place').map((s) => s.applied!.id),
+        ],
         choose: (next) => {
+          if (next === null && options.canClearSelection?.() === false) return;
           select(next);
           options.onSelect?.(next);
         },
@@ -1870,6 +1900,15 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
     if ((paused || held) && styled) repaintStill();
   }
 
+  /** Refit stationary pills after their obstacles change, including on a paused map. */
+  function invalidateMarkPlacement(): void {
+    lastPushedSignature = '';
+    nextPushAt = -Infinity;
+    if (!styled || held) return;
+    if (paused) repaintStill();
+    else loop.nudge();
+  }
+
   /** The last drawn frame pushed again at the camera as it stands now, once per animation beat, without
    *  stepping the model: nothing is reckoned forward, the picture only follows the camera. */
   let stillRepaintDue = false;
@@ -1937,15 +1976,7 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
     overlays = next;
     if (refreshCity || isolationChanged) applyCityOverlays(palette);
     if (isolationChanged) applyBasemap();
-    if (replaceMarks) {
-      // Obstacle visibility changes even when every vehicle stayed put.
-      lastPushedSignature = '';
-      nextPushAt = -Infinity;
-      if (!held) {
-        if (paused) repaintStill();
-        else loop.nudge();
-      }
-    }
+    if (replaceMarks) invalidateMarkPlacement();
     fadeInLit(map, l, litRouteOf(options));
     writeFocusProbe(map, l);
     if (ghostsOnStyle) {
@@ -2026,7 +2057,7 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
   }
 
   function cityOverlayLayers(l: MaplibreModule, palette: OverlayPalette): StyleLayerLike[] {
-    return l.cityLayers?.(palette, selection?.kind === 'place' ? selection.id : null, scale, cityLabels, focusApplied.isolatedRouteId) ?? [];
+    return l.cityLayers?.(palette, selection?.kind === 'place' ? selection.id : null, scale, cityLabels, focusApplied.isolatedRouteId, bikeDetail) ?? [];
   }
 
   /** Diff the city presentation without modifying the caller's labels or paths. */
@@ -2042,10 +2073,12 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
   /** Selects (or clears with null) and marks it on the map; `fit` moves the camera to it. */
   function select(next: MapSelection | null, opts: { fit?: boolean } = {}): void {
     selection = next;
+    const bikeDetailChanged = syncBikeDetail();
     // A vehicle follow ends when a different target is selected.
     if (typeof following === 'string' && (next?.kind !== 'vehicle' || (lineFocus !== null && next.id !== following))) following = null;
     if (following === true && next?.kind !== 'route') following = null;
     applyOverlays(resolveFocus(), true);
+    if (bikeDetailChanged) invalidateMarkPlacement();
     if (opts.fit) fitSelection();
   }
 
@@ -2221,6 +2254,7 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
       }
       points = nextPoints;
       lines = nextLines;
+      const bikeDetailChanged = syncBikeDetail();
       // Evidence in, motion out: the model folds the reports into each
       // vehicle's own history and the loop draws where it says. Places and
       // closures do not move and are re-set at once.
@@ -2234,7 +2268,11 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
           syncVehicleFocus(model.step(stepAt(at)));
         }
       }
-      applyStatic();
+      const staticChanged = applyStatic();
+      if (bikeDetailChanged) applyCityOverlays();
+      if (bikeDetailChanged || (staticChanged && map && bikePresentation(map) === 'expanded' && focusApplied.isolatedRouteId === null)) {
+        invalidateMarkPlacement();
+      }
       probeVersion++;
       loop.nudge();
     },
@@ -2268,16 +2306,17 @@ export function createCityMap(options: CityMapOptions, deps: CityMapDeps = {}): 
     setView(view) {
       if (view.padding) fitPadding = { ...view.padding };
       if (view.emphasis !== undefined) setEmphasis(view.emphasis);
-      const next = view.selection ?? viewSelection(view.selectedRoute, view.selectedStop);
-      if (next?.kind === 'stop') {
-        const platform = net?.stops.find((s) => s.id === next.id);
-        if (platform) next.ids = siblingPlatforms(platform.name);
+      let changed = false;
+      if (view.selection !== undefined || view.selectedRoute !== undefined || view.selectedStop !== undefined) {
+        const next = view.selection !== undefined ? view.selection : viewSelection(view.selectedRoute, view.selectedStop);
+        const platform = next?.kind === 'stop' ? net?.stops.find((s) => s.id === next.id) : undefined;
+        const grouped = next?.kind === 'stop' && platform ? { ...next, ids: siblingPlatforms(platform.name) } : next;
+        changed = JSON.stringify(grouped) !== JSON.stringify(selection);
+        if (changed) select(grouped);
       }
-      const changed = JSON.stringify(next) !== JSON.stringify(selection);
-      if (changed) select(next);
       if (view.center) move(view.center, view.zoom ?? (map ? map.getZoom() : FOCUS_ZOOM), view.frame === true);
-      else if (changed && next) fitSelection();
-      follow(view.follow === true ? true : null);
+      else if (changed && selection) fitSelection();
+      if (view.follow !== undefined) follow(view.follow);
     },
     resize() {
       map?.resize();

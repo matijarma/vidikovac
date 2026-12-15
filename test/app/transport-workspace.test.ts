@@ -560,6 +560,24 @@ describe('the map, the paired screen and the feed', () => {
     expect(text(q('[data-testid=vehicle-title]'))).toBe('6Tramvaj 6'); // the selection survives the poll
   });
 
+  it.each([
+    ['route', { kind: 'route', id: '6' }],
+    ['vehicle', { kind: 'item', module: 'zet-rt', id: publicItemKey('zet-rt', 'vehicle:1') }],
+  ] as const)('vetoes empty taps on the history-backed %s detail until the history frame closes', (kind, publicSelection) => {
+    const { maps, last } = fakeMaps({ vehicles: VEHICLES, net: NET });
+    const { context } = ctx({ maps, selection: publicSelection });
+    context.navigationBack = vi.fn();
+    render(context);
+    const map = last();
+    expect(map.options.canClearSelection?.()).toBe(false);
+    expect(q(`[data-testid=${kind}-title]`)).not.toBeNull();
+    expect(map.options.zoomBikeDetails).toBe(true);
+    render({ ...context, view: { ...context.view!, selection: null } });
+    expect(last()).toBe(map);
+    expect(map.options.canClearSelection?.()).toBe(true);
+    maps.destroy();
+  });
+
   it('does not issue navigation on source disappearance and keeps a Back control for that public frame', () => {
     const { maps } = fakeMaps({ net: NET });
     const { context, navigate } = ctx({ maps, selection: { kind: 'item', module: 'prometnice', id: publicItemKey('prometnice', 'c1') } });

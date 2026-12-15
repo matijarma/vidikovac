@@ -10,7 +10,7 @@ import { toLonLat } from '../../../shared/motion/geo';
 import type { Drawn } from '../motion/integrator';
 import { clusterPills, deflectMarks, noseCentrePx, type Cluster, type DeflectableMark, type DiscObstacle, type PillPoint } from '../motion/pills';
 import { bearingOf, vehicleLabel, type MapPoint, type VehicleFeature, type VehicleFeatureCollection } from './city-map';
-import { discRadiusPx } from './city-layers';
+import { discRadiusPx, type BikePresentation } from './city-layers';
 import { markAlpha, vehicleKind, type VehicleKind } from './vehicle-mark';
 
 export { bodiesToGeoJson } from '../motion/bodies';
@@ -75,11 +75,11 @@ export interface VehicleGeoJsonOptions {
  *  its drawn radius, a venue's programme disc at its own (city-layers.ts discRadiusPx); never a far dot, an
  *  empty station's dot or a blank disc, which have no number to keep clear. In the CSS px of the pill geometry
  *  (divided by the symbol scale, as vehiclesToGeoJson divides the marks). */
-export function discObstacles(points: readonly MapPoint[], project: (lonLat: [number, number]) => { x: number; y: number } | null, scale: number): DiscObstacle[] {
+export function discObstacles(points: readonly MapPoint[], project: (lonLat: [number, number]) => { x: number; y: number } | null, scale: number, bikes?: BikePresentation): DiscObstacle[] {
   const out: DiscObstacle[] = [];
   for (const p of points) {
     if (p.place !== 'city' || !p.props) continue;
-    const r = discRadiusPx(p.props);
+    const r = discRadiusPx(p.props, bikes);
     if (r === null || !Number.isFinite(p.lon) || !Number.isFinite(p.lat)) continue;
     const at = project([p.lon, p.lat]);
     if (!at) continue;

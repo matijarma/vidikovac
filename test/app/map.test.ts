@@ -350,6 +350,46 @@ describe('the city places’ marks', () => {
     expect(cityLayers(palette, 'bajs-1', 2, 'venues', null)).toEqual(cityLayers(palette, 'bajs-1', 2, 'venues'));
   });
 
+  it.each(['light', 'dark'] as const)('adapts live bike paint and text at zoom 14 in the %s theme without changing venue or rail drawing', (face) => {
+    const p = basemap.overlayPalette(face);
+    const live = cityLayers(p, null, 1, 'all', null, 'zoom');
+    const dots = byId('city-bike-dots', live);
+    expect(dots).toBeDefined();
+    const badges = byId('city-place-badges', live), labels = byId('city-place-labels', live);
+    const fresh = bike('7', false, { title: 'BAJS Trg' });
+    const zero = bike('0', true, { title: 'BAJS Glavni kolodvor' });
+    const unknown = [bike('', true), bike('—'), bike('?')];
+    for (const [zoom, radius, count, name] of [
+      [13.999, 3, '', ''], [14, 10, '7', 'BAJS Trg'], [14.001, 10, '7', 'BAJS Trg'],
+    ] as const) {
+      expect(evaluate(dots.paint!['circle-radius'], fresh, zoom)).toBe(radius);
+      expect(evaluate(dots.paint!['circle-color'], fresh, zoom)).toBe(radius === 3 ? p.bike : p.bikeDisc);
+      expect(evaluate(badges.layout!['text-size'], fresh, zoom)).toBe(12);
+      expect(evaluate(badges.layout!['text-field'], fresh, zoom)).toBe(count);
+      expect(evaluate(badges.paint!['text-color'], fresh, zoom)).toBe(p.bikeText);
+      expect(evaluate(labels.layout!['text-field'], fresh, zoom)).toBe(name);
+      expect(evaluate(dots.paint!['circle-radius'], zero, zoom)).toBe(3);
+      expect(evaluate(dots.paint!['circle-color'], zero, zoom)).toBe(p.bike);
+      expect(evaluate(badges.layout!['text-field'], zero, zoom)).toBe('');
+      for (const spent of unknown) {
+        expect(evaluate(dots.paint!['circle-radius'], spent, zoom)).toBe(radius);
+        expect(evaluate(dots.paint!['circle-color'], spent, zoom)).toBe(p.bikeSpent);
+        expect(evaluate(badges.layout!['text-field'], spent, zoom)).toBe('');
+      }
+    }
+    const legacy = cityLayers(p, null, 1);
+    const nonBikeDots = byId('city-place-dots', live);
+    expect(nonBikeDots.paint).toEqual(byId('city-place-dots', legacy).paint);
+    expect(evaluate(nonBikeDots.filter, fresh, 14)).toBe(false);
+    expect(evaluate(dots.filter, venue, 14)).toBe(false);
+    expect(evaluate(nonBikeDots.filter, venue, 14)).toBe(true);
+    expect(evaluate(nonBikeDots.filter, { category: 'rail' }, 14)).toBe(true);
+    expect(evaluate(badges.layout!['text-field'], venue, 13)).toBe('3');
+    expect(evaluate(labels.layout!['text-field'], { category: 'rail', title: 'Glavni' }, 13.49)).toBe('');
+    expect(evaluate(labels.layout!['text-field'], { category: 'rail', title: 'Glavni' }, 13.5)).toBe('Glavni');
+    expect(evaluate(labels.layout!['text-field'], { category: 'air', title: 'Zagreb Centar' }, 13)).toBe('Zagreb Centar');
+  });
+
   it('draws a BAJS station as a 20 px disc with its count in it at every zoom on the wall’s scale', () => {
     expect([BIKE_DISC_RADIUS_PX, BIKE_COUNT_PX]).toEqual([10, 12]);
     const dots = byId('city-place-dots'), badges = byId('city-place-badges');

@@ -6,6 +6,7 @@
 // Everything but createRenderCensus is pure.
 import { capsuleHalfPx } from '../motion/pills';
 import type { StyleLayerLike } from './basemap';
+import { bikeUnavailable, CITY_BIKE_DOTS, type BikePresentation } from './city-layers';
 
 // --- Names the collision pass held back (data-hidden-names) ----------------
 //
@@ -169,10 +170,8 @@ export const NAME_TICK_MS = 100;
 // handed, like data-pills does for the vehicles. Pure, so the rules are
 // tested without a map; city-map.ts writeRenderProbe feeds it.
 
-/** The city-place layers the census reads. map/city-layers.ts owns them; the
- *  ids are written out here so the census stays a pure module without the
- *  layer builders, and test/motion/city-map.test.ts holds the two together. */
-export const CENSUS_LAYERS = Object.freeze({ dots: 'city-place-dots', badges: 'city-place-badges', labels: 'city-place-labels' });
+/** The city-place layers the census reads; the separate bike dots exist only on live Karta. */
+export const CENSUS_LAYERS = Object.freeze({ dots: 'city-place-dots', bikeDots: CITY_BIKE_DOTS, badges: 'city-place-badges', labels: 'city-place-labels' });
 /** Half the side of the square a disc's number takes, in CSS px before the
  *  symbol scale: half of city-layers.ts BIKE_COUNT_PX (12). A pill lying over
  *  that square hides the number, whatever the disc's own radius. */
@@ -199,11 +198,9 @@ export interface MarkerCensus {
    *  Kadar 8 lost Gavella's name below zoom 13 and still read 0 while its
    *  disc said "1" (review-w, P2). */
   unlabelled: number;
-  /** data-bajs, by what a station's disc says: `counted` a number above
-   *  zero, `zero` the grey "0", `blank` the grey disc without a number (the
-   *  count unknown, the station not renting: city/curated.ts bikeDisc), `far`
-   *  the whole-city window's small dot without its number (points carrying
-   *  `far`). The last two are deliberate and never unlabelled. */
+  /** data-bajs, by presentation: `counted` for a positive count, `zero` for a
+   *  green zero dot, `blank` for an expanded neutral disc without a count,
+   *  `far` for the compact dots on wide Karta or the whole-city wall. */
   bajs: { counted: number; zero: number; blank: number; far: number };
   /** data-overlaps `discs`: marks whose number (or, for a disc without one,
    *  its centre) lies under a pill, so the reader sees the pill, not the mark.
@@ -233,7 +230,7 @@ function boxesMeet(a: ScreenBox, b: ScreenBox): boolean {
 }
 
 /**
- * The census of the city marks from what the three census layers rendered.
+ * The census of the city marks from what the dots, badge and name layers rendered.
  * `anchorOf` places a feature on the screen (null when it cannot: the mark
  * then counts, since MapLibre drew it); `view` is the map's box, 0 x 0 before
  * layout (every mark counts), so a disc whose edge alone reaches in from off
@@ -247,6 +244,7 @@ export function markerCensus(
   pills: readonly ScreenBox[],
   scale: number,
   names: CensusNames = NAMES_SHOWN,
+  bikes?: BikePresentation,
 ): MarkerCensus {
   // By feature id: a point on a tile seam comes back once from each tile.
   const dots = new Map<string, RenderedFeature>();
@@ -255,7 +253,7 @@ export function markerCensus(
   for (const feature of rendered) {
     const id = String(feature.properties.id ?? '');
     if (!id) continue;
-    if (feature.layer.id === CENSUS_LAYERS.dots) {
+    if (feature.layer.id === CENSUS_LAYERS.dots || feature.layer.id === CENSUS_LAYERS.bikeDots) {
       if (!dots.has(id)) dots.set(id, feature);
     } else if (feature.layer.id === CENSUS_LAYERS.badges) {
       // The badge layer draws nothing for '' (and for a `far` point), so a
@@ -278,10 +276,12 @@ export function markerCensus(
     const count = counts.get(id);
     // A count is a whole number: "?", "—" or a "+3" is a mark without one.
     const counted = count !== undefined && /^\d+$/.test(count);
-    const far = bike && p.far === true;
+    const compact = bike && bikes === 'compact';
+    const far = bike && (compact || p.far === true);
     // Decision 60: an empty station is a small teal dot whose "0" is not drawn; it still says its zero.
     const empty = bike && !far && String(p.badge ?? '') === '0' && count === undefined;
-    const blank = bike && !far && count === undefined && p.spent === true && String(p.badge ?? '') === '';
+    const blank = bike && !far && count === undefined
+      && (bikes ? bikeUnavailable(p) : p.spent === true && String(p.badge ?? '') === '');
     if (far) census.bajs.far++;
     else if (empty || (bike && counted && count === '0')) census.bajs.zero++;
     else if (bike && counted) census.bajs.counted++;
@@ -292,7 +292,7 @@ export function markerCensus(
     const venue = !bike && p.category !== 'air';
     const saysIt = named.has(id) || names.suppressed.has(id) || (counted && (!venue || !names.shown));
     if (!saysIt && !far && !blank && !empty) census.unlabelled++;
-    if (at) {
+    if (at && !compact) {
       const number: ScreenBox = { left: at.x - half, top: at.y - half, right: at.x + half, bottom: at.y + half };
       const over = pills.filter((box) => boxesMeet(box, number)).length;
       if (over > 0) census.covered++;
@@ -373,6 +373,7 @@ export interface RenderCensusHost {
   /** The overlay and city-place layer lists as the live style carries them. */
   overlays(): readonly StyleLayerLike[];
   cityOverlays(): readonly StyleLayerLike[];
+  bikePresentation?(): BikePresentation | undefined;
   /** The point features a name layer's source was last handed (nameCandidates). */
   sourcePoints(sourceId: string): readonly SourcePoint[];
 }
@@ -534,10 +535,10 @@ export function createRenderCensus(m: CensusMap, l: CensusIds, host: RenderCensu
       shown: cityLabels !== undefined && (cityLabels.layout as Record<string, unknown> | undefined)?.visibility !== 'none',
       suppressed: new Set(hidden.filter(([, name]) => name.layer === CENSUS_LAYERS.labels).map(([, name]) => name.id)),
     };
-    const cityIds = [CENSUS_LAYERS.dots, CENSUS_LAYERS.badges, CENSUS_LAYERS.labels].filter(has);
+    const cityIds = Object.values(CENSUS_LAYERS).filter(has);
     const census = markerCensus(
       cityIds.length === 0 ? [] : m.queryRenderedFeatures(undefined, { layers: cityIds }),
-      anchorOf, view, pillBoxes, host.scale(), names,
+      anchorOf, view, pillBoxes, host.scale(), names, host.bikePresentation?.(),
     );
     const crossed = new Set<string>();
     if (crossable.length > 0) {

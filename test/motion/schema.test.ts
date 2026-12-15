@@ -82,7 +82,7 @@ it('places both real directions of 8 and 35 continuously beyond Zapruđe, includ
   const net = decodeNetwork(read('zet-network.json')), schema = decodeSchema(read('zet-schema.json'));
   const placer = createSchemaPlacer(schema, net);
   const southern = ['Zapruđe', 'Ukrajinska', 'Murati', 'Kamenarka'];
-  for (const route of ['8', '35']) {
+  for (const [route, laneX] of [['8', 702.5], ['35', 709]] as const) {
     const line = schema.lines.find(l => l.route === route);
     expect(line, route).toBeDefined();
     const seen = new Set<number>();
@@ -100,6 +100,7 @@ it('places both real directions of 8 and 35 continuously beyond Zapruđe, includ
       for (const stop of stops) {
         const circle = pointAt(line!, stop.u);
         expect(placer.place(idx, stop.s), `${path.id}: ${stop.name}`).toMatchObject(circle);
+        expect(circle.x, `${path.id}: ${stop.name}`).toBeCloseTo(laneX, 2);
       }
       for (let k = 1; k < stops.length; k++) {
         const a = stops[k - 1], b = stops[k];
@@ -107,8 +108,8 @@ it('places both real directions of 8 and 35 continuously beyond Zapruđe, includ
         const points = [.01, .25, .5, .75, .99].map(t => placer.place(idx, a.s + (b.s - a.s) * t));
         for (const p of points) {
           expect(p, path.id).not.toBeNull();
-          expect(p).toMatchObject({ line: route, chord: false, sign: b.u > a.u ? 1 : -1 });
-          expect(p!.track).toBeDefined();
+          expect(p).toMatchObject({ line: route, chord: false, sign: b.u > a.u ? 1 : -1, track: { x: 0, y: 1 } });
+          expect(p!.x, path.id).toBeCloseTo(laneX, 2);
         }
         for (let j = 1; j < points.length; j++) {
           expect(Math.hypot(points[j]!.x - points[j - 1]!.x, points[j]!.y - points[j - 1]!.y), path.id).toBeGreaterThan(0);

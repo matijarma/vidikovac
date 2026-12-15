@@ -3,6 +3,13 @@ import type {CatalogueManifest,CityLive,Place} from '../shared/city/types';
 import {emptyCatalogue} from '../shared/city/types';
 import type {ModuleSnapshot} from '../worker/feed/schema';
 import {FIXTURE_NOW} from '../test/feed/fixture-contexts';
+
+/** Successful empty vector tiles keep overlay-only tests independent of R2 and live tiles. */
+export async function installEmptyBasemap(page: Page): Promise<void> {
+  await page.route('**/maps/zagreb-v1/**', route => route.fulfill({
+    status: 200, contentType: 'application/vnd.mapbox-vector-tile', body: Buffer.alloc(0),
+  }));
+}
 import type {DepartureBoard} from '../shared/city/types';
 import type {LastRunFile} from './departures-fixture';
 export const CITY_VENUE:Place={id:'culture-browser',category:'culture',name:'Gradsko dramsko kazalište Gavella',lon:15.972,lat:45.814,sourceId:'culture',sourceRecord:'browser',website:'https://www.gavella.hr/'};

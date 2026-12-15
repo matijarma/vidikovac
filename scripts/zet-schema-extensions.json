@@ -6,18 +6,19 @@
     "https://www.zet.hr/UserDocsImages/Tramvajske%20linije%20-%20vozni%20red/8%20od%2010%2012%2026.pdf?vel=133286",
     "https://www.zet.hr/UserDocsImages/Tramvajske%20linije%20-%20vozni%20red/35.pdf?vel=127996"
   ],
-  "note": "Authored page-space supplement, not geometry extracted from the historical SVG and not geographic coordinates. Service and stop order are verified by the ZET opening announcement and timetables effective 10 December 2026. Line 8 keeps every original vertex through its Zapruđe endpoint. Line 35 follows the existing Kvaternikov/Šubićeva/Držićeva corridor in a separate western slot, then shares the new Sarajevska corridor with 8 at 6.5 page-unit spacing. Existing stop heights are reused; new stop spacing and the south-east bend are diagram layout choices. Between the Borovje and Most mladosti stop rows, line 35 crosses at page y=654 into the outside eastern lane (x=691.5); its own Most mladosti anchor is on that eastern vertical at y=679.12. The crossover clears the nearby nonowned stop rings and label rows. It then passes east of Zapruđe and joins the new corridor 6.5 units east of line 8 (x=748.25). This keeps its entire stroke outside the existing Zapruđe terminal cluster: the screen-minimum disc at whole-map fit, and the name plus opaque line-14 chip at readable and kiosk scales. No original line-8 vertices or existing SVG terminal anchors move. Hrelić is destination branding; Kamenarka remains the canonical stop. Green 8 and night-blue 35 retain the original artwork palette. Future service changes must review this supplement against the normalized feed, not silently exclude routes or stops.",
+  "note": "Authored page-space supplement, not geometry extracted from the historical SVG and not geographic coordinates. Service and stop order are verified by the ZET opening announcement and timetables effective 10 December 2026. Line 35 stays in the rightmost lane (x=709) from Kvaternikov trg to Kamenarka, threading between the transverse Šubićeva and Držićeva rings. Line 8 retains the original geometry through Most mladosti. Only its last approach is replaced, from y=685.5 to its relocated Zapruđe through-stop (x=702.5); both lines then run straight south, 6.5 page units apart. Stop rows stay in place. Zapruđe retains its existing canonical label, terminal disc and line-14 chip. Hrelić is destination branding; Kamenarka remains the canonical stop. Green 8 and night-blue 35 retain the original artwork palette. Future service changes must review this supplement against the normalized feed, not silently exclude routes or stops.",
   "box": [1190.5512, 970],
   "routes": [
     {
       "route": "8",
       "kind": "extend",
-      "pts": [[671.75, 702.75], [671.75, 716], [741.75, 786], [741.75, 900]],
+      "replaceTail": { "endpoint": [671.75, 702.75], "stop": "Zapruđe" },
+      "pts": [[671.75, 685.5], [702.5, 702.75], [702.5, 900]],
       "stops": [
-        { "name": "Zapruđe", "point": [671.75, 702.75] },
-        { "name": "Ukrajinska", "point": [741.75, 818] },
-        { "name": "Murati", "point": [741.75, 860] },
-        { "name": "Kamenarka", "point": [741.75, 900] }
+        { "name": "Zapruđe", "point": [702.5, 702.75] },
+        { "name": "Ukrajinska", "point": [702.5, 818] },
+        { "name": "Murati", "point": [702.5, 860] },
+        { "name": "Kamenarka", "point": [702.5, 900] }
       ]
     },
     {
@@ -26,22 +27,22 @@
       "night": true,
       "colour": "#2f2483",
       "width": 2.38,
-      "pts": [[671.9, 263.17], [671.9, 375], [652.2, 394.7], [652.2, 654], [691.5, 654], [691.5, 716], [748.25, 772.75], [748.25, 900]],
+      "pts": [[709, 263.17], [709, 900]],
       "stops": [
-        { "name": "Kvaternikov trg", "point": [671.9, 263.17] },
-        { "name": "Tržnica Kvatrić", "point": [671.9, 287.95] },
-        { "name": "Šubićeva", "point": [671.9, 328.19] },
-        { "name": "Trg P. Krešimira", "point": [652.2, 400.56] },
-        { "name": "Autobusni kol.", "point": [652.2, 452.43] },
-        { "name": "Držićeva", "point": [652.2, 547.12] },
-        { "name": "Držićeva-petlja", "point": [652.2, 562] },
-        { "name": "Folnegovićevo", "point": [652.2, 603.59] },
-        { "name": "Borovje", "point": [652.2, 636.08] },
-        { "name": "Most mladosti", "point": [691.5, 679.12] },
-        { "name": "Zapruđe", "point": [691.5, 702.75] },
-        { "name": "Ukrajinska", "point": [748.25, 818] },
-        { "name": "Murati", "point": [748.25, 860] },
-        { "name": "Kamenarka", "point": [748.25, 900] }
+        { "name": "Kvaternikov trg", "point": [709, 263.17] },
+        { "name": "Tržnica Kvatrić", "point": [709, 287.95] },
+        { "name": "Šubićeva", "point": [709, 328.19] },
+        { "name": "Trg P. Krešimira", "point": [709, 400.56] },
+        { "name": "Autobusni kol.", "point": [709, 452.43] },
+        { "name": "Držićeva", "point": [709, 547.12] },
+        { "name": "Držićeva-petlja", "point": [709, 562] },
+        { "name": "Folnegovićevo", "point": [709, 603.59] },
+        { "name": "Borovje", "point": [709, 636.08] },
+        { "name": "Most mladosti", "point": [709, 679.12] },
+        { "name": "Zapruđe", "point": [709, 702.75] },
+        { "name": "Ukrajinska", "point": [709, 818] },
+        { "name": "Murati", "point": [709, 860] },
+        { "name": "Kamenarka", "point": [709, 900] }
       ]
     }
   ],

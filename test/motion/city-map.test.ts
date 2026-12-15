@@ -1110,6 +1110,25 @@ describe('the marker census of the city layers', () => {
   };
   const OPEN = { width: 0, height: 0 };
 
+  it('censuses live compact dots and then the availability discs across the exact zoom boundary', async () => {
+    const { map, container, handle } = await harness({ lib: cityLib, points: [], extra: { zoom: 13.999, zoomBikeDetails: true } });
+    const dots = [
+      dot('bajs-a', bike('4', false)), dot('bajs-b', bike('0', true)), dot('bajs-c', bike('', true)),
+      dot('bajs-d', bike('8', false, { far: true })),
+    ].map((f) => ({ ...f, layer: { id: 'city-bike-dots' } }));
+    map.rendered = dots;
+    map.fire('idle');
+    expect(container.dataset.bajs).toBe('counted:0;zero:0;blank:0;far:4');
+    expect(container.dataset.unlabelled).toBe('0');
+    expect(container.dataset.markers).toBe('4');
+    map.zoom = 14; // same rounded data-zoom, different presentation
+    map.rendered = [...dots, badge('bajs-a', '4')];
+    map.fire('idle');
+    expect(container.dataset.bajs).toBe('counted:1;zero:1;blank:1;far:1');
+    expect(container.dataset.unlabelled).toBe('0');
+    handle.destroy();
+  });
+
   it('names the three city layers city-layers.ts draws, and half the size of the count inside a disc', () => {
     expect(cityPlaces.CITY_LAYERS).toEqual(expect.arrayContaining(Object.values(CENSUS_LAYERS)));
     expect(CENSUS_COUNT_HALF_PX * 2).toBe(cityPlaces.BIKE_COUNT_PX);
@@ -1588,6 +1607,36 @@ describe('without WebGL, following, the kiosk view and an outage', () => {
     expect(map.cameraCalls.slice(before).some((c) => c.kind === 'fitBounds' || c.kind === 'easeTo')).toBe(true);
   });
 
+  it('keeps route isolation and follow on camera-only setView and honors explicit clears', async () => {
+    const route = { kind: 'route', id: '6' } as const;
+    const { map, handle } = await harness({ lib: cityLib, loadNetwork: async () => NET,
+      extra: { lineFocus: true, selection: route, follow: true } });
+    const camera = { center: [15.96, 45.79] as [number, number], zoom: 13, frame: true };
+    handle.setView!(camera);
+    expect(handle.selection!()).toEqual(route);
+    expect(handle.following!()).toBe(true);
+    expect(map.layout['city-place-dots']?.visibility ?? (map.getLayer('city-place-dots') as basemap.StyleLayerLike).layout?.visibility).toBe('none');
+    handle.setView!({ ...camera, follow: false });
+    expect(handle.selection!()).toEqual(route);
+    expect(handle.following!()).toBeNull();
+    handle.setView!({ selection: null, selectedRoute: '6' });
+    expect(handle.selection!()).toBeNull();
+    handle.setView!({ selectedRoute: '6' });
+    expect(handle.selection!()).toEqual(route);
+    handle.setView!({ selectedRoute: null, selectedStop: null });
+    expect(handle.selection!()).toBeNull();
+  });
+
+  it('keeps a vehicle follow when a camera-only setView restores presentation', async () => {
+    const { handle } = await harness();
+    handle.follow!(A.id);
+    handle.setView!({ center: [A.lon, A.lat], zoom: 15 });
+    expect(handle.selection!()).toEqual({ kind: 'vehicle', id: A.id });
+    expect(handle.following!()).toBe(A.id);
+    handle.setView!({ selection: null });
+    expect(handle.following!()).toBeNull();
+  });
+
   it('a stale copy keeps the motion going (R-TE5); only a down feed stops it, and live again the motion resumes', async () => {
     const { handle, frame, pending, container } = await harness();
     handle.update([B], [CLOSURE]);
@@ -1697,7 +1746,7 @@ describe('selection and status', () => {
     const original = m.layers.find((layer) => layer.id === id)?.layout as { visibility?: string } | undefined;
     return (change && Object.hasOwn(change, 'visibility') ? change.visibility : original?.visibility) ?? 'visible';
   };
-  const cityMarksVisible = (m: FakeMap) => cityPlaces.CITY_LAYERS.filter((id) => layoutOf(m, id) !== 'none');
+  const cityMarksVisible = (m: FakeMap) => cityPlaces.CITY_LAYERS.filter((id) => m.getLayer(id) && layoutOf(m, id) !== 'none');
 
   it('draws the explicit origin independently of route isolation and never starts an isolated GPS control', async () => {
     const GeolocateControl = vi.fn();
@@ -1788,6 +1837,46 @@ describe('selection and status', () => {
     expect(layoutOf(map, 'pois')).toBe('visible');
   });
 
+  it('does not mutate a lit route or its follow when the host disallows pointer clears', async () => {
+    const fadeFrames: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => fadeFrames.push(cb));
+    try {
+      const route = { kind: 'route', id: '6' } as const;
+      let canClear = false;
+      const { map, handle, selections } = await harness({ lib: cityLib, loadNetwork: async () => NET,
+        extra: { lineFocus: true, canClearSelection: () => canClear } });
+      handle.select!(route);
+      handle.follow!(true);
+      for (const cb of fadeFrames.splice(0)) cb(T0);
+      expect(map.paint['network-selected']?.['line-opacity']).toBe(1);
+      const paint = vi.spyOn(map, 'setPaintProperty'), layout = vi.spyOn(map, 'setLayoutProperty'), filter = vi.spyOn(map, 'setFilter');
+      const point = { x: 300, y: 300 };
+      map.fire('click', { point });
+      expect(handle.selection!()).toEqual(route);
+      expect(handle.following!()).toBe(true);
+      expect(selections).toEqual([]);
+      expect(paint).not.toHaveBeenCalled();
+      expect(layout).not.toHaveBeenCalled();
+      expect(filter).not.toHaveBeenCalled();
+      expect(fadeFrames).toHaveLength(0);
+
+      handle.select!(null);
+      expect(handle.selection!()).toBeNull();
+      expect(handle.following!()).toBeNull();
+      map.rendered = [{ layer: { id: overlays.LAYERS.vehicleDots }, properties: { id: A.id } }];
+      map.fire('click', { point });
+      expect(selections).toEqual([{ kind: 'vehicle', id: A.id }]);
+      canClear = true;
+      map.rendered = [];
+      map.fire('click', { point });
+      expect(selections.at(-1)).toBeNull();
+      expect(handle.selection!()).toBeNull();
+      handle.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('finishes a lit route fade interrupted by a style rebuild', async () => {
     const fades: FrameRequestCallback[] = [];
     vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => fades.push(cb));
@@ -1821,6 +1910,123 @@ describe('selection and status', () => {
     handle.setLineFocus!(false);
     map.fire('click', { point });
     expect(selections.at(-1)).toEqual({ kind: 'place', id: 'bajs-1' });
+  });
+
+  it('picks an unlabelled rail bead ahead of a nearby compact bike dot in the phone hit box', async () => {
+    const rail: MapPoint = { ...bikeAtTram, id: 'rail', title: 'Glavni kolodvor', props: { category: 'rail', badge: '' } };
+    const x = { [rail.id]: 300, [bikeAtTram.id]: 310 };
+    class StackedHitsMap extends FakeMap {
+      override queryRenderedFeatures(geometry: unknown, options?: { layers?: string[] }) {
+        const at = (id: string) => this.layers.findIndex((layer) => layer.id === id);
+        const hits = super.queryRenderedFeatures(geometry, options);
+        if (!Array.isArray(geometry)) return hits;
+        const [[left], [right]] = geometry as [[number, number], [number, number]];
+        return hits.filter((hit) => {
+          const center = x[String(hit.properties.id)];
+          return center !== undefined && center >= left && center <= right;
+        }).sort((a, b) => at(b.layer.id) - at(a.layer.id)); // MapLibre returns topmost first
+      }
+    }
+    const { map, handle, selections } = await harness({ lib: { ...cityLib, Map: StackedHitsMap }, points: [bikeAtTram, rail],
+      extra: { zoom: 13.1, zoomBikeDetails: true, hitTolerancePx: 22 } });
+    map.rendered = [
+      { layer: { id: 'city-bike-dots' }, properties: { id: bikeAtTram.id } },
+      { layer: { id: 'city-place-dots' }, properties: { id: rail.id } },
+    ];
+    map.fire('click', { point: { x: 300, y: 300 } });
+    expect(selections.at(-1)).toEqual({ kind: 'place', id: rail.id });
+    map.fire('click', { point: { x: 327, y: 300 } });
+    expect(selections.at(-1)).toEqual({ kind: 'place', id: bikeAtTram.id });
+    const order = map.layers.map((layer) => layer.id);
+    expect(order.indexOf('city-path-lines')).toBeLessThan(order.indexOf('city-bike-dots'));
+    handle.destroy();
+  });
+
+  it('expands all live bike markers after hitting a compact dot and releases expansion for non-bike selections', async () => {
+    const otherBike = { ...bikeAtTram, id: 'bajs-2', title: 'BAJS Cvjetni' };
+    const { map, handle, selections } = await harness({ lib: cityLib, points: [bikeAtTram, otherBike, venue],
+      extra: { center: [bikeAtTram.lon, bikeAtTram.lat], zoom: 13.1, zoomBikeDetails: true } });
+    const badge = (p: MapPoint) => evaluateExpression(map.layout['city-place-badges']?.['text-field']
+      ?? (map.getLayer('city-place-badges') as basemap.StyleLayerLike).layout?.['text-field'], p.props!, map.zoom);
+    const name = (p: MapPoint) => evaluateExpression(map.layout['city-place-labels']?.['text-field']
+      ?? (map.getLayer('city-place-labels') as basemap.StyleLayerLike).layout?.['text-field'], { ...p.props, title: p.title }, map.zoom);
+    expect(badge(otherBike)).toBe('');
+    expect(name(otherBike)).toBe('');
+    const citySource = map.getSource('city-places')!;
+    map.rendered = [{ layer: { id: 'city-bike-dots' }, properties: { id: bikeAtTram.id, ...bikeAtTram.props } }];
+    map.fire('click', { point: { x: 300, y: 300 } });
+    const bikeSelection = { kind: 'place', id: bikeAtTram.id } as const;
+    expect(selections.at(-1)).toEqual(bikeSelection);
+    expect(badge(otherBike)).toBe('7');
+    expect(name(otherBike)).toBe('BAJS Cvjetni');
+    handle.setView!({ center: [bikeAtTram.lon, bikeAtTram.lat], zoom: 13.1 });
+    expect(handle.selection!()).toEqual(bikeSelection);
+    expect(badge(otherBike)).toBe('7');
+    expect(citySource.calls).toHaveLength(0);
+    handle.select!(null);
+    expect(badge(otherBike)).toBe('');
+    for (const selection of [{ kind: 'place', id: venue.id }, { kind: 'place', id: 'bajs-missing' }, { kind: 'vehicle', id: A.id }] as const) {
+      handle.select!(bikeSelection);
+      handle.select!(selection);
+      expect(badge(otherBike)).toBe('');
+      expect(name(otherBike)).toBe('');
+    }
+    handle.select!(bikeSelection);
+    handle.update([otherBike, venue], []);
+    expect(badge(otherBike)).toBe('');
+    handle.update([bikeAtTram, otherBike, venue], []);
+    expect(badge(otherBike)).toBe('7');
+    handle.destroy();
+  });
+
+  it('restores live bike expansion and latest availability after style loss', async () => {
+    const { map, handle } = await harness({ lib: cityLib, points: [bikeAtTram],
+      extra: { center: [bikeAtTram.lon, bikeAtTram.lat], zoom: 13.1, zoomBikeDetails: true, theme: 'light' } });
+    const layerCount = map.layers.length;
+    const positive = { ...bikeAtTram, id: 'bajs-fresh', props: { category: 'bikes', badge: '4' } };
+    const unknown = { ...bikeAtTram, props: { category: 'bikes', badge: '', spent: true } };
+    const selection = { kind: 'place', id: bikeAtTram.id } as const;
+    const source = map.getSource('city-places')!;
+    map.fire('webglcontextlost');
+    handle.update([unknown, positive], []);
+    handle.select!(selection);
+    handle.setTheme!('dark');
+    handle.setView!({ center: [bikeAtTram.lon, bikeAtTram.lat], zoom: 13.1 });
+    expect(source.calls).toHaveLength(0);
+    map.fire('webglcontextrestored');
+    map.fire('style.load');
+    expect(map.layers).toHaveLength(layerCount);
+    expect(handle.selection!()).toEqual(selection);
+    expect(filterOf(map, 'city-place-selection')).toEqual(['==', ['get', 'id'], bikeAtTram.id]);
+    const props = (source.calls.at(-1) as FC).features.map((f) => f.properties);
+    const badge = (p: Record<string, unknown>) => evaluateExpression(map.layout['city-place-badges']?.['text-field'], p, map.zoom);
+    const fill = (p: Record<string, unknown>) => evaluateExpression(map.paint['city-bike-dots']?.['circle-color'], p, map.zoom);
+    expect(props.map(badge)).toEqual(['', '4']);
+    expect(props.map(fill)).toEqual([basemap.OVERLAY_DARK.bikeSpent, basemap.OVERLAY_DARK.bikeDisc]);
+    handle.destroy();
+  });
+
+  it('does not displace pills for compact bike dots, then does so for expanded counts', async () => {
+    class ProjectedMap extends FakeMap {
+      unproject({ x, y }: { x: number; y: number }) { return { lng: 15.9 + x / this.pxPerDegree, lat: 45.9 - y / this.pxPerDegree }; }
+    }
+    const { handle, map, frame, vehicles } = await harness({ lib: { ...cityLib, Map: ProjectedMap },
+      points: [A, bikeAtTram], extra: { zoom: 13.999, center: [A.lon, A.lat], zoomBikeDetails: true } });
+    const moved = (data: unknown) => Number((data as FC).features.find((f) => f.properties.id === A.id)?.properties.moved ?? 0);
+    expect(moved(vehicles().data)).toBe(0);
+    frame();
+    handle.pause();
+    handle.select!({ kind: 'place', id: bikeAtTram.id });
+    frame();
+    expect(moved(vehicles().calls.at(-1))).toBeGreaterThan(0);
+    handle.select!(null);
+    frame();
+    expect(moved(vehicles().calls.at(-1))).toBe(0);
+    map.zoom = 14;
+    map.fire('move');
+    frame();
+    expect(moved(vehicles().calls.at(-1))).toBeGreaterThan(0);
+    handle.destroy();
   });
 
   it('repositions stationary vehicle pills when counted city obstacles are hidden and restored', async () => {

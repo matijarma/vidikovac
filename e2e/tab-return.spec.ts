@@ -23,8 +23,8 @@ import { decodeNetwork } from '../shared/motion/network';
 import { decodeSchema, matchSchemaPath } from '../shared/motion/schema';
 import { FIXTURE_NOW } from '../test/feed/fixture-contexts';
 import type { ModuleSnapshot } from '../worker/feed/schema';
-import { installCityFixture, WALL_BIKES } from './city-fixtures';
-import { experienceSnapshots, FIXTURE_DASHBOARD, installExperienceFixture } from './experience-fixtures';
+import { installCityFixture, installEmptyBasemap, WALL_BIKES } from './city-fixtures';
+import { appReady, experienceSnapshots, FIXTURE_DASHBOARD, installExperienceFixture } from './experience-fixtures';
 
 const root = resolve(import.meta.dirname, '..');
 const net = decodeNetwork(JSON.parse(readFileSync(resolve(root, 'app/public/data/zet-network.json'), 'utf8')));
@@ -119,6 +119,39 @@ function pageHooks(): void {
 const MAP = '[data-testid=map-canvas]';
 /** What the fixture's three stations say when their counts are known: 4 bikes, none, not renting. */
 const HEALTHY_BAJS = 'counted:1;zero:1;blank:1;far:0';
+const COMPACT_BAJS = 'counted:0;zero:0;blank:0;far:3';
+
+async function zoomPastBikeDetail(page: Page, expanded: boolean): Promise<void> {
+  const map = page.locator(MAP);
+  const side = async () => Number(await map.getAttribute('data-zoom')) >= 14;
+  for (let i = 0; i < 5 && await side() !== expanded; i++) {
+    const before = Number(await map.getAttribute('data-zoom'));
+    await map.locator(expanded ? '.maplibregl-ctrl-zoom-in' : '.maplibregl-ctrl-zoom-out').click();
+    await expect.poll(async () => Math.abs(Number(await map.getAttribute('data-zoom')) - before))
+      .toBeGreaterThan(0.8);
+  }
+  await expect.poll(side).toBe(expanded);
+}
+
+/** Sample actual WebGL output via a browser screenshot, not just a layer census. */
+async function paintedBikePixels(page: Page, colour: [number, number, number]): Promise<number> {
+  const shot = await page.locator(`${MAP} .maplibregl-canvas`).screenshot();
+  return page.evaluate(async ({ encoded, colour: [r, g, b] }) => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${encoded}`;
+    await image.decode();
+    const canvas = new OffscreenCanvas(image.width, image.height);
+    const ctx = canvas.getContext('2d')!;
+    ctx.drawImage(image, 0, 0);
+    const { data } = ctx.getImageData(0, 0, image.width, image.height);
+    let pixels = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      if (Math.abs(data[i]! - r) <= 2 && Math.abs(data[i + 1]! - g) <= 2 && Math.abs(data[i + 2]! - b) <= 2) pixels++;
+    }
+    return pixels;
+  }, { encoded: shot.toString('base64'), colour });
+}
+
 /** The live stations answer this late, so the return's request is visibly on its way while the page repaints. */
 const LIVE_LATENCY_MS = 1_500;
 /** The owner's "true position": a mark this close to its tram is where the tram is (a pill is ~40 m across here). */
@@ -233,13 +266,16 @@ for (const mode of ['background', 'frozen'] as const) {
           bikes: WALL_BIKES.map((bike) => ({ ...bike, observedAt: at })),
         } });
       });
-      // The basemap's tiles are an empty bucket under wrangler dev: answered "no tile" (e2e/round-f.spec.ts).
-      await page.route('**/maps/zagreb-v1/**', (route) => route.fulfill({ status: 404, body: '' }));
+      await installEmptyBasemap(page);
       await page.clock.resume();
       await page.goto(FIXTURE_DASHBOARD);
       await clock.sync();
       await page.locator('.ki-tab[data-layer=u-pokretu]:visible').first().click();
       await expect(page.locator(MAP)).toBeVisible();
+      await expect(page.locator(MAP)).toHaveAttribute('data-map-status', 'ready', { timeout: 30_000 });
+      // Preserve the existing return test's purpose: count freshness in the
+      // detailed tier, not whether intact counts are hidden at wide zoom.
+      await zoomPastBikeDetail(page, true);
       await expect.poll(async () => (await read(page)).errors.every((e) => e !== null && e <= AT_TRAM_M), { timeout: 45_000, message: 'the three trams are drawn at their places before the page leaves' }).toBe(true);
       await expect.poll(() => page.locator(MAP).getAttribute('data-bajs'), { timeout: 45_000 }).toBe(HEALTHY_BAJS);
 
@@ -253,3 +289,52 @@ for (const mode of ['background', 'frozen'] as const) {
     }
   });
 }
+
+test('desktop Bajs dots expand on zoom or bike selection and retain their paint after returning', async ({ page }, info) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+  await page.addInitScript(pageHooks);
+  const snapshots = await experienceSnapshots();
+  snapshots['zet-rt'] = scene(T0);
+  const app = await installExperienceFixture(page, snapshots);
+  await installCityFixture(page, T0, { bikes: WALL_BIKES });
+  await installEmptyBasemap(page);
+  await page.goto('/#layer=u-pokretu');
+  await appReady(page);
+  const map = page.locator(MAP);
+  await expect(map).toHaveAttribute('data-map-status', 'ready', { timeout: 30_000 });
+  await zoomPastBikeDetail(page, false);
+  await expect(map).toHaveAttribute('data-bajs', COMPACT_BAJS);
+  await expect.poll(() => paintedBikePixels(page, [23, 143, 127])).toBeGreaterThan(5);
+  await expect.poll(() => paintedBikePixels(page, [11, 107, 94])).toBe(0);
+  await page.screenshot({ path: info.outputPath('bajs-wide-light.png') });
+
+  await zoomPastBikeDetail(page, true);
+  await expect(map).toHaveAttribute('data-bajs', HEALTHY_BAJS);
+  await expect.poll(() => paintedBikePixels(page, [11, 107, 94])).toBeGreaterThan(30);
+  await page.screenshot({ path: info.outputPath('bajs-close-light.png') });
+
+  // Open the detail from the wide view: Back restores that camera rather than
+  // racing a new zoom-out against restoration of the formerly close view.
+  await zoomPastBikeDetail(page, false);
+  await expect(map).toHaveAttribute('data-bajs', COMPACT_BAJS);
+  await page.getByTestId('transport-search').fill('BAJS Trg');
+  await page.locator('[data-action=select-place][data-id=bajs-test-bike]').click();
+  const detail = page.getByTestId('city-detail');
+  await expect(detail).toContainText('BAJS Trg');
+  await zoomPastBikeDetail(page, false);
+  await expect(map).toHaveAttribute('data-bajs', HEALTHY_BAJS);
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await expect(page.locator('html')).toHaveAttribute('data-theme-resolved', 'dark');
+  await away(page, pageClock(page), 'frozen', 10_000);
+  await expect(detail).toContainText('BAJS Trg');
+  await expect(detail.locator('.city-bike-count')).toHaveText(['4', '0']);
+  await expect(map).toHaveAttribute('data-bajs', HEALTHY_BAJS);
+  await expect.poll(() => paintedBikePixels(page, [11, 107, 94])).toBeGreaterThan(30);
+  await page.screenshot({ path: info.outputPath('bajs-selected-dark.png') });
+  await page.getByTestId('transport-detail').locator('[data-action=clear-selection]').click();
+  await expect(detail).toHaveCount(0);
+  await zoomPastBikeDetail(page, false);
+  await expect(map).toHaveAttribute('data-bajs', COMPACT_BAJS);
+  expect(app.forbidden).toEqual([]);
+});

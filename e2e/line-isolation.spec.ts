@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { experienceSnapshots, installExperienceFixture, appReady } from './experience-fixtures';
-import { installCityFixture, cityEvents, WALL_BIKES } from './city-fixtures';
+import { installCityFixture, installEmptyBasemap, cityEvents, WALL_BIKES } from './city-fixtures';
 import { FIXTURE_NOW } from '../test/feed/fixture-contexts';
 
 async function peek(page: Page, phone: boolean): Promise<void> {
@@ -18,7 +18,7 @@ async function toggleFocus(page: Page, phone: boolean, on: boolean): Promise<voi
 }
 async function bikeCount(page: Page): Promise<number> {
   const census = await page.getByTestId('map-canvas').getAttribute('data-bajs') ?? '';
-  return [...census.matchAll(/(?:counted|zero|blank):(\d+)/g)].reduce((sum, match) => sum + Number(match[1]), 0);
+  return [...census.matchAll(/(?:counted|zero|blank|far):(\d+)/g)].reduce((sum, match) => sum + Number(match[1]), 0);
 }
 async function capture(page: Page, name: string): Promise<void> {
   await page.screenshot({ path: test.info().outputPath(`${name}.png`), animations: 'disabled' });
@@ -40,7 +40,8 @@ for (const width of [390, 1440]) for (const route of ['6', '150']) {
     cityEvents(snapshots.dogadanja);
     const app = await installExperienceFixture(page, snapshots);
     await installCityFixture(page, FIXTURE_NOW.getTime(), { bikes: WALL_BIKES });
-    // Real immutable tiles come through the local acceptance gateway. No 404 substitute here.
+    // Isolation belongs to rendered overlays, not the availability of a remote basemap.
+    await installEmptyBasemap(page);
     await page.goto('/#layer=u-pokretu');
     await appReady(page);
     const map = page.getByTestId('map-canvas');
@@ -62,6 +63,14 @@ for (const width of [390, 1440]) for (const route of ['6', '150']) {
     await expect(map).toHaveAttribute('data-origin-mode', 'fixed');
     await expect(map).toHaveAttribute('data-markers', '0');
     await capture(page, 'isolated-light');
+
+    if (!phone) {
+      // With route focus there are no live marks or city places to pick at this
+      // empty edge of the map. The history-backed route detail stays open.
+      await map.locator('.maplibregl-canvas').click({ position: { x: 28, y: 28 } });
+      await expect(page.getByTestId('route-title')).toContainText(route);
+      await expect.poll(() => bikeCount(page)).toBe(0);
+    }
 
     await page.emulateMedia({ colorScheme: 'dark' });
     await expect(page.locator('html')).toHaveAttribute('data-theme-resolved', 'dark');

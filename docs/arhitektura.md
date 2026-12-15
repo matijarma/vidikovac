@@ -314,17 +314,16 @@ koje nacrt ima, a ugrađena mreža nema, ostaju kao kontekst.
 `scripts/zet-schema-extensions.json` nosi provjerene izvore i datum početka
 prometa, autorske točke u koordinatama stranice, kružiće/sidra po liniji te
 kanonske nazive i prikazne oznake. Geometrija nije preuzeta iz ZET-ova PDF-a:
-redoslijed stajališta provjeren je službenim voznim redovima, a razmaci i zavoj
-prema jugoistoku su odluke shematskog rasporeda. Linija 8 zadržava sve izvorne
-vrhove od Mihaljevca do stvarnog spoja na Zapruđu, zatim ide preko Ukrajinske
-i Murata do Kamenarke. Zapruđe za 8 postaje međustanica, ali ostaje okretište
-drugih linija. Zaseban plavi potez 35 polazi s Kvaternikova trga preko Tržnice
-Kvatrić, Šubićeve, Trga Petra Krešimira IV., Autobusnog kolodvora, Držićeve i
-Držićeve-petlje, Folnegovićeva, Borovja i Mosta mladosti do istog novog koridora;
-ne kopira sjeverni krak linije 8. Na novom koridoru potezi i vlastiti kružići
-razmaknuti su 6,5 jedinica. Kanonski ključ ostaje `Kamenarka`, oznaka je
-`Kamenarka/Hrelić`; zasebno stajalište „Hrelić” ne postoji. Visina stranice
-povećana je na 970 jedinica kako završna oznaka i brojevi 8/35 imaju mjesta.
+redoslijed stajališta provjeren je službenim voznim redovima, a raspored poteza
+odluka je sheme. Linija 35 od Kvaternikova trga do Kamenarke ostaje skroz desno
+na x=709, između poprečnih kružića kod Šubićeve i Držićeve. Svih 14 stajališta
+zadržava prijašnje redoslijed i visine. Linija 8 zadržava izvorni potez kroz
+Most mladosti, a mijenja samo kratak prilaz prije Zapruđa: od y=685,5 prelazi
+na x=702,5 kod vlastitog kružića na y=702,75. Od Zapruđa preko Ukrajinske i
+Murata do Kamenarke oba poteza idu ravno prema jugu, na razmaku od 6,5 jedinica.
+Zapruđe ostaje okretište linije 14 na izvornom mjestu. Kanonski ključ ostaje
+`Kamenarka`, oznaka je `Kamenarka/Hrelić`; zasebno stajalište „Hrelić” ne postoji.
+Visina stranice od 970 jedinica ostavlja mjesta završnoj oznaci i brojevima 8/35.
 Postojeći renderer izvodi brojeve okretišta iz prvog/zadnjeg stajališta linije.
 
 Dopuna se spaja prije projekcije stajališta i provjere staza. Izvorni potezi
@@ -337,17 +336,15 @@ redoslijed kanonskih naziva prema stvarno posluženim stajalištima svake
 nepetljaste staze normaliziranog feeda, u oba smjera. Zamjena dvaju naziva na
 inače rastućim sidrima ruši gradnju. Ta provjera ne mijenja valjane kružne staze
 izvornog SVG-a niti geometrijske asocijacije perona na spremišnom prilazu.
-Između redova stajališta Borovje i Most mladosti linija 35 prelazi na y=654
-u vanjski istočni potez (x=691,5); vlastiti kružić Mosta mladosti nalazi se na
-toj istočnoj okomici, na y=679,12. Prijelaz ne prolazi kroz susjedne kružiće
-niti njihove redove naziva. Zatim prati novi koridor 6,5 jedinica istočno od
-nepromijenjene linije 8 (x=748,25). Time zaobilazi cijeli postojeći terminalni
-skup na Zapruđu, ne samo središte kružića: minimalni zaslonski disk u kadru
-cijele mreže te naziv i neprozirni čip linije 14 pri čitljivim i kiosk skalama.
-Regresije mjere stvarne operacije postojećeg renderera bez preglednika.
-Kružići dopune vezani su uz vlastitu liniju,
-ne šire toleranciju pridruživanja susjednim potezima. Granice ostaju 65 KB
-nekomprimirano / 20 KB gzip; dopunjeni artefakt mjeri 59.354 / 10.879 bajtova.
+Za zamjenu završnog prilaza gradnja prvo dokazuje identitet izvornog poteza,
+zatim provjerava očekivani kraj i rez unutar posljednjeg segmenta. Projekcije
+ranijih stajališta ostaju izvorne; samo se označeno pojavljivanje Zapruđa pri
+kraju zamjenjuje novim sidrom linije 8. Kružići dopune pripadaju samo svojoj
+liniji, bez širenja tolerancije pridruživanja susjednim potezima. Regresije
+bez preglednika provjeravaju stvarno nacrtane kružiće, terminalne diskove i
+neprozirne čipove, uključujući Kvaternikov trg i Zapruđe. Način crtanja imena
+ostaje isti. Granice ostaju 65 KB nekomprimirano / 20 KB gzip; dopunjeni
+artefakt mjeri 59.289 / 10.865 bajtova.
 
 **Smještaj vozila.** Integrator izlaže postojeći indeks staze `Drawn.path` i luk
 `Drawn.s`, poslije vlastitog ograničenja reda vozila. Ni plan, ni brzina, ni

@@ -3,7 +3,8 @@ import { MAP_FONTS } from './basemap';
 import { nameAnchorOffsets, STOP_LABEL_ZOOM, STOP_ZOOM } from './overlays';
 export const CITY_POINTS = 'city-places';
 export const CITY_PATHS = 'city-paths';
-export const CITY_LAYERS = ['city-place-dots','city-place-badges','city-place-labels','city-place-selection','city-path-lines'] as const;
+export const CITY_BIKE_DOTS = 'city-bike-dots';
+export const CITY_LAYERS = ['city-place-dots',CITY_BIKE_DOTS,'city-place-badges','city-place-labels','city-place-selection','city-path-lines'] as const;
 /** The one city-place layer that belongs OVER the vehicles: a selection ring
  *  marks what a person just tapped and a pill passing through must not hide
  *  it. Every other city layer goes under the vehicle marks (city-map.ts). */
@@ -19,16 +20,22 @@ export const BIKE_COUNT_PX = 12;
  *  city/curated.ts) keeps each station a small dot without its number: a
  *  hundred counted discs over the whole town would bury the trams. */
 export const BIKE_FAR_RADIUS_PX = 3;
-/** The radius city-place-dots draws a point with, in CSS px before the symbol scale, when the point carries a
- *  number a reader must be able to see (the badge layer's own rule: no text for a far or an empty station,
- *  none for a blank disc); null for a mark with nothing written on it. The `radius` expression in cityLayers
- *  says the same in MapLibre's words; a vehicle mark steps aside for these (round 2 F6, motion/pills.ts). */
-export function discRadiusPx(props: Readonly<Record<string, unknown>>): number | null {
+/** Karta shows counts and names at this zoom or whenever a BAJS station is selected. */
+export const BIKE_DETAIL_ZOOM = 14;
+/** Undefined leaves the surface's original bike presentation alone. */
+export type BikeDetail = 'zoom' | 'expanded';
+export type BikePresentation = 'compact' | 'expanded';
+export function bikePresentationAt(detail: BikeDetail | undefined, zoom: number): BikePresentation | undefined {
+  return detail === 'zoom' ? (zoom < BIKE_DETAIL_ZOOM ? 'compact' : 'expanded') : detail;
+}
+/** The radius in CSS px before symbol scale of a disc with a badge to keep clear of vehicle pills.
+ *  No obstacle for a compact, far, empty or blank bike mark (cf. cityLayers' badge rule). */
+export function discRadiusPx(props: Readonly<Record<string, unknown>>, bikes?: BikePresentation): number | null {
   const badge = String(props.badge ?? '');
-  const bike = props.category === 'bikes';
-  if (bike && (props.far === true || badge === '0')) return null;
   if (!badge) return null;
-  if (bike) return BIKE_DISC_RADIUS_PX;
+  if (props.category === 'bikes') {
+    return props.far === true || badge === '0' || bikes === 'compact' || (bikes && bikeUnavailable(props)) ? null : BIKE_DISC_RADIUS_PX;
+  }
   const events = Number(props.eventCount ?? 0);
   return events > 0 ? Math.min(18, 11 + Math.sqrt(events)) : 8;
 }
@@ -41,7 +48,11 @@ export function discRadiusPx(props: Readonly<Record<string, unknown>>): number |
  *  nothing to give (no bike, not renting, a source gone quiet). A point from
  *  city/curated.ts says so with `spent` instead; both read in the station's
  *  own grey (OverlayPalette.bikeSpent), which recedes behind the teal. */
-const SPENT_BADGES: readonly string[] = ['0', '—', '?'];
+const SPENT_BADGES: readonly string[] = ['—', '?'];
+export function bikeUnavailable(props: Readonly<Record<string, unknown>>): boolean {
+  const badge = String(props.badge ?? '');
+  return badge !== '0' && (props.spent === true || SPENT_BADGES.includes(badge));
+}
 /** Which of the city places' own names the map draws: 'all'; 'venues', the
  *  framed wall's, where a venue with a programme tonight is named and a BAJS
  *  station or an air station is its disc alone; 'none', the unframed window
@@ -60,7 +71,7 @@ export const PLACE_NAMES_ZOOM = 13;
  *  as something important). A tap still opens the station's board, as a tap
  *  on a stop opens the stop's (city/markup.ts, map-pointer.ts). */
 export const RAIL_CATEGORY = 'rail';
-export function cityLayers(p:OverlayPalette, selected:string|null,scale=1,labels:CityLabels|boolean='all',isolatedRouteId?:string|null):StyleLayerLike[] {
+export function cityLayers(p:OverlayPalette, selected:string|null,scale=1,labels:CityLabels|boolean='all',isolatedRouteId?:string|null,bikeDetail?:BikeDetail):StyleLayerLike[] {
   const mode:CityLabels=labels===true?'all':labels===false?'none':labels;
   const isBike=['==',['get','category'],'bikes'];
   const isRail=['==',['get','category'],RAIL_CATEGORY];
@@ -87,15 +98,36 @@ export function cityLayers(p:OverlayPalette, selected:string|null,scale=1,labels
   const alpha=['interpolate',['linear'],['zoom'],STOP_ZOOM-0.01,['case',isRail,0,1],STOP_ZOOM,['case',isRail,0.5,1],14,1];
   const placeStroke=['case',small,1,2];
   const stroke=['interpolate',['linear'],['zoom'],STOP_ZOOM,['case',isRail,0.8,placeStroke],16,['case',isRail,1.6,placeStroke]];
+  const bikeStep = (compact: unknown, expanded: unknown): unknown =>
+    bikeDetail === 'zoom' ? ['step',['zoom'],compact,BIKE_DETAIL_ZOOM,expanded] : expanded;
+  // A separate live bike layer can step at 14 while the rail bead keeps its continuous interpolation.
+  const bikes: StyleLayerLike[] = bikeDetail ? [{id:CITY_BIKE_DOTS,type:'circle',source:CITY_POINTS,filter:isBike,paint:{
+    'circle-radius':bikeStep(BIKE_FAR_RADIUS_PX*scale,['case',small,BIKE_FAR_RADIUS_PX*scale,BIKE_DISC_RADIUS_PX*scale]),
+    'circle-color':bikeStep(['case',spent,p.bikeSpent,p.bike],color),
+    'circle-stroke-width':bikeStep(1,placeStroke),'circle-stroke-color':p.halo,
+  }}] : [];
+  const badge=['get','badge'];
+  const badgeText=bikeStep(['case',isBike,'',badge],['case',bikeDetail?['any',small,spent]:small,'',badge]);
+  const title=['get','title'];
+  const venueName=['case',notVenueOrRail,'',title];
+  const nonRailName=['case',isRail,'',title];
+  const withBikeName=(other: unknown[], show: boolean): unknown[] =>
+    ['case',isBike,show?['case',far,'',title]:'',other];
+  const expanded=bikeDetail==='expanded';
+  const nameText=bikeDetail ? ['step',['zoom'],withBikeName(venueName,expanded),
+    PLACE_NAMES_ZOOM,withBikeName(nonRailName,expanded),STOP_LABEL_ZOOM,withBikeName(title,expanded),
+    ...(expanded?[]:[BIKE_DETAIL_ZOOM,withBikeName(title,true)])]
+    : ['step',['zoom'],venueName,PLACE_NAMES_ZOOM,nonRailName,STOP_LABEL_ZOOM,title];
   const layers: StyleLayerLike[] = [
     {id:'city-path-lines',type:'line',source:CITY_PATHS,paint:{'line-color':p.bike,'line-width':2*scale,'line-dasharray':[2,2]}},
-    {id:'city-place-dots',type:'circle',source:CITY_POINTS,paint:{
+    ...bikes, // Keep other places above the bike dots in paint and in hit testing.
+    {id:'city-place-dots',type:'circle',source:CITY_POINTS,...(bikeDetail?{filter:['!',isBike]}:{}),paint:{
       'circle-radius':radius,'circle-color':color,'circle-stroke-color':['case',isRail,p.stopStroke,p.halo],
       'circle-stroke-width':stroke,'circle-opacity':alpha,'circle-stroke-opacity':alpha}},
     // A count is never dropped by a collision (text-allow-overlap takes no
     // per-feature value, so it holds for every badge): each disc keeps its number.
     {id:'city-place-badges',type:'symbol',source:CITY_POINTS,layout:{
-      'text-field':['case',small,'',['get','badge']],'text-font':[MAP_FONTS.medium],'text-size':['*',scale,['case',isBike,BIKE_COUNT_PX,12]],'text-allow-overlap':true,
+      'text-field':badgeText,'text-font':[MAP_FONTS.medium],'text-size':['*',scale,['case',isBike,BIKE_COUNT_PX,12]],'text-allow-overlap':true,
       'symbol-sort-key':['get','priority']},paint:{'text-color':['case',spent,p.bikeSpentText,isBike,p.bikeText,p.halo],'text-halo-width':0}},
     // A venue is named at every zoom a surface draws it (the framed wall's
     // Kadar 8 on 1920 is about 12.86, the phone's Karta frames its "U
@@ -109,7 +141,7 @@ export function cityLayers(p:OverlayPalette, selected:string|null,scale=1,labels
     {id:'city-place-labels',type:'symbol',source:CITY_POINTS,
       ...(mode==='venues'?{filter:['!',notVenueOrRail]}:{}),layout:{
       visibility:mode==='none'?'none':'visible',
-      'text-field':mode==='venues'?['get','title']:['step',['zoom'],['case',notVenueOrRail,'',['get','title']],PLACE_NAMES_ZOOM,['case',isRail,'',['get','title']],STOP_LABEL_ZOOM,['get','title']],
+      'text-field':mode==='venues'?title:nameText,
       'text-font':[MAP_FONTS.medium],'text-size':12*scale,
       'text-variable-anchor-offset':nameAnchorOffsets(1.5),'text-justify':'auto',
       'text-max-width':12,'text-optional':true,'symbol-sort-key':['get','priority']},
