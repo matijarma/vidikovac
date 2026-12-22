@@ -231,6 +231,63 @@
 .gs-big { margin: 0; font-size: var(--text-3xl); font-weight: var(--weight-bold); letter-spacing: -0.03em; }
 .gs-plain li { padding-block-end: var(--sp-2); border-block-end: 1px solid var(--tone-stroke); }
 
+/* One ride under one clock: street view, readings, controls, the whole ride below */
+.gs-ride { display: grid; gap: var(--sp-6); min-inline-size: 0; }
+.gs-ride button { font: inherit; font-size: var(--type-control); color: var(--tone-text-primary); background: var(--tone-surface-2); border: 1px solid transparent; border-radius: var(--r-md); min-block-size: var(--target); min-inline-size: var(--target); padding-inline: var(--sp-3); cursor: pointer; }
+.gs-ride button:hover { border-color: var(--tone-action-brand); }
+.gs-ride button[aria-pressed='true'] { background: var(--tone-tint-action); border-color: var(--tone-action-brand); font-weight: var(--weight-bold); }
+.gs-ride-moments { display: flex; gap: var(--sp-2); overflow-x: auto; scroll-snap-type: x proximity; padding-block-end: var(--sp-1); }
+.gs-ride-moments button { flex: 1 0 auto; display: flex; align-items: center; gap: var(--sp-2); min-block-size: var(--target-primary); scroll-snap-align: start; text-align: start; }
+.gs-ride-moments b { color: var(--tone-action-brand); font-variant-numeric: tabular-nums; }
+.gs-ride-stage { display: grid; gap: var(--sp-6); }
+.gs-ride-window { display: grid; gap: var(--sp-3); min-inline-size: 0; }
+.gs-ride-view { display: block; inline-size: 100%; block-size: clamp(17rem, 62vw, 27rem); border-radius: var(--r-md); background: var(--tone-surface-2); }
+.gs-ride-track { fill: none; stroke: var(--tone-stroke-strong); stroke-width: 7; stroke-linejoin: round; stroke-linecap: round; }
+.gs-ride-plan { fill: none; stroke: var(--tone-action-brand); stroke-width: 7; stroke-linejoin: round; stroke-linecap: round; opacity: 0.55; }
+.gs-ride-stop circle { fill: var(--tone-surface-canvas); stroke: var(--tone-text-primary); stroke-width: 2.5; }
+.gs-ride-stop text { fill: var(--tone-text-muted); font-size: 15px; font-weight: 500; paint-order: stroke; stroke: var(--tone-surface-2); stroke-width: 4px; }
+.gs-ride-stop[data-on] circle { fill: var(--tone-action-brand); }
+.gs-ride-stop[data-on] text { fill: var(--tone-text-primary); font-weight: 700; }
+.gs-ride-dot { fill: var(--tone-state-warning); }
+.gs-ride-link { stroke: var(--tone-state-warning); stroke-width: 2.5; stroke-dasharray: 4 3; }
+.gs-ride-tram rect { fill: var(--tone-action-brand); stroke: var(--tone-surface-canvas); stroke-width: 2.5; }
+.gs-ride-tram text { fill: var(--tone-action-brand-fg); font-size: 15px; font-weight: 700; }
+.gs-ride-other rect { fill: var(--tone-surface-canvas); stroke: var(--tone-text-muted); stroke-width: 2.5; }
+.gs-ride-other text { fill: var(--tone-text-primary); font-size: 15px; font-weight: 700; }
+.gs-key li[data-ride]::before { border-radius: 3px; }
+.gs-key li[data-ride='tram']::before, .gs-key li[data-ride='plan']::before { background: var(--tone-action-brand); }
+.gs-key li[data-ride='plan']::before { block-size: 4px; inline-size: 1.25rem; vertical-align: 0.25em; opacity: 0.55; }
+.gs-key li[data-ride='dot']::before { background: var(--tone-state-warning); border-radius: 50%; }
+.gs-key li[data-ride='other']::before { background: var(--tone-surface-canvas); box-shadow: inset 0 0 0 2px var(--tone-text-muted); }
+.gs-ride-side { display: grid; gap: var(--sp-5); align-content: start; }
+.gs-ride-story { min-block-size: 11.5rem; }
+.gs-ride-story h4 { font-size: var(--type-head); margin-block-end: var(--sp-2); }
+.gs-ride-story p { margin: 0; line-height: var(--lh-body); color: var(--tone-text-muted); }
+.gs-ride-side dl { margin: 0; display: grid; }
+.gs-ride-side dl > div { display: flex; justify-content: space-between; gap: var(--sp-3); padding-block: var(--sp-2); border-block-start: 1px solid var(--tone-stroke); }
+.gs-ride-side dt { color: var(--tone-text-muted); font-size: var(--type-control); }
+.gs-ride-side dd { margin: 0; font-weight: var(--weight-bold); font-size: var(--type-control); font-variant-numeric: tabular-nums; text-align: end; }
+.gs-ride-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-3) var(--sp-4); }
+.gs-ride-controls .gs-ride-play { background: var(--tone-action-brand); color: var(--tone-action-brand-fg); font-weight: var(--weight-bold); min-block-size: var(--target-primary); min-inline-size: 9.5rem; }
+.gs-ride-clock { font-weight: var(--weight-bold); font-variant-numeric: tabular-nums; min-inline-size: 3.2rem; }
+.gs-ride-controls input { flex: 1 1 12rem; min-inline-size: 0; block-size: var(--target); accent-color: var(--tone-action-brand); }
+.gs-ride-group { display: flex; gap: var(--sp-1); }
+.gs-ride-whole { margin: 0; display: grid; gap: var(--sp-3); min-inline-size: 0; }
+.gs-ride-whole figcaption { font-weight: var(--weight-bold); font-size: var(--type-control); }
+.gs-ride-plot { display: grid; grid-template-columns: minmax(5.5rem, 9rem) minmax(0, 1fr); gap: var(--sp-3); }
+.gs-ride-names { position: relative; font-size: var(--type-meta); color: var(--tone-text-muted); }
+.gs-ride-names span { position: absolute; inset-inline: 0; translate: 0 -50%; text-align: end; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gs-ride-graph { display: block; inline-size: 100%; block-size: clamp(18rem, 46vw, 27rem); touch-action: pan-y; cursor: ew-resize; }
+.gs-ride-graph polyline { fill: none; vector-effect: non-scaling-stroke; }
+.gs-ride-graph line { vector-effect: non-scaling-stroke; }
+.gs-ride-others { stroke: var(--tone-text-muted); stroke-width: 1.5; opacity: 0.45; }
+.gs-ride-drawn { stroke: var(--tone-action-brand); stroke-width: 3; }
+.gs-ride-future { stroke: var(--tone-text-primary); stroke-width: 2; stroke-dasharray: 5 4; }
+.gs-ride-head { stroke: var(--tone-text-primary); stroke-width: 1.5; }
+.gs-ride-here { fill: var(--tone-action-brand); stroke: var(--tone-surface-1); stroke-width: 2; }
+.gs-ride-live { margin-block-start: var(--sp-8) !important; font-size: var(--type-head) !important; }
+@media (min-width: 60rem) { .gs-ride-stage { grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: var(--sp-10); } }
+
 /* Stops that stand out */
 .gs-ranks { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr)); gap: var(--sp-6) var(--sp-8); }
 .gs-rank { display: grid; gap: var(--sp-2); align-content: start; }

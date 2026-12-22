@@ -14,6 +14,9 @@ import { floating, grid } from './more-plots';
 import { MORE, type Chapter } from './more-words';
 import { directions, rails, type Direction } from './network';
 import { dayTone, facts, heading, HOURS, note, paragraph, toneOf, type CodeFacts, type Crossing, type Loaded, type PageOptions, type Part, type Stop, type Tools } from './parts';
+import { rideLead, rideView } from './ride';
+import type { Ride } from './ride-model';
+import { RIDE } from './ride-words';
 import { bubbles, columns, figure, numbers, range } from './plots';
 import { formatOf, WORDS } from './words';
 
@@ -175,8 +178,10 @@ const data: Part = {
 /** The live tram taken apart, and the readings of the engine as this browser gets them. */
 const signal: Part = {
   id: 'signal', nav: ({ w }) => w.signal.h,
-  draw(_loaded, { w, m, o, live }) {
-    return o.lightweight ? null : [heading('signal', w.signal.h), paragraph(w.signal.lead), live.demo, live.vitals, note(m.vitals.note)];
+  draw(loaded, { w, m, f, o, live }) {
+    if (o.lightweight) return null;
+    const r = RIDE[o.lang], ride = loaded?.ride;
+    return [...(ride ? [heading('signal', r.h), rideLead(ride, r, f), rideView(ride, r, f, o.reducedMotion), h('h4', { class: 'gs-ride-live' }, r.live)] : [heading('signal', w.signal.h)]), paragraph(w.signal.lead), live.demo, live.vitals, note(m.vitals.note)];
   },
 };
 
@@ -231,10 +236,10 @@ export function startPage(root: HTMLElement, o: PageOptions): void {
     paint();
     const optional = <T>(url: string): Promise<T | null> => get<T>(url).catch(() => null);
     try {
-      const [page, app, model, now, code, crossings, stopList] = await Promise.all([get<PageFacts>('/api/statistika'), optional<AppFacts>('/api/statistika/aplikacija'), o.lightweight ? null : optional<ModelFacts>('/api/statistika/model'),
-        optional<NowFacts>('/api/statistika/sada'), optional<CodeFacts>('/data/code.json'), get<{ crossings: Crossing[] }>('/data/zet-crossings.json'), get<Stop[]>('/data/stops.json')]);
+      const [page, app, model, now, code, ride, crossings, stopList] = await Promise.all([get<PageFacts>('/api/statistika'), optional<AppFacts>('/api/statistika/aplikacija'), o.lightweight ? null : optional<ModelFacts>('/api/statistika/model'),
+        optional<NowFacts>('/api/statistika/sada'), optional<CodeFacts>('/data/code.json'), o.lightweight ? null : optional<Ride>('/data/ride.json'), get<{ crossings: Crossing[] }>('/data/zet-crossings.json'), get<Stop[]>('/data/stops.json')]);
       if (page.version !== 1) throw new Error('page version');
-      loaded = { page, app, model, now, code, crossings: new Map(crossings.crossings.map((c) => [c.id, c])), stops: new Map(stopList.map((s) => [s.id, s])) };
+      loaded = { page, app, model, now, code, ride, crossings: new Map(crossings.crossings.map((c) => [c.id, c])), stops: new Map(stopList.map((s) => [s.id, s])) };
     } catch (error) { failed = true; console.error('[statistika]', error); }
     paint();
     // The sections came after the address was read.
