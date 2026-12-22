@@ -1,5 +1,7 @@
 /* /statistika/. Four chapters of sections: content on the canvas, not cards; each opens with the finding in large type and the
    figure below it carries the proof. One hue for data, amber only for "late". Colours are roles from tokens.css. */
+/* From here, not from the entry: there the build would put it into one file with the print sheet, which must stay on its own. */
+@import './signage.css';
 .gs-body { background: var(--tone-surface-canvas); color: var(--tone-text-primary); }
 .gs-bound { max-inline-size: 72rem; margin-inline: auto; padding-inline: clamp(1rem, 4vw, 2.5rem); }
 .gs-top { display: flex; align-items: center; justify-content: space-between; padding-block: var(--sp-3); }
@@ -146,6 +148,7 @@
 .gs-scroll th, .gs-scroll td { padding: var(--sp-2) var(--sp-3) var(--sp-2) 0; border-block-end: 1px solid var(--tone-stroke); text-align: start; font-weight: 400; }
 .gs-scroll thead th { font-weight: var(--weight-bold); }
 .gs-accuracy td { min-inline-size: 4.25rem; }
+.gs-accuracy th { white-space: nowrap; }
 .gs-accuracy td > span:first-child { display: block; margin-block-end: var(--sp-1); font-size: var(--type-head); font-weight: var(--weight-bold); }
 
 /* A stop */
@@ -288,3 +291,4 @@
   .gs-range b, .gs-range em, .gs-days li[data-whole='true'] { background: CanvasText; forced-color-adjust: none; }
 }
 .gs-vitals:empty, .gs-vitals:empty + .gs-note { display: none; }
+.gs-chapter-head > div:empty { display: none; }

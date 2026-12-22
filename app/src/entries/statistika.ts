@@ -5,7 +5,6 @@ import { engage } from '../engagement-hooks';
 import { startPage } from '../statistika/page';
 import { detectLagano, markLagano } from '../ui/lagano';
 import { createThemeController } from '../ui/theme';
-import '../ui/signage.css';
 import '../ui/print.css';
 import '../ui/statistika-page.css';
 

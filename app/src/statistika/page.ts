@@ -13,7 +13,7 @@ import { days, rankings, speed } from './more-city';
 import { floating, grid } from './more-plots';
 import { MORE, type Chapter } from './more-words';
 import { directions, rails, type Direction } from './network';
-import { dayTone, heading, HOURS, note, paragraph, toneOf, type CodeFacts, type Crossing, type Loaded, type PageOptions, type Part, type Stop, type Tools } from './parts';
+import { dayTone, facts, heading, HOURS, note, paragraph, toneOf, type CodeFacts, type Crossing, type Loaded, type PageOptions, type Part, type Stop, type Tools } from './parts';
 import { bubbles, columns, figure, numbers, range } from './plots';
 import { formatOf, WORDS } from './words';
 
@@ -206,6 +206,8 @@ export function startPage(root: HTMLElement, o: PageOptions): void {
     again.textContent = w.retry;
     again.hidden = !failed;
     document.querySelector('[data-gs=nav]')!.setAttribute('aria-label', w.navLabel);
+    const { ever, lines: ran, stops: served, days: measured } = loaded?.page ?? { ever: null, lines: [], stops: [], days: [] };
+    document.querySelector('[data-gs=totals]')!.replaceChildren(...(ever && ran.length ? [facts([[f.round(ever.seen), m.totals.arrivals], [f.round(ever.passes), m.totals.passes], [f.n(ran.length), m.totals.lines(ran.length)], [f.n(served.length), m.totals.platforms(served.length)], [f.n(measured.length), m.totals.days(measured.length)]])] : []));
     for (const [chapter, parts] of Object.entries(CHAPTERS) as [Chapter, Part[]][]) {
       const drawn = parts.filter((part) => {
         const content = loaded || ALWAYS.has(part) ? part.draw(loaded!, tools) : null, section = at(part.id);

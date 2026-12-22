@@ -19,6 +19,10 @@ async function configured(month: string, day: string, mode = 'live') {
   return stub;
 }
 
+/** What every delivery and every poke of the cron does first. */
+const boundary = (stub: DurableObjectStub<HistoryDO>): Promise<string> => runInDurableObject(stub, (instance: HistoryDO) => {
+  try { return (instance as unknown as { prepareBoundary(): string }).prepareBoundary(); } catch (error) { return (error as Error).message; }
+});
 const status = (stub: DurableObjectStub<HistoryDO>) => stub.fetch(new Request('https://h/api/admin/history/status'));
 
 describe('canonical Zagreb history boundary', () => {
@@ -52,27 +56,24 @@ describe('canonical Zagreb history boundary', () => {
     expect(await (await status(stub)).json()).toMatchObject({ floor: '2026-12-10', configuredFrom: '2026-12-10' });
   });
 
-  it('refuses to turn a floor request into deletion of existing own observations', async () => {
+  it('never turns a boundary into deletion of existing own observations', async () => {
     const stub = await configured('2026-11', '2026-11-23', 'bootstrap');
     const at = Date.parse('2026-11-22T08:00:00Z');
     // A pre-bootstrap writer's actual SQLite state, not a mock of the guarded handler.
     await runInDurableObject(stub, (_instance: HistoryDO, state) => {
       new HistoryStore(state.storage).deliver(delivery(1, at, { cells: [stopDwell(at, 1, 2)] }), at);
     });
-    const response = await stub.fetch(new Request('https://h/api/admin/history/floor?day=2026-11-23', { method: 'POST' }));
-    expect(response.status).toBe(409);
-    expect(await response.json()).toEqual({ error: 'boundary requires empty shard' });
+    expect(await boundary(stub)).toBe('history: boundary requires empty shard');
     expect(await runInDurableObject(stub, (_instance: HistoryDO, state) =>
       state.storage.sql.exec<{ n: number }>('SELECT count(*) AS n FROM "partition"').one().n)).toBe(1);
   });
 
-  it('sets a separate target month before imports, and refuses a later boundary rewrite', async () => {
+  it('sets the boundary once and refuses a later one', async () => {
     const stub = await configured('2026-10', '2026-12-10', 'bootstrap');
-    const request = () => new Request('https://h/api/admin/history/floor?day=2026-10-01&floor=2026-12-10', { method: 'POST' });
-    expect(await (await stub.fetch(request())).json()).toEqual({ floor: '2026-12-10' });
-    expect(await (await stub.fetch(request())).json()).toEqual({ floor: '2026-12-10' });
-    const changed = await stub.fetch(new Request('https://h/api/admin/history/floor?day=2026-10-01&floor=2026-12-11', { method: 'POST' }));
-    expect(changed.status).toBe(409);
+    expect(await boundary(stub)).toBe('2026-12-10');
+    expect(await boundary(stub)).toBe('2026-12-10');
+    await configured('2026-10', '2026-12-11', 'bootstrap');
+    expect(await boundary(stub)).toMatch(/^history: /);
     expect(await (await status(stub)).json()).toMatchObject({ floor: '2026-12-10' });
   });
 

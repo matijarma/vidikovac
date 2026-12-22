@@ -4,7 +4,6 @@ import { HOUR_MS } from '../../shared/motion/transit-history';
 import type { Env } from '../../worker/env';
 import type { HistoryDO } from '../../worker/do/history-do';
 import { HISTORY_DELIVERY_MS } from '../../worker/twin/history-delivery';
-import type { HistoryCoverage } from '../../worker/twin/history-batch';
 import { delivery } from './history-delivery-fixture';
 import { HistoryStore, SegmentRow, type ExpectedSegment } from '../../worker/twin/history-archive';
 import { crossingWait, expected, selection, stopDwell, visit } from './history-today-fixture';
@@ -49,8 +48,8 @@ describe('HistoryDO.deliver', () => {
   it('accepts a delivery once and answers a duplicate (source, sequence) without writing anything', async () => {
     const h = isolated();
     // Migration establishes the one-row boundary before collection; account for it separately.
-    const boundary = await measured(h, (i) => i.fetch(new Request('https://h/api/admin/history/floor?day=1970-01-01', { method: 'POST' })));
-    expect(boundary.result.status).toBe(200);
+    const boundary = await measured(h, async (i) => (i as unknown as { prepareBoundary(): string }).prepareBoundary());
+    expect(boundary.result).toBe('1970-01-01');
     expect({ written: boundary.written, alarms: boundary.alarms }).toEqual({ written: 1, alarms: 0 });
     const first = await measured(h, (i) => i.deliver(full()));
     expect(first.result).toEqual({ accepted: true, duplicate: false });
@@ -102,9 +101,7 @@ describe('HistoryDO.deliver', () => {
       const target = instance as unknown as { env: Env };
       target.env = { ...target.env, HISTORY_CANONICAL_FROM: '2026-11-23' };
     });
-    const response = await h.fetch(new Request('https://h/api/admin/history/floor?day=2026-11-23', { method: 'POST' }));
-    expect(await response.json()).toEqual({ floor: '2026-11-23' });
-    // The boundary is established before delivery, never by deleting earlier own observations.
+    // The first delivery establishes the boundary, never by deleting earlier own observations.
     await h.deliver(delivery(1, at - 2 * 86_400_000, { cells: [stopDwell(at - 2 * 86_400_000, 1, 2)] }));
     const before = at - 86_400_000 * 2;
     expect((await h.read({ fromMs: before, toMs: before + HOUR_MS, windows: [{ fromMs: before, toMs: before + HOUR_MS }], resolution: 'hour' }))
@@ -270,7 +267,4 @@ describe('finalisation timing and stalls', () => {
     expect(again.armed).toBe(true);
     expect(await runInDurableObject(h, (_i, ctx) => ctx.storage.getAlarm())).toBe(again.alarmMs);
   });
-});
-
-describe('a deploy in the middle of a service day (review focus 4)', () => {
 });
