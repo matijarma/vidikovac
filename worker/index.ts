@@ -22,20 +22,19 @@ export default {
   async scheduled(controller: ScheduledController, env: Env): Promise<void> {
     if (!producersEnabled(env)) return;
     // The twin's alarm chain re-arms itself; this cron is only its watchdog, restarting a chain an isolate reset or a
-    // day's exhausted write limit may have dropped (read-only unless the alarm is missing). The catalogue's daily
-    // import and timetable watch, and the history months' alarms, need a nudge once an hour: the first run of each
-    // hour. History is poked on the last four months (finalising, rollups, exports and prunes reach that far back);
-    // every ten minutes that would be 576 requests a day against the class's ceiling, hourly it is 96.
+    // day's exhausted write limit may have dropped (read-only unless the alarm is missing). The catalogue looks every
+    // time whether the live timetable still fits (worker/city/release-keeper.ts): one request, 144 a day. The history
+    // months' alarms need a nudge once an hour, the first run of each hour, on the last four months (finalising,
+    // rollups, exports and prunes reach that far back): every ten minutes that would be 576 requests a day against
+    // the class's ceiling, hourly it is 96.
     const jobs: Promise<unknown>[] = [
       twinStub(env).ensureRunning().catch((error) => logError('twin_watchdog_failed', error)),
     ];
-    if (new Date(controller.scheduledTime).getUTCMinutes() < 10) {
-      const catalogue = catalogueStub(env);
-      if (catalogue) jobs.push(catalogue.ensureRunning().catch((error) => logError('catalogue_watchdog_failed', error)));
-      if (env.HISTORY_DO) {
-        for (const month of recentZagrebMonths(controller.scheduledTime, HISTORY_WATCHDOG_MONTHS)) {
-          jobs.push(historyStub(env, month).ensureRunning().catch((error) => logError('history_watchdog_failed', error)));
-        }
+    const catalogue = catalogueStub(env);
+    if (catalogue) jobs.push(catalogue.ensureRunning().catch((error) => logError('catalogue_watchdog_failed', error)));
+    if (env.HISTORY_DO && new Date(controller.scheduledTime).getUTCMinutes() < 10) {
+      for (const month of recentZagrebMonths(controller.scheduledTime, HISTORY_WATCHDOG_MONTHS)) {
+        jobs.push(historyStub(env, month).ensureRunning().catch((error) => logError('history_watchdog_failed', error)));
       }
     }
     await Promise.all(jobs);

@@ -4,8 +4,8 @@ import type { Env } from '../../worker/env';
 import { HISTORY_WATCHDOG_MONTHS, recentZagrebMonths } from '../../worker/do/names';
 import worker from '../../worker/index';
 
-// The ten-minute cron (worker/index.ts scheduled): the twin's watchdog every run; the catalogue and the history
-// months only at the first run of each hour. History every ten minutes would be 4 x 144 = 576 requests a day against
+// The ten-minute cron (worker/index.ts scheduled): the twin's watchdog and the catalogue's look at the timetable
+// every run; the history months only at the first run of each hour. History every ten minutes would be 4 x 144 = 576 requests a day against
 // the class's ceiling; hourly it is 96 (L6's integration item, decided 5 Dec 2026).
 
 function counting(): { namespace: DurableObjectNamespace; pokes: string[] } {
@@ -32,7 +32,7 @@ async function cron(scheduledTime: number) {
 }
 
 describe('the scheduled watchdog', () => {
-  it('pokes the twin every run, and the catalogue and the last four history months at the first run of an hour', async () => {
+  it('pokes the twin and the catalogue every run, and the last four history months at the first run of an hour', async () => {
     const first = await cron(Date.parse('2026-12-05T21:00:00Z'));
     expect(first.twin).toHaveLength(1);
     expect(first.catalogue).toHaveLength(1);
@@ -40,7 +40,7 @@ describe('the scheduled watchdog', () => {
     for (const minute of [10, 20, 30, 40, 50]) {
       const later = await cron(Date.parse(`2026-12-05T21:${minute}:00Z`));
       expect(later.twin, `:${minute}`).toHaveLength(1);
-      expect(later.catalogue, `:${minute}`).toEqual([]);
+      expect(later.catalogue, `:${minute}`).toHaveLength(1);
       expect(later.history, `:${minute}`).toEqual([]);
     }
   });
