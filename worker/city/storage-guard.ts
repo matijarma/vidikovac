@@ -9,6 +9,8 @@ export const STORAGE_TARGET_BYTES = 7_500_000_000;
 /** What the account stores outside the two buckets this Worker sees (the leftover test bucket, 0.14 GB on 22 December 2026). */
 export const UNSEEN_BYTES = 200_000_000;
 export const KEEP_ARCHIVES = 90;
+/** Whether the guard may delete. Off until the owner agrees: above the guard it only writes an email. */
+export const MAY_DELETE = false;
 export const ARCHIVE = /^private\/history\/\d{4}-\d{2}-\d{2}\.jsonl\.gz$/;
 
 export interface StorageSight { bytes: number; /** Daily archives deleted just now. */ removed: number }

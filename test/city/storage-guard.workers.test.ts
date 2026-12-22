@@ -30,4 +30,12 @@ describe('the storage guard', () => {
     const size = async (bucket: R2Bucket) => (await bucket.list()).objects.reduce((n, o) => n + o.size, 0);
     expect(await guardStorage(MAPS!, paged)).toEqual({ bytes: UNSEEN_BYTES + await size(MAPS!) + await size(RECORDINGS!), removed: 0 });
   });
+  it('deletes only when it may, and until then tells how much there is', async () => {
+    const deleted: string[] = [], full = { list: async () => ({ objects: archives(KEEP_ARCHIVES + 40, 80e6), truncated: false }), delete: async (keys: string[]) => { deleted.push(...keys); } } as unknown as R2Bucket;
+    const empty = { list: async () => ({ objects: [], truncated: false }) } as unknown as R2Bucket;
+    expect(await guardStorage(empty, full)).toEqual({ bytes: UNSEEN_BYTES + (KEEP_ARCHIVES + 40) * 80e6, removed: 0 });
+    expect(deleted).toEqual([]);
+    expect((await guardStorage(empty, full, true)).removed).toBe(deleted.length);
+    expect(deleted.length).toBeGreaterThan(0);
+  });
 });
