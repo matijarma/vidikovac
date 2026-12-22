@@ -54,6 +54,8 @@
     // household shares one address; 600 a minute leaves that room and still bounds a scraper's R2 range reads.
     { "name": "RL_TILES", "namespace_id": "2004", "simple": { "limit": 600, "period": 60 } }
   ],
+  // Alerts to the person who runs the app (worker/city/alerts.ts); the address is the secret ALERT_EMAIL_TO.
+  "send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["kajima@924732.xyz"] }],
   "triggers": { "crons": ["*/10 * * * *"] }, // the twin's watchdog and the catalogue (which also watches ZET's static timetable)
   "observability": { "enabled": true, "head_sampling_rate": 0.2 },
   "build": {
