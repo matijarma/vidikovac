@@ -8,10 +8,7 @@
 //   deployment is ready, 503 (retry-after 5) while it is not.
 // - the transit maintenance runner reads the readiness contract
 //   (docs/maintenance/transit-maintenance.md, "Readiness contract"): `schema`,
-//   `ready`, `components` and `capabilities`, added beside them;
-// - the /stats dashboard also reads `learning`: the Twin's learning epoch
-//   (lane A's baseline identity) or null for legacy learning, replaced by
-//   `learningError` when the Twin cannot say.
+//   `ready`, `components` and `capabilities`, added beside them.
 //
 // Each component's `version` is the deployment id carried by the very
 // observation its release identity comes from (TwinDO's and CatalogueDO's
@@ -32,7 +29,7 @@
 import { CITY_PREFIX, readManifest } from '../city/catalogue';
 import { loadTransitRelease, releaseDepartureWindow, releaseSchedulePart, transitIdentityOf, type TransitIdentity, type TransitReleaseState } from '../city/transit-release';
 import { catalogueStub } from '../do/catalogue-do';
-import { twinStub, type LearningBaselineStatus } from '../do/twin-do';
+import { twinStub } from '../do/twin-do';
 import type { Env } from '../env';
 import { json } from '../http';
 import { MetricsDO } from '../metrics-do';
@@ -40,32 +37,6 @@ import { metricsStub } from '../metrics';
 import { deploymentReadiness, type DeploymentReadiness } from '../twin/readiness';
 import type { TwinTransitIdentity } from '../twin/transit-identity';
 import { TRANSIT_RELEASE_SOURCE_ID } from '../../shared/transit-release';
-
-/** The learning epoch for /stats (lane H): lane A's baseline identity, or null
- *  while the Twin still learns as it always has (legacy learning). */
-export interface LearningBaseline { epoch: number; method: string; activatedAt: number; checkpointAtMs?: number }
-
-/** TwinDO.learningBaseline() (lane A, worker/twin/learning-baseline.ts:
- *  `{status: 'legacy'}` or `{status: 'active', epoch, method, activatedAt, ...}`)
- *  as the health document carries it. Undefined when the answer is not one of
- *  those: unknown stays unknown, it is never reported as legacy learning. */
-export function learningOf(value: unknown): LearningBaseline | null | undefined {
-  if (typeof value !== 'object' || value === null) return undefined;
-  const v = value as Record<string, unknown>;
-  if (v.status === 'legacy') return null;
-  if (v.status !== 'active' || !Number.isSafeInteger(v.epoch) || (v.epoch as number) < 1 || typeof v.method !== 'string'
-    || !Number.isSafeInteger(v.activatedAt)) return undefined;
-  const out: LearningBaseline = { epoch: v.epoch as number, method: v.method, activatedAt: v.activatedAt as number };
-  if (Number.isSafeInteger(v.checkpointAtMs)) out.checkpointAtMs = v.checkpointAtMs as number;
-  return out;
-}
-
-/** The health document's `learning` field, or `learningError` when the Twin could not say. */
-export function learningFields(result: PromiseSettledResult<unknown>): { learning: LearningBaseline | null } | { learningError: string } {
-  const learning = result.status === 'fulfilled' ? learningOf(result.value) : undefined;
-  if (learning !== undefined) return { learning };
-  return { learningError: result.status === 'fulfilled' ? 'learning-baseline-invalid' : failed(result) ?? 'runtime-unavailable' };
-}
 
 export const READINESS_SCHEMA = 1 as const;
 export const READINESS_COMPONENTS = ['front', 'twin', 'metrics', 'catalogue'] as const;
@@ -205,15 +176,12 @@ export async function departuresCheck(env: Env, state: TransitReleaseState, nowM
 // the router's admin target passes along, so a lagging CityDO is judged like every other runtime.
 export async function transitHealthResponse(env: Env, front: string | null = env.CF_VERSION_METADATA?.id ?? null): Promise<Response> {
   const nowMs = Date.now();
-  const [twin, metrics, catalogue, twinTransit, catalogueTransit, learning] = await Promise.allSettled([
+  const [twin, metrics, catalogue, twinTransit, catalogueTransit] = await Promise.allSettled([
     Promise.resolve().then(() => twinStub(env).health()),
     Promise.resolve().then(() => metricsStub(env).runtimeIdentity()),
     Promise.resolve().then(() => { const stub = catalogueStub(env); if (!stub) throw new Error('catalogue-binding-unavailable'); return stub.runtimeIdentity(); }),
     Promise.resolve().then(() => twinStub(env).transitIdentity()),
     Promise.resolve().then(() => { const stub = catalogueStub(env); if (!stub) throw new Error('catalogue-binding-unavailable'); return stub.transitIdentity(); }),
-    // Lane A's typed RPC: a Twin still on older code answers "does not implement", reported as
-    // learningError, never as legacy learning.
-    Promise.resolve().then(async () => { const status: LearningBaselineStatus = await twinStub(env).learningBaseline(); return status; }),
   ]);
   const requiredPaging = typeof (MetricsDO.prototype as unknown as { page?: unknown }).page === 'function';
   const deployment = deploymentReadiness(front, twin, metrics, requiredPaging, catalogue);
@@ -223,7 +191,7 @@ export async function transitHealthResponse(env: Env, front: string | null = env
     deployment, front: transitIdentityOf(front, state),
     twin: twinTransit as PromiseSettledResult<TwinTransitIdentity>, catalogue: catalogueTransit as PromiseSettledResult<TransitIdentity>, catalogueEntry, departures,
   });
-  // `deployment` and `collector` first and unchanged; the contract's fields and the learning epoch beside them.
-  return json({ deployment, collector: twin.status === 'fulfilled' ? twin.value : null, ...contract, ...learningFields(learning) }, deployment.state === 'ready' ? 200 : 503,
+  // `deployment` and `collector` first and unchanged; the contract's fields beside them.
+  return json({ deployment, collector: twin.status === 'fulfilled' ? twin.value : null, ...contract }, deployment.state === 'ready' ? 200 : 503,
     { 'cache-control': 'no-store', 'x-robots-tag': 'noindex', ...(deployment.state === 'ready' ? {} : { 'retry-after': '5' }) });
 }

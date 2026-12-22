@@ -362,8 +362,8 @@ describe('/stats: Stanje sustava and Promatranje po satu', () => {
 
   it('leads the page with one card per check, each with a state, a headline and its evidence', () => {
     const html = renderStatsPage(view());
-    expect(html.match(/<li class="check lvl-/g)).toHaveLength(10);
-    expect(html.match(/<p class="evidence">Dokaz: /g)).toHaveLength(10);
+    expect(html.match(/<li class="check lvl-/g)).toHaveLength(9);
+    expect(html.match(/<p class="evidence">Dokaz: /g)).toHaveLength(9);
     // The gap in the last 24 hours is a warning; the latest complete hour (13 h) is fine.
     expect(html).toMatch(/<li class="check lvl-warn" id="provjera-gaps"><h3><span class="check-title">Praznine u promatranju<\/span> <span class="badge lvl-warn"><span class="glyph" aria-hidden="true">!<\/span>Pozor<\/span><\/h3>/);
     expect(html).toContain('U zadnja 24 sata: 1 sat bez zapisa i 1 sat bez novih podataka.');

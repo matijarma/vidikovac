@@ -12,8 +12,7 @@
 //                                   once lanes A/B add them, `schema` /
 //                                   `ready` / `components` / `capabilities`
 //                                   (release identity, the maintenance
-//                                   runner's readiness contract) and
-//                                   `learning` (the learning epoch).
+//                                   runner's readiness contract).
 //   R2 transit/maintenance/status.json   the maintenance runner's heartbeat.
 //   one ZET departure shard          its validUntil: what the boards serve.
 //   MetricsDO.observationHours       observation gaps (./observation.ts).
@@ -39,12 +38,11 @@ export type OpsCheckId =
   | 'release'
   | 'maintenance'
   | 'deployment'
-  | 'learning'
   | 'recording';
 
 /** The fixed reading order; within one level the cards keep it. */
 export const CHECK_ORDER: readonly OpsCheckId[] = [
-  'acquisition', 'freshness', 'gaps', 'joins', 'departures', 'release', 'maintenance', 'deployment', 'learning', 'recording',
+  'acquisition', 'freshness', 'gaps', 'joins', 'departures', 'release', 'maintenance', 'deployment', 'recording',
 ];
 
 export interface OpsFact {
@@ -167,14 +165,6 @@ export interface ReleaseReadiness {
   capabilities: Record<string, { ok: boolean; releaseId: string | null; unknown?: true }>;
 }
 
-/** Lane A's learning baseline identity, as the health answer is to carry it. */
-export interface LearningMeta {
-  epoch: number;
-  method: string;
-  activatedAtMs: number;
-  checkpointAtMs: number | null;
-}
-
 /** GET /api/admin/transit/health, read field by field. */
 export interface TransitHealthView {
   /** HTTP status of the answer, null when there was none. */
@@ -182,8 +172,6 @@ export interface TransitHealthView {
   deployment: DeploymentReadiness | null;
   collector: CollectorHealth | null;
   release: ReleaseReadiness | 'absent' | 'malformed';
-  /** 'absent': the answer does not carry it; null: carried, no epoch started. */
-  learning: LearningMeta | null | 'absent' | 'malformed';
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -243,21 +231,10 @@ function parseRelease(body: Record<string, unknown>): ReleaseReadiness | 'absent
   return { ready, components: outComponents, capabilities: outCapabilities };
 }
 
-function parseLearning(body: Record<string, unknown>): TransitHealthView['learning'] {
-  if (!('learning' in body)) return 'absent';
-  const v = body.learning;
-  if (v === null) return null;
-  if (!isObject(v) || !isCount(v.epoch) || typeof v.method !== 'string' || v.method.length > 80) return 'malformed';
-  if (typeof v.activatedAt !== 'number' || !Number.isFinite(v.activatedAt)) return 'malformed';
-  const checkpoint = v.checkpointAtMs ?? null;
-  if (!isTime(checkpoint)) return 'malformed';
-  return { epoch: v.epoch, method: v.method, activatedAtMs: v.activatedAt, checkpointAtMs: checkpoint };
-}
-
 /** The health answer as the route got it: its status and parsed JSON body, or null when no answer came. */
 export function parseTransitHealth(read: { status: number; body: unknown } | null): TransitHealthView {
   if (read === null || !isObject(read.body)) {
-    return { httpStatus: read?.status ?? null, deployment: null, collector: null, release: 'absent', learning: 'absent' };
+    return { httpStatus: read?.status ?? null, deployment: null, collector: null, release: 'absent' };
   }
   const body = read.body;
   return {
@@ -265,7 +242,6 @@ export function parseTransitHealth(read: { status: number; body: unknown } | nul
     deployment: parseDeployment(body.deployment),
     collector: parseCollector(body.collector),
     release: parseRelease(body),
-    learning: parseLearning(body),
   };
 }
 
@@ -645,32 +621,6 @@ export function maintenanceCheck(m: MaintenanceRead, nowMs: number): OpsCheck {
   return { ...base, level: 'warn', headline: `Nepoznat ishod održavanja: ${outcome}.`, facts, evidence };
 }
 
-export function learningCheck(l: TransitHealthView['learning'], nowMs: number): OpsCheck {
-  const base = { id: 'learning' as const, title: 'Učenje modela' };
-  const evidence = { label: HEALTH_EVIDENCE, atMs: nowMs };
-  if (l === 'absent') return { ...base, level: 'unknown', headline: 'Blizanac još ne javlja epohu učenja.', facts: [], evidence };
-  if (l === 'malformed') return { ...base, level: 'unknown', headline: 'Podatak o epohi učenja nije čitljiv.', facts: [], evidence };
-  if (l === null) {
-    return {
-      ...base, level: 'warn', evidence,
-      headline: 'Radi naslijeđeno učenje; nova epoha nije pokrenuta.',
-      facts: [{ label: 'Posljedica', value: 'stara mjerenja zadržavanja i čekanja na križanjima i dalje ulaze u plan' }],
-      action: 'Novu epohu pokreni nakon provjerene snimke stanja.',
-    };
-  }
-  const facts: OpsFact[] = [
-    { label: 'Epoha', value: String(l.epoch) },
-    { label: 'Metoda', value: l.method },
-    { label: 'Pokrenuta', value: atAgo(l.activatedAtMs, nowMs) },
-    ...(l.checkpointAtMs === null ? [] : [{ label: 'Zadnja kontrolna točka', value: atAgo(l.checkpointAtMs, nowMs) }]),
-  ];
-  return {
-    ...base, level: 'ok', facts,
-    evidence: l.checkpointAtMs === null ? evidence : { label: 'zadnja kontrolna točka učenja', atMs: l.checkpointAtMs },
-    headline: `Epoha ${l.epoch} (${l.method}) od ${formatAt(l.activatedAtMs, nowMs)}.`,
-  };
-}
-
 function hourName(c: HourCell): string {
   return `${formatDay(c.day)} ${c.hour} h`;
 }
@@ -724,7 +674,6 @@ export function opsChecks(input: OpsInput): OpsCheck[] {
     releaseCheck(health.release, nowMs),
     maintenanceCheck(input.maintenance, nowMs),
     deploymentCheck(health.deployment, nowMs),
-    learningCheck(health.learning, nowMs),
     recordingCheck(health.collector),
   ];
   return checks

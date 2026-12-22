@@ -156,12 +156,6 @@ export interface ColdLoad {
   indexMs: number;
 }
 
-/** The learning epoch as the readiness contract asks for it. Epochs were a
- *  property of the pre-rework storage; the rebuilt twin learns in one world. */
-export type LearningBaselineStatus =
-  | { status: 'legacy' }
-  | { status: 'active'; epoch: number; method: string; activatedAt: number; snapshotId: string | null; quarantines: number };
-
 /** Why the twin's own durable writes fail, while they do. */
 export interface StorageHealth {
   failing: boolean;
@@ -769,11 +763,6 @@ export class TwinDO extends DurableObject<Env> {
   storageHealth(): StorageHealth {
     const failure = this.storageFailure;
     return { failing: failure !== null, sinceMs: failure?.sinceMs ?? null, reason: failure?.reason ?? null, lastError: failure?.error ?? null };
-  }
-
-  /** The readiness contract still asks; the rebuilt twin has one learning world. */
-  learningBaseline(): LearningBaselineStatus {
-    return { status: 'legacy' };
   }
 
   /** POST /api/admin/twin/checkpoint: a checkpoint now, also kept as a dated copy the twin never reads back. */

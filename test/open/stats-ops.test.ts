@@ -17,7 +17,6 @@ import {
   freshnessCheck,
   gapsCheck,
   joinsCheck,
-  learningCheck,
   maintenanceCheck,
   opsChecks,
   parseMaintenance,
@@ -295,15 +294,6 @@ describe('maintenance heartbeat', () => {
   });
 });
 
-describe('learning epoch', () => {
-  it('absent, not started, started', () => {
-    expect(learningCheck('absent', NOW)).toMatchObject({ level: 'unknown', headline: 'Blizanac još ne javlja epohu učenja.' });
-    expect(learningCheck(null, NOW).level).toBe('warn');
-    expect(learningCheck({ epoch: 1, method: 'witnessed-shadow-v1', activatedAtMs: NOW - 3600 * S, checkpointAtMs: null }, NOW))
-      .toMatchObject({ level: 'ok', headline: 'Epoha 1 (witnessed-shadow-v1) od danas 13:00:00.' });
-  });
-});
-
 describe('the health answer, read field by field', () => {
   it('no answer, a 404 body or garbage make every part unknown, not OK', () => {
     for (const read of [null, { status: 404, body: { error: 'not-found' } }, { status: 200, body: 'x' }]) {
@@ -311,7 +301,6 @@ describe('the health answer, read field by field', () => {
       expect(h.collector).toBeNull();
       expect(h.deployment).toBeNull();
       expect(h.release).toBe('absent');
-      expect(h.learning).toBe('absent');
     }
   });
 
@@ -325,12 +314,10 @@ describe('the health answer, read field by field', () => {
   it('drops a collector with a missing field instead of guessing, and reads lane fields when present', () => {
     const { tripCount: _gone, ...partial } = collector();
     expect(parseTransitHealth({ status: 200, body: { collector: partial } }).collector).toBeNull();
-    const wire = { schema: 1, ready: true, components: release().components, capabilities: release().capabilities, learning: { epoch: 2, method: 'm', activatedAt: NOW, receipt: 'r' } };
+    const wire = { schema: 1, ready: true, components: release().components, capabilities: release().capabilities };
     const h = parseTransitHealth({ status: 200, body: wire });
     expect(h.release).not.toBe('absent');
-    expect(h.learning).toEqual({ epoch: 2, method: 'm', activatedAtMs: NOW, checkpointAtMs: null });
     expect(parseTransitHealth({ status: 200, body: { ...wire, schema: 2 } }).release).toBe('malformed');
-    expect(parseTransitHealth({ status: 200, body: { learning: null } }).learning).toBeNull();
   });
 });
 
@@ -429,7 +416,6 @@ describe('the status section order', () => {
       ['gaps', 'unknown'],
       ['release', 'unknown'],
       ['maintenance', 'unknown'],
-      ['learning', 'unknown'],
       ['acquisition', 'ok'],
       ['deployment', 'ok'],
       ['recording', 'ok'],

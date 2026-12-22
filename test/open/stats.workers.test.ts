@@ -367,7 +367,7 @@ describe('/stats: Stanje sustava', () => {
     expect(cards(html)).toEqual([
       ['joins', 'fault'], ['departures', 'fault'],
       ['acquisition', 'warn'], ['freshness', 'warn'],
-      ['release', 'unknown'], ['maintenance', 'unknown'], ['learning', 'unknown'],
+      ['release', 'unknown'], ['maintenance', 'unknown'],
       ['gaps', 'ok'], ['deployment', 'ok'], ['recording', 'ok'],
     ]);
     expect(html).toContain('<title>Kvar (2) · Kaj ima? · Stanje i statistika</title>');
@@ -392,7 +392,7 @@ describe('/stats: Stanje sustava', () => {
     expect(response!.status).toBe(200);
     const html = await response!.text();
     expect(cards(html).every(([, level]) => level === 'unknown')).toBe(true);
-    expect(cards(html)).toHaveLength(10);
+    expect(cards(html)).toHaveLength(9);
     expect(html).toContain('Satni zapisi blizanca nisu pročitani, pa se praznine ne mogu prikazati.');
   });
 
