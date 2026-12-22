@@ -196,12 +196,10 @@ export function buildRoutesIndex(rows, { feedVersion, requiredNameColumns = ['ro
     // Match only the verified input fields; leave other feeds and trip headsigns alone.
     if (feedVersion === '000399') {
       if (id === '8' && r[longIdx] === 'Mihaljevac-Zapruđe') longName = 'Mihaljevac-Hrelić';
-      if (id === '35') {
-        if (rawType === '3') type = 0;
-        // Use the full timetable name: the dotted abbreviation reads as a link in accessible summaries.
-        if (r[longIdx] === 'Kvatern.trg - Hrelić') longName = 'Kvaternikov trg-Hrelić';
-      }
+      if (id === '35' && rawType === '3') type = 0;
     }
+    // Use the full timetable name: the dotted abbreviation reads as a link in accessible summaries.
+    if (id === '35' && r[longIdx] === 'Kvatern.trg - Hrelić') longName = 'Kvaternikov trg-Hrelić';
     unsorted.set(id, { shortName: (r[shortIdx] ?? '').trim(), longName, type });
   }
   // Define route IDs as own properties, including a literal "__proto__".

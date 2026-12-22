@@ -4,7 +4,8 @@ import {
   expectedOpportunities,
   type ObservationRelease,
 } from '../../worker/twin/transit-context';
-import type { ObservationTimetable } from '../../shared/motion/observation-timetable';
+import type { ObservationTimetable, ObservationTimetableV1 } from '../../shared/motion/observation-timetable';
+import { compactTrips } from '../../scripts/build-observation-timetable.mjs';
 import { corridorIndex } from './engine-fixture';
 import { corridorSpec, syntheticNetwork } from '../motion/synthetic-network';
 import { newTrack } from '../../shared/motion/track';
@@ -14,7 +15,7 @@ const net = syntheticNetwork(corridorSpec());
 const index = corridorIndex(net, [{ tripId: 'trip', pathId: '1_0' }]);
 index.feedVersion = net.feedVersion;
 const pattern = index.patterns[index.tripsById.get('trip')!.pattern];
-const table: ObservationTimetable = {
+const table: ObservationTimetableV1 = {
   version: 1,
   feedVersion: net.feedVersion,
   sourceSha256: 'a'.repeat(64),
@@ -81,6 +82,18 @@ describe('production observation context', () => {
     expect(expected[0].key).toBe(ctx.expectedKeys![0]);
     expect(expected[0].eventId).toBeNull();
     expect(expected[0].trustedActiveTripNoService).toBe(false);
+  });
+  it('says the same from the compact layout, whatever the window', () => {
+    const { trips, ...head } = table;
+    const compact: ObservationTimetable = { ...head, version: 2, ...compactTrips(trips) };
+    const start = scheduleInstant('2026-11-23', 8 * 3600), minute = 60_000;
+    for (const [from, to] of [[0, 60], [1, 2], [-30, 0], [-30, 1], [pattern.stops.length, 60]] as const) {
+      const window = [start + from * minute, start + to * minute] as const;
+      expect(expectedOpportunities(index, { ...release, timetable: compact }, 'salt', ...window))
+        .toEqual(expectedOpportunities(index, release, 'salt', ...window));
+    }
+    expect(createProductionContext(net, index, { ...release, timetable: compact }, 'salt')(raw, track, 0))
+      .toEqual(createProductionContext(net, index, release, 'salt')(raw, track, 0));
   });
   it('preserves GTFS overnight dates and civil-day DST export boundaries', () => {
     const overnight = structuredClone(table);

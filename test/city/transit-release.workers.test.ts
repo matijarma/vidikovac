@@ -171,6 +171,10 @@ describe('transit release loader',()=>{
     const otherGraph = crossing.replace('0123456789abcdef', '1111111111111111');
     expect(await load(otherGraph, observation, { ...motion, crossingsSha256: await contentHash(otherGraph) })).toMatchObject({ error: 'transit-release-motion-crossings-graph-hash' });
     const otherSource = observation.replace('d'.repeat(64), 'e'.repeat(64));
+    const compact = observation.replace('"version":1', '"version":2');
+    expect((await load(crossing, compact, { ...motion, observationTimetableSha256: await contentHash(compact) })).mode).toBe('release');
+    const unknownLayout = observation.replace('"version":1', '"version":3');
+    expect(await load(crossing, unknownLayout, { ...motion, observationTimetableSha256: await contentHash(unknownLayout) })).toMatchObject({ error: 'transit-release-motion-observation-timetable-source' });
     expect(await load(crossing, otherSource, { ...motion, observationTimetableSha256: await contentHash(otherSource) })).toMatchObject({ error: 'transit-release-motion-observation-timetable-source' });
   });
   it('reads a malformed, mis-shaped or unreachable release as unavailable, never as no release',async()=>{

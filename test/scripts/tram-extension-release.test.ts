@@ -18,7 +18,9 @@ const release = decodeTransitRelease(JSON.parse(asset('transit-release.json')));
 
 describe('the Sarajevska extension release', () => {
   it('publishes the new endpoint and consistent tram classification without changing buses', () => {
-    expect(routes['8'].longName).toBe('Mihaljevac-Hrelić');
+    // ZET writes the dash with or without spaces, depending on the feed.
+    expect(routes['8'].longName).toMatch(/^Mihaljevac ?- ?Hrelić$/);
+    expect(routes['35'].longName).toBe('Kvaternikov trg-Hrelić');
     for (const [route, type] of [['8', 0], ['35', 0], ['101', 3]] as const) {
       expect(routes[route].type, `route catalogue ${route}`).toBe(type);
       expect(network.routes.get(route)?.type, `network ${route}`).toBe(type);

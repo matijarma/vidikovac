@@ -260,6 +260,13 @@
             45.79883
           ],
           "reason": "Žitnjak: the old point is 1.36 m from the end of new shape 2_19 at node 132 and 2.23 m from node 133, where line 13's 13_30 ends. Both reach node 133 via the 1.36 m edge from 132. The revised point is 1.36 m from 133 and 2.71 m from 132, so it selects the shared forward node alone. Shape 2_20 starts at node 90 and no directed track joins these arrivals to it. Lines 2 and 13 use the 214.38 m connector via the same measured stand."
+        },
+        "000400": {
+          "from": [
+            16.03478,
+            45.79883
+          ],
+          "reason": "Žitnjak: the old point is 1.36 m from the end of new shape 2_19 at node 132 and 2.23 m from node 133, where line 13's 13_30 ends. Both reach node 133 via the 1.36 m edge from 132. The revised point is 1.36 m from 133 and 2.71 m from 132, so it selects the shared forward node alone. Shape 2_20 starts at node 90 and no directed track joins these arrivals to it. Lines 2 and 13 use the 214.38 m connector via the same measured stand."
         }
       }
     },
@@ -287,30 +294,38 @@
             45.84166
           ],
           "reason": "Mihaljevac: the southbound side still reaches node 204 at 15.97478,45.84150. The old northbound endpoint is now inside edge 190: shapes 14_24, 14_9, 15_3 and 33_27 continue north through it, and none draws a turn across from 204. Join node 174, 56.2 m farther north at the start of shape 15_3’s branch to 15_1, via the old crossing point (17.8 m from node 204). This keeps the line 15 turn between 177_2 and 177_1 on the two sides of the loop."
+        },
+        "000400": {
+          "to": [
+            15.97488,
+            45.84216
+          ],
+          "via": [
+            15.97478,
+            45.84166
+          ],
+          "reason": "Mihaljevac: the southbound side still reaches node 204 at 15.97478,45.84150. The old northbound endpoint is now inside edge 190: shapes 14_24, 14_9, 15_3 and 33_27 continue north through it, and none draws a turn across from 204. Join node 174, 56.2 m farther north at the start of shape 15_3’s branch to 15_1, via the old crossing point (17.8 m from node 204). This keeps the line 15 turn between 177_2 and 177_1 on the two sides of the loop."
         }
       }
     },
     {
+      "onlyFeed": "000399",
       "from": [
-        16.00191,
-        45.77831
-      ],
-      "via": [
-        16.00231,
-        45.77834
+        15.97493,
+        45.84225
       ],
       "to": [
-        16.0011,
-        45.77813
+        15.97522,
+        45.84256
       ],
       "routes": [
         "14",
-        "6"
+        "33"
       ],
-      "reason": "The Zapruđe turning loop east of the drawn tracks, for line 14 (rail round 2, 24 September 2026). The arriving shapes 14_27 and 14_2 and the line 14 synthetic paths end at platform 1780_11 / 185_1 (nodes 137 to 140, 2 m apart), the departing 14_24 and 14_30 start 48 m west at node 141 and the westbound track that reaches it, e168 from node 152, is drawn only from the north-east (14_25's arrival). Recorded fixes of 22117 (09:00:04 to 09:03:34) and 22125 (09:04:05 to 09:06:56) on 21 September 2026: past the platform the trams run east along e169 and e170 to a stand at 16.00231,45.77834, 40 m beyond node 154, come back west along the alignment of e170 (fixes 9, 1.7 and 0.4 m from it), join the westbound track at node 152 and run e168 to node 141. Without the connector every such turn read as 14_27 -> 14_28 -> 14_24 with a plan running north-east toward Most mladosti while the tram came back: 95 same-trip re-seeds over 50 m on 20 September and 80 on 21 September, the largest single item of row G, and 90 and 76 direction flips at the terminus. Segments 31 m and 96 m; the loops from platform 1780_11 through it are 286 to 385 m. Line 6 is named too: feed 000395 has line 6 trips that end at 1780_11 and start at 185_14, and the loop is the only turn between them; no line 6 tram turned there on the two recorded days."
+      "reason": "Mihaljevac northbound: feed 000399 extends the last vertices of shapes 14_24, 14_9, 33_27 and 33_29, so they end at node 175, a 10.7 m dead-end spur past node 174 where 15_3 branches toward the top of the loop. Join that arrival to node 199 on the east side (41 m away and aligned with the end of 15_3), then use the existing 14.66 m top connector to node 202 on the west side. This restores the turns from platform 177_3 to 177_4 for lines 14 and 33."
     },
     {
-      "onlyFeed": "000399",
+      "onlyFeed": "000400",
       "from": [
         15.97493,
         45.84225

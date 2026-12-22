@@ -41,7 +41,7 @@ import type { TransitRelease } from '../../shared/transit-release';
 import { decodeNetwork, type GraphNetwork } from '../../shared/motion/network';
 import { decodeTripIndex, type TripIndex } from '../../shared/motion/trips';
 import { decodeExpectIndex, type ExpectIndex } from '../../shared/motion/expect';
-import type { ObservationTimetable } from '../../shared/motion/observation-timetable';
+import type { ObservationTimetableV1 } from '../../shared/motion/observation-timetable';
 import type { ZetRoutes } from '../../worker/feed/modules/zet-routes';
 /** One entry of the legacy recordMany fallback (MetricsDO before lane L9 removed it). */
 interface MetricsEntry { event: string; dim1?: string; dim2?: string; count?: number }
@@ -140,8 +140,8 @@ const FEED_DATES: Record<GoldenFeed, string[]> = {
 };
 
 /** Scheduled times for every tram trip of the services that run on the replay days. */
-function deriveTimetable(index: TripIndex, expect: ExpectIndex, sourceSha256: string, dates: string[]): ObservationTimetable {
-  const services: ObservationTimetable['services'] = {};
+function deriveTimetable(index: TripIndex, expect: ExpectIndex, sourceSha256: string, dates: string[]): ObservationTimetableV1 {
+  const services: ObservationTimetableV1['services'] = {};
   const running = new Set<string>();
   for (const service of expect.services) {
     const exceptions: Record<string, boolean> = {};
@@ -153,13 +153,13 @@ function deriveTimetable(index: TripIndex, expect: ExpectIndex, sourceSha256: st
     services[service] = { start: dates[0], end: dates[dates.length - 1], weekdays: [], exceptions };
   }
   const tram = new Set(Object.entries(goldenRoutes as ZetRoutes).filter(([, r]) => Number(r.type) === 0).map(([id]) => id));
-  const trips: ObservationTimetable['trips'] = {};
+  const trips: ObservationTimetableV1['trips'] = {};
   for (const id of [...index.tripsById.keys()].sort()) {
     const record = index.tripsById.get(id)!;
     const pattern = index.patterns[record.pattern];
     if (!pattern || !tram.has(pattern.route) || !running.has(record.service)) continue;
     const band = Math.floor(record.start / 3600) % 24;
-    const stops: ObservationTimetable['trips'][string]['stops'] = [];
+    const stops: ObservationTimetableV1['trips'][string]['stops'] = [];
     let departure = record.start;
     pattern.stops.forEach((stop, i) => {
       const arrival = i === 0 ? record.start : departure + (pattern.sched[band]?.[i - 1] ?? 60);

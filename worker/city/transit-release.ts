@@ -1,3 +1,4 @@
+import { OBSERVATION_TIMETABLE_VERSIONS } from '../../shared/motion/observation-timetable';
 import type { Env } from '../env';
 import type { CatalogueEntry, CatalogueManifest } from '../../shared/city/types';
 import { decodeRetainedReleases, decodeTransitRelease, TRANSIT_RELEASE_MAX_DEPARTURE_DAYS, TRANSIT_RELEASE_SOURCE_ID, type TransitRelease } from '../../shared/transit-release';
@@ -74,7 +75,7 @@ async function verifyMotion(assets: Fetcher, release: TransitRelease): Promise<{
     const stated = identity as Record<string, unknown>;
     if (stated.feedVersion !== release.feedVersion) return error('feed-version');
     if (artefact.name === 'observation-timetable') {
-      if (stated.version !== 1 || stated.sourceSha256 !== release.sourceZipSha256) return error('source');
+      if (!OBSERVATION_TIMETABLE_VERSIONS.includes(stated.version) || stated.sourceSha256 !== release.sourceZipSha256) return error('source');
     } else if (artefact.name !== 'crossings' && stated.builtAt !== release.builtAt) return error('built-at');
     if (artefact.graph && stated.graphHash !== release.graphHash) return error('graph-hash');
   }

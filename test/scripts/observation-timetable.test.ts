@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { crc32, deflateRawSync } from 'node:zlib';
-import { buildObservationTimetable } from '../../scripts/build-observation-timetable.mjs';
+import { buildObservationTimetable, compactTrips } from '../../scripts/build-observation-timetable.mjs';
+import { observationTrip, type ObservationTimetableV2, type ObservationTrip } from '../../shared/motion/observation-timetable';
 interface ZipInput {
   name: string;
   data: string;
@@ -103,8 +104,8 @@ it.each([
   const table = await buildObservationTimetable(zip, '000399');
   expect(Object.keys(table.trips)).toEqual(expectedTrips);
   if (archiveFeed === '000399') {
-    expect(table.trips.night35Out.stops.map(([id]) => id)).toEqual(['185_4', '2118_4']);
-    expect(table.trips.night35Back.stops.map(([id]) => id)).toEqual(['2118_3', '236_13']);
+    expect(observationTrip(table, 'night35Out')!.stops.map(([id]) => id)).toEqual(['185_4', '2118_4']);
+    expect(observationTrip(table, 'night35Back')!.stops.map(([id]) => id)).toEqual(['2118_3', '236_13']);
   }
 });
 
@@ -135,12 +136,28 @@ it('resolves GTFS default/conditional/no pickup in the source and preserves orig
     },
   ]);
   const table = await buildObservationTimetable(zip, 'test');
-  expect(table.trips.t.stops).toEqual([
+  expect(observationTrip(table, 't')).toEqual({ service: 'wd', stops: [
     ['a', 90000, 90060, true],
     ['b', 90180, 90180, null],
     ['c', 90300, 90300, false],
-  ]);
-  expect(table.trips.b).toBeUndefined();
+  ] });
+  expect(observationTrip(table, 'b')).toBeUndefined();
+  expect(observationTrip(table, 'constructor')).toBeUndefined();
   expect(table.sourceSha256).toMatch(/^[a-f0-9]{64}$/);
   expect(table.services.wd.exceptions['2026-11-23']).toBe(false);
+});
+
+it('stores what trips share once and reads every trip back as it was', () => {
+  const at = (start: number, wait = 0): ObservationTrip['stops'] => [['a', start, start + wait, true], ['b', start + 90, start + 90, null], ['c', start + 200, start + 200, false]];
+  const trips: Record<string, ObservationTrip> = {
+    early: { service: 'wd', stops: at(18_000) },
+    late: { service: 'we', stops: at(90_000) },
+    waits: { service: 'wd', stops: at(20_000, 30) },
+    boards: { service: 'wd', stops: at(18_000).map(([id, a, d]): ObservationTrip['stops'][number] => [id, a, d, true]) },
+    back: { service: 'wd', stops: [...at(18_000)].reverse().map(([id], i): ObservationTrip['stops'][number] => [id, 30_000 + i * 60, 30_000 + i * 60, true]) },
+  };
+  const compact = compactTrips(trips);
+  expect([compact.patterns.length, compact.pickups.length, compact.profiles.length]).toEqual([2, 2, 3]);
+  const table: ObservationTimetableV2 = { version: 2, feedVersion: 'test', sourceSha256: 'a'.repeat(64), services: {}, ...compact };
+  for (const id of Object.keys(trips)) expect(observationTrip(JSON.parse(JSON.stringify(table)) as ObservationTimetableV2, id)).toEqual(trips[id]);
 });

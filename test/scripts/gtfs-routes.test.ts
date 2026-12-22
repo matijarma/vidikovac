@@ -190,10 +190,10 @@ describe('buildRoutesIndex', () => {
     expect(index['37']).toEqual({ shortName: '37', longName: 'Kvatern.trg - Hrelić', type: 3 });
   });
 
-  it.each(['000398', '000400', undefined])('leaves the original data intact without a matching feed version (%s)', (feedVersion) => {
+  it.each(['000398', '000400', undefined])('corrects only the dotted name of 35 without a matching feed version (%s)', (feedVersion) => {
     const index = buildRoutesIndex(parseCsv(EXTENSION_ROUTES_TXT), feedVersion ? { feedVersion } : undefined);
     expect(index['8'].longName).toBe('Mihaljevac-Zapruđe');
-    expect(index['35']).toEqual({ shortName: '35', longName: 'Kvatern.trg - Hrelić', type: 3 });
+    expect(index['35']).toEqual({ shortName: '35', longName: 'Kvaternikov trg-Hrelić', type: 3 });
   });
 
   it.each([

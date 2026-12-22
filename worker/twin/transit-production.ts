@@ -3,7 +3,7 @@ import { vehicleReleaseId } from './transit-identity';
 import type { Env } from '../env';
 import type { Engine } from './engine';
 import { decodeCrossings } from '../../shared/motion/crossings';
-import type { ObservationTimetable } from '../../shared/motion/observation-timetable';
+import { OBSERVATION_TIMETABLE_VERSIONS, type ObservationTimetable } from '../../shared/motion/observation-timetable';
 import {
   createProductionContext,
   expectedOpportunities,
@@ -38,7 +38,7 @@ export async function loadObservationRelease(
   }
   if (
     timetable &&
-    (timetable.version !== 1 ||
+    (!OBSERVATION_TIMETABLE_VERSIONS.includes(timetable.version) ||
       timetable.feedVersion !== manifest.feedVersion ||
       timetable.sourceSha256 !== manifest.sourceZipSha256)
   )

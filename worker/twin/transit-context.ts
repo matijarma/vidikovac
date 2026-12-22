@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { GraphNetwork } from '../../shared/motion/network';
 import type { TripIndex } from '../../shared/motion/trips';
 import type { ObservationTimetable } from '../../shared/motion/observation-timetable';
-import { operates } from '../../shared/motion/observation-timetable';
+import { observationTrip, observationTripsBetween, operates, type ObservationTrip } from '../../shared/motion/observation-timetable';
 import {
   EPISODE_METHOD,
   gtfsServiceDate,
@@ -38,6 +38,16 @@ export function createProductionContext(
   const cache = new Map<string, PlatformWindow[]>();
   const keysByRun = new Map<string, string[]>();
   const dates = new Map<string, string | null>();
+  // The trips on the road, asked for on every tick.
+  const originals = new Map<string, ObservationTrip | undefined>();
+  const originalOf = (tripId: string): ObservationTrip | undefined => {
+    if (!release.timetable) return undefined;
+    if (!originals.has(tripId)) {
+      if (originals.size >= 512) originals.delete(originals.keys().next().value!);
+      originals.set(tripId, observationTrip(release.timetable, tripId));
+    }
+    return originals.get(tripId);
+  };
   return (raw, track, pathIdx) => {
     const trip = raw.tripId ? index.tripsById.get(raw.tripId) : undefined;
     const pattern = trip ? index.patterns[trip.pattern] : undefined,
@@ -53,7 +63,7 @@ export function createProductionContext(
       (pattern.direction !== 0 && pattern.direction !== 1)
     )
       return null;
-    const original = raw.tripId ? release.timetable?.trips[raw.tripId] : undefined;
+    const original = raw.tripId ? originalOf(raw.tripId) : undefined;
     const originalValid =
       original?.stops.length === pattern.stops.length && original.stops.every((s, i) => s[0] === pattern.stops[i]);
     const key = JSON.stringify([trip.pattern, pathIdx, originalValid ? original!.stops.map((s) => s[3]) : null]);
@@ -157,9 +167,10 @@ export function expectedOpportunities(
   if (!table || table.feedVersion !== index.feedVersion) return [];
   const dates = [zagrebDate(fromMs - 86400000), zagrebDate(fromMs), zagrebDate(toMs - 1)];
   const out: ExpectedBoardingOccurrence[] = [];
-  for (const date of new Set(dates))
-    for (const [id, original] of Object.entries(table.trips)) {
-      if (!operates(table, original.service, date)) continue;
+  for (const date of new Set(dates)) {
+    const midnightMs = scheduleInstant(date, 0);
+    const calling = observationTripsBetween(table, (service) => operates(table, service, date), (fromMs - midnightMs) / 1000, (toMs - midnightMs) / 1000);
+    for (const [id, original] of calling) {
       const trip = index.tripsById.get(id),
         pattern = trip ? index.patterns[trip.pattern] : undefined;
       if (!pattern || (pattern.direction !== 0 && pattern.direction !== 1)) continue;
@@ -194,5 +205,6 @@ export function expectedOpportunities(
         });
       }
     }
+  }
   return out;
 }

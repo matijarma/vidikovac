@@ -7,6 +7,34 @@ import { Readable } from 'node:stream';
 import { createInterface } from 'node:readline';
 import { readZipEntries, extractEntry, parseCsv, localFileDataOffset, routesFromZip } from './gtfs-routes.mjs';
 import { parseGtfsTime } from './gtfs-trips.mjs';
+/** Trips as `{ service, stops: [id, arrival, departure, pickup][] }` -> the version 2 tables, each stop list, pickup row
+ *  and running-time profile stored once (shared/motion/observation-timetable.ts reads them back). */
+export function compactTrips(trips) {
+  const table = () => {
+    const rows = [], seen = new Map();
+    return {
+      rows,
+      add(row) {
+        const key = JSON.stringify(row);
+        if (!seen.has(key)) seen.set(key, rows.push(row) - 1);
+        return seen.get(key);
+      },
+    };
+  };
+  const patterns = table(), pickups = table(), profiles = table(), out = {};
+  for (const [id, { service, stops }] of Object.entries(trips)) {
+    const start = stops[0]?.[1] ?? 0;
+    const arrivals = stops.map((s) => s[1] - start), departures = stops.map((s) => s[2] - start);
+    out[id] = [
+      service,
+      patterns.add(stops.map((s) => s[0])),
+      pickups.add(stops.map((s) => (s[3] === null ? '?' : s[3] ? '1' : '0')).join('')),
+      profiles.add([arrivals, departures.every((d, i) => d === arrivals[i]) ? null : departures]),
+      start,
+    ];
+  }
+  return { patterns: patterns.rows, pickups: pickups.rows, profiles: profiles.rows, trips: out };
+}
 export async function buildObservationTimetable(zip, feedVersion) {
   const entries = readZipEntries(zip),
     entry = (name) => entries.find((e) => e.name === name);
@@ -72,7 +100,7 @@ export async function buildObservationTimetable(zip, feedVersion) {
     trip.stops = trip.stops.map((s) => s.slice(0, 4));
   }
   if (!Object.keys(trips).length || !Object.keys(services).length) throw new Error('observation timetable empty');
-  return { version: 1, feedVersion, sourceSha256: createHash('sha256').update(zip).digest('hex'), services, trips };
+  return { version: 2, feedVersion, sourceSha256: createHash('sha256').update(zip).digest('hex'), services, ...compactTrips(trips) };
 }
 if (process.argv[1]?.endsWith('build-observation-timetable.mjs')) {
   const [zip, network, out] = process.argv.slice(2);
