@@ -16,7 +16,7 @@ export function rideView(ride: Ride, w: RideWords, f: Format, reducedMotion: boo
   const text = (points2: [number, number][]): string => points2.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
 
   // The street view: a world in metres, moved under a fixed window.
-  const planLine = s('polyline', { class: 'gs-ride-plan' }), dots = s('g'), world = s('g', null, s('polyline', { class: 'gs-ride-track', points: text(points) }), planLine, dots);
+  const planLine = s('polyline', { class: 'gs-ride-plan' }), dots = s('g'), world = s('g', null, ...ride.rails.map((rail) => s('polyline', { class: 'gs-ride-rail', points: text(rail.map(flat)) })), s('polyline', { class: 'gs-ride-track', points: text(points) }), planLine, dots);
   const stops = ride.stops.map(([name, at]) => { const [x, y] = place(at), g = s('g', { class: 'gs-ride-stop' }, s('circle', { cx: x, cy: y, r: 7 }), s('text', { x: x + 13, y: y - 11 }, name)); world.append(g); return g; });
   const badge = (cls: string, line: string): SVGGElement => s('g', { class: cls }, s('rect', { x: -17, y: -12, width: 34, height: 24, rx: 6 }), s('text', { x: 0, y: 5.5, 'text-anchor': 'middle' }, line));
   const link = s('line', { class: 'gs-ride-link' }), other = badge('gs-ride-other', ''), tram = badge('gs-ride-tram', ride.line);
@@ -40,7 +40,7 @@ export function rideView(ride: Ride, w: RideWords, f: Format, reducedMotion: boo
   const clock = h('output', { class: 'gs-ride-clock' }), slider = h('input', { type: 'range', min: 0, max: m.length, step: 1, 'aria-label': w.time }), play = h('button', { type: 'button', class: 'gs-ride-play' }), title = h('h4'), story = h('p');
   const speeds = SPEEDS.map((n) => { const b = h('button', { type: 'button' }, w.speed(n)); b.addEventListener('click', () => { speed = n; paint(); }); return b; });
   const modes = ([[false, w.ours], [true, w.raw]] as const).map(([value, name]) => { const b = h('button', { type: 'button' }, name); b.addEventListener('click', () => { raw = value; paint(); }); return b; });
-  const chips = m.moments.map((moment, i) => { const b = h('button', { type: 'button' }, h('b', null, String(i + 1)), h('span', null, w.moments[moment.id][0])); b.addEventListener('click', () => { chosen = moment.id; go(moment.at); run(!reducedMotion, Math.min(speed, 5)); }); return b; });
+  const chips = m.moments.map((moment, i) => { const b = h('button', { type: 'button' }, h('b', null, String(i + 1)), h('span', null, w.moments[moment.id][0])); b.addEventListener('click', () => { chosen = moment.id; go(reducedMotion ? moment.at : moment.at - 2); run(!reducedMotion, 1); }); return b; });
 
   function paint(): void {
     const report = ride.reports[m.report(t)], plan = ride.plans[m.plan(t)], at = raw ? report[3] : m.drawn(t), [x, y] = place(at), ahead = m.headway(t), stop = ride.stops.find(([, sm]) => Math.abs(sm - at) < 28 && m.drawn(t + 5) - m.drawn(t) < 2);

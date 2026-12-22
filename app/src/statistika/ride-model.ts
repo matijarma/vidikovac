@@ -4,7 +4,7 @@ import { catchUpCap } from '../motion/integrator';
 
 export type Knots = [sec: number, metres: number][];
 export interface Ride {
-  line: string; start: number; from: number; step: number; track: [lon: number, lat: number][]; stops: [name: string, metres: number][];
+  line: string; start: number; from: number; step: number; track: [lon: number, lat: number][]; /** The other tracks around it. */ rails: [lon: number, lat: number][][]; stops: [name: string, metres: number][];
   /** Reported at, lon, lat, metres along the track, metres off it, arrived at; seconds from the start. */
   reports: [number, number, number, number, number, number][];
   /** Frame at, tram ahead (index of `ahead`) or -1, the plan from that frame on. */

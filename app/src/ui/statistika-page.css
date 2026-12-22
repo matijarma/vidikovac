@@ -243,6 +243,7 @@
 .gs-ride-window { display: grid; gap: var(--sp-3); min-inline-size: 0; }
 .gs-ride-view { display: block; inline-size: 100%; block-size: clamp(17rem, 62vw, 27rem); border-radius: var(--r-md); background: var(--tone-surface-2); }
 .gs-ride-track { fill: none; stroke: var(--tone-stroke-strong); stroke-width: 7; stroke-linejoin: round; stroke-linecap: round; }
+.gs-ride-rail { fill: none; stroke: var(--tone-stroke-strong); stroke-width: 3; stroke-linejoin: round; opacity: 0.55; }
 .gs-ride-plan { fill: none; stroke: var(--tone-action-brand); stroke-width: 7; stroke-linejoin: round; stroke-linecap: round; opacity: 0.55; }
 .gs-ride-stop circle { fill: var(--tone-surface-canvas); stroke: var(--tone-text-primary); stroke-width: 2.5; }
 .gs-ride-stop text { fill: var(--tone-text-muted); font-size: 15px; font-weight: 500; paint-order: stroke; stroke: var(--tone-surface-2); stroke-width: 4px; }

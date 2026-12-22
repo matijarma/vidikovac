@@ -21,6 +21,9 @@ const from = Math.max(0, Math.min(...steps.map((s) => s.s)) - 150), to = Math.mi
 // The track itself, a point every 15 m: enough for a street-level drawing.
 const line = [];
 for (let s = from; s <= to; s += 15) { const [lon, lat] = toLonLat(net.toPathPoint(middle.path, s)); line.push([r5(lon), r5(lat)]); }
+// Every other track within sight of it.
+const rails = [], own = new Set(net.paths[middle.path].edges);
+net.edges.forEach((edge, i) => { if (!own.has(i) && edge.pts.some((p) => { const hit = net.projectOntoPath(middle.path, p); return hit.d > 4 && hit.d < 450 && hit.s > from && hit.s < to; })) rails.push(edge.pts.map((p) => { const [lon, lat] = toLonLat(p); return [r5(lon), r5(lat)]; })); });
 const reports = [];
 for (const s of steps) if (!reports.length || s.fix[0] !== reports.at(-1).key) reports.push({ key: s.fix[0], row: [s.fix[0] - t0, r5(s.fix[1]), r5(s.fix[2]), s.s, s.off, s.at - t0] });
 // The trams it stood behind, where they were on this same track.
@@ -33,7 +36,7 @@ for (const id of new Set(steps.map((s) => s.leader).filter(Boolean))) {
   if (at.length > 1) ahead[id] = { line: other.route, at: at.map(([t, s]) => [t, s]) };
 }
 const names = Object.keys(ahead);
-const out = { version: 1, line: ride.route, headsign: null, start: t0, from, step: 15, track: line,
+const out = { version: 1, line: ride.route, headsign: null, start: t0, from, step: 15, track: line, rails,
   stops: net.stopsOnPath(middle.path).filter(({ s }) => s >= from && s <= to).map(({ stop, s }) => [stop.name, r1(s)]),
   // [report time, lon, lat, metres along the track, metres off it, when the frame with it arrived]; seconds from the start.
   reports: reports.map((r) => r.row),
