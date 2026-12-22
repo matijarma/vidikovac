@@ -147,8 +147,8 @@ export function createLive({ lightweight, reducedMotion }: LiveOptions): Live {
     busy = true;
     try {
       const asked = performance.now(), response = await fetch('/api/data/zet-rt', { cache: 'no-store' });
-      if (!response.ok) throw new Error(String(response.status));
       const text = await response.text();
+      if (!response.ok) throw new Error(String(response.status));
       answer = { ms: Math.round(performance.now() - asked), bytes: text.length };
       snapshot = JSON.parse(text) as ModuleSnapshot;
       failed = false;
@@ -186,7 +186,7 @@ export function createLive({ lightweight, reducedMotion }: LiveOptions): Live {
   watch.observe(counts);
   watch.observe(vitals);
   if (!lightweight) { watch.observe(map); watch.observe(demo); void draw().catch(() => { map.hidden = true; }); } else map.hidden = true;
-  void fetch('/api/city/live').then(async (r) => (r.ok ? (await r.json() as CityLive).bikes.reduce((n, b) => n + (b.renting && b.bikes ? b.bikes : 0), 0) : null)).then((n) => { bikes = n || null; paintCounts(); }).catch(() => undefined);
+  void fetch('/api/city/live').then(async (r) => { const body = await r.json() as CityLive; return r.ok ? body.bikes.reduce((n, b) => n + (b.renting && b.bikes ? b.bikes : 0), 0) : null; }).then((n) => { bikes = n || null; paintCounts(); }).catch(() => undefined);
 
   return { counts, map, demo, vitals, speak(w, f, m) { words = w; format = f; more = m; pause.textContent = paused ? m.play : m.pause; paintVitals(); paintCounts(); paintDemo(); } };
 }

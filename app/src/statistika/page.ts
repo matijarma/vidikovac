@@ -17,7 +17,8 @@ import { dayTone, facts, heading, HOURS, note, paragraph, toneOf, type CodeFacts
 import { bubbles, columns, figure, numbers, range } from './plots';
 import { formatOf, WORDS } from './words';
 
-const get = async <T>(url: string): Promise<T> => { const r = await fetch(url); if (!r.ok) throw new Error(`${url} ${r.status}`); return await r.json() as T; };
+const get = async <T>(url: string): Promise<T> => { const r = await fetch(url), body = await r.text(); if (!r.ok) throw new Error(`${url} ${r.status}`); return JSON.parse(body) as T; }; // read to its end also when refused, or the request stays open
+
 /** ZET shortens and shouts its stop names in places; the search looks past accents and case. */
 const plain = (text: string): string => text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/gi, 'd').toLowerCase();
 
