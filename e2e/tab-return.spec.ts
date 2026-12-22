@@ -322,6 +322,8 @@ test('desktop Bajs dots expand on zoom or bike selection and retain their paint 
   await page.locator('[data-action=select-place][data-id=bajs-test-bike]').click();
   const detail = page.getByTestId('city-detail');
   await expect(detail).toContainText('BAJS Trg');
+  // Choosing the station moves the map; a zoom within that second races it (4 of 10 runs passed, 8 of 8 with this wait).
+  await page.waitForTimeout(1_000);
   await zoomPastBikeDetail(page, false);
   await expect(map).toHaveAttribute('data-bajs', HEALTHY_BAJS);
   await page.emulateMedia({ colorScheme: 'dark' });
