@@ -84,12 +84,12 @@ describe('the files', () => {
   });
   it('publishes page openings from the day the privacy page says so, and one rounded sum of those before', async () => {
     const opened = (n: number): DaySources => ({ ...none, counters: async () => [cell('twin_acquisition', 'http_success', 1), cell('page_visible', 'dashboard', n), cell('page_engaged', 'dashboard', 1)] });
-    await publishDay(testEnv, day('2026-12-22'), opened(13), Date.parse('2026-12-23T01:30:00Z'));
-    expect(await (await testEnv.MAPS!.get(`${STATS_DAYS}2026-12-22.json`))!.text()).not.toContain('page_');
+    await publishDay(testEnv, day('2026-12-23'), opened(13), Date.parse('2026-12-24T01:30:00Z'));
+    expect(await (await testEnv.MAPS!.get(`${STATS_DAYS}2026-12-23.json`))!.text()).not.toContain('page_');
     expect((await read<AppFacts>(STATS_APP)).openings).toMatchObject({ before: 15, days: [null], pages: [] });
-    await publishDay(testEnv, day('2026-12-23'), opened(4), Date.parse('2026-12-24T01:30:00Z'));
+    await publishDay(testEnv, day('2026-12-24'), opened(4), Date.parse('2026-12-25T01:30:00Z'));
     const { openings } = await read<AppFacts>(STATS_APP);
-    expect(openings).toMatchObject({ since: '2026-12-23', before: 15, days: [null, [4, 1]], pages: [{ id: 'dashboard', opened: 4, used: 1 }] });
+    expect(openings).toMatchObject({ since: '2026-12-24', before: 15, days: [null, [4, 1]], pages: [{ id: 'dashboard', opened: 4, used: 1 }] });
     expect(openings.hours[9]).toBe(4);
     expect((await testEnv.RECORDINGS!.list({ prefix: VISITS_DAYS })).objects).toHaveLength(1);
   });

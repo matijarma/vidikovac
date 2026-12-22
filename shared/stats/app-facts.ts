@@ -14,7 +14,7 @@ export interface DayApp {
 
 /** Until the day before, the privacy page promised rounded page openings only, and none under ten: those days' openings
  *  enter the page as one sum. */
-export const OPEN_SINCE = '2026-12-23';
+export const OPEN_SINCE = '2026-12-24';
 export const isOpening = (event: string): boolean => event === 'page_visible' || event === 'page_engaged';
 
 const zeros = (length: number): number[] => Array.from({ length }, () => 0);

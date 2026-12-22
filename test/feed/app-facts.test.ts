@@ -20,7 +20,7 @@ describe('a day of the app itself', () => {
   });
   it('is nothing without a counter, and says nothing about openings before the promise changed', () => {
     expect(dayApp('2026-12-24', [])).toBeNull();
-    expect(JSON.stringify(dayApp('2026-12-22', [cell(9, 'page_visible', 'dashboard', 'public', 3), cell(9, 'twin_tick', 'ok', 'warm', 1)]))).not.toMatch(/page_|"opened":\[[^\]]*[1-9]/);
+    expect(JSON.stringify(dayApp('2026-12-23', [cell(9, 'page_visible', 'dashboard', 'public', 3), cell(9, 'twin_tick', 'ok', 'warm', 1)]))).not.toMatch(/page_|"opened":\[[^\]]*[1-9]/);
   });
 });
 
@@ -43,7 +43,7 @@ describe('the days folded', () => {
     expect([gap.zet.asked, gap.hours[2], gap.openings.days[2]]).toEqual([[100, 100, null], null, null]);
   });
   it('counts openings from the day they may be told, and rounds the ones before', () => {
-    expect(facts.openings).toMatchObject({ since: OPEN_SINCE, before: 15, days: [null, null, null, [2, 0], [2, 0], [2, 0], [2, 0], [2, 0]], pages: [{ id: 'dashboard', opened: 10, used: 0 }] });
+    expect(facts.openings).toMatchObject({ since: OPEN_SINCE, before: 15, days: [null, null, null, null, [2, 0], [2, 0], [2, 0], [2, 0]], pages: [{ id: 'dashboard', opened: 8, used: 0 }] });
     expect(foldApp(days, 7, 'now').openings.before).toBeNull();
   });
 });

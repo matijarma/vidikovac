@@ -86,8 +86,8 @@ describe('what the page says', () => {
     expect(text('pracenje')).toContain('ZET je odgovorio na 98,6 % upita');
     expect(text('ucenje')).toContain('2.400 na dan');
     expect(text('izvori')).toContain('Odgovara 1 od 2 izvora');
-    expect(text('otvaranja')).toContain('Stranice su otvorene 45 puta'); // 23 to 27 December, nine a day
-    expect(text('otvaranja')).toContain('Od 16. prosinca do 22. prosinca bilo ih je oko 15.');
+    expect(text('otvaranja')).toContain('Stranice su otvorene 36 puta'); // 24 to 27 December, nine a day
+    expect(text('otvaranja')).toContain('Od 16. prosinca do 23. prosinca bilo ih je oko 15.');
     expect(text('repozitorij')).toContain('2.289 izmjena od 11. rujna');
   });
   it('keeps the city when only the app\'s own numbers are missing', async () => {
