@@ -11,6 +11,7 @@ import { vehicleFixes } from '../motion/fixes';
 import { nextPollDelay } from '../motion/loop';
 import { h, lineBadge, s } from './dom';
 import { railNetwork } from './network';
+import type { More } from './more-words';
 import type { Format, Words } from './words';
 
 const TRAM = 0, BUS = 3, OLD_MS = 180_000, WINDOW_M = 900, KEEP_MS = 90_000;
@@ -19,7 +20,9 @@ export interface Live {
   counts: HTMLElement;
   map: HTMLElement;
   demo: HTMLElement;
-  speak(words: Words, format: Format): void;
+  /** Readings of the engine as this browser gets them. */
+  vitals: HTMLElement;
+  speak(words: Words, format: Format, more: More): void;
 }
 export interface LiveOptions { lightweight: boolean; reducedMotion: boolean }
 
@@ -67,6 +70,9 @@ export function follow(snapshot: ModuleSnapshot, net: GraphNetwork, before: Foll
 export function createLive({ lightweight, reducedMotion }: LiveOptions): Live {
   const counts = h('div', { class: 'gs-now', 'aria-live': 'off' }), map = h('div', { class: 'gs-live-map' }), demo = h('div', { class: 'gs-demo' });
   let words: Words | null = null, format: Format | null = null, snapshot: ModuleSnapshot | null = null, bikes: number | null = null;
+  const pause = h('button', { type: 'button', class: 'gs-pause' }), vitals = h('dl', { class: 'gs-facts gs-vitals' }), picture = h('div', { class: 'gs-live-picture' });
+  map.append(picture);
+  let more: More | null = null, paused = false, answer: { ms: number; bytes: number } | null = null;
   let diagram: CityMapHandle | null = null, net: GraphNetwork | null = null, followed: Followed | null = null, failed = false;
 
   const points = () => (snapshot ? vehicleFixes(snapshot, Date.now()).map((fix) => ({ ...fix, title: '' })) : []);
@@ -81,6 +87,14 @@ export function createLive({ lightweight, reducedMotion }: LiveOptions): Live {
       : [one(of(TRAM), words.hero.trams(of(TRAM))), one(of(BUS), words.hero.buses(of(BUS)))]), ...(bikes === null ? [] : [one(bikes, words.hero.bikes(bikes))]));
   }
 
+  function paintVitals(): void {
+    if (!format || !more || !snapshot) return;
+    const vehicles = snapshot.items.filter((i) => i.id.startsWith('vehicle:')), age = Math.max(0, Math.round((Date.now() - Date.parse(snapshot.sourceUpdatedAt ?? snapshot.fetchedAt)) / 1000)), t = more.vitals;
+    const planned = vehicles.filter((i) => ((i as { motion?: { plan?: unknown[] } }).motion?.plan?.length ?? 0) > 1).length;
+    const rows: [string, string][] = [[format.span(age), t.age], [format.n(planned), t.planned], ...(answer ? [[`${format.n(answer.ms)} ms`, t.answer], [`${format.n(Math.round(answer.bytes / 1024))} KB`, t.size]] as [string, string][] : [])];
+    vitals.replaceChildren(...rows.map(([value, name]) => h('div', null, h('dt', null, name), h('dd', null, value))));
+  }
+
   // The tram taken apart.
   let moving: { dot: SVGElement; age: HTMLElement; width: number } | null = null, frame = 0;
   function paintDemo(): void {
@@ -88,7 +102,7 @@ export function createLive({ lightweight, reducedMotion }: LiveOptions): Live {
     const w = words.signal;
     moving = null;
     if (lightweight) { demo.replaceChildren(); return; }
-    if (!followed) { demo.replaceChildren(h('p', { class: 'gs-note' }, snapshot && net ? w.none : words.loading)); return; }
+    if (!followed) { demo.replaceChildren(h('p', { class: 'gs-note' }, snapshot && net ? w.none : failed ? words.missing : words.loading)); return; }
     const f = followed, width = demo.clientWidth || 320, height = 118, track = 62, x = (m: number): number => ((m - f.from) / WINDOW_M) * width;
     const svg = s('svg', { width, height, viewBox: `0 0 ${width} ${height}`, role: 'img', 'aria-label': `${w.strip}. ${w.line(f.line, f.headsign)}` }, s('line', { class: 'gs-track', x1: 0, x2: width, y1: track, y2: track }));
     let free = 0;
@@ -104,7 +118,7 @@ export function createLive({ lightweight, reducedMotion }: LiveOptions): Live {
     const age = h('p', null, ''), [endT] = f.plan[f.plan.length - 1], halt = f.stops.find((stop) => f.plan.some(([, m], i) => i > 0 && f.plan[i - 1][1] === m && Math.abs(m - stop.s) < 25 && f.plan[i][0] > (Date.now() - f.sourceAt) / 1000));
     const texts = [age, h('p', null, w.track(format, Math.round(f.reported), Math.round(f.length))), h('p', null, w.plan(f.plan.length, Math.max(0, Math.round(endT)), halt?.name ?? null)), h('p', null, w.draw)];
     demo.replaceChildren(h('p', { class: 'gs-demo-line' }, lineBadge(f.line, 'm'), h('span', null, w.line(f.line, f.headsign))), h('div', { class: 'gs-strip' }, svg),
-      h('ol', { class: 'gs-steps' }, ...w.steps.map(([name], i) => h('li', null, h('h3', null, name), texts[i]))));
+      h('ol', { class: 'gs-steps' }, ...w.steps.map(([name], i) => h('li', null, h('h4', null, name), texts[i]))));
     moving = { dot, age, width };
     move();
   }
@@ -118,7 +132,7 @@ export function createLive({ lightweight, reducedMotion }: LiveOptions): Live {
   const inView = new Set<Element>();
   function run(): void {
     cancelAnimationFrame(frame);
-    if (reducedMotion || !inView.has(demo) || document.hidden) return;
+    if (reducedMotion || paused || !inView.has(demo) || document.hidden) return;
     const step = (): void => { move(); frame = requestAnimationFrame(step); };
     frame = requestAnimationFrame(step);
   }
@@ -132,21 +146,24 @@ export function createLive({ lightweight, reducedMotion }: LiveOptions): Live {
     if (busy || !wanted()) return;
     busy = true;
     try {
-      const response = await fetch('/api/data/zet-rt', { cache: 'no-store' });
+      const asked = performance.now(), response = await fetch('/api/data/zet-rt', { cache: 'no-store' });
       if (!response.ok) throw new Error(String(response.status));
-      snapshot = await response.json() as ModuleSnapshot;
+      const text = await response.text();
+      answer = { ms: Math.round(performance.now() - asked), bytes: text.length };
+      snapshot = JSON.parse(text) as ModuleSnapshot;
       failed = false;
       diagram?.update(points(), []);
       if (net) followed = follow(snapshot, net, followed, Date.now());
       paintDemo();
-    } catch { failed = true; } finally { busy = false; }
+    } catch { failed = true; if (!snapshot) paintDemo(); } finally { busy = false; }
     paintCounts();
+    paintVitals();
     if (wanted()) timer = setTimeout(() => void ask(), failed ? 30_000 : nextPollDelay(snapshot?.sourceUpdatedAt, Date.now(), snapshot?.validUntil));
   }
   const watch = new IntersectionObserver((entries) => {
     const before = wanted();
     for (const e of entries) if (e.isIntersecting) inView.add(e.target); else inView.delete(e.target);
-    if (inView.has(map)) diagram?.resume(); else diagram?.pause();
+    if (inView.has(map) && !paused) diagram?.resume(); else diagram?.pause();
     run();
     if (wanted() && !before) void ask();
   }, { rootMargin: '80px' });
@@ -155,13 +172,21 @@ export function createLive({ lightweight, reducedMotion }: LiveOptions): Live {
   async function draw(): Promise<void> {
     const [{ createSchemaMap }, loaded] = await Promise.all([import('../motion/schema-map'), railNetwork()]);
     net = loaded;
-    diagram = createSchemaMap({ container: map, ariaLabel: words?.hero.map ?? '', interactive: false, reducedMotion, modes: new Set([TRAM]), symbolScale: map.clientWidth < 500 ? 0.55 : 0.75, loadNetwork: railNetwork, points: points() });
+    diagram = createSchemaMap({ container: picture, ariaLabel: words?.hero.map ?? '', interactive: false, reducedMotion, modes: new Set([TRAM]), symbolScale: picture.clientWidth < 500 ? 0.55 : 0.75, loadNetwork: railNetwork, points: points() });
     if (snapshot && net) { followed = follow(snapshot, net, followed, Date.now()); paintDemo(); }
   }
 
+  pause.addEventListener('click', () => {
+    paused = !paused;
+    pause.textContent = paused ? more!.play : more!.pause;
+    if (paused || !inView.has(map)) diagram?.pause(); else diagram?.resume();
+    run();
+  });
+  if (!reducedMotion) map.append(pause);
   watch.observe(counts);
+  watch.observe(vitals);
   if (!lightweight) { watch.observe(map); watch.observe(demo); void draw().catch(() => { map.hidden = true; }); } else map.hidden = true;
   void fetch('/api/city/live').then(async (r) => (r.ok ? (await r.json() as CityLive).bikes.reduce((n, b) => n + (b.renting && b.bikes ? b.bikes : 0), 0) : null)).then((n) => { bikes = n || null; paintCounts(); }).catch(() => undefined);
 
-  return { counts, map, demo, speak(w, f) { words = w; format = f; map.setAttribute('aria-label', w.hero.map); paintCounts(); paintDemo(); } };
+  return { counts, map, demo, vitals, speak(w, f, m) { words = w; format = f; more = m; pause.textContent = paused ? m.play : m.pause; paintVitals(); paintCounts(); paintDemo(); } };
 }

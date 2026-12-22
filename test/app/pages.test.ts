@@ -96,11 +96,11 @@ describe('static pages', () => {
     expect(html).toContain('<a class="skip-link" href="#sadrzaj">');
     expect(html).toContain('<main id="sadrzaj">');
     expect(html).toContain('Kaj ima<span class="mark">?</span>');
-    for (const id of ['sada', 'tocnost', 'krizanja', 'ritam', 'linije', 'stajalista', 'signal', 'pogreska', 'sam', 'podaci']) expect(html, id).toMatch(new RegExp(`<section id="${id}" [^>]*aria-labelledby="${id}-h"`));
+    for (const id of ['sada', 'grad', 'tocnost', 'krizanja', 'brzina', 'ritam', 'linije', 'stajalista', 'dani', 'kako', 'signal', 'put', 'pogreska', 'ucenje', 'pracenje', 'izvori', 'sam', 'posjeti', 'otvaranja', 'kod', 'repozitorij', 'podaci']) expect(html, id).toMatch(new RegExp(`<section id="${id}" [^>]*aria-labelledby="${id}-h"`));
     expect(html).toContain('<noscript>');
     for (const [href] of PAGE_LINKS) expect(html.split('<footer')[1], href).toContain(`href="${href}"`);
     // The privacy page lists every counter; this page may only read.
-    const code = ['app/src/entries/statistika.ts', ...['page', 'live', 'network', 'plots', 'words', 'dom'].map((f) => `app/src/statistika/${f}.ts`)].map(read).join('\n');
+    const code = ['app/src/entries/statistika.ts', ...['page', 'parts', 'more-city', 'engine', 'live', 'network', 'plots', 'more-plots', 'words', 'more-words', 'dom'].map((f) => `app/src/statistika/${f}.ts`)].map(read).join('\n');
     expect(code).not.toMatch(/sendBeacon|\/api\/(?!statistika|data\/zet-rt|city\/live)/);
   });
   it('/snimka follows /statistika: skip link, wordmark, one h1, the shared footer, the five chips and seven sections, prose and sources that stand without JS', () => {

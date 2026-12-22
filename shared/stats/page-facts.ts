@@ -1,6 +1,7 @@
 // The days of day-facts.ts folded into the one file the statistics page reads. Averages take only whole days, the
 // newest WINDOW_DAYS of them; the day-by-day row shows every day of PAGE_DAYS, the broken ones marked. A number that too few
 // days or too few trams stand behind is null, and the page then leaves its sentence out.
+import type { DayApp } from './app-facts';
 import { isPublicHoliday } from '../city/holidays';
 import { addHistogram, LATE_BINS, LATE_FROM_SEC, LATE_STEP_SEC, type DayFacts, type Histogram } from './day-facts';
 
@@ -25,15 +26,18 @@ export interface PageDay {
 export interface PageLine extends Punctuality { line: string; timetabled: number; seen: number; /** Median per day of `days`, null where unknown. */ days: (number | null)[] }
 export interface PageStop extends Partial<Spread> { id: string; timetabled: number; seen: number; dwell: [number, number] | null }
 export interface PageCrossing { id: string; /** Passages a day. */ passes: number; /** Average seconds, at least and at most. */ wait: [number, number]; /** All trams together, hours a day. */ hours: [number, number] }
-/** How far the drawn position was from the reported one: shares of positions within so many metres. */
-export interface PageAccuracy { seconds: number; within25: number; within50: number; within100: number; graded: number }
-
-export interface AccuracyFacts { seconds: number; graded: number; lt25: number; lt50: number; lt100: number }
-/** What the day's machinery did (MetricsDO, one closed day). */
-export interface EngineFacts { /** New position frames of ZET's processed. */ frames: number; /** Requests to ZET. */ requests: number; /** Fetches from every other source: that worked, and all. */ sources: [number, number] }
-/** A day file as stored: the trams, and with them what the app itself did that day. */
-export interface StoredDay extends DayFacts { accuracy?: AccuracyFacts[]; engine?: EngineFacts }
-
+/** One day's forecasts of where trams would be `seconds` later, against where they then were (worker/twin/forecast-store.ts). */
+export interface AccuracyFacts {
+  seconds: number; graded: number;
+  /** How many were off by less than 25 m, 25 to 50 m, 50 to 100 m. */
+  lt25: number; lt50: number; lt100: number;
+  /** All distances added up, metres. */
+  sumM: number;
+  /** Those whose direction is known, and how many of them at least 50 m ahead or behind. */
+  signed: number; ahead50: number; behind50: number;
+}
+/** A day's file: the city, and from the same night how the app did. */
+export interface StoredDay extends DayFacts { accuracy?: AccuracyFacts[]; app?: DayApp; /** Bytes in R2 that night. */ stored?: number }
 /** What a day adds to the totals since the beginning; its file carries them as metadata, so a listing adds them up. */
 export interface DayTotals { day: string; seen: number; passes: number; frames: number }
 
@@ -49,13 +53,13 @@ export interface PageFacts {
   punctuality: (Punctuality & { histogram: Histogram }) | null;
   /** Per Zagreb hour; null where too few trams run. */
   hours: { median: (number | null)[]; wait: [number, number][] } | null;
+  /** Median lateness by weekday (Monday first) and Zagreb hour; null where too few trams run. */
+  week: (number | null)[][] | null;
   /** Trams reaching a stop per hour, a day's average. */
   rhythm: Partial<Record<DayKind, number[]>>;
   lines: PageLine[];
   stops: PageStop[];
   crossings: PageCrossing[];
-  accuracy: PageAccuracy[];
-  engine: EngineFacts | null;
 }
 
 export function dayKind(day: string): DayKind {
@@ -92,7 +96,7 @@ const medianOf = (histogram: Histogram, fewest: number): number | null => {
   return sum(counts) >= fewest ? quantile(counts, 0.5) : null;
 };
 
-export const dayTotals = (d: StoredDay): DayTotals => ({ day: d.day, seen: d.seen, passes: sum(Object.values(d.crossings).map((c) => c[0])), frames: d.engine?.frames ?? 0 });
+export const dayTotals = (d: StoredDay): DayTotals => ({ day: d.day, seen: d.seen, passes: sum(Object.values(d.crossings).map((c) => c[0])), frames: sum(d.app?.hours.frames ?? []) });
 
 /** `all` in any order, one per day; `ever` covers the days too old to be among them as well. */
 export function foldPage(all: readonly StoredDay[], ever: readonly DayTotals[], builtAt: string): PageFacts {
@@ -153,14 +157,6 @@ export function foldPage(all: readonly StoredDay[], ever: readonly DayTotals[], 
     if (enough && these.length) rhythm[kind] = zeros(24).map((_, h) => Math.round(sum(these.map((d) => d.hours.seen[h])) / these.length));
   }
 
-  const graded = whole.filter((d) => d.accuracy?.length), engines = whole.flatMap((d) => (d.engine ? [d.engine] : []));
-  const accuracy: PageAccuracy[] = [];
-  if (graded.length >= MIN_DAYS) for (const seconds of [10, 30, 60]) {
-    const a = graded.flatMap((d) => d.accuracy!.filter((x) => x.seconds === seconds)), count = sum(a.map((x) => x.graded));
-    if (count) accuracy.push({ seconds, graded: count, within25: share(sum(a.map((x) => x.lt25)), count), within50: share(sum(a.map((x) => x.lt25 + x.lt50)), count),
-      within100: share(sum(a.map((x) => x.lt25 + x.lt50 + x.lt100)), count) });
-  }
-
   return {
     version: 1, builtAt,
     days: days.map((d) => ({ day: d.day, kind: dayKind(d.day), complete: d.complete, timetabled: d.timetabled, seen: d.seen, median: d.complete ? medianOf(d.late, 1) : null,
@@ -171,9 +167,11 @@ export function foldPage(all: readonly StoredDay[], ever: readonly DayTotals[], 
     hours: !enough ? null : {
       median: zeros(24).map((_, h) => { const counts = zeros(LATE_BINS); for (const d of whole) addHistogram(counts, d.hours.late[h]); return sum(counts) >= 100 * n ? quantile(counts, 0.5) : null; }),
       wait: zeros(24).map((_, h) => [tenth(sum(whole.map((d) => d.hours.waitLowSec[h])) / 3600 / n), tenth(sum(whole.map((d) => d.hours.waitHighSec[h])) / 3600 / n)] as [number, number]) },
-    rhythm, lines, stops, crossings, accuracy,
-    engine: engines.length ? { frames: Math.round(sum(engines.map((e) => e.frames)) / engines.length), requests: Math.round(sum(engines.map((e) => e.requests)) / engines.length),
-      sources: [Math.round(sum(engines.map((e) => e.sources[0])) / engines.length), Math.round(sum(engines.map((e) => e.sources[1])) / engines.length)] } : null,
+    week: !enough ? null : zeros(7).map((_, weekday) => {
+      const these = whole.filter((d) => (new Date(`${d.day}T12:00:00Z`).getUTCDay() + 6) % 7 === weekday);
+      return zeros(24).map((_, h) => { const counts = zeros(LATE_BINS); for (const d of these) addHistogram(counts, d.hours.late[h]); return sum(counts) >= 100 * Math.max(1, these.length) ? Math.round(quantile(counts, 0.5)!) : null; });
+    }),
+    rhythm, lines, stops, crossings,
   };
 }
 const packed = (counts: number[]): Histogram => { const first = counts.findIndex(Boolean); return first < 0 ? [0] : [first, ...counts.slice(first, counts.length - [...counts].reverse().findIndex(Boolean))]; };

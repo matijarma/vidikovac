@@ -32,6 +32,7 @@
 // into an empty map, and the cron watchdog (`ensureRunning`) arms it again
 // once writes work after 00:00 UTC.
 
+import { modelFacts, type ModelFacts } from '../../shared/stats/model-facts';
 import { DurableObject } from 'cloudflare:workers';
 import type { OrderReport } from '../../shared/motion/order';
 import { emptyPlanCountsByKind, FUTURE_TOLERANCE_S, PLAN_EVENTS, type PlanCountsByKind } from '../../shared/motion/plan';
@@ -1521,6 +1522,11 @@ export class TwinDO extends DurableObject<Env> {
       overridesError: this.dwellOverridesError,
       unmatched: this.engine.dwell.unmatchedOverrides.map((entry) => ({ stop: entry.stop, route: entry.route ?? null })),
     };
+  }
+
+  /** What watching has taught the twin, for the statistics page: from memory, once a night (shared/stats/model-facts.ts). */
+  modelFacts(): ModelFacts | null {
+    return this.engine ? modelFacts(this.learned, this.engine.net, new Date(this.now()).toISOString()) : null;
   }
 
   /**

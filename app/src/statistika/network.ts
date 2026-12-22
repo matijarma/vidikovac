@@ -2,6 +2,7 @@
 // tram followed step by step and the directions of platforms. The lightweight page never asks for it.
 import { toLonLat } from '../../../shared/motion/geo';
 import { loadNetwork, mainShapes, type GraphNetwork } from '../../../shared/motion/network';
+import type { ModelFacts } from '../../../shared/stats/model-facts';
 
 const TRAM = 0;
 export interface Direction { next: string; ends: string[] }
@@ -36,4 +37,24 @@ export async function directions(): Promise<Map<string, Direction>> {
     });
   }
   return new Map([...found].map(([id, { next, ends }]) => [id, { next: [...next].sort((a, b) => b[1] - a[1])[0][0], ends: [...ends] }]));
+}
+
+export interface LearnedStretch { id: number; line: [number, number][]; len: number; kmh: number; passages: number; /** The stops at or nearest to its ends, one or two names. */ names: string[] }
+const NEAR_END_M = 250;
+/** The learned stretches on the map. None when they were learned on another version of the rail graph. */
+export async function stretches(model: ModelFacts): Promise<LearnedStretch[]> {
+  const net = await railNetwork();
+  if (!net || net.graphHash !== model.graph) return [];
+  const stops = net.stops.filter((stop) => stop.onEdge?.length);
+  const nearest = (x: number, y: number): string | null => {
+    let best: string | null = null, near = NEAR_END_M;
+    for (const { p, name } of stops) { const d = Math.hypot(p.x - x, p.y - y); if (d < near) { near = d; best = name; } }
+    return best;
+  };
+  return model.speeds.flatMap(([id, kmh, passages]) => {
+    const edge = net.edges[id];
+    if (!edge) return [];
+    const first = edge.pts[0], last = edge.pts[edge.pts.length - 1];
+    return [{ id, line: edge.pts.map(toLonLat), len: edge.len, kmh, passages, names: [...new Set([nearest(first.x, first.y), nearest(last.x, last.y)].filter((name) => name !== null))] }];
+  });
 }

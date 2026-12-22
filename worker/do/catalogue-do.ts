@@ -17,7 +17,7 @@ import { zagrebHour } from '../open/time';
 import type { StorageSight } from '../city/storage-guard';
 import { guardStorage } from '../city/storage-sweep';
 import { isStorageLimit } from '../storage-limit';
-import { nowFacts, nowIsDue, putNow } from '../stats/publish-now';
+import { nowFacts, nowIsDue, putNow, renewals } from '../stats/publish-now';
 import { feedStub } from './feed-do';
 import { twinStub } from './twin-do';
 import { logError, logInfo } from '../log';
@@ -77,7 +77,7 @@ export class CatalogueDO extends DurableObject<Env> {
     await step('static_watch_failed', () => this.watchStatic());
     await step('release_keeper_failed', () => this.keepRelease());
     await step('alerts_failed', () => this.sendAlerts(refused));
-    await step('stats_now_failed', () => this.publishNow());
+    await step('stats_now_failed', () => this.publishNow(refused));
   }
   /** One row through SQL, which no cache answers: this object's own values come from memory for hours, so nothing else
    *  here would notice that Cloudflare refuses the databases (seen in the logs of 22 December 2026). */
@@ -186,7 +186,7 @@ export class CatalogueDO extends DurableObject<Env> {
       validUntil: release.mode === 'release' ? Date.parse(release.release.departures.validUntil) : release.mode === 'invalid' && !release.transient ? now : null,
       unmatchedSince: keeper === null ? null : keeper.unmatchedSince ?? (live && live.ageSeconds !== null && live.ageSeconds < 180 && live.trips >= MIN_TRIPS ? false : null),
       liveAgeSeconds: live?.ageSeconds ?? null, sources, dayLimit, storage });
-    state = { ...decided.state, ...(askSources ? { sourcesAt: now } : {}), ...(storage ? { storageAt: now } : {}) };
+    state = { ...decided.state, ...(askSources ? { sourcesAt: now } : {}), ...(storage ? { storageAt: now, storedBytes: storage.bytes } : {}) };
     for (const mail of decided.mails) {
       try {
         await send(mail);
@@ -200,12 +200,16 @@ export class CatalogueDO extends DurableObject<Env> {
     if (JSON.stringify(state) !== before) await this.keepAlertState(state);
   }
   /** Once an hour, the state the statistics page shows. Its age is the file's own, so it also goes out when the databases are refused. */
-  async publishNow(): Promise<void> {
+  async publishNow(dayLimit = false): Promise<void> {
     const bucket = this.env.MAPS, seam = alertSeam, now = seam?.now() ?? Date.now();
     if (!producersEnabled(this.env) || !bucket || (this.env.APP_ENV === 'test' && !seam) || !await nowIsDue(bucket, now)) return;
     const read = this.sourcesRead && now - this.sourcesRead.at < 2 * HOUR_MS ? this.sourcesRead.sources
       : await (seam ? seam.sources() : feedStub(this.env).sourceStates());
-    await putNow(bucket, nowFacts(now, await this.transitRelease(), read ?? []));
+    const alerts = this.env.RECORDINGS ? await this.alertState().catch(() => null) : null, trips = await (seam ? null : this.liveTrips());
+    const health = await (seam ? seam.live().then((l) => l?.ageSeconds ?? null) : this.twinHealth().then((h) => h.acceptedDataAgeSeconds)).catch(() => null);
+    await putNow(bucket, nowFacts(now, await this.transitRelease(), read ?? [], { renewals: await renewals(bucket).catch(() => []), checks: {
+      liveAge: health, trips, stored: alerts?.storedBytes ?? null, dayLimit,
+      problems: Object.entries(alerts?.since ?? {}).map(([id, since]) => ({ id, since: new Date(since).toISOString() })), wroteAt: alerts?.lastSentAt ? new Date(alerts.lastSentAt).toISOString() : null } }));
   }
   /** What the keeper knows, for the readiness contract and the alerts. */
   async keeperView(): Promise<KeeperView> {

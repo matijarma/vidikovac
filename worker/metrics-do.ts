@@ -15,6 +15,7 @@
 // exports, GET /api/statistika, GET /api/statistika/v2/usage and POST
 // /api/admin/metrics/import. The Worker checks Cloudflare Access before it
 // forwards /stats* and /api/admin/*; nothing reaches this object otherwise.
+import type { CounterCell } from '../shared/stats/app-facts';
 import { DurableObject } from 'cloudflare:workers';
 import type { Env } from './env';
 import { isMetricEvent, zagrebDayHour } from './metrics';
@@ -415,11 +416,11 @@ export class MetricsDO extends DurableObject<Env> {
       .toArray();
   }
 
-  /** One ended day's counters, summed over its hours: the day's own rows only (about 1,100), once a night. */
-  closedDay(day: string): { event: string; dim1: string; dim2: string; count: number }[] {
+  /** One ended day's counters by the hour: the day's own rows only (about 1,100), once a night. */
+  closedDay(day: string): CounterCell[] {
     if (!DAY_RE.test(day)) throw new Error('invalid-day');
-    return this.ctx.storage.sql.exec<{ event: string; dim1: string; dim2: string; count: number }>(
-      'SELECT event, dim1, dim2, SUM(count) AS count FROM metrics_hourly WHERE day = ? GROUP BY event, dim1, dim2', day).toArray();
+    return this.ctx.storage.sql.exec<{ hour: number; event: string; dim1: string; dim2: string; count: number }>(
+      'SELECT hour, event, dim1, dim2, count FROM metrics_hourly WHERE day = ?', day).toArray();
   }
 
   /**

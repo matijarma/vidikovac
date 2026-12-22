@@ -5,6 +5,7 @@ import { logError } from '../log';
 import { publishDay } from '../stats/publish-day';
 import { twinStub } from './twin-do';
 import { DayFactsBuilder } from '../../shared/stats/day-facts';
+import type { ModelFacts } from '../../shared/stats/model-facts';
 import type { ForecastAccuracy } from '../../shared/forecast-measurement';
 import type { Env } from '../env';
 import { canonicalHistoryDay, producersEnabled } from '../launch-state';
@@ -254,6 +255,7 @@ export class HistoryDO extends DurableObject<Env> {
       await publishDay(this.env, builder.finish(), {
         accuracy: (d) => twinStub(this.env).forecastAccuracy('tram', d, d) as unknown as Promise<ForecastAccuracy>,
         counters: (d) => metricsStub(this.env).closedDay(d),
+        model: () => twinStub(this.env).modelFacts() as unknown as Promise<ModelFacts | null>,
       }, nowMs);
       return settle(true);
     } catch (error) {

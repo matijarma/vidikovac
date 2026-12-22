@@ -3,7 +3,10 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import { analyzeAtRest } from './axe-at-rest';
-import { nowFixture, pageFixture } from './statistika-fixtures';
+import { readFileSync } from 'node:fs';
+import { appFixture, codeFixture, modelFixture, nowFixture, pageFixture } from './statistika-fixtures';
+
+const MODEL = modelFixture(JSON.parse(readFileSync('app/public/data/zet-network.json', 'utf8')));
 
 const PHONE = { width: 390, height: 844 }, DESK = { width: 1280, height: 900 };
 interface Files { page?: unknown; now?: unknown }
@@ -14,8 +17,11 @@ async function open(page: Page, { query = '', files = {} as Files, size = PHONE 
     asked.push(pathname);
     if (pathname === '/api/statistika') return route.fulfill(answer(files.page === undefined ? pageFixture() : files.page));
     if (pathname === '/api/statistika/sada') return route.fulfill(answer(files.now === undefined ? nowFixture : files.now));
+    if (pathname === '/api/statistika/aplikacija') return route.fulfill({ json: appFixture() });
+    if (pathname === '/api/statistika/model') return route.fulfill({ json: MODEL });
     return route.fulfill({ status: 503, json: { error: 'unavailable' } });
   });
+  await page.route('**/data/code.json', (route) => route.fulfill({ json: codeFixture }));
   await page.setViewportSize(size);
   await page.goto(`/statistika/${query}`);
   await expect(page.locator('[data-gs=lead]')).not.toHaveText('Učitavam…');
@@ -27,7 +33,9 @@ for (const [name, size] of [['phone', PHONE], ['desk', DESK]] as const) for (con
   test(`${name}, ${colorScheme}: every finding, nothing wider than the screen, no axe violation`, async ({ page }) => {
     await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
     await open(page, { size });
-    for (const id of ['tocnost', 'krizanja', 'ritam', 'linije', 'stajalista', 'signal', 'pogreska', 'sam', 'podaci']) await expect(page.locator(`#${id} h2`), id).toBeVisible();
+    for (const id of ['grad', 'kako', 'posjeti', 'kod']) await expect(page.locator(`#${id} h2`), id).toBeVisible();
+    for (const id of ['tocnost', 'krizanja', 'brzina', 'ritam', 'linije', 'stajalista', 'dani', 'signal', 'put', 'pogreska', 'ucenje', 'pracenje', 'izvori', 'sam', 'otvaranja', 'repozitorij', 'podaci']) await expect(page.locator(`#${id} h3`), id).toBeVisible();
+    await expect(page.locator('#brzina .gs-stretch').first()).toBeAttached();
     await page.locator('details').evaluateAll((all) => { for (const d of all) (d as HTMLDetailsElement).open = true; });
     expect(await overflow(page)).toBe(0);
     const { violations } = await analyzeAtRest(page, () => new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze());
@@ -46,7 +54,38 @@ test('by keyboard: a figure reads out its columns, a line shows its days', async
   await expect(plot.locator('.gs-tip')).not.toHaveText(before);
   await page.locator('.gs-lines button', { hasText: '6' }).first().focus();
   await page.keyboard.press('Enter');
-  await expect(page.locator('.gs-line-detail h3')).toContainText('Linija 6');
+  await expect(page.locator('.gs-line-detail h4')).toContainText('Linija 6');
+  const watch = page.locator('#pracenje .gs-plot');
+  await watch.locator('svg').focus();
+  for (const key of ['ArrowRight', 'ArrowDown', 'ArrowRight']) await page.keyboard.press(key);
+  await expect(watch.locator('.gs-tip')).toContainText('novih stanja');
+});
+
+test('the bar follows the chapter being read and leads to each', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await open(page);
+  for (const [name, id] of [['Kako radi', 'kako'], ['Posjeti', 'posjeti'], ['Grad', 'grad']]) {
+    await page.locator('[data-gs=nav] a', { hasText: name }).click();
+    await expect(page.locator(`#${id} h2`)).toBeInViewport();
+    await expect(page.locator('[data-gs=nav] a[aria-current]')).toHaveText(name);
+  }
+});
+
+test('the moving trams can be stopped, and stand still by themselves for who asks for less motion', async ({ page }) => {
+  await open(page);
+  await page.getByRole('button', { name: 'Zaustavi tramvaje' }).click();
+  await expect(page.getByRole('button', { name: 'Pokreni tramvaje' })).toBeVisible();
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.reload();
+  await expect(page.locator('#sada .gs-live-map')).toBeVisible();
+  await expect(page.locator('.gs-pause')).toHaveCount(0);
+});
+
+test('a stop that stands out opens in the search', async ({ page }) => {
+  await open(page);
+  await page.locator('.gs-rank button').first().click();
+  await expect(page.locator('#gs-stop')).toHaveValue(/Jela/);
+  await expect(page.locator('.gs-stop li')).toHaveCount(2);
 });
 
 test('a stop: found without accents, its two platforms told apart by where the trams go', async ({ page }) => {
@@ -62,7 +101,7 @@ test('English stays chosen after a reload', async ({ page }) => {
   await page.locator('[data-gs=lang]').click();
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');
   await page.reload();
-  await expect(page.locator('#linije h2')).toHaveText('Line 11 is late most often');
+  await expect(page.locator('#linije h3')).toHaveText('Line 11 is late most often');
 });
 
 test('at 200 % text nothing is cut off and the bars keep their width', async ({ page }) => {
@@ -76,8 +115,9 @@ test('?lagano=1 loads no network, map or fonts', async ({ page }) => {
   const files: string[] = [];
   page.on('request', (r) => files.push(new URL(r.url()).pathname));
   const asked = await open(page, { query: '?lagano=1' });
-  await expect(page.locator('#krizanja h2')).toBeVisible();
+  await expect(page.locator('#krizanja h3')).toBeVisible();
   await expect(page.locator('#signal')).toBeHidden();
+  await expect(page.locator('#brzina')).toBeHidden();
   await expect(page.locator('#krizanja .gs-map')).toHaveCount(0);
   expect(files.filter((f) => /zet-network|zet-schema|maplibre|\.woff2/.test(f))).toEqual([]);
   expect(asked.filter((a) => a !== '/api/engagement' && !a.startsWith('/api/statistika') && a !== '/api/data/zet-rt' && a !== '/api/city/live')).toEqual([]);
@@ -97,11 +137,11 @@ test('without its file the page says so and tries again when asked', async ({ pa
   await expect(page.locator('#tocnost')).toBeHidden();
   await page.route('**/api/statistika', (route) => route.fulfill({ json: pageFixture() }));
   await page.locator('[data-gs=again]').click();
-  await expect(page.locator('#tocnost h2')).toBeVisible();
+  await expect(page.locator('#tocnost h3')).toBeVisible();
 });
 
 test('fewer than seven whole days: the days, no findings', async ({ page }) => {
   await open(page, { files: { page: pageFixture(5) } });
-  await expect(page.locator('#sam h2')).toBeVisible();
-  for (const id of ['tocnost', 'krizanja', 'ritam', 'linije', 'stajalista', 'pogreska']) await expect(page.locator(`#${id}`), id).toBeHidden();
+  await expect(page.locator('#sam h3')).toBeVisible();
+  for (const id of ['tocnost', 'krizanja', 'ritam', 'linije', 'stajalista']) await expect(page.locator(`#${id}`), id).toBeHidden();
 });

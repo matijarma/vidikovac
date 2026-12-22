@@ -12,11 +12,22 @@ export async function nowIsDue(bucket: R2Bucket, now: number): Promise<boolean> 
   return !kept || now - kept.uploaded.getTime() >= EVERY_MS;
 }
 
-export function nowFacts(now: number, release: TransitReleaseState, sources: readonly SourceState[]): NowFacts {
+const MANIFESTS = 'transit/releases/manifests/';
+/** The timetables taken over, one entry per number: the first release cut from each. */
+export async function renewals(bucket: R2Bucket): Promise<NonNullable<NowFacts['renewals']>> {
+  const first = new Map<string, number>();
+  for (const { key, uploaded } of (await bucket.list({ prefix: MANIFESTS })).objects) {
+    const version = /^(\d{6})-/.exec(key.slice(MANIFESTS.length))?.[1];
+    if (version && uploaded.getTime() < (first.get(version) ?? Infinity)) first.set(version, uploaded.getTime());
+  }
+  return [...first].sort((a, b) => a[1] - b[1]).slice(-20).map(([version, at]) => ({ version, at: new Date(at).toISOString() }));
+}
+
+export function nowFacts(now: number, release: TransitReleaseState, sources: readonly SourceState[], more: Pick<NowFacts, 'renewals' | 'checks'> = {}): NowFacts {
   const live = release.mode === 'release' ? release.release : null;
   return { version: 1, at: new Date(now).toISOString(),
     timetable: live && { version: live.feedVersion, publishedAt: live.builtAt, validUntil: live.departures.validUntil },
-    sources: sources.map(({ id, live, at }) => ({ id, live, at: at ?? null })) };
+    sources: sources.map(({ id, live, at }) => ({ id, live, at: at ?? null })), ...more };
 }
 
 export async function putNow(bucket: R2Bucket, facts: NowFacts): Promise<void> {

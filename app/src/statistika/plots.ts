@@ -150,7 +150,7 @@ export function bubbles(label: string, marks: Bubble[], rails: () => Promise<[nu
 export function numbers(summary: string, caption: string, head: string[], rows: string[][]): HTMLElement {
   return h('details', { class: 'gs-numbers' }, h('summary', null, summary),
     h('div', { class: 'gs-scroll', tabindex: 0, role: 'region', 'aria-label': caption },
-      h('table', null, h('caption', { class: 'sr-only' }, caption), h('thead', null, h('tr', null, ...head.map((t) => h('th', { scope: 'col' }, t)))),
+      h('table', null, h('caption', { class: 'visually-hidden' }, caption), h('thead', null, h('tr', null, ...head.map((t) => h('th', { scope: 'col' }, t)))),
         h('tbody', null, ...rows.map(([first, ...rest]) => h('tr', null, h('th', { scope: 'row' }, first), ...rest.map((t) => h('td', null, t))))))));
 }
 

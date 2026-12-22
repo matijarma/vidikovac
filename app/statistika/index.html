@@ -26,23 +26,54 @@
       <p class="gs-lead" data-gs="lead">Kaj ima? svakih deset sekundi čita gdje su ZET-ova vozila i crta ih na karti. Ovdje je što se iz njih vidi.</p>
       <p><button type="button" class="btn-ghost" data-gs="again" hidden>Pokušaj ponovno</button></p>
       <noscript><p class="gs-lead">Stranica za brojke treba JavaScript. Podaci su i u datoteci <a href="/api/statistika">/api/statistika</a>.</p></noscript>
-      <nav class="gs-nav" data-gs="nav" aria-label="Na ovoj stranici"></nav>
     </div>
   </section>
 
-  <section id="tocnost" class="gs-part gs-bound" aria-labelledby="tocnost-h" hidden></section>
-  <section id="krizanja" class="gs-part gs-bound" aria-labelledby="krizanja-h" hidden></section>
-  <section id="ritam" class="gs-part gs-bound" aria-labelledby="ritam-h" hidden></section>
-  <section id="linije" class="gs-part gs-bound" aria-labelledby="linije-h" hidden></section>
-  <section id="stajalista" class="gs-part gs-bound" aria-labelledby="stajalista-h" hidden></section>
+  <nav class="gs-bar" data-gs="nav" aria-label="Na ovoj stranici">
+    <div class="gs-bound"><a href="#grad" hidden>Grad</a><a href="#kako" hidden>Kako radi</a><a href="#posjeti" hidden>Posjeti</a><a href="#kod" hidden>Kod i podaci</a></div>
+  </nav>
 
-  <div id="kako" class="gs-how">
-    <p class="gs-how-name gs-bound" data-gs="how">Kako to radi</p>
+  <section id="grad" class="gs-chapter" aria-labelledby="grad-h" tabindex="-1" hidden>
+    <header class="gs-chapter-head gs-bound">
+      <h2 id="grad-h">Što tramvaji pokazuju o gradu</h2>
+      <nav class="gs-index" aria-label="Što tramvaji pokazuju o gradu"></nav>
+    </header>
+    <section id="tocnost" class="gs-part gs-bound" aria-labelledby="tocnost-h" hidden></section>
+    <section id="krizanja" class="gs-part gs-bound" aria-labelledby="krizanja-h" hidden></section>
+    <section id="brzina" class="gs-part gs-bound" aria-labelledby="brzina-h" hidden></section>
+    <section id="ritam" class="gs-part gs-bound" aria-labelledby="ritam-h" hidden></section>
+    <section id="linije" class="gs-part gs-bound" aria-labelledby="linije-h" hidden></section>
+    <section id="stajalista" class="gs-part gs-bound" aria-labelledby="stajalista-h" hidden></section>
+    <section id="dani" class="gs-part gs-bound" aria-labelledby="dani-h" hidden></section>
+  </section>
+  <section id="kako" class="gs-chapter gs-chapter-tint" aria-labelledby="kako-h" tabindex="-1" hidden>
+    <header class="gs-chapter-head gs-bound">
+      <h2 id="kako-h">Kako aplikacija radi</h2>
+      <nav class="gs-index" aria-label="Kako aplikacija radi"></nav>
+    </header>
     <section id="signal" class="gs-part gs-bound" aria-labelledby="signal-h" hidden></section>
+    <section id="put" class="gs-part gs-bound" aria-labelledby="put-h" hidden></section>
     <section id="pogreska" class="gs-part gs-bound" aria-labelledby="pogreska-h" hidden></section>
+    <section id="ucenje" class="gs-part gs-bound" aria-labelledby="ucenje-h" hidden></section>
+    <section id="pracenje" class="gs-part gs-bound" aria-labelledby="pracenje-h" hidden></section>
+    <section id="izvori" class="gs-part gs-bound" aria-labelledby="izvori-h" hidden></section>
     <section id="sam" class="gs-part gs-bound" aria-labelledby="sam-h" hidden></section>
+  </section>
+  <section id="posjeti" class="gs-chapter" aria-labelledby="posjeti-h" tabindex="-1" hidden>
+    <header class="gs-chapter-head gs-bound">
+      <h2 id="posjeti-h">Koliko se ovo koristi</h2>
+      <nav class="gs-index" aria-label="Koliko se ovo koristi"></nav>
+    </header>
+    <section id="otvaranja" class="gs-part gs-bound" aria-labelledby="otvaranja-h" hidden></section>
+  </section>
+  <section id="kod" class="gs-chapter gs-chapter-tint" aria-labelledby="kod-h" tabindex="-1" hidden>
+    <header class="gs-chapter-head gs-bound">
+      <h2 id="kod-h">Sve je otvoreno</h2>
+      <nav class="gs-index" aria-label="Sve je otvoreno"></nav>
+    </header>
+    <section id="repozitorij" class="gs-part gs-bound" aria-labelledby="repozitorij-h" hidden></section>
     <section id="podaci" class="gs-part gs-bound" aria-labelledby="podaci-h" hidden></section>
-  </div>
+  </section>
 </main>
 
 <footer class="gs-foot gs-bound">

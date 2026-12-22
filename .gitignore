@@ -1,6 +1,7 @@
 node_modules/
 dist/
 /app/public/data/zet-route-stops.json
+/app/public/data/code.json
 .dev.vars
 .wrangler/
 .cloudflare/

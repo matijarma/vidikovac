@@ -29,7 +29,7 @@ import { handleMaps } from './routes/maps';
 import { handleSnimka } from './routes/snimka';
 import { ENGAGEMENT_EVENT_PATH, ENGAGEMENT_START_PATH } from '../shared/engagement';
 import { SITE } from '../shared/site';
-import { STATS_DAYS, STATS_PAGE } from './stats/publish-day';
+import { STATS_DAYS, STATS_APP, STATS_MODEL, STATS_PAGE } from './stats/publish-day';
 import { STATS_NOW } from './stats/publish-now';
 import { TRANSIT_TODAY_PARAMS } from '../shared/statistika-v2-today';
 
@@ -200,8 +200,10 @@ function routes(now: () => number): readonly Route[] {
     { match: is('/api/statistika/v2/today'), key: (url) => keyOf(url.pathname, url, TRANSIT_TODAY_PARAMS), ttl: 60, limit: 'statistika',
       target: (env, url) => history(env, url, now()) },
 
-    // The statistics page: three kinds of file the nightly and hourly work left in R2. No object is asked, whoever comes.
+    // The statistics page: a few files the nightly and hourly work left in R2. No object is asked, whoever comes.
     { match: is('/api/statistika'), key: pathOnly, ttl: 900, limit: 'statistika', target: (env) => statsFile(env, STATS_PAGE) },
+    { match: is('/api/statistika/aplikacija'), key: pathOnly, ttl: 900, limit: 'statistika', target: (env) => statsFile(env, STATS_APP) },
+    { match: is('/api/statistika/model'), key: pathOnly, ttl: 900, limit: 'statistika', target: (env) => statsFile(env, STATS_MODEL) },
     { match: is('/api/statistika/sada'), key: pathOnly, ttl: 300, limit: 'statistika', target: (env) => statsFile(env, STATS_NOW) },
     { match: (url) => STATS_DAY_PATH.test(url.pathname), key: pathOnly, ttl: 3600, limit: 'statistika',
       target: (env, url) => statsFile(env, `${STATS_DAYS}${STATS_DAY_PATH.exec(url.pathname)![1]}.json`) },

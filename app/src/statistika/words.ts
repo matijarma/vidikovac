@@ -133,7 +133,7 @@ const hr: Words = {
     },
   },
   data: {
-    h: 'Podaci i kod', files: [['Sve brojke s ove stranice', '/api/statistika'], ['Stanje aplikacije', '/api/statistika/sada']], fileNote: 'Datoteka jednog dana, sa svim linijama, stajalištima i križanjima:',
+    h: 'Podaci', files: [['Sve brojke s ove stranice', '/api/statistika'], ['Rad aplikacije, dan po dan', '/api/statistika/aplikacija'], ['Naučene brzine', '/api/statistika/model'], ['Trenutačno stanje', '/api/statistika/sada']], fileNote: 'Datoteka jednog dana, sa svim linijama, stajalištima i križanjima:',
     method: 'Kako je mjereno',
     notes: (f, unseen, days, from, to) => [
       ['Što se broji', `Dolasci tramvaja na stajališta iz ZET-ovih javnih podataka o položaju vozila. Stajališta autobusa se ne mjere.`],
@@ -210,7 +210,7 @@ const en: Words = {
     },
   },
   data: {
-    h: 'Data and code', files: [['Every number on this page', '/api/statistika'], ['State of the app', '/api/statistika/sada']], fileNote: 'One day’s file, with every line, stop and crossing:',
+    h: 'Data', files: [['Every number on this page', '/api/statistika'], ['How the app did, day by day', '/api/statistika/aplikacija'], ['Learned speeds', '/api/statistika/model'], ['Current state', '/api/statistika/sada']], fileNote: 'One day’s file, with every line, stop and crossing:',
     method: 'How it was measured',
     notes: (f, unseen, days, from, to) => [
       ['What is counted', 'Trams arriving at stops, from ZET’s public data on vehicle positions. Bus stops are not measured.'],

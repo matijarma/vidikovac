@@ -21,8 +21,9 @@ export interface AlertState {
   /** The address already greeted, hashed. */
   greeted: string | null;
   sourcesAt: number;
-  /** When the stored bytes were last added up. */
+  /** When the stored bytes were last added up, and how many there were. */
   storageAt: number;
+  storedBytes?: number;
   /** When a message last went out, and why the last try failed, until one goes out again. */
   lastSentAt: number | null;
   failure: { at: number; error: string } | null;

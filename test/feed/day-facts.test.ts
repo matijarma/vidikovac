@@ -103,7 +103,7 @@ describe('the page out of the days', () => {
 
   it('finds nothing on fewer than seven whole days', () => {
     const page = fold([...days(6), stored(6, { complete: false })]);
-    expect(page).toMatchObject({ punctuality: null, hours: null, lines: [], stops: [], crossings: [], accuracy: [], window: { days: 6 } });
+    expect(page).toMatchObject({ punctuality: null, hours: null, lines: [], stops: [], crossings: [], rhythm: {}, week: null, window: { days: 6 } });
     expect(page.days).toHaveLength(7);
     expect(page.days[6]).toMatchObject({ complete: false, median: null, wait: null, seen: 800 });
   });
@@ -124,9 +124,10 @@ describe('the page out of the days', () => {
     expect(page.crossings[0].wait).toEqual([10, 20]);
     expect(page.ever.passes).toBe(7 * 202 + 90_000);
   });
-  it('shares out the accuracy cumulatively', () => {
-    const page = fold(days(7, { accuracy: [{ seconds: 30, graded: 100, lt25: 40, lt50: 30, lt100: 20 }] }));
-    expect(page.accuracy).toEqual([{ seconds: 30, graded: 700, within25: 0.4, within50: 0.7, within100: 0.9 }]);
+  it('gives every weekday its own hours', () => {
+    const page = fold(days(7));
+    expect(page.week).toHaveLength(7);
+    expect(page.week!.every((hours) => hours.length === 24)).toBe(true);
   });
   it('knows a holiday from a workday', () => {
     expect([dayKind('2026-12-04'), dayKind('2026-12-05'), dayKind('2026-12-06'), dayKind('2026-12-25')]).toEqual(['workday', 'saturday', 'sunday', 'sunday']);
