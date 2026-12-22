@@ -1,6 +1,8 @@
 // "Stanje sustava" on /stats: each check's classification from its raw
 // evidence, the tolerant parsers of what the sources answered, and the
 // hour-by-hour observation classes. Fixed clock: 27 Nov 2026 14:00 Zagreb.
+import type { KeeperView } from '../../worker/city/release-keeper';
+import type { BuildStatus } from '../../shared/transit-builds';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { CollectorHealth } from '../../shared/collector-health';
@@ -19,7 +21,6 @@ import {
   joinsCheck,
   maintenanceCheck,
   opsChecks,
-  parseMaintenance,
   parseTransitHealth,
   plural,
   recordingCheck,
@@ -251,46 +252,36 @@ describe('timetable: trip joins and departure validity', () => {
   });
 });
 
-describe('maintenance heartbeat', () => {
-  const status = (over: Record<string, unknown> = {}): unknown => ({
-    schema: 1, runId: '20261127T060000Z-ab12cd34', mode: 'publish', phase: 'done', startedAt: '2026-11-27T06:00:00Z',
-    updatedAt: '2026-11-27T06:40:00Z', finishedAt: '2026-11-27T06:40:00Z', active: '000398-0123456789abcdef', candidate: null,
-    reason: null, commit: null, inflight: null, outcome: 'up-to-date', errors: [], ...over,
+describe('the timetable renewing itself', () => {
+  const AT = new Date(NOW).toISOString();
+  const build = (over: Partial<BuildStatus> = {}, decision: BuildStatus['upstream']['decision'] = 'same', startsOn = '2026-11-26'): BuildStatus => ({
+    schema: 1, buildId: 'b', commit: 'c', startedAt: AT, finishedAt: AT, outcome: 'released', relaxed: [], errors: [],
+    upstream: { decision, sha256: 'a'.repeat(64), feedVersion: '000399', lastModified: AT, startsOn, reason: null },
+    release: { releaseId: '000398-0123456789abcdef', feedVersion: '000398', sourceSha256: 'a'.repeat(64), builtAt: AT, cutAt: AT, validUntil: AT, origin: 'upstream' }, ...over,
   });
-  const parsed = (over: Record<string, unknown> = {}) => {
-    const m = parseMaintenance(status(over));
-    if (m === 'malformed') throw new Error('fixture malformed');
-    return m;
-  };
+  const view = (over: Partial<KeeperView> = {}, daysLeft = 10): KeeperView => ({
+    checkedAtMs: NOW - 5 * 60_000, live: { releaseId: '000398-0123456789abcdef', feedVersion: '000398', validUntil: new Date(NOW + daysLeft * 86_400_000).toISOString() },
+    confirmedReleaseId: '000398-0123456789abcdef', build: build(), pending: null, buildsToday: 1, hookError: null, ...over,
+  });
+  const failed = build({ outcome: 'failed', release: null, errors: ['no service today'] });
 
-  it('missing maintenance is "nije dostupno", with what is expected', () => {
-    const check = maintenanceCheck('absent', NOW);
-    expect(check.level).toBe('unknown');
-    expect(check.facts[0]!.value).toContain('bez znaka dulje od 12 h je kvar');
+  it('says nothing it does not know', () => {
     expect(maintenanceCheck('unreadable', NOW).level).toBe('unknown');
-    expect(maintenanceCheck('malformed', NOW).level).toBe('unknown');
+    expect(maintenanceCheck(view({ checkedAtMs: null }), NOW).level).toBe('unknown');
   });
-
-  it('a heartbeat older than 12 hours is Kvar, whatever it said', () => {
-    const old = parsed({ updatedAt: '2026-11-26T23:59:00Z' });
-    expect(maintenanceCheck(old, NOW)).toMatchObject({ level: 'fault', headline: 'Zadnji znak održavanja bio je prije 13 h 1 min, a očekuje se svakih 6 h.' });
+  it('is in order while it looks every ten minutes, builds, or waits for a timetable to start', () => {
+    expect(maintenanceCheck(view(), NOW)).toMatchObject({ level: 'ok', headline: 'Vozni red obnavlja se sam; zadnja provjera prije 5 min.' });
+    expect(maintenanceCheck(view({ pending: { at: NOW, reason: 'new-archive' } }), NOW)).toMatchObject({ level: 'ok', headline: 'Upravo se gradi novi vozni red.' });
+    expect(maintenanceCheck(view({ build: build({}, 'waiting', '2026-12-01') }), NOW)).toMatchObject({ level: 'ok', headline: 'Novi vozni red počinje 1. 12. 2026. i preuzet će se sam.' });
   });
-
-  it('reads outcomes: up to date, running, failed, pending, manual recovery', () => {
-    expect(maintenanceCheck(parsed(), NOW).level).toBe('ok');
-    expect(maintenanceCheck(parsed({ phase: 'build', finishedAt: undefined, outcome: null, updatedAt: '2026-11-27T12:55:00Z' }), NOW))
-      .toMatchObject({ level: 'ok', headline: 'Održavanje upravo radi (faza build).' });
-    expect(maintenanceCheck(parsed({ outcome: 'failed', errors: ['gates-test-failed'] }), NOW))
-      .toMatchObject({ level: 'warn', headline: 'Održavanje: nije uspjelo, ništa nije objavljeno (gates-test-failed).' });
-    expect(maintenanceCheck(parsed({ outcome: 'activation-pending' }), NOW).level).toBe('warn');
-    expect(maintenanceCheck(parsed({ outcome: 'manual-recovery-required' }), NOW).level).toBe('fault');
+  it('warns when a build fails or ZET\'s file is no good, and calls it a fault only when departures are about to run out', () => {
+    expect(maintenanceCheck(view({ build: failed }), NOW)).toMatchObject({ level: 'warn', headline: 'Zadnja gradnja nije uspjela; radi dosadašnji vozni red, polasci vrijede još 10 d.' });
+    expect(maintenanceCheck(view({ build: failed }, 3), NOW).level).toBe('fault');
+    expect(maintenanceCheck(view({ hookError: 'deploy-hook-http-404' }), NOW).level).toBe('warn');
+    expect(maintenanceCheck(view({ build: build({}, 'failed') }), NOW)).toMatchObject({ level: 'warn', headline: 'Najnovija ZET-ova datoteka nije upotrebljiva; radi prethodna.' });
   });
-
-  it('refuses a status that is not the runner\'s', () => {
-    expect(parseMaintenance({ schema: 2, phase: 'done', updatedAt: '2026-11-27T06:40:00Z' })).toBe('malformed');
-    expect(parseMaintenance(status({ updatedAt: 'yesterday' }))).toBe('malformed');
-    expect(parseMaintenance(status({ outcome: '<script>' }))).toBe('malformed');
-    expect(parseMaintenance('nope')).toBe('malformed');
+  it('is a fault when nobody has looked for an hour', () => {
+    expect(maintenanceCheck(view({ checkedAtMs: NOW - 61 * 60_000 }), NOW).level).toBe('fault');
   });
 });
 
@@ -404,7 +395,7 @@ describe('the status section order', () => {
     const checks = opsChecks({
       nowMs: NOW,
       health: parseTransitHealth({ status: 200, body: { deployment: deployment('ready'), collector: collector({ unknownTripCount: 236, acceptedDataAgeSeconds: 90 }) } }),
-      maintenance: 'absent',
+      maintenance: 'unreadable',
       departures: { kind: 'no-source', readAtMs: NOW },
       gaps: null,
       windowDays: 30,

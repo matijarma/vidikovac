@@ -9,7 +9,7 @@
 //                                   tables, and the "Stanje sustava" evidence, each read allowed
 //                                   to fail on its own into "nije dostupno": the transit health
 //                                   contract (the same body GET /api/admin/transit/health answers),
-//                                   the maintenance runner's R2 heartbeat, one ZET departure
+//                                   the timetable keeper's account, one ZET departure
 //                                   shard's validUntil, and MetricsDO.observationHours.
 //   GET  /stats/data.json           MetricsDO.page, page after page, streamed (streamRawJson).
 //   GET  /stats/export.csv          the same pages as CSV (streamRawCsv).
@@ -23,6 +23,7 @@
 import type { ForecastAccuracy, ForecastMode } from '../../shared/forecast-measurement';
 import { statistikaWindow, type LiveTables } from '../../shared/statistika';
 import type { Env } from '../env';
+import { catalogueStub } from '../do/catalogue-do';
 import { twinStub, type TwinTables } from '../do/twin-do';
 import { json } from '../http';
 import { logError } from '../log';
@@ -38,7 +39,7 @@ import { buildPublicUsage, publicUsageWindow, unavailablePublicUsage, type Usage
 import { exportHeaders, streamRawCsv, streamRawJson, type ExportWindow } from './export';
 import { LegacyImportError, readLegacyExport, type LegacyEngagementRow } from './legacy-import';
 import { observationSince } from './observation';
-import { parseMaintenance, parseTransitHealth, type DeparturesRead, type MaintenanceRead } from './ops';
+import { parseTransitHealth, type DeparturesRead, type MaintenanceRead } from './ops';
 import { DEFAULT_DAYS, MAX_DAYS, renderStatsPage, type OpsView } from './page';
 import { PUBLIC_SYSTEM_EVENTS, buildPublicStats } from './public';
 import { transitDigest } from './transit-timetable';
@@ -68,7 +69,7 @@ export interface ServeDeps {
   loadTwin?: (env: Env) => Promise<TwinTables | null>;
   /** The transit health contract's answer (worker/routes/transit-health.ts). Null: no answer. */
   loadHealth?: (env: Env) => Promise<{ status: number; body: unknown } | null>;
-  /** MAPS transit/maintenance/status.json. */
+  /** The timetable keeper's own account (CatalogueDO keeperView). */
   loadMaintenance?: (env: Env) => Promise<MaintenanceRead>;
   /** The smallest ZET departure shard the catalogue names. */
   loadDepartures?: (env: Env, nowMs: number) => Promise<DeparturesRead>;
@@ -82,10 +83,6 @@ const NO_STORE = { 'cache-control': 'no-store', 'x-robots-tag': 'noindex' } as c
 const CORS = { 'access-control-allow-origin': '*' } as const;
 const USAGE_CORS = { 'access-control-allow-origin': '*', 'access-control-expose-headers': 'etag' } as const;
 
-/** The R2 key the maintenance runner writes its heartbeat to (scripts/transit-maintenance.py STATUS_KEY). */
-export const MAINTENANCE_STATUS_KEY = 'transit/maintenance/status.json';
-/** Larger than any heartbeat the runner writes; anything bigger is not one. */
-const MAINTENANCE_MAX_BYTES = 16_384;
 
 function notFound(): Response {
   return new Response(JSON.stringify({ error: 'not-found' }), {
@@ -121,16 +118,7 @@ async function defaultLoadHealth(env: Env): Promise<{ status: number; body: unkn
 }
 
 async function defaultLoadMaintenance(env: Env): Promise<MaintenanceRead> {
-  if (!env.MAPS) return 'unreadable';
-  const object = await env.MAPS.get(MAINTENANCE_STATUS_KEY);
-  if (object === null) return 'absent';
-  if (object.size > MAINTENANCE_MAX_BYTES) return 'malformed';
-  const raw = await object.text();
-  try {
-    return parseMaintenance(JSON.parse(raw));
-  } catch {
-    return 'malformed';
-  }
+  return await catalogueStub(env)?.keeperView() ?? 'unreadable';
 }
 
 /** One chunk of the city catalogue, as worker/routes/city.ts serves it: R2 first, then the deployed bootstrap copy. */

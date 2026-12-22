@@ -63,7 +63,7 @@ test.describe('/stats operations page (fixtures)', () => {
     const all = await cards(page);
     expect(all.slice(0, 2)).toEqual([['joins', 'fault'], ['departures', 'fault']]);
     for (const id of ['release', 'maintenance', 'learning']) expect(all).toContainEqual([id, 'unknown']);
-    await expect(page.locator('#provjera-maintenance .headline')).toHaveText('Automatsko održavanje voznog reda još se nije javilo.');
+    await expect(page.locator('#provjera-maintenance .headline')).toHaveText('Obnova voznog reda još nije napravila prvu provjeru.');
     await expect(page.locator('#provjera-joins .headline')).toHaveText('Samo 0 od 236 vožnji ima par u voznom redu modela (0 %).');
     await expect(page.locator('#provjera-departures .headline')).toContainText('Polasci su istekli 2. 10. 2026.');
     // Legacy days carry no HTTP status: their 429 column says unknown, not 0.

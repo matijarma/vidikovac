@@ -5,9 +5,9 @@
 // join goes dark trip by trip. The twin itself counts unknown trips
 // (twin_tick stale_index); this watch tells the cause a day earlier: once an
 // hour, from CatalogueDO (worker/do/catalogue-do.ts, woken by the cron), one HEAD of the static archive, and its
-// Last-Modified compared with the build time of the artefacts. The runbook
-// when it says "newer": `npm run build:network && npm run build:trips`,
-// commit, push. Nothing here downloads the archive: the Worker never does.
+// Last-Modified compared with the build time of the artefacts. What it saw goes
+// to the timetable keeper (worker/city/release-keeper.ts), which asks Cloudflare
+// for a build. Nothing here downloads the archive: the Worker never does.
 
 import { BUILT_AT } from '../../app/src/motion/network-meta';
 import type { Env } from '../env';
@@ -34,6 +34,8 @@ export interface StaticWatchDeps {
   load: () => Promise<string | null>;
   save: (value: string) => Promise<void>;
   record: (outcome: WatchOutcome) => void;
+  /** Told the archive's Last-Modified, ISO, whenever a look brought one. */
+  seen?: (lastModified: string) => Promise<void>;
   /** ISO build time of the artefacts (network-meta.ts BUILT_AT). */
   builtAt: string;
 }
@@ -58,7 +60,9 @@ export async function watchStaticFeed(deps: StaticWatchDeps): Promise<WatchOutco
   let outcome: WatchOutcome;
   try {
     const response = await deps.head(STATIC_GTFS_URL);
-    outcome = judgeStaticFeed(response.headers.get('last-modified'), deps.builtAt);
+    const lastModified = response.headers.get('last-modified');
+    outcome = judgeStaticFeed(lastModified, deps.builtAt);
+    if (outcome !== 'unknown') await deps.seen?.(new Date(lastModified!).toISOString());
   } catch (error) {
     logError('static_watch_failed', error);
     outcome = 'error';

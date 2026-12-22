@@ -13,9 +13,11 @@
 //                                   `ready` / `components` / `capabilities`
 //                                   (release identity, the maintenance
 //                                   runner's readiness contract).
-//   R2 transit/maintenance/status.json   the maintenance runner's heartbeat.
+//   CatalogueDO keeperView()             the timetable keeper: last look, last build.
 //   one ZET departure shard          its validUntil: what the boards serve.
 //   MetricsDO.observationHours       observation gaps (./observation.ts).
+import type { KeeperView } from '../city/release-keeper';
+import type { UpstreamDecision } from '../../shared/transit-builds';
 import type { CollectorHealth } from '../../shared/collector-health';
 import type { DeploymentReadiness, ReadinessPart } from '../twin/readiness';
 import type { GapSummary, HourCell } from './observation';
@@ -73,10 +75,12 @@ export const STALE_SECONDS = 180;
 export const JOIN_FAULT_UNKNOWN_SHARE = 0.5;
 /** The release gate (plan 2.4): at least 98 % of in-service vehicles join. */
 export const JOIN_TARGET_SHARE = 0.98;
-/** The maintenance runner rebuilds when fewer days than this remain (scripts/transit-maintenance.py MIN_COVERAGE). */
+/** The timetable keeper rebuilds when fewer days than this remain (worker/city/release-keeper.ts MIN_DEPARTURE_DAYS). */
 export const DEPARTURES_WARN_DAYS = 7;
-/** Plan 2.4 / review gate: a maintenance heartbeat older than this is a fault. */
-export const MAINTENANCE_STALE_HOURS = 12;
+/** The timetable is looked at every ten minutes; this long without a look is a fault. */
+export const MAINTENANCE_STALE_HOURS = 1;
+/** With fewer days of departures left than this, a renewal that does not work is a fault, not a warning. */
+export const MAINTENANCE_URGENT_DAYS = 4;
 
 // ---- formatting ------------------------------------------------------------------
 
@@ -245,38 +249,8 @@ export function parseTransitHealth(read: { status: number; body: unknown } | nul
   };
 }
 
-/** The maintenance runner's status (scripts/transit-maintenance.py `self.status`), as written to R2. */
-export interface MaintenanceStatus {
-  phase: string;
-  updatedAtMs: number;
-  finished: boolean;
-  outcome: string | null;
-  active: string | null;
-  candidate: string | null;
-  reason: string | null;
-  errors: string[];
-}
-
-export type MaintenanceRead = MaintenanceStatus | 'absent' | 'unreadable' | 'malformed';
-
-const SHORT_TEXT = /^[A-Za-z0-9._:/-]{1,128}$/;
-const optionalText = (v: unknown): string | null | undefined =>
-  v === null || v === undefined ? null : typeof v === 'string' && SHORT_TEXT.test(v) ? v : undefined;
-
-/** The R2 object's JSON (already parsed), or 'malformed'. */
-export function parseMaintenance(raw: unknown): MaintenanceStatus | 'malformed' {
-  if (!isObject(raw) || raw.schema !== 1 || typeof raw.phase !== 'string' || !SHORT_TEXT.test(raw.phase)) return 'malformed';
-  const updatedAtMs = typeof raw.updatedAt === 'string' ? Date.parse(raw.updatedAt) : Number.NaN;
-  if (!Number.isFinite(updatedAtMs)) return 'malformed';
-  const outcome = optionalText(raw.outcome);
-  const active = optionalText(raw.active);
-  const candidate = optionalText(raw.candidate);
-  const reason = optionalText(raw.reason);
-  if (outcome === undefined || active === undefined || candidate === undefined || reason === undefined) return 'malformed';
-  const errors = Array.isArray(raw.errors) ? raw.errors.filter((e): e is string => typeof e === 'string' && SHORT_TEXT.test(e)).slice(0, 5) : [];
-  const finished = typeof raw.finishedAt === 'string' || raw.phase === 'done';
-  return { phase: raw.phase, updatedAtMs, finished, outcome, active, candidate, reason, errors };
-}
+/** What the timetable keeper knows (worker/city/release-keeper.ts, through CatalogueDO), or that it did not answer. */
+export type MaintenanceRead = KeeperView | 'unreadable';
 
 /** What one ZET departure shard (worker/city/schedules.ts SchedulePart) said, read by the route. */
 export type DeparturesRead =
@@ -561,64 +535,51 @@ export function departuresCheck(d: DeparturesRead | null, nowMs: number): OpsChe
   return { ...base, level: 'ok', headline: `Polasci vrijede do ${formatAt(until, nowMs)} (još ${formatSpan(left)}).`, facts, evidence };
 }
 
-const OUTCOME_LABEL: Readonly<Record<string, string>> = {
-  'up-to-date': 'vozni red je aktualan',
-  'candidate-ready': 'novo izdanje izgrađeno i provjereno, nije objavljeno',
-  published: 'objavljeno novo izdanje',
-  'blocked-failed-candidate': 'nova arhiva ranije nije prošla provjere',
-  failed: 'nije uspjelo, ništa nije objavljeno',
-  reverted: 'novo izdanje vraćeno, radi prethodno',
-  'manual-recovery-required': 'potreban ručni zahvat',
-  'activation-pending': 'objava čeka potvrdu',
-  'revert-pending': 'povrat čeka potvrdu',
+/** What became of ZET's newest file, as the last build found it. */
+const UPSTREAM_LABEL: Readonly<Record<UpstreamDecision, string>> = {
+  same: 'ista je kao ona po kojoj aplikacija radi',
+  used: 'preuzeta',
+  waiting: 'preuzet će se kad počne vrijediti',
+  unproven: 'čeka dovoljno vozila za usporedbu',
+  worse: 'vozila još voze po prethodnoj',
+  rejected: 'odbijena, s njom se prepoznavalo manje vozila',
+  failed: 'nije upotrebljiva',
+  unavailable: 'ZET nije odgovorio',
 };
 
+/** The timetable renews itself: is that working, and is anything standing in its way? */
 export function maintenanceCheck(m: MaintenanceRead, nowMs: number): OpsCheck {
-  const base = { id: 'maintenance' as const, title: 'Održavanje voznog reda' };
-  if (m === 'absent') {
-    return {
-      ...base, level: 'unknown', headline: 'Automatsko održavanje voznog reda još se nije javilo.',
-      facts: [{ label: 'Očekuje se', value: `znak barem svakih 6 h; bez znaka dulje od ${MAINTENANCE_STALE_HOURS} h je kvar` }],
-      evidence: { label: 'nema znaka održavanja', atMs: null },
-    };
+  const base = { id: 'maintenance' as const, title: 'Obnova voznog reda' };
+  if (m === 'unreadable' || m.checkedAtMs === null) {
+    return { ...base, level: 'unknown', headline: m === 'unreadable' ? 'Stanje obnove nije pročitano.' : 'Obnova voznog reda još nije napravila prvu provjeru.',
+      facts: [{ label: 'Očekuje se', value: 'provjera svakih 10 minuta' }], evidence: { label: 'nema zapisa o provjeri', atMs: null } };
   }
-  if (m === 'unreadable' || m === 'malformed') {
-    const headline = m === 'unreadable' ? 'Znak održavanja nije pročitan.' : 'Znak održavanja nije čitljiv.';
-    return { ...base, level: 'unknown', headline, facts: [], evidence: { label: 'znak održavanja', atMs: null } };
-  }
-  const outcome = m.finished ? m.outcome : null;
+  const { build, live } = m, upstream = build?.upstream ?? null;
+  const left = live === null ? null : (Date.parse(live.validUntil) - nowMs) / 1000;
   const facts: OpsFact[] = [
-    { label: 'Zadnji znak', value: atAgo(m.updatedAtMs, nowMs) },
-    { label: 'Ishod', value: outcome === null ? (m.finished ? 'nije naveden' : 'u tijeku') : OUTCOME_LABEL[outcome] ?? outcome },
-    { label: 'Faza', value: m.phase },
-    { label: 'Aktivno izdanje', value: m.active ?? 'nije navedeno' },
-    ...(m.candidate ? [{ label: 'Kandidat', value: m.candidate }] : []),
-    ...(m.reason ? [{ label: 'Razlog obnove', value: m.reason }] : []),
-    { label: 'Greške', value: m.errors.length ? m.errors.join(', ') : 'nema' },
+    { label: 'Zadnja provjera', value: atAgo(m.checkedAtMs, nowMs) },
+    { label: 'Radi izdanje', value: live === null ? 'nepoznato' : `${live.releaseId}${m.confirmedReleaseId === live.releaseId ? ' (potvrđeno u radu)' : ' (još se prati)'}` },
+    { label: 'Zadnja gradnja', value: build === null ? 'nije zabilježena' : `${atAgo(Date.parse(build.finishedAt), nowMs)}, ${build.outcome === 'released' ? 'uspjela' : 'nije uspjela'}` },
+    ...(upstream === null ? [] : [{ label: 'Najnovija ZET-ova datoteka', value: `${upstream.feedVersion ?? 'nepoznata'}: ${UPSTREAM_LABEL[upstream.decision]}${upstream.decision === 'waiting' && upstream.startsOn ? ` (${formatDay(upstream.startsOn)})` : ''}` }]),
+    { label: 'Gradnji u zadnja 24 h', value: String(m.buildsToday) },
+    ...(build?.relaxed.length ? [{ label: 'Izostavljeni ručni popravci', value: String(build.relaxed.length) }] : []),
   ];
-  const evidence = { label: 'zadnji znak održavanja', atMs: m.updatedAtMs };
-  const age = (nowMs - m.updatedAtMs) / 1000;
-  const errors = m.errors.length ? ` (${m.errors.join(', ')})` : '';
-  if (age > MAINTENANCE_STALE_HOURS * 3600) {
-    return {
-      ...base, level: 'fault', facts, evidence,
-      headline: `Zadnji znak održavanja bio je prije ${formatSpan(age)}, a očekuje se svakih 6 h.`,
-      action: 'Provjeri vremenski okidač održavanja na poslužitelju.',
-    };
+  const evidence = { label: 'zadnja provjera voznog reda', atMs: m.checkedAtMs };
+  const age = (nowMs - m.checkedAtMs) / 1000;
+  if (age > MAINTENANCE_STALE_HOURS * 3600) return { ...base, level: 'fault', facts, evidence, headline: `Vozni red nije provjeren već ${formatSpan(age)}, a provjerava se svakih 10 minuta.` };
+  const stuck = m.hookError !== null ? 'Nova gradnja nije se mogla pokrenuti' : build?.outcome === 'failed' ? 'Zadnja gradnja nije uspjela' : null;
+  if (stuck !== null) {
+    const urgent = left === null || left < MAINTENANCE_URGENT_DAYS * 86_400;
+    return { ...base, level: urgent ? 'fault' : 'warn', facts, evidence,
+      headline: `${stuck}; radi dosadašnji vozni red${left === null ? '' : `, polasci vrijede još ${formatSpan(left)}`}.`,
+      ...(urgent ? { action: 'Pogledaj zapis zadnje gradnje na Cloudflareu.' } : {}) };
   }
-  if (outcome === null) {
-    return { ...base, level: 'ok', headline: m.finished ? 'Održavanje je završilo bez navedenog ishoda.' : `Održavanje upravo radi (faza ${m.phase}).`, facts, evidence };
+  if (upstream?.decision === 'failed' || upstream?.decision === 'rejected') {
+    return { ...base, level: 'warn', facts, evidence, headline: `Najnovija ZET-ova datoteka ${UPSTREAM_LABEL[upstream.decision]}; radi prethodna.` };
   }
-  if (outcome === 'manual-recovery-required') {
-    return { ...base, level: 'fault', headline: `Održavanje traži ručni zahvat${errors}.`, facts, evidence };
-  }
-  if (['failed', 'reverted', 'activation-pending', 'revert-pending', 'blocked-failed-candidate'].includes(outcome)) {
-    return { ...base, level: 'warn', headline: `Održavanje: ${OUTCOME_LABEL[outcome]}${errors}.`, facts, evidence };
-  }
-  if (['up-to-date', 'candidate-ready', 'published'].includes(outcome)) {
-    return { ...base, level: 'ok', headline: `Održavanje: ${OUTCOME_LABEL[outcome]}; zadnji znak prije ${formatSpan(age)}.`, facts, evidence };
-  }
-  return { ...base, level: 'warn', headline: `Nepoznat ishod održavanja: ${outcome}.`, facts, evidence };
+  if (m.pending !== null) return { ...base, level: 'ok', facts, evidence, headline: 'Upravo se gradi novi vozni red.' };
+  if (upstream?.decision === 'waiting' && upstream.startsOn) return { ...base, level: 'ok', facts, evidence, headline: `Novi vozni red počinje ${formatDay(upstream.startsOn)} i preuzet će se sam.` };
+  return { ...base, level: 'ok', facts, evidence, headline: `Vozni red obnavlja se sam; zadnja provjera prije ${formatSpan(age)}.` };
 }
 
 function hourName(c: HourCell): string {

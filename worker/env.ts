@@ -40,6 +40,8 @@ export interface Env {
   ENGAGEMENT_ENABLED?: string;
   /** Keys the page-engagement tokens (worker/engagement.ts); a secret, at least 16 characters. */
   ENGAGEMENT_SECRET?: string;
+  /** Workers Builds deploy hook, a secret address: a POST starts the build that renews ZET's timetable (worker/city/release-keeper.ts). */
+  RELEASE_DEPLOY_HOOK?: string;
   CF_ACCESS_TEAM_DOMAIN?: string;
   CF_ACCESS_AUD?: string;
   /**

@@ -14,7 +14,7 @@ import type { MetricsDO } from '../../worker/metrics-do';
 import { observationOf, rowKey, summarizeRows, type MetricsDailyRow, type MetricsRowKey, type MetricsRowPage, type MetricsSummary, type ObservationRecord } from '../../worker/metrics-rows';
 import { JOIN_FAULT_UNKNOWN_SHARE, type DeparturesRead, type MaintenanceRead } from '../../worker/stats/ops';
 import type { TwinTables } from '../../worker/stats/page';
-import { MAINTENANCE_STATUS_KEY, serveMetrics, type MetricsSource } from '../../worker/stats/serve';
+import { serveMetrics, type MetricsSource } from '../../worker/stats/serve';
 import { STALE_INDEX_SHARE } from '../../worker/do/twin-do';
 
 const testEnv = env as unknown as Env;
@@ -355,7 +355,7 @@ describe('/stats: Stanje sustava', () => {
   const evidence: StatsDeps = {
     verify: allow, ...RECENT, loadTwin: async () => null, now: AT,
     loadHealth: async () => ({ status: 200, body: health }),
-    loadMaintenance: async () => 'absent',
+    loadMaintenance: async () => 'unreadable',
     loadDepartures: async (_env, at) => ({ kind: 'read', readAtMs: at, sourceStatus: 'live', fetchedAt: null, generatedAt: '2026-09-18T19:34:10.700Z', firstDay: '2026-09-18', lastDay: '2026-10-01', validUntil: '2026-10-02T01:00:00.000Z' }),
     loadObservation: async (_env, since, until) => observationOf(hours, since, until),
   };
@@ -374,7 +374,7 @@ describe('/stats: Stanje sustava', () => {
     expect(html).toContain('Prvo pogledaj: <a href="#provjera-joins">Vožnje u voznom redu</a>, <a href="#provjera-departures">Valjanost polazaka</a>');
     expect(html).toContain('Dohvat je odgođen nakon 2 neuspjela pokušaja (zadnji odgovor HTTP 429); zadnji uspjeh prije 40 s.');
     expect(html).toContain('Dokaz: očitanje blizanca · danas 14:00:00 (upravo)');
-    expect(html).toContain('Automatsko održavanje voznog reda još se nije javilo.');
+    expect(html).toContain('Stanje obnove nije pročitano.');
     expect(html.indexOf('<h2 id="stanje">')).toBeLessThan(html.indexOf('<h2 id="prikupljanje">'));
   });
 
@@ -398,7 +398,7 @@ describe('/stats: Stanje sustava', () => {
 
   it('reads the transit health contract in process, behind the caller\'s own Access check', async () => {
     const headers = { 'x-e2e-admin-bypass': String((testEnv as unknown as { E2E_ADMIN_BYPASS: string }).E2E_ADMIN_BYPASS) };
-    const viaRoute = await call('/stats?days=7', { ...RECENT, loadTwin: async () => null, now: AT, loadMaintenance: async () => 'absent', loadDepartures: async () => ({ kind: 'unreadable', readAtMs: nowMs }) }, { headers });
+    const viaRoute = await call('/stats?days=7', { ...RECENT, loadTwin: async () => null, now: AT, loadMaintenance: async () => 'unreadable', loadDepartures: async () => ({ kind: 'unreadable', readAtMs: nowMs }) }, { headers });
     const html = await viaRoute!.text();
     expect(cards(html)).toContainEqual(['deployment', 'ok']);
     expect(html).not.toContain('Stanje objave nije pročitano.');
@@ -406,25 +406,11 @@ describe('/stats: Stanje sustava', () => {
     expect(html).not.toMatch(/id="provjera-acquisition">[^]*?Blizanac nije odgovorio, pa ovo nije poznato\./);
   });
 
-  it('reads the maintenance heartbeat the runner writes to R2', async () => {
-    const maps = testEnv.MAPS!;
-    await maps.put(MAINTENANCE_STATUS_KEY, JSON.stringify({
-      schema: 1, runId: 'r', mode: 'publish', phase: 'done', startedAt: '2026-11-27T06:00:00Z', updatedAt: '2026-11-27T06:30:00Z',
-      finishedAt: '2026-11-27T06:30:00Z', active: null, candidate: null, reason: null, commit: null, inflight: null, outcome: 'up-to-date', errors: [],
-    }));
-    try {
-      const { loadMaintenance: _skip, ...rest } = evidence;
-      const html = await (await call('/stats?days=7', rest))!.text();
-      expect(html).toMatch(/<li class="check lvl-ok" id="provjera-maintenance">/);
-      expect(html).toContain('Održavanje: vozni red je aktualan; zadnji znak prije 6 h 30 min.');
-      await maps.put(MAINTENANCE_STATUS_KEY, JSON.stringify({ schema: 1, phase: 'done', updatedAt: '2026-11-27T00:30:00Z', outcome: 'up-to-date', errors: [] }).replace('00:30', '00:59'));
-      const stale = await (await call('/stats?days=7', { ...rest, now: () => new Date('2026-11-27T13:30:00Z') }))!.text();
-      expect(stale).toMatch(/<li class="check lvl-fault" id="provjera-maintenance">/);
-    } finally {
-      await maps.delete(MAINTENANCE_STATUS_KEY);
-    }
-    const absent = await (await call('/stats?days=7', (({ loadMaintenance: _skip, ...rest }) => rest)(evidence)))!.text();
-    expect(absent).toMatch(/<li class="check lvl-unknown" id="provjera-maintenance">/);
+  it('reads the timetable keeper\'s own account when nothing stands in for it', async () => {
+    const { loadMaintenance: _skip, ...rest } = evidence;
+    const html = await (await call('/stats?days=7', rest))!.text();
+    expect(html).toMatch(/<li class="check lvl-unknown" id="provjera-maintenance">/);
+    expect(html).toContain('Obnova voznog reda još nije napravila prvu provjeru.');
   });
 
   it('judges trip joins with the engine\'s own stale-index share', () => {

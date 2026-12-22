@@ -7,7 +7,19 @@ import type {ReferenceSource} from '../city/sources';
 import { loadRetainedReleases, loadTransitRelease, protectedReleaseHashes, refreshableSources, transitIdentityOf, type TransitIdentity, type TransitReleaseState } from '../city/transit-release';
 import type {CatalogueEntry} from '../../shared/city/types';
 import { staticWatchDeps, watchStaticFeed, type StaticWatchDeps } from '../feed/static-watch';
-import { logError } from '../log';
+import { askForBuild, decide, EMPTY_STATE, type KeeperState, type KeeperView } from '../city/release-keeper';
+import { cleanReleases, departuresStored, readBuilds } from '../city/release-store';
+import { dayKey } from '../../shared/city/events';
+import { CONFIRMED_KEY, REJECTED_KEY } from '../../shared/transit-builds';
+import { twinStub } from './twin-do';
+import { logError, logInfo } from '../log';
+
+const KEEPER_KEY = 'release-keeper';
+const HOUR_MS = 3_600_000, DAY_MS = 24 * HOUR_MS;
+/** Test seam for the timetable keeper: what stands in for the outside. Under APP_ENV=test it runs only with one. */
+export interface KeeperSeam { now(): number; trips(): Promise<{ total: number; unknown: number } | null>; ask(): Promise<string | null> }
+let keeperSeam: KeeperSeam | null = null;
+export function setKeeperSeamForTest(seam: KeeperSeam | null): void { keeperSeam = seam; }
 
 /** Test seam for the static-feed watch: a stand-in for its HEAD. Under APP_ENV=test the watch runs only with one. */
 let staticWatchHead: StaticWatchDeps['head'] | null = null;
@@ -35,12 +47,78 @@ export class CatalogueDO extends DurableObject<Env> {
     if (!producersEnabled(this.env)) return;
     if (await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(Date.now() + 1000);
     await this.watchStatic().catch((error) => logError('static_watch_failed', error));
+    await this.keepRelease().catch((error) => logError('release_keeper_failed', error));
+  }
+  private async keeperState(): Promise<KeeperState> {
+    return { ...EMPTY_STATE, ...await this.ctx.storage.get<KeeperState>(KEEPER_KEY) };
+  }
+  /** Every ten minutes: is the live timetable the right one, and does it work? (worker/city/release-keeper.ts) */
+  async keepRelease(): Promise<void> {
+    const bucket = this.env.MAPS;
+    if (!producersEnabled(this.env) || !bucket || (this.env.APP_ENV === 'test' && !keeperSeam)) return;
+    const now = keeperSeam?.now() ?? Date.now(), before = await this.keeperState();
+    const release = await this.transitRelease();
+    // An asset fetch that failed says nothing; the next look will.
+    if (release.mode === 'invalid' && release.transient) return;
+    const live = release.mode === 'release' ? release.release : null;
+    const [builds, trips] = await Promise.all([
+      readBuilds(bucket),
+      keeperSeam ? keeperSeam.trips() : this.liveTrips(),
+    ]);
+    // A new release is looked at every time, one that is known to work once an hour.
+    const lookAtFiles = live !== null && (builds.confirmed?.releaseId !== live.releaseId || now - before.filesAt >= HOUR_MS);
+    const stored = lookAtFiles ? await departuresStored(bucket, live) : null;
+    const { state, build, confirm, reject } = decide(before, { now, today: dayKey(now), live, ...builds, trips, departuresStored: stored });
+    if (stored !== null) state.filesAt = now;
+    state.checkedAt = now;
+    // Remembered before anything is asked for, so a look cut short never asks twice.
+    await this.ctx.storage.put(KEEPER_KEY, state);
+    const json = { httpMetadata: { contentType: 'application/json' } };
+    if (confirm) {
+      await bucket.put(CONFIRMED_KEY, JSON.stringify(confirm, null, 1) + '\n', json);
+      logInfo('release_confirmed', { releaseId: confirm.releaseId });
+    }
+    if (reject) {
+      await bucket.put(REJECTED_KEY, JSON.stringify({ schema: 1, sources: [...builds.rejected, reject].slice(-20) }, null, 1) + '\n', json);
+      logInfo('release_rejected', { releaseId: reject.releaseId, reason: reject.reason });
+    }
+    if (build) {
+      const problem = await (keeperSeam ? keeperSeam.ask() : askForBuild(this.env.RELEASE_DEPLOY_HOOK));
+      logInfo('release_build_asked', { reason: build, problem: problem ?? undefined });
+      state.hookError = problem;
+      if (problem !== null) state.pending = null;
+      await this.ctx.storage.put(KEEPER_KEY, state);
+    }
+    if (live !== null && state.pending === null && now - state.cleanedAt >= DAY_MS) {
+      const manifest = await readStoredManifest(this.env);
+      const gone = await cleanReleases(bucket, now, [live.releaseId, (confirm ?? builds.confirmed)?.releaseId, builds.build?.release?.releaseId],
+        new Set(manifest.sources.flatMap((s) => s.chunks.map((c) => c.hash))));
+      if (gone.length) logInfo('releases_cleaned', { releases: gone.join(' ') });
+      await this.ctx.storage.put(KEEPER_KEY, { ...state, cleanedAt: now });
+    }
+  }
+  /** The trips on the road and how many of them the live timetable lacks; null while the live data is not current. */
+  private async liveTrips(): Promise<{ total: number; unknown: number } | null> {
+    try {
+      const health = await twinStub(this.env).health();
+      return health.acceptedDataAgeSeconds !== null && health.acceptedDataAgeSeconds < 180 ? { total: health.tripCount, unknown: health.unknownTripCount } : null;
+    } catch { return null; }
+  }
+  /** What the keeper knows, for /stats and the alerts. */
+  async keeperView(): Promise<KeeperView> {
+    const state = await this.keeperState(), release = await this.transitRelease();
+    const live = release.mode === 'release' ? release.release : null;
+    const builds = this.env.MAPS ? await readBuilds(this.env.MAPS) : { build: null, confirmed: null, rejected: [] };
+    return { checkedAtMs: state.checkedAt, live: live && { releaseId: live.releaseId, feedVersion: live.feedVersion, validUntil: live.departures.validUntil },
+      confirmedReleaseId: builds.confirmed?.releaseId ?? null, build: builds.build, pending: state.pending,
+      buildsToday: state.asked.filter((at) => Date.now() - at < DAY_MS).length, hookError: state.hookError };
   }
   /** Once an hour (its clock in a meta row): has ZET published a static GTFS newer than our artefacts? */
   async watchStatic(): Promise<void> {
     if (!producersEnabled(this.env)) return;
     if (this.env.APP_ENV === 'test' && !staticWatchHead) return;
-    const deps = staticWatchDeps(this.env, this.ctx.storage, this.ctx);
+    const deps: StaticWatchDeps = { ...staticWatchDeps(this.env, this.ctx.storage, this.ctx),
+      seen: async (archiveModified) => { await this.ctx.storage.put(KEEPER_KEY, { ...await this.keeperState(), archiveModified }); } };
     await watchStaticFeed(staticWatchHead ? { ...deps, head: staticWatchHead } : deps);
   }
   async alarm(): Promise<void> {

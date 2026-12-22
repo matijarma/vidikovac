@@ -8,13 +8,13 @@
 //                        are measured zeros;
 //   converging           a deploy is still reaching the Durable Objects;
 //   missing-maintenance  the base as deployed before lanes A/B: no release
-//                        identity, no learning epoch, no maintenance heartbeat,
+//                        identity, no learning epoch, no timetable check yet,
 //                        and the timetable problems the audit found.
 // Deterministic (a small LCG). The page is server-rendered, so the spec loads
 // renderStatsPage's HTML directly.
 import type { CollectorHealth } from '../shared/collector-health';
 import { observationOf, summarizeRows, type MetricsDailyRow } from '../worker/metrics-rows';
-import { parseMaintenance, parseTransitHealth, type DeparturesRead, type MaintenanceRead } from '../worker/stats/ops';
+import { parseTransitHealth, type DeparturesRead, type MaintenanceRead } from '../worker/stats/ops';
 import { renderStatsPage, type StatsView } from '../worker/stats/page';
 
 export const OPS_STATES = ['ok', 'backoff', 'converging', 'missing-maintenance'] as const;
@@ -148,13 +148,14 @@ function readiness(converging: boolean) {
 }
 
 function maintenance(state: OpsState): MaintenanceRead {
-  if (state === 'missing-maintenance') return 'absent';
-  const status = parseMaintenance({
-    schema: 1, runId: '20261127T120000Z-5e6f7a8b', mode: 'publish', phase: 'done', startedAt: '2026-11-27T12:00:03Z',
-    updatedAt: '2026-11-27T12:07:41Z', finishedAt: '2026-11-27T12:07:41Z', active: RELEASE, candidate: null, reason: null,
-    commit: null, inflight: null, outcome: 'up-to-date', errors: [],
-  });
-  return status;
+  if (state === 'missing-maintenance') return { checkedAtMs: null, live: null, confirmedReleaseId: null, build: null, pending: null, buildsToday: 0, hookError: null };
+  const at = '2026-11-27T12:07:41Z', sha256 = 'a'.repeat(64), builtAt = '2026-11-26T08:50:29Z', validUntil = '2026-12-11T02:30:00.000Z';
+  return {
+    checkedAtMs: OPS_NOW - 240 * S, live: { releaseId: RELEASE, feedVersion: '000398', validUntil }, confirmedReleaseId: RELEASE, pending: null, buildsToday: 1, hookError: null,
+    build: { schema: 1, buildId: 'b', commit: 'c', startedAt: '2026-11-27T12:05:03Z', finishedAt: at, outcome: 'released', relaxed: [], errors: [],
+      upstream: { decision: 'same', sha256, feedVersion: '000398', lastModified: builtAt, startsOn: '2026-11-26', reason: null },
+      release: { releaseId: RELEASE, feedVersion: '000398', sourceSha256: sha256, builtAt, cutAt: at, validUntil, origin: 'upstream' } },
+  };
 }
 
 function departures(state: OpsState): DeparturesRead {

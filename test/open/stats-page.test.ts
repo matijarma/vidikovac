@@ -352,7 +352,7 @@ describe('/stats: Stanje sustava and Promatranje po satu', () => {
   const ops = (over: Partial<NonNullable<StatsView['ops']>> = {}): NonNullable<StatsView['ops']> => ({
     nowMs: NOW,
     health: parseTransitHealth(null),
-    maintenance: 'absent',
+    maintenance: 'unreadable',
     departures: null,
     observation: observationOf(engine, '2026-09-05', '2026-09-11'),
     observationSince: '2026-09-05',
