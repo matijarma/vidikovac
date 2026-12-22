@@ -261,7 +261,7 @@ describe('the timetable renewing itself', () => {
   });
   const view = (over: Partial<KeeperView> = {}, daysLeft = 10): KeeperView => ({
     checkedAtMs: NOW - 5 * 60_000, live: { releaseId: '000398-0123456789abcdef', feedVersion: '000398', validUntil: new Date(NOW + daysLeft * 86_400_000).toISOString() },
-    confirmedReleaseId: '000398-0123456789abcdef', build: build(), pending: null, buildsToday: 1, hookError: null, ...over,
+    confirmedReleaseId: '000398-0123456789abcdef', build: build(), pending: null, buildsToday: 1, hookError: null, alerts: { on: true, lastSentAt: null, failure: null }, ...over,
   });
   const failed = build({ outcome: 'failed', release: null, errors: ['no service today'] });
 
@@ -278,6 +278,7 @@ describe('the timetable renewing itself', () => {
     expect(maintenanceCheck(view({ build: failed }), NOW)).toMatchObject({ level: 'warn', headline: 'Zadnja gradnja nije uspjela; radi dosadašnji vozni red, polasci vrijede još 10 d.' });
     expect(maintenanceCheck(view({ build: failed }, 3), NOW).level).toBe('fault');
     expect(maintenanceCheck(view({ hookError: 'deploy-hook-http-404' }), NOW).level).toBe('warn');
+    expect(maintenanceCheck(view({ alerts: { on: true, lastSentAt: null, failure: { at: NOW, error: 'E_X' } } }), NOW)).toMatchObject({ level: 'warn', headline: 'Vozni red je u redu, ali poruke upozorenja ne odlaze.' });
     expect(maintenanceCheck(view({ build: build({}, 'failed') }), NOW)).toMatchObject({ level: 'warn', headline: 'Najnovija ZET-ova datoteka nije upotrebljiva; radi prethodna.' });
   });
   it('is a fault when nobody has looked for an hour', () => {

@@ -148,10 +148,10 @@ function readiness(converging: boolean) {
 }
 
 function maintenance(state: OpsState): MaintenanceRead {
-  if (state === 'missing-maintenance') return { checkedAtMs: null, live: null, confirmedReleaseId: null, build: null, pending: null, buildsToday: 0, hookError: null };
+  if (state === 'missing-maintenance') return { checkedAtMs: null, live: null, confirmedReleaseId: null, build: null, pending: null, buildsToday: 0, hookError: null, alerts: { on: true, lastSentAt: null, failure: null } };
   const at = '2026-11-27T12:07:41Z', sha256 = 'a'.repeat(64), builtAt = '2026-11-26T08:50:29Z', validUntil = '2026-12-11T02:30:00.000Z';
   return {
-    checkedAtMs: OPS_NOW - 240 * S, live: { releaseId: RELEASE, feedVersion: '000398', validUntil }, confirmedReleaseId: RELEASE, pending: null, buildsToday: 1, hookError: null,
+    checkedAtMs: OPS_NOW - 240 * S, live: { releaseId: RELEASE, feedVersion: '000398', validUntil }, confirmedReleaseId: RELEASE, pending: null, buildsToday: 1, hookError: null, alerts: { on: true, lastSentAt: null, failure: null },
     build: { schema: 1, buildId: 'b', commit: 'c', startedAt: '2026-11-27T12:05:03Z', finishedAt: at, outcome: 'released', relaxed: [], errors: [],
       upstream: { decision: 'same', sha256, feedVersion: '000398', lastModified: builtAt, startsOn: '2026-11-26', reason: null },
       release: { releaseId: RELEASE, feedVersion: '000398', sourceSha256: sha256, builtAt, cutAt: at, validUntil, origin: 'upstream' } },

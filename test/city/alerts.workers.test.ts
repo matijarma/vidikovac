@@ -12,6 +12,7 @@ const ending=(ms:number)=>setDeployedTransitReleaseForTest({mode:'release',relea
 let now=START,to='a@example.test',broken=false,sources:SourceState[]=[];
 const mails:string[]=[],readSources=vi.fn(async()=>sources);
 const look=(minutes=10)=>{now+=minutes*60_000;return runInDurableObject(catalogueStub(testEnv)!,(o)=>(o as unknown as CatalogueDO).sendAlerts());};
+const alerts=()=>runInDurableObject(catalogueStub(testEnv)!,async(o)=>(await (o as unknown as CatalogueDO).keeperView()).alerts);
 beforeEach(async()=>{
   now=START;to='a@example.test';broken=false;sources=[{id:'emsc',name:'potresi',live:true}];mails.length=0;readSources.mockClear();ending(START+14*DAY);
   setAlertSeamForTest({now:()=>now,get to(){return to;},live:async()=>({ageSeconds:9,trips:300}),sources:readSources,
@@ -23,6 +24,11 @@ afterEach(async()=>{
   await runInDurableObject(catalogueStub(testEnv)!,async(_,state)=>{await state.storage.deleteAlarm();});
 });
 describe('alert emails from CatalogueDO',()=>{
+  it('says so when even the greeting cannot be sent, and greets once it can',async()=>{
+    broken=true;await expect(look()).rejects.toThrow('email down');
+    expect(await alerts()).toMatchObject({lastSentAt:null,failure:{error:'email down'}});
+    broken=false;await look();expect(mails).toHaveLength(1);expect((await alerts()).failure).toBeNull();
+  });
   it('greets a new address once, then stays quiet, reading the sources once an hour',async()=>{
     for(let i=0;i<12;i++)await look();
     expect(mails).toEqual(['Obavijesti za Kaj ima? su uključene']);
@@ -40,8 +46,8 @@ describe('alert emails from CatalogueDO',()=>{
   it('tries again on the next look when a message could not be sent',async()=>{
     vi.spyOn(console,'error').mockImplementation(()=>undefined);
     await look();mails.length=0;ending(START+3*DAY);broken=true;
-    await look();expect(mails).toEqual([]);
-    broken=false;await look();await look();
+    await look();expect(mails).toEqual([]);expect(await alerts()).toMatchObject({failure:{at:now,error:'email down'}});
+    broken=false;await look();expect(await alerts()).toMatchObject({lastSentAt:now,failure:null});await look();
     expect(mails).toEqual(['Vozni red ističe za 2 dana']);
   });
 });

@@ -561,6 +561,7 @@ export function maintenanceCheck(m: MaintenanceRead, nowMs: number): OpsCheck {
     { label: 'Zadnja gradnja', value: build === null ? 'nije zabilježena' : `${atAgo(Date.parse(build.finishedAt), nowMs)}, ${build.outcome === 'released' ? 'uspjela' : 'nije uspjela'}` },
     ...(upstream === null ? [] : [{ label: 'Najnovija ZET-ova datoteka', value: `${upstream.feedVersion ?? 'nepoznata'}: ${UPSTREAM_LABEL[upstream.decision]}${upstream.decision === 'waiting' && upstream.startsOn ? ` (${formatDay(upstream.startsOn)})` : ''}` }]),
     { label: 'Gradnji u zadnja 24 h', value: String(m.buildsToday) },
+    { label: 'Upozorenja e-poštom', value: !m.alerts.on ? 'isključena' : m.alerts.failure ? `slanje ne uspijeva: ${m.alerts.failure.error}` : m.alerts.lastSentAt === null ? 'uključena, još nijedna poruka' : `uključena, zadnja poruka ${atAgo(m.alerts.lastSentAt, nowMs)}` },
     ...(build?.relaxed.length ? [{ label: 'Izostavljeni ručni popravci', value: String(build.relaxed.length) }] : []),
   ];
   const evidence = { label: 'zadnja provjera voznog reda', atMs: m.checkedAtMs };
@@ -576,6 +577,7 @@ export function maintenanceCheck(m: MaintenanceRead, nowMs: number): OpsCheck {
   if (upstream?.decision === 'failed' || upstream?.decision === 'rejected') {
     return { ...base, level: 'warn', facts, evidence, headline: `Najnovija ZET-ova datoteka ${UPSTREAM_LABEL[upstream.decision]}; radi prethodna.` };
   }
+  if (m.alerts.failure) return { ...base, level: 'warn', facts, evidence, headline: 'Vozni red je u redu, ali poruke upozorenja ne odlaze.' };
   if (m.pending !== null) return { ...base, level: 'ok', facts, evidence, headline: 'Upravo se gradi novi vozni red.' };
   if (upstream?.decision === 'waiting' && upstream.startsOn) return { ...base, level: 'ok', facts, evidence, headline: `Novi vozni red počinje ${formatDay(upstream.startsOn)} i preuzet će se sam.` };
   return { ...base, level: 'ok', facts, evidence, headline: `Vozni red obnavlja se sam; zadnja provjera prije ${formatSpan(age)}.` };

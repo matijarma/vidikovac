@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest';
-import {NO_ALERTS,decideAlerts,markSent,sourceStates,type AlertSight,type AlertState} from '../../worker/city/alerts';
+import {NO_ALERTS,decideAlerts,mailError,markSent,sourceStates,type AlertSight,type AlertState} from '../../worker/city/alerts';
 const HOUR=3_600_000,DAY=24*HOUR,NOW=Date.parse('2026-12-22T12:00:00.000Z');
 const calm=(now=NOW,over:Partial<AlertSight>={}):AlertSight=>({now,hour:13,validUntil:now+10*DAY,unmatchedSince:false,liveAgeSeconds:10,sources:[{id:'dhmz-now',name:'DHMZ',live:true}],...over});
 /** Looks every ten minutes; every mail goes out. */
@@ -16,7 +16,7 @@ describe('alert emails',()=>{
     const {mails,state}=watch(60,now=>calm(now,{validUntil:now<NOW+50*HOUR?NOW+80*HOUR:now+14*DAY}));
     expect(mails.map(m=>[Math.round(m.at),m.over])).toEqual([[0,false],[24,false],[48,false],[50,true]]);
     expect(mails[0].subject).toBe('Vozni red ističe za 3 dana');
-    expect(state).toEqual(NO_ALERTS);
+    expect(state).toEqual({...NO_ALERTS,lastSentAt:NOW+50*HOUR});
   });
   it('wait two hours for trips, an hour for live data, a day for a source',()=>{
     expect(watch(5,now=>calm(now,{unmatchedSince:NOW})).mails.map(m=>[m.problem,m.at])).toEqual([['unmatched',2]]);
@@ -31,6 +31,9 @@ describe('alert emails',()=>{
     const unseen=watch(3,now=>calm(now,{validUntil:null,unmatchedSince:null,liveAgeSeconds:null,sources:null}),told);
     expect(unseen.mails).toEqual([]);expect(unseen.state).toEqual(told);
     expect(watch(1,calm,told).mails.map(m=>m.subject)).toEqual(['Riješeno: Položaji vozila opet stižu','Riješeno: Izvor „DHMZ” opet radi']);
+  });
+  it('never repeat an address when they say why one failed',()=>{
+    expect(mailError(Object.assign(new Error('destination a+b@example.test is not verified'),{code:'E_RECIPIENT_NOT_ALLOWED'}))).toBe('E_RECIPIENT_NOT_ALLOWED: destination (adresa) is not verified');
   });
   it('are tried again when they could not be sent',()=>{
     const see=calm(NOW,{validUntil:NOW+DAY});

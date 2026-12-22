@@ -18,8 +18,20 @@ export interface AlertState {
   /** The address already greeted, hashed. */
   greeted: string | null;
   sourcesAt: number;
+  /** When a message last went out, and why the last try failed, until one goes out again. */
+  lastSentAt: number | null;
+  failure: { at: number; error: string } | null;
 }
-export const NO_ALERTS: AlertState = { since: {}, sent: {}, greeted: null, sourcesAt: 0 };
+export const NO_ALERTS: AlertState = { since: {}, sent: {}, greeted: null, sourcesAt: 0, lastSentAt: null, failure: null };
+
+/** What /stats tells about the emails themselves: they must not fail unseen. */
+export interface AlertsView { on: boolean; lastSentAt: number | null; failure: AlertState['failure'] }
+
+/** Why a message could not be sent, without any address in it. */
+export function mailError(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code, message = error instanceof Error ? error.message : 'unknown-error';
+  return `${typeof code === 'string' ? `${code}: ` : ''}${message}`.replace(/\S+@\S+/g, '(adresa)').slice(0, 200);
+}
 
 /** What was seen. A null part was not seen just now: it neither starts nor ends a problem. */
 export interface AlertSight {
@@ -94,7 +106,7 @@ function OVER(key: string, sight: AlertSight): { subject: string; text: string }
 export function markSent(state: AlertState, mail: Mail, now: number): AlertState {
   const sent = { ...state.sent };
   if (mail.over) delete sent[mail.problem]; else sent[mail.problem] = now;
-  return { ...state, sent };
+  return { ...state, sent, lastSentAt: now, failure: null };
 }
 
 export const GREETING = {

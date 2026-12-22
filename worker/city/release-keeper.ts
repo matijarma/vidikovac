@@ -4,6 +4,7 @@
 // one that does is confirmed (the file a later build falls back to), one that clearly made things worse is rejected and
 // replaced. Everything it decides is in `decide`, a pure function of what was seen.
 import type { BuildStatus, ConfirmedRelease, RejectedSources, UpstreamDecision } from '../../shared/transit-builds';
+import type { AlertsView } from './alerts';
 import type { RetainedReleases, TransitRelease } from '../../shared/transit-release';
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
@@ -165,6 +166,7 @@ export interface KeeperView {
   pending: KeeperState['pending'];
   buildsToday: number;
   hookError: string | null;
+  alerts: AlertsView;
 }
 
 // ---------------------------------------------------------------------------

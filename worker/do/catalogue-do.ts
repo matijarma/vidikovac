@@ -8,7 +8,7 @@ import { loadRetainedReleases, loadTransitRelease, protectedReleaseHashes, refre
 import type {CatalogueEntry} from '../../shared/city/types';
 import { staticWatchDeps, watchStaticFeed, type StaticWatchDeps } from '../feed/static-watch';
 import { askForBuild, decide, EMPTY_STATE, MIN_TRIPS, type KeeperState, type KeeperView } from '../city/release-keeper';
-import { decideAlerts, GREETING, markSent, NO_ALERTS, type AlertState, type SourceState } from '../city/alerts';
+import { decideAlerts, GREETING, mailError, markSent, NO_ALERTS, type AlertState, type SourceState } from '../city/alerts';
 import { cleanReleases, departuresStored, readBuilds } from '../city/release-store';
 import { dayKey } from '../../shared/city/events';
 import { CONFIRMED_KEY, REJECTED_KEY } from '../../shared/transit-builds';
@@ -125,13 +125,16 @@ export class CatalogueDO extends DurableObject<Env> {
   async sendAlerts(): Promise<void> {
     const seam = alertSeam, { EMAIL: email, ALERT_EMAIL_TO: to } = this.env;
     if (!producersEnabled(this.env) || (this.env.APP_ENV === 'test' && !seam) || (!seam && (!email || !to))) return;
-    const send = seam?.send ?? (async (mail: { subject: string; text: string }) => { await email!.send({ to: to!, from: ALERTS_FROM, ...mail }); });
+    const send = seam?.send ?? (async (mail: { subject: string; text: string }) => { await email!.send({ to: to!, from: ALERTS_FROM, subject: mail.subject, text: mail.text }); });
     const now = seam?.now() ?? Date.now();
     let state: AlertState = { ...NO_ALERTS, ...await this.ctx.storage.get<AlertState>(ALERTS_KEY) };
     const address = await contentHash(seam?.to ?? to!);
     if (state.greeted !== address) {
-      await send(GREETING);
-      state = { ...state, greeted: address };
+      try { await send(GREETING); } catch (error) {
+        await this.ctx.storage.put(ALERTS_KEY, { ...state, failure: { at: now, error: mailError(error) } });
+        throw new Error(mailError(error));
+      }
+      state = { ...state, greeted: address, lastSentAt: now, failure: null };
       await this.ctx.storage.put(ALERTS_KEY, state);
       logInfo('alerts_on');
     }
@@ -150,18 +153,22 @@ export class CatalogueDO extends DurableObject<Env> {
         await send(mail);
         state = markSent(state, mail, now);
         logInfo('alert_sent', { problem: mail.problem, over: mail.over });
-      } catch (error) { logError('alert_not_sent', error); }
+      } catch (error) {
+        state = { ...state, failure: { at: now, error: mailError(error) } };
+        logError('alert_not_sent', mailError(error));
+      }
     }
     await this.ctx.storage.put(ALERTS_KEY, state);
   }
   /** What the keeper knows, for /stats and the alerts. */
   async keeperView(): Promise<KeeperView> {
-    const state = await this.keeperState(), release = await this.transitRelease();
+    const state = await this.keeperState(), release = await this.transitRelease(), alerts = await this.ctx.storage.get<AlertState>(ALERTS_KEY);
     const live = release.mode === 'release' ? release.release : null;
     const builds = this.env.MAPS ? await readBuilds(this.env.MAPS) : { build: null, confirmed: null, rejected: [] };
     return { checkedAtMs: state.checkedAt, live: live && { releaseId: live.releaseId, feedVersion: live.feedVersion, validUntil: live.departures.validUntil },
       confirmedReleaseId: builds.confirmed?.releaseId ?? null, build: builds.build, pending: state.pending,
-      buildsToday: state.asked.filter((at) => Date.now() - at < DAY_MS).length, hookError: state.hookError };
+      buildsToday: state.asked.filter((at) => Date.now() - at < DAY_MS).length, hookError: state.hookError,
+      alerts: { on: Boolean(this.env.EMAIL && this.env.ALERT_EMAIL_TO), lastSentAt: alerts?.lastSentAt ?? null, failure: alerts?.failure ?? null } };
   }
   /** Once an hour (its clock in a meta row): has ZET published a static GTFS newer than our artefacts? */
   async watchStatic(): Promise<void> {
