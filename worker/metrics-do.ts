@@ -415,6 +415,13 @@ export class MetricsDO extends DurableObject<Env> {
       .toArray();
   }
 
+  /** One ended day's counters, summed over its hours: the day's own rows only (about 1,100), once a night. */
+  closedDay(day: string): { event: string; dim1: string; dim2: string; count: number }[] {
+    if (!DAY_RE.test(day)) throw new Error('invalid-day');
+    return this.ctx.storage.sql.exec<{ event: string; dim1: string; dim2: string; count: number }>(
+      'SELECT event, dim1, dim2, SUM(count) AS count FROM metrics_hourly WHERE day = ? GROUP BY event, dim1, dim2', day).toArray();
+  }
+
   /**
    * What /stats draws for the window sinceDay..untilDay (inclusive, Zagreb
    * days), summed here over every stored row, with no row cap: the window's

@@ -49,7 +49,7 @@ export interface AlertSight {
   unmatchedSince: number | false | null;
   /** The age of ZET's live data, seconds. */
   liveAgeSeconds: number | null;
-  sources: { id: string; name: string; live: boolean }[] | null;
+  sources: { id: string; name: string; live: boolean; /** When it was last read. */ at?: string }[] | null;
   /** Whether Cloudflare refuses the databases for the rest of the day (worker/storage-limit.ts). */
   dayLimit: boolean | null;
   /** What R2 holds, once a day (storage-guard.ts). */
@@ -155,7 +155,7 @@ export function sourceStates(id: string, snapshot: { status: string; stale?: tru
   if (snapshot.stale && now - Date.parse(snapshot.fetchedAt) < SLOW_MS) return [];
   const parts = Object.entries(snapshot.sources ?? {});
   if (parts.some(([, part]) => part.status === 'live')) {
-    return [{ id, name, live: true }, ...parts.map(([key, part]) => ({ id: `${id}/${key}`, name: `${name}: ${key}`, live: part.status === 'live' }))];
+    return [{ id, name, live: true, at: snapshot.fetchedAt }, ...parts.map(([key, part]) => ({ id: `${id}/${key}`, name: `${name}: ${key}`, live: part.status === 'live', at: snapshot.fetchedAt }))];
   }
-  return [{ id, name, live: snapshot.status === 'live' }];
+  return [{ id, name, live: snapshot.status === 'live', at: snapshot.fetchedAt }];
 }

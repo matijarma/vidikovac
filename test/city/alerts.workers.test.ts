@@ -72,4 +72,21 @@ describe('alert emails from CatalogueDO',()=>{
     await runInDurableObject(catalogueStub(testEnv)!,async(_,state)=>{await state.storage.put('alerts',said);});
     await look();expect(mails).toEqual([]);
   });
+  it('leaves the state for the statistics page once an hour, also while the databases are refused',async()=>{
+    vi.spyOn(console,'error').mockImplementation(()=>undefined);
+    await testEnv.MAPS!.delete('stats/now.json');
+    now=Date.now();sources=[{id:'emsc',name:'potresi',live:true,at:'2026-12-22T11:59:00.000Z'}];
+    const publish=()=>runInDurableObject(catalogueStub(testEnv)!,async(o,state)=>{
+      const refused=()=>{throw new Error('Exceeded allowed rows read in Durable Objects free tier.');};
+      const spies=[vi.spyOn(state.storage.sql,'exec').mockImplementation(refused),vi.spyOn(state.storage,'get').mockImplementation(async()=>refused()),vi.spyOn(state.storage,'put').mockImplementation(async()=>refused())];
+      await (o as unknown as CatalogueDO).publishNow();
+      spies.forEach((spy)=>spy.mockRestore());
+    });
+    await publish();
+    const facts=async()=>(await (await testEnv.MAPS!.get('stats/now.json'))!.json()) as {at:string;sources:unknown};
+    const first=await facts();
+    expect(first).toMatchObject({at:new Date(now).toISOString(),sources:[{id:'emsc',live:true,at:'2026-12-22T11:59:00.000Z'}],timetable:{validUntil:expect.any(String)}});
+    now+=10*60_000;await publish();expect((await facts()).at).toBe(first.at);
+    now+=50*60_000;await publish();expect((await facts()).at).toBe(new Date(now).toISOString());
+  });
 });

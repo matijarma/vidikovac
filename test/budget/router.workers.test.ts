@@ -56,6 +56,26 @@ async function harness(over: Partial<Env> = {}) {
   return { get, cache };
 }
 
+describe('the statistics page', () => {
+  it('reads files and never an object, whatever is asked and whether or not the file is there', async () => {
+    const never = fakeDo(() => { throw new Error('a statistics address asked a Durable Object'); });
+    const { get } = await harness({ FEED_DO: never.namespace, CITY_DO: never.namespace, TWIN_DO: never.namespace, HISTORY_DO: never.namespace, METRICS_DO: never.namespace, CATALOGUE_DO: never.namespace } as Partial<Env>);
+    const files: [string, string][] = [['/api/statistika', 'stats/page.json'], ['/api/statistika/sada', 'stats/now.json'], ['/api/statistika/dan/2026-12-03', 'stats/days/2026-12-03.json']];
+    for (const [path] of files) expect((await get(path)).status, path).toBe(404);
+    for (const [path, key] of files) {
+      await base.MAPS!.put(key, JSON.stringify({ key }));
+      const response = await get(`${path}?dani=${crypto.randomUUID()}`);
+      expect(response.status, path).toBe(200);
+      expect(await response.json()).toEqual({ key });
+      expect(response.headers.get('access-control-allow-origin')).toBe('*');
+      await base.MAPS!.delete(key);
+      expect((await get(path)).status, `${path} from the edge`).toBe(200);
+    }
+    for (const path of ['/api/statistika/dan/2026-12-3', '/api/statistika/dan/../page', '/api/statistika/dan/', '/api/statistika/nesto']) expect((await get(path)).status, path).toBe(404);
+    expect(never.calls).toHaveLength(0);
+  });
+});
+
 describe('the edge cache in front of every Durable Object', () => {
   it('a miss makes exactly 1 DO call, with the canonical URL and none of the client headers', async () => {
     const feed = fakeDo(feedBody);
@@ -99,7 +119,7 @@ describe('the edge cache in front of every Durable Object', () => {
       '/api/data/zet-rt', '/api/data/dhmz-now', '/api/radar/zagreb.png', '/api/city/live', '/api/city/air?station=158',
       '/open', '/open/', '/open/catalog.json', '/api/city/manifest', '/api/city/departures?operator=zet&stop=106_1',
       '/api/city/arrivals?platform=106_1&route=6&direction=0', '/api/statistika/v2/catalogue', '/api/statistika/v2?days=7&route=6',
-      '/api/statistika/v2/today?platform=106_1&route=6&direction=0&proxy=arrival&mode=tram', '/api/statistika?dani=30',
+      '/api/statistika/v2/today?platform=106_1&route=6&direction=0&proxy=arrival&mode=tram',
       '/api/statistika/v2/usage?days=90', `/api/city/chunks/${'a'.repeat(64)}.json`,
     ];
     for (const sample of samples) {

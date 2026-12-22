@@ -1,6 +1,11 @@
 import { createHash } from 'node:crypto';
 import { DurableObject } from 'cloudflare:workers';
-import { recordMetric } from '../metrics';
+import { metricsStub, recordMetric } from '../metrics';
+import { logError } from '../log';
+import { publishDay } from '../stats/publish-day';
+import { twinStub } from './twin-do';
+import { DayFactsBuilder } from '../../shared/stats/day-facts';
+import type { ForecastAccuracy } from '../../shared/forecast-measurement';
 import type { Env } from '../env';
 import { canonicalHistoryDay, producersEnabled } from '../launch-state';
 import { HistoryStore, nextDay, SegmentRow, type PartitionSegment } from '../twin/history-archive';
@@ -25,6 +30,7 @@ export const EXPORT_KEEP_DAYS = 365;
 /** The default report (90 days, all lines, 06 to 22), precomputed once a day after the night's rollup. */
 export const DEFAULT_REPORT_KEY = 'private/history/reports/default.json';
 const DEFAULT_REPORT_FROM_HOUR = 7;
+const FACT_ATTEMPTS = 6;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 /** One Zagreb month of transit history (`history:YYYY-MM`). The twin delivers every 15 minutes; a 15-minute
@@ -190,6 +196,7 @@ export class HistoryDO extends DurableObject<Env> {
       this.store.q("UPDATE exports SET state='complete' WHERE day=?", day);
       const state = this.store.state();
       state.openDays = state.openDays.filter((d) => d !== day);
+      if (!state.factDays.includes(day)) state.factDays = [...state.factDays, day].sort();
       this.store.setMeta('state', JSON.stringify(state));
     });
   }
@@ -220,9 +227,39 @@ export class HistoryDO extends DurableObject<Env> {
         }
       }
     }
+    // Its own turn, so the export's memory is gone by then.
+    const facts = this.store.state().factDays[0];
+    if (facts !== undefined) {
+      if (exported.length || more) more = true;
+      else more = await this.publishFacts(facts, nowMs);
+    }
     if (this.store.prune(nowMs)) await this.pruneExports(nowMs);
     if (!more) await this.precomputeDefaultReport(nowMs);
     return { more, finalized: finalized.hours, exported };
+  }
+  /** One exported day into the statistics page's files (worker/stats/publish-day.ts). Whether to go on at once. A day
+   * that fails is tried again on the next alarms, then left to scripts/backfill-day-facts.mjs. */
+  private async publishFacts(day: string, nowMs: number): Promise<boolean> {
+    const settle = (done: boolean) => {
+      const state = this.store.state(), attempts = done ? 0 : state.factAttempts + 1, over = done || attempts >= FACT_ATTEMPTS;
+      if (over) state.factDays = state.factDays.filter((d) => d !== day);
+      state.factAttempts = over ? 0 : attempts;
+      this.store.saveState(state);
+      return state.factDays.length > 0 && done;
+    };
+    try {
+      const { crossings } = await (await this.env.ASSETS.fetch('https://assets.internal/data/zet-crossings.json')).json<{ crossings: { id: string; role: string }[] }>();
+      const builder = new DayFactsBuilder(day, zagrebHour, new Set(crossings.filter((c) => c.role === 'junction').map((c) => c.id)));
+      this.store.feedDayFacts(day, builder);
+      await publishDay(this.env, builder.finish(), {
+        accuracy: (d) => twinStub(this.env).forecastAccuracy('tram', d, d) as unknown as Promise<ForecastAccuracy>,
+        counters: (d) => metricsStub(this.env).closedDay(d),
+      }, nowMs);
+      return settle(true);
+    } catch (error) {
+      logError('stats_day_failed', error, { day });
+      return settle(false);
+    }
   }
   /** R2 keeps the daily exports EXPORT_KEEP_DAYS days (about 12 MB a day against R2 Free's 10 GB). */
   private async pruneExports(nowMs: number) {
@@ -274,7 +311,7 @@ export class HistoryDO extends DurableObject<Env> {
     if (!producersEnabled(this.env)) return;
     this.prepareBoundary();
     const nowMs = this.now(), state = this.store.state();
-    const active = state.waitHours.length > 0 || state.openDays.length > 0
+    const active = state.waitHours.length > 0 || state.openDays.length > 0 || state.factDays.length > 0
       || (state.lastDeliveryMs !== null && nowMs - state.lastDeliveryMs < 2 * HOUR_MS);
     // Re-armed first, so a failure below never leaves the month without its alarm. A month that only
     // waits for its prune wakes daily; an empty one stops.

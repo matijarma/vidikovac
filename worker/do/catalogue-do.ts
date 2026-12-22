@@ -17,6 +17,7 @@ import { zagrebHour } from '../open/time';
 import type { StorageSight } from '../city/storage-guard';
 import { guardStorage } from '../city/storage-sweep';
 import { isStorageLimit } from '../storage-limit';
+import { nowFacts, nowIsDue, putNow } from '../stats/publish-now';
 import { feedStub } from './feed-do';
 import { twinStub } from './twin-do';
 import { logError, logInfo } from '../log';
@@ -44,6 +45,8 @@ export function setStaticWatchHeadForTest(head: StaticWatchDeps['head'] | null):
 export class CatalogueDO extends DurableObject<Env> {
   private running = false;
   private probed = false;
+  /** What the alerts' hourly look at the sources found; the statistics page's state is made of the same look. */
+  private sourcesRead: { at: number; sources: SourceState[] } | null = null;
   private health: { at: number; read: Promise<CollectorHealth> } | null = null;
   runtimeIdentity(): { apiVersion: 1; deploymentId: string | null } {
     return { apiVersion: 1, deploymentId: this.env.CF_VERSION_METADATA?.id ?? null };
@@ -74,6 +77,7 @@ export class CatalogueDO extends DurableObject<Env> {
     await step('static_watch_failed', () => this.watchStatic());
     await step('release_keeper_failed', () => this.keepRelease());
     await step('alerts_failed', () => this.sendAlerts(refused));
+    await step('stats_now_failed', () => this.publishNow());
   }
   /** One row through SQL, which no cache answers: this object's own values come from memory for hours, so nothing else
    *  here would notice that Cloudflare refuses the databases (seen in the logs of 22 December 2026). */
@@ -174,6 +178,7 @@ export class CatalogueDO extends DurableObject<Env> {
     // The sources once an hour: each is read from its own server when its copy has aged.
     const askSources = now - state.sourcesAt >= HOUR_MS - 60_000;
     const sources = askSources ? await (seam ? seam.sources() : feedStub(this.env).sourceStates()).catch(() => null) : null;
+    if (sources) this.sourcesRead = { at: now, sources };
     const askStorage = now - state.storageAt >= DAY_MS;
     const storage = askStorage ? await (seam?.storage ? seam.storage() : guardStorage(maps, recordings)).catch((error) => { logError('storage_guard_failed', error); return null; }) : null;
     if (storage) logInfo('storage_measured', { bytes: storage.bytes, removed: storage.removed });
@@ -193,6 +198,14 @@ export class CatalogueDO extends DurableObject<Env> {
       }
     }
     if (JSON.stringify(state) !== before) await this.keepAlertState(state);
+  }
+  /** Once an hour, the state the statistics page shows. Its age is the file's own, so it also goes out when the databases are refused. */
+  async publishNow(): Promise<void> {
+    const bucket = this.env.MAPS, seam = alertSeam, now = seam?.now() ?? Date.now();
+    if (!producersEnabled(this.env) || !bucket || (this.env.APP_ENV === 'test' && !seam) || !await nowIsDue(bucket, now)) return;
+    const read = this.sourcesRead && now - this.sourcesRead.at < 2 * HOUR_MS ? this.sourcesRead.sources
+      : await (seam ? seam.sources() : feedStub(this.env).sourceStates());
+    await putNow(bucket, nowFacts(now, await this.transitRelease(), read ?? []));
   }
   /** What the keeper knows, for the readiness contract and the alerts. */
   async keeperView(): Promise<KeeperView> {

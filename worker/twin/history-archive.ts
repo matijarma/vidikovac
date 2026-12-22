@@ -38,6 +38,7 @@ import { TRANSIT_BAND_HOURS, type TransitReportQuery, type TransitTimeBand } fro
 import type { HistoryDelivery, HistoryDeliveryAck } from './history-delivery';
 import { historyMonth, historyScopeKey, type HistoryCoverage, zagrebHour, zagrebMidnight } from './history-batch';
 import { validateHistoryQuery } from './transit-history-store';
+import type { DayFactsBuilder } from '../../shared/stats/day-facts';
 
 export const SLOT_MS = 15 * 60_000;
 /** Working partitions, visits and expectations; rollups; delivery receipts. */
@@ -193,10 +194,13 @@ export interface HistoryState {
   deliveredThroughMs: number | null;
   /** The day whose default report was last precomputed. */
   defaultReportThrough: string | null;
+  /** Exported days still to be boiled down for the statistics page, and how often that failed. */
+  factDays: string[];
+  factAttempts: number;
 }
 const EMPTY_STATE: HistoryState = { order: 0, firstCell: null, lastCell: null, through: null, firstVisit: null, waitHours: [],
   openDays: [], prunedOn: null, lastDeliveryMs: null, waitErrors: 0, waitFailures: [], waitHourAttempts: {}, dropped: 0, droppedBy: {},
-  emptyDeliveries: 0, deliveredThroughMs: null, defaultReportThrough: null };
+  emptyDeliveries: 0, deliveredThroughMs: null, defaultReportThrough: null, factDays: [], factAttempts: 0 };
 
 export interface StorageCounters {
   rowsRead: number;
@@ -342,7 +346,7 @@ export class HistoryStore {
   state(): HistoryState {
     const text = this.meta('state');
     return text ? { ...EMPTY_STATE, ...(JSON.parse(text) as HistoryState) }
-      : { ...EMPTY_STATE, waitHours: [], openDays: [], waitFailures: [], waitHourAttempts: {}, droppedBy: {} };
+      : { ...EMPTY_STATE, waitHours: [], openDays: [], waitFailures: [], waitHourAttempts: {}, droppedBy: {}, factDays: [] };
   }
   saveState(state: HistoryState) {
     this.setMeta('state', JSON.stringify(state));
@@ -922,6 +926,30 @@ export class HistoryStore {
     for (const [route, [start, end, fresh, joined, source]] of coverage)
       await line('coverage', JSON.stringify({ routeId: route, fromMs: start, toMs: end, fresh, joined, sourceThroughMs: source }));
     if (buffer) await write(buffer);
+  }
+
+  /** The records writeExportLines writes, into the statistics builder instead, the timetable first: the same day gives
+   * the same facts from here and from its export. One row at a time; nothing of the day is held. */
+  feedDayFacts(day: string, into: DayFactsBuilder): void {
+    const from = zagrebMidnight(day), to = zagrebMidnight(nextDay(day));
+    for (const { body } of this.each<{ body: ArrayBuffer }>('SELECT body FROM expected WHERE bucket>=? AND bucket<? ORDER BY bucket', hourOf(from), to)) {
+      const row = new SegmentRow(body);
+      for (const route of row.names())
+        for (const e of row.read<ExpectedSegment>(route)!.expected) if (e.originalScheduledMs >= from && e.originalScheduledMs < to) into.expected(e);
+    }
+    for (const { body } of this.each<{ body: ArrayBuffer }>('SELECT body FROM visits WHERE slot15>=? AND slot15<? ORDER BY slot15', slotOf(from), to)) {
+      const row = new SegmentRow(body);
+      for (const route of row.names()) if (route !== LINKS)
+        for (const v of HistoryStore.visitsOf(row, route)) if (v.evidenceThroughMs >= from && v.evidenceThroughMs < to) into.visit(v);
+    }
+    for (const { body } of this.each<{ body: ArrayBuffer }>('SELECT body FROM "partition" WHERE bucket>=? AND bucket<? ORDER BY bucket', from, to)) {
+      const row = new SegmentRow(body);
+      for (const route of row.names()) {
+        const segment = row.read<PartitionSegment>(route)!;
+        for (const cell of segment.cells) into.cell(cell);
+        if (route === '') for (const [fromMs, toMs, fresh] of [...segment.coverage].sort((a, b) => a[0] - b[0])) into.coverage({ routeId: route, fromMs, toMs, fresh });
+      }
+    }
   }
 
   // ---- import ------------------------------------------------------------------------------------

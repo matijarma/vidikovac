@@ -29,7 +29,8 @@ import { handleMaps } from './routes/maps';
 import { handleSnimka } from './routes/snimka';
 import { ENGAGEMENT_EVENT_PATH, ENGAGEMENT_START_PATH } from '../shared/engagement';
 import { SITE } from '../shared/site';
-import { statistikaWindow } from '../shared/statistika';
+import { STATS_DAYS, STATS_PAGE } from './stats/publish-day';
+import { STATS_NOW } from './stats/publish-now';
 import { TRANSIT_TODAY_PARAMS } from '../shared/statistika-v2-today';
 
 /** A handler that answers its own paths and returns null for the rest (the route modules' shape). */
@@ -81,6 +82,7 @@ const CITY_CHUNKS = 'city/v1/chunks/';
 const MODULE_PATH = /^\/api\/data\/([a-z0-9][a-z0-9-]{0,39})$/;
 const CHUNK_PATH = /^\/api\/city\/chunks\/([a-f0-9]{64})(?:\.json)?$/;
 const OPEN_PATH = /^\/open(?:\/|\/[a-z0-9][a-z0-9._-]{0,95})?$/;
+const STATS_DAY_PATH = /^\/api\/statistika\/dan\/(\d{4}-\d{2}-\d{2})$/;
 const SNIMKA_PATH = /^\/api\/snimka\/v[12]\//;
 
 /** The path and the named parameters present, in this order, first value only, each cut to MAX_PARAM_CHARS. */
@@ -152,6 +154,13 @@ async function chunk(env: Env, url: URL, request: Request): Promise<Response> {
   return city(env, url);
 }
 
+/** One file of the statistics page, open to anyone's page or script. */
+async function statsFile(env: Env, key: string): Promise<Response> {
+  const file = await env.MAPS?.get(key);
+  if (!file) return NOT_FOUND();
+  return new Response(file.body, { headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'public, max-age=300', 'access-control-allow-origin': '*' } });
+}
+
 /** RouteHandler targets answer their own paths; null is the uniform 404. */
 const handled = (handler: RouteHandler) =>
   async (env: Env, url: URL, req: Request, ctx: ExecutionContext): Promise<Response> => (await handler(req, env, ctx, url)) ?? NOT_FOUND();
@@ -191,9 +200,11 @@ function routes(now: () => number): readonly Route[] {
     { match: is('/api/statistika/v2/today'), key: (url) => keyOf(url.pathname, url, TRANSIT_TODAY_PARAMS), ttl: 60, limit: 'statistika',
       target: (env, url) => history(env, url, now()) },
 
-    // MetricsDO. A computed report reads tens of thousands of rows of the account's five million a day: kept six hours.
-    { match: is('/api/statistika'), key: (url) => `${url.pathname}?dani=${statistikaWindow(url.searchParams.get('dani'))}`, ttl: REPORT_TTL,
-      limit: 'statistika', target: metrics },
+    // The statistics page: three kinds of file the nightly and hourly work left in R2. No object is asked, whoever comes.
+    { match: is('/api/statistika'), key: pathOnly, ttl: 900, limit: 'statistika', target: (env) => statsFile(env, STATS_PAGE) },
+    { match: is('/api/statistika/sada'), key: pathOnly, ttl: 300, limit: 'statistika', target: (env) => statsFile(env, STATS_NOW) },
+    { match: (url) => STATS_DAY_PATH.test(url.pathname), key: pathOnly, ttl: 3600, limit: 'statistika',
+      target: (env, url) => statsFile(env, `${STATS_DAYS}${STATS_DAY_PATH.exec(url.pathname)![1]}.json`) },
     { match: is('/api/statistika/v2/usage'), key: (url) => keyOf(url.pathname, url, ['days']), ttl: REPORT_TTL, limit: 'statistika', target: metrics },
 
     // The old operator page: everything worth showing is on the public one. No object is asked.
