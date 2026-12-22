@@ -61,7 +61,7 @@ export interface Words {
   signal: { h: string; lead: string; line(line: string, headsign: string): string; steps: [string, string][]; read(ago: number): string; track(f: Format, at: number, length: number): string; plan(points: number, seconds: number, stop: string | null): string; draw: string; now: string; last: string; none: string; strip: string };
   accuracy: { h(f: Format, share: number, m: number, seconds: number): string; p: string; after(seconds: number): string; within(m: number): string; figure: string };
   self: {
-    h: string; p: string; requests: string; frames: string; sources: string; cost: string; perDay: string; timetable(f: Format, version: string, published: string, until: string): string;
+    requests: string; frames: string; sources: string; cost: string; perDay: string; timetable(f: Format, version: string, published: string, until: string): string;
     days: string; daysNote(whole: number, all: number): string; whole: string; broken: string; sourcesHead: string; read(time: string): string; silent: string; names: Record<string, string>; at(time: string): string;
   };
   data: { h: string; files: [string, string][]; fileNote: string; method: string; notes(f: Format, unseen: number, days: number, from: string, to: string): [string, string][]; code: string; codeText: string; author: string; authorText: string };
@@ -122,7 +122,6 @@ const hr: Words = {
     after: (s) => `nakon ${s} s`, within: (m) => `do ${m} m`, figure: 'Udio položaja unutar zadane udaljenosti',
   },
   self: {
-    h: 'Radi sam, za 0 € na mjesec', p: 'Nema poslužitelja koji netko održava. Sve radi u besplatnom planu Cloudflarea: aplikacija sama prati novi vozni red, sama ga ugradi i sama javi ako nešto ne može.',
     requests: 'upita ZET-u', frames: 'novih stanja svih vozila', sources: 'dohvata ostalih izvora uspjelo', cost: 'računa za poslužitelj', perDay: 'na dan',
     timetable: (_f, v, published, until) => `U upotrebi je ZET-ov vozni red br. ${v}, objavljen ${published}. Polasci su izračunati do ${until}.`,
     days: 'Dani mjerenja', daysNote: (whole, all) => `${whole} od ${all} dana izmjereno je bez prekida. Dani s prekidom su prazni kvadrati i ne ulaze u prosjeke.`, whole: 'cijeli dan', broken: 'dan s prekidom',
@@ -199,7 +198,6 @@ const en: Words = {
     after: (s) => `after ${s} s`, within: (m) => `within ${m} m`, figure: 'Share of positions within a given distance',
   },
   self: {
-    h: 'Runs by itself, for €0 a month', p: 'There is no server for anyone to look after. Everything runs on Cloudflare’s free plan: the app watches for a new timetable, builds it in, and writes when something is beyond it.',
     requests: 'requests to ZET', frames: 'new states of all vehicles', sources: 'of other sources’ fetches worked', cost: 'server bill', perDay: 'a day',
     timetable: (_f, v, published, until) => `ZET’s timetable no. ${v}, published on ${published}, is in use. Departures are worked out until ${until}.`,
     days: 'Days measured', daysNote: (whole, all) => `${whole} of ${all} days were measured without a gap. Days with a gap are empty squares and stay out of the averages.`, whole: 'whole day', broken: 'day with a gap',

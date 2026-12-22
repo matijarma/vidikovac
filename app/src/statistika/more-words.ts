@@ -56,7 +56,6 @@ const hr: More = {
       [f.n(d.frames), 'novih stanja svih vozila', 'Ostali odgovori ponavljaju već poznato.'],
       [f.n(d.corrected), 'ispravaka plana', 'Tramvaj ne prolazi kroz onaj ispred sebe, a na križanju čeka kao i u stvarnosti.'],
       [f.n(d.seen), 'dolazaka na stajališta', 'Svaki s vremenom, linijom i odstupanjem od voznog reda.'],
-      ['0', 'upita bazi zbog tebe', 'Ova stranica čita gotove datoteke, pa je posjeti ne mogu srušiti.'],
     ],
   },
   off: {
@@ -93,8 +92,8 @@ const hr: More = {
     },
   },
   self: {
-    nav: 'Samostalnost', h: 'Radi sama, za 0 € na mjesec', p: 'Nema poslužitelja koji netko održava. Sve radi u besplatnom planu Cloudflarea. Aplikacija sama prati novi vozni red, sama ga ugradi i sama pošalje poruku ako nešto ne može.',
-    checks: 'Što sama provjerava svakih deset minuta', at: (t) => `Stanje u ${t}.`, live: (f, s) => `Najnoviji položaji vozila stari su ${f.span(s)}.`, trips: (f, total, unknown) => (unknown ? `Od ${f.n(total)} vožnji na cesti vozni red ne prepoznaje ${f.n(unknown)}.` : `Vozni red prepoznaje svih ${f.n(total)} vožnji na cesti.`),
+    nav: 'Stanje', h: 'Stanje podataka i pohrane', p: 'Što aplikacija upravo zna o podacima na kojima stoji, i vozni redovi koje je dosad koristila.',
+    checks: 'Zadnja provjera', at: (t) => `Stanje u ${t}.`, live: (f, s) => `Najnoviji položaji vozila stari su ${f.span(s)}.`, trips: (f, total, unknown) => (unknown ? `Od ${f.n(total)} vožnji na cesti vozni red ne prepoznaje ${f.n(unknown)}.` : `Vozni red prepoznaje svih ${f.n(total)} vožnji na cesti.`),
     until: (day) => `Polasci su izračunati do ${day}.`, sources: (live, all) => `Odgovara ${live} od ${all} izvora.`, db: 'Baza je unutar besplatne dnevne granice.', dbFull: 'Baza je potrošila besplatnu dnevnu granicu i nastavlja u 1 h.',
     stored: (used, free) => `${used} od ${free} GB`, storedName: 'Zauzeto u besplatnoj pohrani', fine: 'Nema otvorenih problema.', problems: (n) => `Otvorenih problema: ${n}.`,
     renewals: 'Preuzeti vozni redovi', renewalNote: 'ZET ga mijenja otprilike svaki tjedan. Novi ostaje samo ako po njemu ne prepoznaje manje vozila nego dotad.', version: (v) => `br. ${v}`, days: 'Dani mjerenja',
@@ -110,12 +109,12 @@ const hr: More = {
     days: 'Zahtjevi po danu', countries: 'Odakle stižu', others: 'Ostale zemlje', requests: 'zahtjeva', visits: 'dolazaka na stranicu', bytes: 'poslano podataka', cpu: (f, usual, slow) => `Za jedan zahtjev poslužitelju obično treba ${f.n(usual)} ms rada, a najsporijem od sto ${f.n(slow)} ms.`, day: 'Dan',
   },
   limits: {
-    nav: 'Besplatne granice', h: (share) => `Prosječan dan potroši do ${share} granice`, p: 'Besplatni plan svakoj vrsti rada daje dnevnu granicu. Kad se prijeđe, aplikacija staje do 1 h, ali se ništa ne naplaćuje. Ovdje je prosječan dan i dan kad se koristilo najviše.',
+    nav: 'Besplatne granice', h: (share) => `Prosječan dan potroši do ${share} granice`, p: 'Besplatni plan svakoj vrsti rada daje dnevnu granicu. Ovdje je prosječan dan i dan kad se koristilo najviše.',
     names: { workerRequests: 'Zahtjevi poslužitelju', doRequests: 'Pozivi objekata', doGbSeconds: 'Rad u memoriji, GB-s', rowsRead: 'Pročitani redci baze', rowsWritten: 'Zapisani redci baze', r2Writes: 'Zapisi u pohranu', r2Reads: 'Čitanja iz pohrane' },
     of: (used, free) => `${used} od ${free}`, trend: 'Pročitani redci baze, dan po dan', day: 'Dan',
   },
   code: {
-    nav: 'Kod', h: (f, commits, since) => `${f.n(commits)} izmjena od ${since}`, hShort: 'Kod je javan', p: 'Cijela aplikacija, od čitanja ZET-ovih podataka do ove stranice, u jednom je javnom repozitoriju. Svaka izmjena sama ide u rad.',
+    nav: 'Kod', h: (f, commits, since) => `${f.n(commits)} izmjena od ${since}`, hShort: 'Kod je javan', p: 'Cijela aplikacija, od čitanja ZET-ovih podataka do ove stranice, u jednom je javnom repozitoriju. Svaka izmjena prolazi testove prije objave.',
     weeks: 'Izmjene po tjednu', week: (day) => `tjedan od ${day}`, changes: 'izmjena', lines: 'Redaka koda', parts: { tests: 'Testovi', app: 'Aplikacija u pregledniku', scripts: 'Priprema podataka', worker: 'Poslužitelj', shared: 'Zajednički izračuni' },
     files: (f, n) => `${f.n(n)} datoteka`, tests: (share) => `${share} koda su testovi: provjeravaju ostatak prije svake objave.`,
   },
@@ -150,7 +149,6 @@ const en: More = {
       [f.n(d.frames), 'new pictures of all vehicles', 'The other answers repeat what is already known.'],
       [f.n(d.corrected), 'corrections of the plan', 'A tram doesn’t pass through the one ahead of it, and waits at crossings as it does in reality.'],
       [f.n(d.seen), 'arrivals at stops', 'Each with its time, line and distance from the timetable.'],
-      ['0', 'database reads because of you', 'This page reads finished files, so visits can’t bring it down.'],
     ],
   },
   off: {
@@ -187,8 +185,8 @@ const en: More = {
     },
   },
   self: {
-    nav: 'On its own', h: 'Runs by itself, for €0 a month', p: 'There is no server for anyone to look after. Everything runs on Cloudflare’s free plan. The app watches for a new timetable, builds it in, and sends a message when something is beyond it.',
-    checks: 'What it checks by itself every ten minutes', at: (t) => `As of ${t}.`, live: (f, s) => `The newest vehicle positions are ${f.span(s)} old.`, trips: (f, total, unknown) => (unknown ? `Of ${f.n(total)} trips on the road, the timetable doesn’t know ${f.n(unknown)}.` : `The timetable knows all ${f.n(total)} trips on the road.`),
+    nav: 'State', h: 'The state of data and storage', p: 'What the app knows right now about the data it stands on, and the timetables it has used so far.',
+    checks: 'Latest check', at: (t) => `As of ${t}.`, live: (f, s) => `The newest vehicle positions are ${f.span(s)} old.`, trips: (f, total, unknown) => (unknown ? `Of ${f.n(total)} trips on the road, the timetable doesn’t know ${f.n(unknown)}.` : `The timetable knows all ${f.n(total)} trips on the road.`),
     until: (day) => `Departures are worked out until ${day}.`, sources: (live, all) => `${live} of ${all} sources are answering.`, db: 'The database is within its free daily limit.', dbFull: 'The database has used up its free daily limit and goes on at 01:00.',
     stored: (used, free) => `${used} of ${free} GB`, storedName: 'Used of the free storage', fine: 'No open problems.', problems: (n) => `Open problems: ${n}.`,
     renewals: 'Timetables taken over', renewalNote: 'ZET changes it about once a week. A new one stays only if the app recognises no fewer vehicles with it than before.', version: (v) => `no. ${v}`, days: 'Days measured',
@@ -204,12 +202,12 @@ const en: More = {
     days: 'Requests by day', countries: 'Where they come from', others: 'Other countries', requests: 'requests', visits: 'arrivals at a page', bytes: 'of data sent', cpu: (f, usual, slow) => `One request usually takes the server ${f.n(usual)} ms of work, and the slowest in a hundred ${f.n(slow)} ms.`, day: 'Day',
   },
   limits: {
-    nav: 'Free limits', h: (share) => `An average day uses up to ${share} of a limit`, p: 'The free plan gives every kind of work a daily limit. Past it the app stops until 01:00, but nothing is billed. Here is an average day, and the day that used the most.',
+    nav: 'Free limits', h: (share) => `An average day uses up to ${share} of a limit`, p: 'The free plan gives every kind of work a daily limit. Here is an average day, and the day that used the most.',
     names: { workerRequests: 'Requests to the server', doRequests: 'Calls to objects', doGbSeconds: 'Work in memory, GB-s', rowsRead: 'Database rows read', rowsWritten: 'Database rows written', r2Writes: 'Writes to storage', r2Reads: 'Reads from storage' },
     of: (used, free) => `${used} of ${free}`, trend: 'Database rows read, day by day', day: 'Day',
   },
   code: {
-    nav: 'Code', h: (f, commits, since) => `${f.n(commits)} changes since ${since}`, hShort: 'The code is public', p: 'The whole app, from reading ZET’s data to this page, is in one public repository. Every change goes live by itself.',
+    nav: 'Code', h: (f, commits, since) => `${f.n(commits)} changes since ${since}`, hShort: 'The code is public', p: 'The whole app, from reading ZET’s data to this page, is in one public repository. Every change passes the tests before it is released.',
     weeks: 'Changes by week', week: (day) => `week of ${day}`, changes: 'changes', lines: 'Lines of code', parts: { tests: 'Tests', app: 'App in the browser', scripts: 'Data preparation', worker: 'Server', shared: 'Shared calculations' },
     files: (f, n) => `${f.n(n)} files`, tests: (share) => `${share} of the code is tests: they check the rest before every release.`,
   },
