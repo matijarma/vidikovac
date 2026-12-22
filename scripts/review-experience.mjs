@@ -14,8 +14,8 @@
 //            update icon's box, the map's my-location button, page errors and failed requests.
 //   --only   a comma list of surface names (see SURFACES) to re-shoot after a fix.
 //
-// Data: every surface reads the server's own answers, except the `statistika-fx-*` pair, which installs the
-// e2e fixtures (e2e/statistika-v2-fixtures.ts) for a report with completed days that a fresh local HistoryDO
+// Data: every surface reads the server's own answers, except /statistika/, which installs the e2e fixtures
+// (e2e/statistika-fixtures.ts), because the files it is made of appear only after a night that a fresh local HistoryDO
 // cannot have. `update` rewrites the local build's app/dist/sw.js for a moment (as e2e/pwa.spec.ts does) and
 // puts it back; it runs only against a local server. Nothing here is a test: it never fails on a finding, it
 // lists them in records.json and on stdout.
@@ -65,11 +65,8 @@ const SURFACES = [
   { name: 'kultura', path: '/#layer=kultura', app: true, ready: layerReady('kultura') },
   { name: 'zrak-i-nebo', path: '/#layer=zrak-i-nebo', app: true, ready: layerReady('zrak-i-nebo') },
   { name: 'uprava-i-pravo', path: '/#layer=uprava-i-pravo', app: true, ready: layerReady('uprava-i-pravo') },
-  { name: 'statistika-razdoblje', path: '/statistika/', ready: statistikaReady },
-  { name: 'statistika-sada', path: '/statistika/?prikaz=sada', ready: statistikaReady },
-  { name: 'statistika-fx-razdoblje', path: '/statistika/', ready: statistikaReady, fixtures: true },
-  { name: 'statistika-fx-sada', path: '/statistika/?prikaz=sada', ready: statistikaReady, fixtures: true },
-  { name: 'statistika-fx-upotreba', path: '/statistika/', ready: statistikaReady, fixtures: true, after: scrollToUsage },
+  { name: 'statistika', path: '/statistika/', ready: statistikaReady, fixtures: true },
+  { name: 'statistika-kako', path: '/statistika/#kako', ready: statistikaReady, fixtures: true },
   { name: 'o-aplikaciji', path: '/o-aplikaciji/' },
   { name: 'prijava', path: '/prijava/' },
   { name: 'izvori', path: '/izvori/' },
@@ -144,11 +141,6 @@ async function statistikaReady(page) {
   await quiet(page, 20_000);
   await page.waitForTimeout(1_000);
 }
-async function scrollToUsage(page) {
-  await page.locator('#koristenje').evaluate((el) => el.scrollIntoView({ block: 'start' })).catch(() => undefined);
-  await page.locator('#koristenje tr:has-text("Ostalo")').first().evaluate((el) => el.scrollIntoView({ block: 'center' }), null, { timeout: 5_000 }).catch(() => undefined);
-  await page.waitForTimeout(300);
-}
 async function devGridReady(page) {
   await page.getByTestId('dev-grid').waitFor();
   await page.waitForTimeout(12_000);
@@ -198,22 +190,12 @@ async function facts(page) {
   });
 }
 
-/** The statistika fixtures of e2e/statistika-v2.spec.ts's `serve`, ready shapes, on the page. */
+/** The statistics page's files (e2e/statistika-fixtures.ts): a local Worker has none until its first night. */
 async function installStatistikaFixtures(page, fx) {
-  const json = (route, body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) }).catch(() => undefined);
-  const query = (url) => {
-    const p = url.searchParams;
-    return { days: Number(p.get('days')), day: p.get('day'), band: p.get('band'), platform: p.get('platform'), route: p.get('route'),
-      direction: Number(p.get('direction')), proxy: p.get('proxy'), crossing: p.get('crossing') };
-  };
-  await page.route((u) => u.pathname === '/api/statistika/v2/catalogue', (route) => json(route, fx.catalogueFixture('ready')));
-  await page.route((u) => u.pathname === '/api/statistika/v2', (route) => json(route, fx.reportFixture('ready', query(new URL(route.request().url())))));
-  await page.route((u) => u.pathname === '/api/statistika/v2/today', async (route) => {
-    const now = await page.evaluate(() => Date.now());
-    return json(route, fx.todayFixture('ready', { now, observedSinceMs: fx.READY_SINCE_MS, q: query(new URL(route.request().url())) }));
-  });
-  await page.route((u) => u.pathname === '/api/city/arrivals', async (route) => json(route, fx.arrivalsFixture('ready', await page.evaluate(() => Date.now()))));
-  await page.route((u) => u.pathname === '/api/statistika/v2/usage', (route) => json(route, { ...fx.usageV2Fixture('sparse'), pausedDay: null }));
+  const network = JSON.parse(readFileSync(resolve(root, 'app/public/data/zet-network.json'), 'utf8'));
+  for (const [path, body] of [['/api/statistika', fx.pageFixture()], ['/api/statistika/aplikacija', fx.appFixture()], ['/api/statistika/model', fx.modelFixture(network)], ['/api/statistika/sada', fx.nowFixture]]) {
+    await page.route((u) => u.pathname === path, (route) => route.fulfill({ json: body }).catch(() => undefined));
+  }
 }
 
 /** Resolves once a service worker controls the page (e2e/pwa.spec.ts controlled). */
@@ -258,7 +240,7 @@ const loader = surfaces.some((s) => s.fixtures) ? await createServer({
   configFile: false, root, appType: 'custom', cacheDir: resolve(root, 'review.local/ssr-cache'),
   server: { middlewareMode: true, hmr: false, watch: null },
 }) : null;
-const statistikaFx = loader ? await loader.ssrLoadModule('/e2e/statistika-v2-fixtures.ts') : null;
+const statistikaFx = loader ? await loader.ssrLoadModule('/e2e/statistika-fixtures.ts') : null;
 
 const browser = await chromium.launch({ headless: true });
 const records = [];

@@ -206,14 +206,22 @@ sync.
 
 ### Public pages
 
-`/o-aplikaciji/`, `/izvori/`, `/privatnost/`, `/pristupacnost/`,
-`/statistika/` and `/snimka/` are prose-family pages in Croatian: a skip link,
+`/o-aplikaciji/`, `/izvori/`, `/privatnost/`, `/pristupacnost/`
+and `/snimka/` are prose-family pages in Croatian: a skip link,
 the accent wordmark in the banner, one h1, and the shared seven-link page nav
 in the footer (Aplikacija, O aplikaciji, Statistika, Izvori, Otvoreni podaci,
 Privatnost, Pristupačnost), the current page marked. `/open/` renders the
 same nav from `PAGE_LINKS`. `/prijava/` keeps the look of the submitted
 document; the decision on the application stands in a band between its status
 line and the document.
+
+`/statistika/` is in Croatian and English and shares the footer. It has four
+chapters in one column of the full page width, with a bar of four links that
+follows the reading. A section opens with its finding as a sentence in large
+type, and the figure under it is the proof: no cards, no grid of equal tiles.
+Figures use one blue in different strengths, grey for the ordinary and amber
+only for late or failing. Each answers the pointer and the arrow keys and has
+its numbers in a table. What moves by itself can be stopped.
 
 ## Data, access and acceptance
 

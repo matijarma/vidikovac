@@ -156,7 +156,7 @@ describe('routeFor', () => {
   });
 
   it('passes through what the table does not name', () => {
-    expect(get('/api/statistika/v2')).toBe('pass-through');
+    expect(get('/api/statistika')).toBe('pass-through');
     expect(get('/api/city/air?station=1')).toBe('pass-through');
     expect(get('/api/radar/zagreb.png?v=1')).toBe('pass-through');
     expect(get('/api/health')).toBe('pass-through');

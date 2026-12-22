@@ -5,14 +5,14 @@
 // and model ETA is computed and logged as `shadow` and the public row shows the
 // timetable time. The coordinator promotes a cohort by appending one entry per
 // passing source/horizon cohort of the frozen holdout evaluation, in a reviewed
-// commit that deploys through git (docs/statistika-v2-api.md, "Next departures:
+// commit that deploys through git (docs/arrivals-api.md, "Next departures:
 // promotion"). Revoking is a commit that sets `qualificationStatus: 'revoked'`
 // (or removes the entry); `validUntilMs` expires an entry on its own.
 //
 // An entry applies only while ALL of these equal the running deployment's:
 // source, scope (mode, platform, route, direction, passage), horizon,
 // methodVersion (ARRIVAL_METHOD_VERSIONS), catalogueVersion (the
-// /api/statistika/v2/catalogue version) and compatibilityKey
+// catalogue version of the build) and compatibilityKey
 // (arrivalCompatibilityKey of the deployed release's graphHash). A new
 // catalogue or an incompatible geometry therefore drops back to the timetable
 // without anyone touching this file.

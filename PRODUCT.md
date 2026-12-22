@@ -8,7 +8,7 @@ product
 
 Kaj ima? is a free, open web app for Zagreb, offered by Matija Radeljak personally. Its first user is its author, who opens it every day for four things: departures, the live tram map, the weather and conditions, and what is happening in the city. Everyone else gets the same app: people on a Zagreb street or at a stop with a phone, and people at a desk exploring the city on a larger screen.
 
-It works without an account, installation or personal tracking, and can be installed to the home screen. Only the operator page `/stats` and the operator routes sit behind Cloudflare Access.
+It works without an account, installation or personal tracking, and can be installed to the home screen. Only the operator routes sit behind Cloudflare Access.
 
 ## Product Purpose
 
@@ -44,7 +44,7 @@ WCAG AA rendered contrast, visible keyboard focus, 44px minimum targets, 48px pr
 On 5 December 2026 the owner approved the rework in `docs/rework-2026-12.md`, after the City of Zagreb declined the funding application on 4 December. In the owner's words: "no kiosks or any of that mechanic, just a spa/pwa free to use". Decided then:
 
 - No public screen, code entry, pairing, sessions, sharing or presenting on a screen; no landing page. An about page, `/o-aplikaciji/`, takes its place.
-- `/statistika/` stays and keeps measuring. `/prijava/` stays as filed, with the decline and the official letter.
+- `/statistika/` stays and keeps measuring. Since 22 December 2026 it is the one public page for everything the app knows, itself included; the private `/stats` is gone (owner's decision). `/prijava/` stays as filed, with the decline and the official letter.
 - `/hitno` and the Sigurnost layer go; DHMZ warnings and EMSC earthquakes stay with the weather. The road-state relay of HAK and the planned-outage relays of HEP ODS, VIO and Gradska plinara go.
 - The engine stays on the server, slimmed to the free plan, with no GitHub Actions.
 - Contact through GitHub Issues only. Copyright under Matija Radeljak.

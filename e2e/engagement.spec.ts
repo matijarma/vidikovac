@@ -14,7 +14,7 @@
 // the flag to prove the default stays uncounted. Each counting case waits out
 // the real ten-second minimum.
 import { createHmac } from 'node:crypto';
-import { devices, expect, test, type APIRequestContext, type Browser, type BrowserContext, type Page, type Response } from '@playwright/test';
+import { devices, expect, test, type Browser, type BrowserContext, type Page, type Response } from '@playwright/test';
 import {
   ENGAGEMENT_EVENT_PATH,
   ENGAGEMENT_START_PATH,
@@ -22,7 +22,7 @@ import {
   ENGAGEMENT_VISIBLE_MS,
   type EngagementStartResponse,
 } from '../shared/engagement';
-import { APP_URL, adminBypassToken, devVar, localContext } from './helpers';
+import { APP_URL, devVar, localContext } from './helpers';
 
 type Device = 'Desktop Chrome' | 'Pixel 7';
 
@@ -59,23 +59,6 @@ const isStart = (r: Response): boolean => new URL(r.url()).pathname === ENGAGEME
 const isEvent = (milestone: string) => (r: Response): boolean =>
   new URL(r.url()).pathname === ENGAGEMENT_EVENT_PATH && (r.request().postDataJSON() as { milestone?: string } | null)?.milestone === milestone;
 
-/** Today's stored engagement counters, summed per `event|surface|cohort`, from the operator export (test bypass). */
-async function counts(request: APIRequestContext): Promise<Map<string, number>> {
-  const token = adminBypassToken();
-  expect(token, 'E2E_ADMIN_BYPASS (env or .dev.vars)').toBeTruthy();
-  const res = await request.get(`${APP_URL}/stats/data.json?days=1`, { headers: { 'x-e2e-admin-bypass': token! } });
-  expect(res.status()).toBe(200);
-  const json = (await res.json()) as { rows: { event: string; dim1: string; dim2: string; count: number }[] };
-  const out = new Map<string, number>();
-  for (const r of json.rows) {
-    if (r.event !== 'page_visible' && r.event !== 'page_engaged') continue;
-    const key = `${r.event}|${r.dim1}|${r.dim2}`;
-    out.set(key, (out.get(key) ?? 0) + r.count);
-  }
-  return out;
-}
-const delta = (before: Map<string, number>, after: Map<string, number>, key: string): number => (after.get(key) ?? 0) - (before.get(key) ?? 0);
-
 /** The claims of a token, read the way the Worker signed them (base64url JSON before the dot). */
 function claims(token: string): Record<string, unknown> {
   return JSON.parse(Buffer.from(token.split('.')[0]!, 'base64url').toString('utf8')) as Record<string, unknown>;
@@ -106,8 +89,7 @@ function askStart(page: Page, body: unknown, headers: Record<string, string> = {
 }
 
 test.describe('anonymous page engagement against the local Worker', () => {
-  test('a public page: one memory-only token, then one qualified and one interacted opening, each stored once', async ({ browser, request }) => {
-    const before = await counts(request);
+  test('a public page: one memory-only token, then one qualified and one interacted opening', async ({ browser }) => {
     const context = await ordinary(browser);
     try {
       const page = await context.newPage();
@@ -154,9 +136,6 @@ test.describe('anonymous page engagement against the local Worker', () => {
         return res.status;
       }, { path: ENGAGEMENT_EVENT_PATH, token: answer.token });
       expect(replay).toBe(204);
-      const after = await counts(request);
-      expect(delta(before, after, 'page_visible|privacy|public')).toBe(1);
-      expect(delta(before, after, 'page_engaged|privacy|public')).toBe(1);
 
       // Nothing from the address rides along; nothing is kept in the browser.
       for (const s of seen) expect(JSON.stringify(s.body)).not.toMatch(/dani|tocka/);
@@ -204,8 +183,7 @@ test.describe('anonymous page engagement against the local Worker', () => {
     }
   });
 
-  test('the app at /: one dashboard token under the public cohort with no credential, and the visit counts once', async ({ browser, request }) => {
-    const before = await counts(request);
+  test('the app at /: one dashboard token under the public cohort with no credential, and one visit', async ({ browser }) => {
     const secret = engagementSecret();
     const context = await ordinary(browser, 'Pixel 7');
     try {
@@ -241,12 +219,6 @@ test.describe('anonymous page engagement against the local Worker', () => {
       }, { path: ENGAGEMENT_EVENT_PATH, token: answer.token });
       expect(replay).toBe(204);
       expect(seen.filter((s) => s.path === ENGAGEMENT_START_PATH).map((s) => [s.body.surface, new URL(s.page).pathname])).toEqual([['dashboard', '/']]);
-
-      const after = await counts(request);
-      expect(delta(before, after, 'page_visible|dashboard|public')).toBe(1);
-      // Every counter that moved is the public cohort's: the session cohorts left with the screens.
-      const moved = [...after.keys()].filter((key) => delta(before, after, key) !== 0);
-      expect(moved.filter((key) => !key.endsWith('|public'))).toEqual([]);
     } finally {
       await context.close();
     }

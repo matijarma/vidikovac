@@ -21,7 +21,7 @@ Around the app stand a few public pages, in Croatian:
 | Page | What |
 |---|---|
 | [`/o-aplikaciji/`](https://kajima.924732.xyz/o-aplikaciji/) | About the app: who makes it, how it started, privacy, source code and contact |
-| [`/statistika/`](https://kajima.924732.xyz/statistika/) | How long people wait at a stop, measured from ZET's vehicle data, with its method and limits |
+| [`/statistika/`](https://kajima.924732.xyz/statistika/) | What trams show about the city, how the app works and is doing, how often it is opened, and what it is made of; everything in open files |
 | [`/izvori/`](https://kajima.924732.xyz/izvori/) | Every data source with its licence and attribution |
 | [`/open/`](https://kajima.924732.xyz/open/) | The derived datasets the app may republish, with a DCAT catalogue |
 | [`/snimka/`](https://kajima.924732.xyz/snimka/) | "Tri dana bez tramvaja": the ZET strike of 28 to 30 September 2026 replayed minute by minute |
@@ -82,7 +82,7 @@ Phone · desktop (static app, service worker)
                  │
      Worker: edge cache, rate limit, routing
      ├─ TwinDO        ZET every 10 s, the transit engine, vehicles
-     ├─ HistoryDO     observations, waiting times, /statistika
+     ├─ HistoryDO     observations, daily exports, the files of /statistika
      ├─ MetricsDO     hourly counters, page engagement
      ├─ FeedDO        every feed module, last-good copies, /open
      ├─ CatalogueDO   the reference catalogue, the static timetable watch
@@ -94,7 +94,7 @@ The free plan is limited by storage writes, not by visitors, so every computatio
 
 ### Private by construction
 
-Saved lines, stops and places, the theme and the other preferences stay in the browser and are never sent. Requests carry no identifier from the app. The only counting of people is two optional, identifier-free page events (visible for 10 seconds, then engaged), skipped under Do Not Track or Global Privacy Control. The public report at [`/statistika/`](https://kajima.924732.xyz/statistika/) shows them as daily sums rounded to 5, with no number under 10; source fetches and the tram model's own measurements, which involve no one, are exact. The details are on [`/privatnost/`](https://kajima.924732.xyz/privatnost/).
+Saved lines, stops and places, the theme and the other preferences stay in the browser and are never sent. Requests carry no identifier from the app. The only counting of people is two optional, identifier-free page events (visible for 10 seconds, then engaged), skipped under Do Not Track or Global Privacy Control. The public report at [`/statistika/`](https://kajima.924732.xyz/statistika/) shows their daily sums by page, next to the app's own measurements, which involve no one. The details are on [`/privatnost/`](https://kajima.924732.xyz/privatnost/).
 
 ### Designed to remain accessible
 
@@ -194,7 +194,8 @@ The application stays as filed at [`/prijava/`](https://kajima.924732.xyz/prijav
 - [Free-plan budget](docs/free-plan-budget.md): each Durable Object class's daily ceiling, how a recorded day and the live account are measured against the Free limits, and the valves to apply when live use climbs.
 - [Croatian copy, December 2026](docs/copy-hr-2026-12.md): every new or changed Croatian string of the rework, for the owner's read-through.
 - [Architecture](docs/arhitektura.md) and [sources and licences](docs/izvori.md): technical and operational detail.
-- [Public transit statistics API](docs/statistika-v2-api.md): catalogue, historical filters, evidence limits and the legacy API.
+- [The statistics page](docs/statistika.md): its open files, who makes them and the rules for what it says.
+- [Next departures](docs/arrivals-api.md): the contract of the arrivals route.
 - [Transit episodes](docs/transit-episodes.md): bounded passage evidence, independent history, planner candidates and integration requirements.
 - [Statistics recovery](docs/statistics-recovery-2026-11.md): the implementation waves, measurement contracts and qualification gates of November 2026; [recovery operations](docs/recovery-operations.md): private state snapshots and isolated restore verification.
 - [Development history](docs/history/README.md): executed plans and dated records, from the [earliest plans and specification](docs/history/superpowers/) to the [snimka brief](docs/history/snimka-2026-10.md).

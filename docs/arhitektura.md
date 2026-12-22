@@ -69,7 +69,7 @@ Worker ne parsira tijelo zahtjeva i ne računa ništa. Za svaki zahtjev koji do�
 3. jednim pozivom Durable Objecta ili jednim čitanjem iz R2 dobiva gotove bajtove. Objekt dobiva novi `GET` točno ključanog URL-a, bez ijednog zaglavlja klijenta, pa spremljeni odgovor ne ovisi o tome tko je pitao;
 4. sprema odgovor na rub s trajanjem rute ili, za rute s `ttl: 'header'`, s trajanjem koje objekt javi u zaglavlju `x-kajima-ttl`. Odgovor s `no-store` ili `private` ne sprema se, a što rub ne čuva, ne čuva ni preglednik.
 
-Jedan filtar (`sanitize`) prije svakog spremanja i na svakom izlazu briše zaglavlja `x-kajima-*` i `Set-Cookie`, a neočekivani odgovor 5xx zamjenjuje općim `{"error":"unavailable"}`. Ruta `/api/admin/*` najprije prolazi provjeru Cloudflare Accessa (`verifyAccess`): bez valjanog Access JWT-a odgovor je isti 404, a nijedan objekt se ne poziva. Ona se nikad ne sprema. `/stats*` samo preusmjerava i ne poziva nijedan objekt: jedno otvaranje stare stranice čitalo je oko 105.000 redaka, pa je 22. prosinca 2026. potrošilo dnevni besplatni limit cijelog računa. Test `test/architecture/thin-worker.test.ts` gradi `worker/router.ts` kao što bi ga gradio wrangler i pada ako modul dohvati parser, modul izvora, vozni red ili graditelja izvještaja. Nepoznat put pod `/api/*` dobiva JSON 404.
+Jedan filtar (`sanitize`) prije svakog spremanja i na svakom izlazu briše zaglavlja `x-kajima-*` i `Set-Cookie`, a neočekivani odgovor 5xx zamjenjuje općim `{"error":"unavailable"}`. Kad Cloudflare odbije objekte jer je potrošen besplatni dan, moduli, `/api/city/live` i `/open/` odgovaraju posljednjom dobrom kopijom iz R2 (`worker/last-copy.ts`), a polaske izračuna sam Worker; za vozila kopije nema, jer bi stari položaji zavaravali. Ruta `/api/admin/*` najprije prolazi provjeru Cloudflare Accessa (`verifyAccess`): bez valjanog Access JWT-a odgovor je isti 404, a nijedan objekt se ne poziva. Ona se nikad ne sprema. `/stats*` samo preusmjerava i ne poziva nijedan objekt: jedno otvaranje stare stranice čitalo je oko 105.000 redaka, pa je 22. prosinca 2026. potrošilo dnevni besplatni limit cijelog računa. Test `test/architecture/thin-worker.test.ts` gradi `worker/router.ts` kao što bi ga gradio wrangler i pada ako modul dohvati parser, modul izvora, vozni red ili graditelja izvještaja. Nepoznat put pod `/api/*` dobiva JSON 404.
 
 | Put | Odgovara | Na rubu |
 |---|---|---|
@@ -77,10 +77,8 @@ Jedan filtar (`sanitize`) prije svakog spremanja i na svakom izlazu briše zagla
 | `/api/data/<modul>`, `/api/radar/zagreb.png`, `/api/city/live`, `/api/city/air`, `/open`, `/open/*` | `FeedDO` | koliko objekt javi |
 | `/api/city/manifest`, `/api/city/departures` | `CityDO` | 60 s |
 | `/api/city/arrivals` | `CityDO` | 5 s |
-| `/api/statistika/v2/catalogue` | `CityDO` | 300 s |
 | `/api/city/chunks/<sažetak>` | R2 `MAPS`, inače `ASSETS`, inače `CityDO` | godinu dana, `immutable` |
-| `/api/statistika/v2`, `/api/statistika/v2/today` | `HistoryDO` tekućeg zagrebačkog mjeseca | 300 s, 60 s |
-| `/api/statistika`, `/api/statistika/v2/usage` | `MetricsDO` | 300 s |
+| `/api/statistika`, `/api/statistika/aplikacija`, `/model`, `/sada`, `/dan/<dan>` | datoteke u R2 `MAPS`, bez objekta ([statistika.md](statistika.md)) | od 5 min do sata |
 | `/stats`, `/stats/*` | preusmjerenje na `/statistika/`, bez objekta | nikad |
 | `/api/admin/*` | `worker/routes/admin.ts`, iza Accessa | nikad |
 | `/api/engagement/start`, `/api/engagement/event` | Worker potpisuje token, `MetricsDO` broji | nikad |
@@ -96,12 +94,12 @@ Svih šest klasa ima SQLite pohranu. Usmjerivač svaki objekt doseže kroz njego
 
 | Objekt | Primjerci | Što čuva | Posao |
 |---|---|---|---|
-| `TwinDO` | jedan | U memoriji: vozni park, planove, ocjenu prognoza i epizode za statistiku. U SQLite-u samo `meta` (soli obrade, graf kojem pripada naučeno, prekidač dohvaćanja, potvrdu uvoza), naučene particije `learned` i dnevne zbirke prognoza `forecast_daily`. U R2 serije okvira i kontrolnu točku. | Čita ZET svakih 10 s i vrti motor kretanja (niže). Objavljuje vozila, ocjenjuje vlastite prognoze, izvlači epizode čekanja i isporučuje ih povijesti. |
-| `HistoryDO` | jedan po zagrebačkom mjesecu, `history:GGGG-MM` | Radne particije opažanja (14 dana), posjete i očekivane polaske (3 dana), dnevne zbirke `rollup` (91 dan), primljene isporuke `receipts` (3 dana), stanje izvoza i `meta`. | Prima isporuke blizanca, alarmom svakih 15 minuta dovršava vremena čekanja, zbraja i izvozi zatvorene dane te briše stare retke. Poslužuje `/api/statistika/v2` i "danas". |
-| `MetricsDO` | jedan | `metrics_hourly`, retke `(dan, sat, događaj, dim1, dim2) → broj` po zagrebačkom vremenu, 730 dana; `batch_hours`, koji je izvor već poslao koji sat; jednokratne oznake angažmana; `meta`. | Prima satne serije brojača (`recordBatch`, najviše 2.000 redaka) i otvaranja stranica (`recordEngagement`, najviše 20.000 redaka na zagrebački dan). Poslužuje `/api/statistika` i `/api/statistika/v2/usage` (rub ih čuva šest sati). |
+| `TwinDO` | jedan | U memoriji: vozni park, planove, ocjenu prognoza i epizode za statistiku. U SQLite-u samo `meta` (soli obrade, graf kojem pripada naučeno, prekidač dohvaćanja), naučene particije `learned` i dnevne zbirke prognoza `forecast_daily`. U R2 serije okvira i kontrolnu točku. | Čita ZET svakih 10 s i vrti motor kretanja (niže). Objavljuje vozila, ocjenjuje vlastite prognoze, izvlači epizode čekanja i isporučuje ih povijesti. |
+| `HistoryDO` | jedan po zagrebačkom mjesecu, `history:GGGG-MM` | Radne particije opažanja (14 dana), posjete i očekivane polaske (3 dana), dnevne zbirke `rollup` (91 dan), primljene isporuke `receipts` (3 dana), stanje izvoza i `meta`. | Prima isporuke blizanca, alarmom svakih 15 minuta dovršava vremena čekanja, zbraja i izvozi zatvorene dane te briše stare retke. Od svakog zatvorenog dana noću radi datoteke stranice Statistika (`worker/stats/publish-day.ts`). |
+| `MetricsDO` | jedan | `metrics_hourly`, retke `(dan, sat, događaj, dim1, dim2) → broj` po zagrebačkom vremenu, 730 dana; `batch_hours`, koji je izvor već poslao koji sat; jednokratne oznake angažmana; `meta`. | Prima satne serije brojača (`recordBatch`, najviše 2.000 redaka) i otvaranja stranica (`recordEngagement`, najviše 20.000 redaka na zagrebački dan). Čita ga samo noćna izrada statistike, jedan zatvoreni dan odjednom. |
 | `FeedDO` | jedan, `feed` | `snapshot`, posljednju dobru kopiju svakog modula (tijelo veće od 1,5 MB u R2 `feed/last-good/<id>.json`), i `meta` s brojačima dohvata tekućeg sata. | Na zahtjev dohvaća i parsira module izvora, s jednim osvježavanjem u tijeku po modulu. Poslužuje module, isječak radara, žive gradske podatke, kvalitetu zraka i `/open/`. Brojače šalje u `MetricsDO` jednom na sat. |
 | `CatalogueDO` | jedan | Vrijeme posljednjeg pokušaja po izvoru, umirovljene dijelove kataloga i sat praćenja statičnog voznog reda. Sam katalog je u R2 `MAPS` (`city/v1/manifest.json`, `city/v1/chunks/`). | Uvozi referentni katalog grada, svaki izvor jednom dnevno i jedan izvor po alarmu. Jednom na sat provjerava je li ZET objavio noviji statični GTFS. ZET-ov vozni red ovdje se ne osvježava: dolazi iz izdanja voznog reda (`app/public/data/transit-release.json`). |
-| `CityDO` | jedan, `city` | Ništa svoje; čita katalog iz `MAPS` i imovine. | Manifest, polasci, dolasci, katalog statistike i ugovor spremnosti (`/api/admin/transit/health`), u kojem svaki objekt kaže na kojoj je verziji koda i kojem izdanju voznog reda. |
+| `CityDO` | jedan, `city` | Ništa svoje; čita katalog iz `MAPS` i imovine. | Manifest, polasci, dolasci i ugovor spremnosti (`/api/admin/transit/health`), u kojem svaki objekt kaže na kojoj je verziji koda i kojem izdanju voznog reda. |
 
 ## Ritam
 
@@ -171,7 +169,7 @@ Prerada iz prosinca 2026. uklonila je javne zaslone, uparivanje kodom, sesije i 
 
 - **Podaci:** `dateBasis`, pojedinačni `sources` i `coverage` čuvaju značenje datuma i neovisnu dostupnost. Djelomičan uspjeh ne briše posljednje valjane stavke drugog izvora. Njihova starost nije produljena novim dohvatom drugog izvora.
 - **Karta:** Protomaps v4 regionalni PMTiles arhiv u `kajima-maps`; dopuštene su samo verzionirane putanje `/maps/zagreb-v1/{z}/{x}/{y}.mvt`. MapLibre 6.4.1, vlastiti glifovi i spriteovi, odvojena geometrija ZET-ove mreže. Gibanje i dalje računa postojeći model.
-- **`/statistika/`** je javna. Brojeve o ljudima prikazuje samo po pravilu objave `foldCells` iz `worker/stats/export.ts` (`worker/stats/public.ts`), a dohvate izvora i mjerenja modela tramvaja točno. Usmjerivač JSON čuva na rubu pet minuta po razdoblju, a promašaj troši `RL_OPEN` kao i ostale javne rute. To je jedina stranica koju smije uokviriti stranica istog izvora (dijalog na `/prijava/`).
+- **`/statistika/`** je javna i pokazuje sve što aplikacija zna, i o sebi ([statistika.md](statistika.md)). Čita gotove datoteke iz R2, nikad bazu, a promašaj na rubu troši `RL_OPEN` kao i ostale javne rute. To je jedina stranica koju smije uokviriti stranica istog izvora (dijalog na `/prijava/`).
 - **Operaterska stranica `/stats`** ugašena je 22. prosinca 2026.; sve što je vrijedno pokazati ide na javnu stranicu, a što traži čovjeka stiže e-poštom (`worker/city/alerts.ts`).
 - **Vrijednost retka na vremenskoj traci:** `shared/kiosk/takt.ts` je čista funkcija koja retku daje vrijednost (osnovna vrijednost vrste pomnožena blizinom njegova trenutka); vremenska traka (`app/src/common/timeline.ts`) po njoj bira retke. Ne čita sat ni DOM, pa isti ulaz uvijek daje isti rezultat.
 
@@ -193,7 +191,7 @@ Matija, 12. rujna: oslanjamo se na rijetke podatke u stvarnom vremenu i pretpost
 - **planer** knjiži dionice i zadržavanja na kvantilu 0,9 svoje izmjerene razdiobe, nikad na medijanu -- medijan po konstrukciji stavlja polovicu planova ispred njihovih tramvaja;
 - **objavljeni pod** drži novi plan na luku koji je prošli plan već objavio kad je sidro unutar šuma GPS-a iza tog luka (`ANCHOR_NOISE_M`): klijent bi oznaku ionako samo zadržao, a blizanac bi izgubio luk na kojem je već stajao;
 - **registar redoslijeda** zadržava sljedbenika, ali nikad iza sljedbenikova vlastitog očitanja, a vođu gura samo naprijed i samo od trenutka tog očitanja nadalje;
-- **ocjena unatrag s predznakom** mjeri točno taj udio: `ahead_ge50` je greška koju krug zabranjuje; na `/stats` stoji u naslijeđenoj dijagnostici modela (tramvaji i autobusi zajedno, vrijeme iz zaglavlja feeda).
+- **ocjena unatrag s predznakom** mjeri točno taj udio: `ahead_ge50` je greška koju krug zabranjuje.
 
 **Što ZET šalje.** GTFS-Realtime feed se objavljuje svakih 10 s (mjereno 16. rujna: zaglavlje raste za +10, oko dvije trećine vozila dobije novo očitanje po otkucaju), s `trip{tripId, routeId, startDate}`, `position{lat, lon}`, `vehicle{id}` i vlastitim `timestamp` -- bez smjera, brzine, stajališta i statusa (R-P3, R-TE1). Uz svako vozilo ide `TripUpdate` s idućim stajalištem (`stopSequence`, `stopId`, kašnjenje, često i vrijeme). Statični GTFS u `trips.txt` za svaku vožnju zna `direction_id`, odredište, oblik i blok; identifikatori vožnji iz feeda u stvarnom vremenu točno odgovaraju statičnom GTFS-u.
 
@@ -221,7 +219,7 @@ Matija, 12. rujna: oslanjamo se na rijetke podatke u stvarnom vremenu i pretpost
 - **Čekanja na križanjima** (`junction_wait`, `shared/motion/junction.ts`): u zoni od `JUNCTION_ZONE_M` = 60 m prije čvora uči se koliko često tramvaji ondje stanu i koliko dugo stoje; planer knjiži čekanje samo kad je udio stajanja iznad `JUNCTION_STOP_SHARE` = 0,4 nad barem `JUNCTION_MIN_PASSES` = 10 prolazaka, i to na **medijanu** čekanja, jer je čekanje već uvjetovano time da se uopće stalo. Nazivnik nije nepristran i zna se u kojem smjeru: prolazak se broji samo kad je križanje omeđeno dvama čistim očitanjima, pa križanje odmah iza perona gubi prolaske koje bi inače brojalo -- što p(stajanja) ondje gura gore.
 - **`eta_bound_skipped`**: ZET-ov `TripUpdate` koji tvrdi da je vozilo već otišlo s idućeg stajališta, a očitanja kažu da stoji, ne vjeruje se.
 
-Četiri brojača idu na `/stats` pod `twin_plan` (dim1 `floor` | `junction_wait` | `stand_fix` | `eta_bound_skipped`, dim2 vrsta vozila).
+Četiri brojača broje se pod `twin_plan` i stoje na Statistici (dim1 `floor` | `junction_wait` | `stand_fix` | `eta_bound_skipped`, dim2 vrsta vozila).
 
 **Registar redoslijeda** (`shared/motion/order.ts`, R-TE7, E3) zamjenjuje parni zakon koji je red izvodio iz dvaju **planova** u svakom otkucaju (stari `laws.ts`, dijagnoze D5 do D7). Tko je iza koga zapisuje se jednom, **iz očitanja**, i onda stoji:
 
@@ -232,7 +230,7 @@ Matija, 12. rujna: oslanjamo se na rijetke podatke u stvarnom vremenu i pretpost
 - **Provedba mete registar vođa-prvo**, jednom, i ne ovisi o redoslijedu kojim su tragovi stigli (korijeni se uzimaju po najstarijem očitanju, pa po id-u; prsten odnosa prekida se na najmlađem). **Zadržavanje** (hold) sljedbenika spušta na jednu duljinu tramvaja iza vođe, ali **nikad iza sljedbenikova vlastitog očitanja**. **Guranje** (push) podiže čvorove ustajalog vođe samo u trenucima **na ili poslije** sljedbenikova očitanja -- to očitanje je donja granica za vođu *od tada nadalje*, a ne ranije, pa se vođino sidro ne miče (D6). Guranja idu prva, najdublji sljedbenik naprijed, pa tek onda zadržavanja.
 - Svjedok para pada nakon `WITNESS_TTL_S` = 60 s; inače bi dan vrijedan svakog tramvaja koji je prošao pokraj svakog drugog jahao u stanju blizanca bez svrhe. Vozilo koje šuti dulje od `SILENT_AFTER_S` = 20 s nikoga ne sputava. Autobusi su izuzeti jer pretječu.
 
-Što je registar napravio u otkucaju ide na `/stats` pod `twin_order` (dim1 `established` | `dropped` | `hold` | `push` | `concession` | `swap`, dim2 vrsta). Stojeći broj odnosa je mjerilo, ne događaj, pa ostaje izvan tog zbroja.
+Što je registar napravio u otkucaju broji se pod `twin_order` i stoji na Statistici (dim1 `established` | `dropped` | `hold` | `push` | `concession` | `swap`, dim2 vrsta). Stojeći broj odnosa je mjerilo, ne događaj, pa ostaje izvan tog zbroja.
 
 **Tablica zadržavanja** (`shared/motion/dwell.ts`, F11). Zadano stajanje od 20 s zamijenjeno je tablicom po peronu, koja se čita u tri sloja, od najjačeg prema najslabijem:
 
