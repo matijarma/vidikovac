@@ -83,9 +83,11 @@ async function readJson(path, { optional = false } = {}) {
  * `overrides`, `out`, `previousPath` (paths relative to cwd), `previous` (the
  * artefact itself to record lineage against; by default the file at
  * `previousPath`, else the current output file), `write` (false builds in
- * memory), `review` (also return the review text), `log`, `core` (the
+ * memory), `tolerant` (the unattended build: hand-kept entries that do not fit
+ * this feed are left out, and any other complaint is let pass as long as the
+ * app's own decoder accepts the result; both are listed in `relaxed`), `review` (also return the review text), `log`, `core` (the
  * derivation module, bundled here when absent). Returns { text, wire,
- * report, review }.
+ * report, review, relaxed }.
  */
 export async function main(opts = {}) {
   const cwd = opts.cwd ?? ROOT;
@@ -97,19 +99,29 @@ export async function main(opts = {}) {
   const streets = opts.streets === null ? undefined : await readJson(at(opts.streets ?? STREETS_PATH), { optional: true });
   const overrides = (await readJson(at(opts.overrides ?? OVERRIDES_PATH), { optional: true })) ?? {};
   const previous = opts.previous !== undefined ? opts.previous : await readJson(at(opts.previousPath ?? OUTPUT_PATH), { optional: true });
-  const result = core.buildCrossings({ network, streets, previous, overrides });
+  let result = core.buildCrossings({ network, streets, previous, overrides });
+  const relaxed = [];
+  if (opts.tolerant && result.report.problems.length > 0) {
+    const stale = new Set(result.report.staleOverrides);
+    relaxed.push(...result.report.problems.map((detail) => ({ kind: 'crossing', detail })));
+    const fits = (list) => (list ?? []).filter((entry) => !stale.has(entry));
+    if (stale.size > 0) result = core.buildCrossings({ network, streets, previous, overrides: { ...overrides, names: fits(overrides.names), merges: fits(overrides.merges) } });
+    for (const detail of result.report.problems) if (!relaxed.some((r) => r.detail === detail)) relaxed.push({ kind: 'crossing', detail });
+    core.decodeCrossings(JSON.parse(core.serialise(result.wire)), core.decodeNetwork(network));
+  }
   const { wire, report } = result;
   const text = core.serialise(wire);
   log(`build-crossings: ${report.crossings} crossings from ${report.junctionNodes} junction nodes and ${report.diamonds} diamonds ` +
     `(feed ${wire.feedVersion}, graph ${wire.graphHash})${streets === undefined ? '; no street index, names from platforms' : ''}`);
-  if (report.problems.length > 0) {
+  for (const r of relaxed) log(`build-crossings: relaxed: ${r.detail}`);
+  if (report.problems.length > 0 && !opts.tolerant) {
     throw new Error(`build-crossings: refusing to write:\n  ${report.problems.join('\n  ')}`);
   }
   if (opts.write !== false) {
     await writeFile(out, text);
     log(`build-crossings: wrote ${out} (${Buffer.byteLength(text)} bytes)`);
   }
-  return { text, wire, report, review: opts.review ? core.reviewText(result) : null };
+  return { text, wire, report, relaxed, review: opts.review ? core.reviewText(result) : null };
 }
 
 const invokedDirectly = typeof process.argv[1] === 'string' && import.meta.url === pathToFileURL(resolve(process.argv[1])).href;

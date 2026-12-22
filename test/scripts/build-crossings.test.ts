@@ -1,6 +1,9 @@
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import * as core from '../../scripts/crossings-core';
 import {
   buildCrossings,
@@ -27,6 +30,9 @@ import { straight, syntheticNetwork, type SynthSpec } from '../motion/synthetic-
 // neighbour can starve, one crossing per terminus loop, and names people
 // recognise. The catalogue that ships is cut from feed 000398 (the network
 // W2 deploys); 000396 is rebuilt here from a frozen copy of its network.
+
+// Several of these build the whole catalogue more than once: seconds of work each, more on a busy machine.
+vi.setConfig({ testTimeout: 30_000 });
 
 const text = (path: string) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
 const fixture = (name: string) => JSON.parse(gunzipSync(readFileSync(new URL(`../fixtures/networks/${name}`, import.meta.url))).toString('utf8'));
@@ -62,6 +68,17 @@ describe('the paired feed-000398 crossing fixture', () => {
     const out = await main({ core, network: 'test/fixtures/networks/zet-network-000398.json.gz', previousPath: fixtureCatalogue, write: false, review: true, log: () => {} });
     expect(out.text).toBe(committedText);
     for (const place of REVIEW_PLACES) expect(out.review).toContain(`== ${place.label}`);
+  });
+
+  it('unattended, leaves out hand-kept entries that do not fit this feed and names them; by default it refuses', async () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'crossings-')), 'overrides.json');
+    writeFileSync(file, JSON.stringify({ ...overrides, names: [...(overrides.names ?? []), { at: [15.5, 45.5], streets: ['Ilica'], reason: 'Test: nowhere near a track.' }], merges: [{ at: [[15.5, 45.5], [15.6, 45.5]], reason: 'Test: nowhere.' }] }));
+    const options = { core, overrides: file, network: 'test/fixtures/networks/zet-network-000398.json.gz', previousPath: fixtureCatalogue, write: false, log: () => {} };
+    await expect(main(options)).rejects.toThrow('refusing to write');
+    const built = await main({ ...options, tolerant: true });
+    expect(built.text).toBe(committedText);
+    expect(built.relaxed.map((r: { kind: string }) => r.kind)).toEqual(['crossing', 'crossing', 'crossing']);
+    expect((await main({ ...options, overrides: 'scripts/crossings-overrides.json', tolerant: true })).relaxed).toEqual([]);
   });
 
   it('derives member hashes from coordinates, so renumbering the nodes changes no id', () => {

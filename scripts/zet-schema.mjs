@@ -595,7 +595,35 @@ async function inputs() {
   return { svg, overrides, extensions, rawNet, net, routes };
 }
 
-export async function main(argv = process.argv.slice(2)) {
+/** The last good diagram, stamped as this feed's. It is ZET's printed artwork, which a new timetable does not redraw, and
+ *  the app lays a tram on it by the names of the stops it calls at: a stop the artwork lacks keeps that tram on the map only. */
+export function carrySchema(schema, colours, { feedVersion, builtAt }) {
+  return { schema: { ...schema, feedVersion, builtAt }, colours: { ...colours, feedVersion } };
+}
+
+/** The unattended build's diagram (scripts/ci-release.mjs): the strict one when this feed fits the artwork; else the last
+ *  good one, kept. Returns what was let pass, for the build's report. */
+export async function mainTolerant() {
+  const files = ['app/public/data/zet-schema.json', 'app/src/data/zet-line-colours.json'].map((f) => resolve(ROOT, f));
+  const last = await Promise.all(files.map(async (f) => JSON.parse(await readFile(f, 'utf8'))));
+  const relaxed = [];
+  try {
+    await main([], relaxed);
+    return relaxed;
+  } catch (error) {
+    const rawNet = JSON.parse(await readFile(resolve(ROOT, 'app/public/data/zet-network.json'), 'utf8'));
+    const kept = carrySchema(last[0], last[1], rawNet);
+    (await loadShared('shared/motion/schema.ts')).decodeSchema(kept.schema);
+    await writeFile(files[0], JSON.stringify(kept.schema) + '\n', 'utf8');
+    await writeFile(files[1], JSON.stringify(kept.colours, null, 2) + '\n', 'utf8');
+    const detail = `the last good tram diagram is kept: ${error instanceof Error ? error.message : String(error)}`.slice(0, 1500);
+    console.log(`Relaxed (diagram): ${detail}`);
+    return [{ kind: 'diagram', detail }];
+  }
+}
+
+/** `relaxed`, when given, takes the paths the diagram cannot carry instead of failing on the first of them. */
+export async function main(argv = process.argv.slice(2), relaxed = null) {
   const input = await inputs();
   const art = extractArtwork(input.svg, input.overrides);
   if (argv.includes('--inspect')) {
@@ -624,7 +652,10 @@ export async function main(argv = process.argv.slice(2)) {
     const loop = match.reason === 'loop-path' || match.reason === 'loop-undrawn';
     const exemption = loop ? match.reason : input.overrides.unmappedPaths?.[path.id];
     if (!match.placeable && !loop && !(match.reason === 'too-few-stops' && exemption)) {
-      throw new Error(`Path ${path.id}: ${match.reason}; ${match.stops.length}/${match.sourceStops} stops matched`);
+      const message = `Path ${path.id}: ${match.reason}; ${match.stops.length}/${match.sourceStops} stops matched`;
+      if (!relaxed) throw new Error(message);
+      relaxed.push({ kind: 'diagram-path', detail: message });
+      return { id: path.id, matched: match.stops.length, source: match.sourceStops, legs: [], excluded: message };
     }
     for (const leg of match.legs) {
       if (!leg.stops.every((stop, k) => k === 0 || (stop.u - leg.stops[k - 1].u) * leg.sign > 0)) throw new Error(`Path ${path.id}: non-monotone diagram leg`);

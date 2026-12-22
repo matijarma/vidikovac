@@ -24,6 +24,8 @@ describe('build-transit-release arguments',()=>{
   it('needs the archive and both stamps, and states them canonically',()=>{
     expect(parseArgs(['--zip','feed.zip','--built-at','2026-11-20T08:00:00Z','--now','2026-11-26T10:00:00+01:00']))
       .toEqual({zip:'feed.zip',builtAt:'2026-11-20T08:00:00.000Z',now:NOW});
+    expect(parseArgs(['--tolerant','--zip','feed.zip','--built-at','2026-11-20T08:00:00Z','--now',NOW,'--report','r.json']))
+      .toEqual({zip:'feed.zip',builtAt:'2026-11-20T08:00:00.000Z',now:NOW,tolerant:true,report:'r.json'});
     expect(()=>parseArgs(['--zip','feed.zip','--built-at','2026-11-20T08:00:00Z'])).toThrow('all required');
     expect(()=>parseArgs(['--zip','feed.zip','--now',NOW])).toThrow('all required');
     expect(()=>parseArgs(['--zip','feed.zip','--built-at','yesterday','--now',NOW])).toThrow('is not a time');

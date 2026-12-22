@@ -28,8 +28,14 @@
 // same two stamps builds the same bytes and the same releaseId.
 //
 // The schema builder matches ZET's printed artwork against the feed's topology;
-// a feed whose topology moved fails it, and this build fails with it. There is
-// no bypass: fix scripts/zet-schema-overrides.json (or the artwork) and re-run.
+// a feed whose topology moved fails it, and this build fails with it: fix
+// scripts/zet-schema-overrides.json (or the artwork) and re-run.
+//
+// --tolerant is how the unattended build runs it (scripts/ci-release.mjs): a
+// hand-kept fix that no longer fits this feed (a track connector, a crossing's
+// name, the diagram) is left out and listed under `relaxed` in --report <file>,
+// instead of costing the whole timetable. What makes a release unusable still
+// fails: an unreadable archive, no service today, missing departure shards.
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, relative, resolve } from 'node:path';
@@ -63,7 +69,7 @@ export const INTERIM_ARTEFACTS = [
   'app/public/data/zet-expect.json', 'app/public/data/zet-crossings.json',
   'app/public/data/zet-observation-timetable.json', 'app/public/data/lastrun/',
 ];
-const USAGE = 'usage: node scripts/build-transit-release.mjs --zip <archive.zip> --built-at <archive Last-Modified, ISO> --now <release clock, ISO>';
+const USAGE = 'usage: node scripts/build-transit-release.mjs --zip <archive.zip> --built-at <archive Last-Modified, ISO> --now <release clock, ISO> [--tolerant] [--report <file>]';
 const DAY_MS = 86_400_000;
 
 export function sha256Hex(data) {
@@ -76,10 +82,12 @@ function instantArg(text, flag) {
   return new Date(ms).toISOString();
 }
 
-/** `--zip`, `--built-at` and `--now`, all required, nothing else accepted. */
+/** `--zip`, `--built-at` and `--now`, all required; `--tolerant` and `--report <file>`, optional; nothing else accepted. */
 export function parseArgs(argv) {
-  const out = { zip: null, builtAt: null, now: null };
-  const keys = { '--zip': 'zip', '--built-at': 'builtAt', '--now': 'now' };
+  const tolerant = argv.includes('--tolerant');
+  argv = argv.filter((arg) => arg !== '--tolerant');
+  const out = { zip: null, builtAt: null, now: null, report: null };
+  const keys = { '--zip': 'zip', '--built-at': 'builtAt', '--now': 'now', '--report': 'report' };
   for (let i = 0; i < argv.length; i += 2) {
     const flag = argv[i], value = argv[i + 1];
     if (!Object.hasOwn(keys, flag)) throw new Error(`Unknown argument ${JSON.stringify(flag)}\n${USAGE}`);
@@ -92,7 +100,7 @@ export function parseArgs(argv) {
   }
   const builtAt = instantArg(out.builtAt, '--built-at'), now = instantArg(out.now, '--now');
   if (Date.parse(now) < Date.parse(builtAt)) throw new Error(`--now ${now} is before --built-at ${builtAt}: a release cannot be cut from an archive not yet published`);
-  return { zip: out.zip, builtAt, now };
+  return { zip: out.zip, builtAt, now, ...(tolerant ? { tolerant } : {}), ...(out.report === null ? {} : { report: out.report }) };
 }
 
 function zipText(buf) {
@@ -280,12 +288,15 @@ export async function main({ argv = process.argv.slice(2), root = ROOT, log = co
   await (await import('./gtfs-routes.mjs')).main({ zipPath, cwd: root, log });
   log('-- network');
   const shapes = await import('./gtfs-shapes.mjs');
-  await shapes.main({ zipPath, builtAt: args.builtAt, cwd: root, log });
+  const tolerant = args.tolerant === true;
+  const relaxed = [];
+  relaxed.push(...(await shapes.main({ zipPath, builtAt: args.builtAt, cwd: root, log, tolerant })).report.relaxed);
   const network = JSON.parse(await readFile(resolve(root, shapes.OUTPUT_PATH), 'utf8'));
   same('zet-network.json feedVersion', network.feedVersion, feedVersion);
   same('zet-network.json builtAt', network.builtAt, args.builtAt);
   log('-- crossings');
-  const crossings = await (await import('./build-crossings.mjs')).main({ cwd: root, log });
+  const crossings = await (await import('./build-crossings.mjs')).main({ cwd: root, log, tolerant });
+  relaxed.push(...crossings.relaxed);
   same('zet-crossings.json graphHash', crossings.wire.graphHash, network.graphHash);
   same('zet-crossings.json feedVersion', crossings.wire.feedVersion, feedVersion);
   log('-- observation timetable');
@@ -300,7 +311,8 @@ export async function main({ argv = process.argv.slice(2), root = ROOT, log = co
   const stops = (await import('./gtfs-stops.mjs')).writeStopCatalogue(root, log);
   same('stops.json feedVersion', stops.feedVersion, feedVersion);
   log('-- schema');
-  const schema = await runSchema(root);
+  if (tolerant) relaxed.push(...await (await import('./zet-schema.mjs')).mainTolerant());
+  const schema = tolerant ? JSON.parse(await readFile(resolve(root, 'app/public/data/zet-schema.json'), 'utf8')) : await runSchema(root);
   same('zet-schema.json feedVersion', schema.feedVersion, feedVersion);
   same('zet-schema.json builtAt', schema.builtAt, args.builtAt);
   log('-- expect');
@@ -371,7 +383,8 @@ export async function main({ argv = process.argv.slice(2), root = ROOT, log = co
   log(`Release ${releaseId}: ${release.zet.count} stops in ${release.zet.chunks.length} chunks (${written} newly staged) -> ${relative(root, stage)}; ` +
     `graph ${release.graphHash}; manifest -> ${MANIFEST_PATH}`);
   log(`Upload every object in ${relative(root, resolve(stage, 'objects.json'))} to its R2 key BEFORE deploying the manifest: until then ZET boards are down, never legacy.`);
-  return { release, stage, objects };
+  if (args.report) await atomicWrite(resolve(process.cwd(), args.report), JSON.stringify({ releaseId, stage, relaxed }, null, 1) + '\n');
+  return { release, stage, objects, relaxed };
 }
 
 const invokedDirectly = typeof process.argv[1] === 'string' && import.meta.url === pathToFileURL(resolve(process.argv[1])).href;

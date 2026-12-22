@@ -1422,8 +1422,11 @@ export function repeatedSequences(byId) {
  * @param {{ id: string; name: string; lat: number; lon: number }[]} stops parseStopsTxt's result
  * @param {{ id: string; name?: string; lonLat: [number, number]; reason?: string }[]} entries
  * @returns {{ id: string; name: string; from: [number, number]; to: [number, number]; reason: string }[]} the platforms moved
+ * @param {any[]} stops
+ * @param {any[]} [entries]
+ * @param {((kind: string, detail: string) => void) | null} [relax] an unattended build's notebook: what is wrong is noted, not refused
  */
-export function placeStops(stops, entries = []) {
+export function placeStops(stops, entries = [], relax = null) {
   const inside = (lon, lat) =>
     Number.isFinite(lon) && Number.isFinite(lat) && lon >= SERVICE_AREA.west && lon <= SERVICE_AREA.east && lat >= SERVICE_AREA.south && lat <= SERVICE_AREA.north;
   const byId = new Map(entries.map((entry) => [entry.id, entry]));
@@ -1435,17 +1438,22 @@ export function placeStops(stops, entries = []) {
     if (!stop) stale = 'the feed has no such platform';
     else if (inside(stop.lon, stop.lat)) stale = `the feed now places it at ${stop.lat},${stop.lon}, inside the service area`;
     else if (!inside(lon, lat)) stale = `its own position ${JSON.stringify(entry.lonLat)} lies outside the service area (${where})`;
-    if (stale) throw new Error(`Stop position for ${entry.id} "${entry.name ?? ''}": ${stale}; update the entry in ${OVERRIDES_PATH}.`);
+    if (!stale) continue;
+    const message = `Stop position for ${entry.id} "${entry.name ?? ''}": ${stale}; update the entry in ${OVERRIDES_PATH}.`;
+    if (!relax) throw new Error(message);
+    relax('stop-position', message);
+    byId.delete(entry.id);
   }
   const moved = [];
   const refused = [];
   for (const stop of stops) {
     if (inside(stop.lon, stop.lat)) continue;
-    const entry = byId.get(stop.id);
+    const entry = byId.get(stop.id) ?? (relax ? besideItsSiblings(stop, stops, inside) : null);
     if (!entry) {
       refused.push(stop);
       continue;
     }
+    if (relax && !byId.has(stop.id)) relax('stop-position', `${stop.id} "${stop.name}" at ${stop.lat},${stop.lon} is outside the service area; ${entry.reason}`);
     moved.push({ id: stop.id, name: stop.name, from: [stop.lon, stop.lat], to: [entry.lonLat[0], entry.lonLat[1]], reason: entry.reason ?? '' });
     stop.lon = entry.lonLat[0];
     stop.lat = entry.lonLat[1];
@@ -1589,6 +1597,15 @@ export async function streamTripEndpoints(buf, entry) {
 // ---------------------------------------------------------------------------
 // Orchestration.
 
+/** A platform whose coordinate is nonsense, put in the middle of the station's other platforms (ZET names them <station>_<platform>). */
+function besideItsSiblings(stop, stops, inside) {
+  const station = stop.id.includes('_') ? stop.id.slice(0, stop.id.lastIndexOf('_') + 1) : null;
+  const siblings = station === null ? [] : stops.filter((st) => st !== stop && st.id.startsWith(station) && inside(st.lon, st.lat));
+  if (siblings.length === 0) return null;
+  const mean = (key) => Math.round((siblings.reduce((sum, st) => sum + st[key], 0) / siblings.length) * 1e6) / 1e6;
+  return { lonLat: [mean('lon'), mean('lat')], reason: `placed between the station's ${siblings.length} other platform(s)` };
+}
+
 /** @typedef {{ from: [number, number], to: [number, number], via?: [number, number], routes: string[], reason: string }} Connector */
 /** @typedef {Connector & { onlyFeed?: string, byFeed?: Record<string, Partial<Connector>> }} ConnectorOverride */
 
@@ -1602,18 +1619,80 @@ export function connectorsForFeed(connectors, feedVersion) {
     onlyFeed === undefined || onlyFeed === feedVersion ? [{ ...connector, ...byFeed?.[feedVersion] }] : []);
 }
 
+/** Tolerant builds: the most tram patterns that may end up without a path. Past it the feed is not one this builder can read. */
+export const TOLERANT_UNROUTABLE_MAX = 0.15;
+
+/** Every version of each connector worth trying on this feed, best guess first: what the file says for exactly this
+ *  feed, else its plain entry and then what other feeds needed, newest first. A fix is then found by where it is, not by
+ *  the name of the feed it was written for.
+ * @param {ConnectorOverride[]} connectors
+ * @param {string} feedVersion
+ * @returns {Connector[][]}
+ */
+export function connectorVariants(connectors, feedVersion) {
+  const listed = new Set(); // the same fix written once per feed is one fix
+  return connectors.map(({ onlyFeed, byFeed = {}, ...connector }) => {
+    const patches = Object.hasOwn(byFeed, feedVersion)
+      ? [byFeed[feedVersion]]
+      : [{}, ...Object.keys(byFeed).sort().reverse().map((feed) => byFeed[feed])];
+    const seen = new Set();
+    return patches.map((patch) => ({ ...connector, ...patch })).filter((variant) => {
+      const key = connectorKey(variant);
+      return !seen.has(key) && seen.add(key);
+    });
+  }).filter((variants) => {
+    const key = variants.map(connectorKey).join();
+    return !listed.has(key) && listed.add(key);
+  });
+}
+const connectorKey = (c) => JSON.stringify([c.from, c.to, c.via ?? null, c.routes ?? []]);
+
+/** A hand-kept fix that turned out not to fit this feed once the whole graph was derived; a tolerant build drops it and starts over. */
+class StaleConnectors extends Error {
+  constructor(message, stale) {
+    super(message);
+    this.stale = stale;
+  }
+}
+
 /**
- * Builds the version 2 artefact from a fully-loaded GTFS zip buffer.
+ * Builds the version 2 artefact, strictly by default: any hand-kept fix that no longer fits the feed, and any geometry
+ * the build cannot vouch for, is refused by name. With `tolerant` (the unattended build, scripts/ci-release.mjs) one
+ * stale fix or one odd shape never costs the whole timetable: it is left out, listed in `report.relaxed`, and the rest is built.
+ * @param {Uint8Array} zipBuf
+ * @param {NonNullable<Parameters<typeof buildNetworkOnce>[1]>} [opts]
+ */
+export async function buildNetwork(zipBuf, opts = {}) {
+  if (!opts.tolerant) return buildNetworkOnce(zipBuf, opts);
+  const dropped = new Map(); // connectorKey -> why
+  for (;;) {
+    try {
+      const built = await buildNetworkOnce(zipBuf, { ...opts, dropped });
+      built.report.relaxed.push(...[...dropped.values()].map((detail) => ({ kind: 'connector', detail })));
+      return built;
+    } catch (error) {
+      if (!(error instanceof StaleConnectors) || error.stale.every(({ key }) => dropped.has(key))) throw error;
+      for (const { key, detail } of error.stale) dropped.set(key, detail);
+    }
+  }
+}
+
+/**
+ * One pass of the build over a fully-loaded GTFS zip buffer.
  * @param {Uint8Array} zipBuf
  * @param {{ now?: () => Date, diagramBusCount?: number, fallbackMtime?: string | null, log?: (s: string) => void,
+ *   tolerant?: boolean, dropped?: Map<string, string>,
  *   overrides?: { unreachableStops?: ({ id: string, name?: string, reason?: string } | string)[],
  *     servedGaps?: { path: string, stop: string, reason: string }[],
  *     connectors?: ConnectorOverride[],
  *     longLegs?: { route?: string, from: string, to: string, reason: string }[] } }} [opts]
  *   `overrides` is the parsed OVERRIDES_PATH file; main() reads it, tests pass their own.
  */
-export async function buildNetwork(zipBuf, opts = {}) {
-  const { now = () => new Date(), diagramBusCount = DIAGRAM_BUS_COUNT, fallbackMtime = null, log = () => {}, overrides = {} } = opts;
+async function buildNetworkOnce(zipBuf, opts = {}) {
+  const { now = () => new Date(), diagramBusCount = DIAGRAM_BUS_COUNT, fallbackMtime = null, log = () => {}, overrides = {}, tolerant = false, dropped = new Map() } = opts;
+  const relaxed = [];
+  // The graph is derived more than once, so the same complaint comes up more than once.
+  const relax = (kind, detail) => { if (!relaxed.some((r) => r.kind === kind && r.detail === detail)) relaxed.push({ kind, detail }); };
 
   const entries = readZipEntries(zipBuf);
   const findEntry = (name) => {
@@ -1644,7 +1723,7 @@ export async function buildNetwork(zipBuf, opts = {}) {
     new Set(invalidShapes.keys()),
   );
   const rawStops = parseStopsTxt(parseCsv(textOf('stops.txt')));
-  const movedStops = placeStops(rawStops, overrides.stopPositions ?? []);
+  const movedStops = placeStops(rawStops, overrides.stopPositions ?? [], tolerant ? relax : null);
   for (const shapeId of invalidShapes.keys()) {
     log(`Shape ${shapeId} dropped: ${invalidShapes.get(shapeId)} of its shape_pt_sequence values repeat, so it is no polyline; its trips are built as trips without a shape_id`);
   }
@@ -1707,7 +1786,9 @@ export async function buildNetwork(zipBuf, opts = {}) {
   const refuseResidualPairs = (g) => {
     if (g.report.residualPairs.length === 0) return;
     const listed = g.report.residualPairs.map((p) => `edges ${p.a} and ${p.b} run together for ${p.metres} m`).join('; ');
-    throw new Error(`Rail graph: ${g.report.residualPairs.length} same-direction near-parallel edge pair(s) survived the snapping pass: ${listed}`);
+    const message = `Rail graph: ${g.report.residualPairs.length} same-direction near-parallel edge pair(s) survived the snapping pass: ${listed}`;
+    if (!tolerant) throw new Error(message);
+    relax('parallel-edges', message);
   };
   refuseResidualPairs(baseGraph);
   // The same graph with junction vertices forced (F8c). The near-duplicate
@@ -2128,7 +2209,11 @@ export async function buildNetwork(zipBuf, opts = {}) {
       let lastSetBack = false; // the pattern's last platform reached only by the terminus tolerance
       pattern.stops.forEach((stopId, k) => {
         const si = stopIndexById.get(stopId);
-        if (si === undefined) throw new Error(`${label}: stop ${stopId} of route ${pattern.route} is not in stops.txt`);
+        if (si === undefined) {
+          if (!tolerant) throw new Error(`${label}: stop ${stopId} of route ${pattern.route} is not in stops.txt`);
+          relax('unknown-stop', `${label}: stop ${stopId} of route ${pattern.route} is not in stops.txt`);
+          return;
+        }
         // The 60 m router radius is for a line's INTERIOR stops, where the
         // platform can sit nearer the opposite track than its own (Olipska,
         // F8b). At an end it only widens the choice of where to START, and the
@@ -2165,14 +2250,15 @@ export async function buildNetwork(zipBuf, opts = {}) {
         }
         if (list.length === 0) {
           const allowed = allowedUnreachable.get(stopId);
-          if (!allowed) {
+          if (!allowed && tolerant) relax('unreachable-stop', `${label} (route ${pattern.route}): stop ${stopId} "${stops[si].name}" is off every drawn rail; routed past`);
+          else if (!allowed) {
             throw new Error(
               `${label} (route ${pattern.route}): stop ${stopId} "${stops[si].name}" is more than ${SERVED_STOP_MAX_METRES} m ` +
                 `from every rail edge the feed's shapes draw. If the line really calls at a platform off the rails, name it in ` +
                 `unreachableStops in ${OVERRIDES_PATH} with the reason; otherwise the feed or the graph is wrong.`,
             );
           }
-          unreachableAllowed.push({ path: label, route: pattern.route, stop: stopId, name: stops[si].name, reason: typeof allowed === 'string' ? '' : (allowed.reason ?? '') });
+          unreachableAllowed.push({ path: label, route: pattern.route, stop: stopId, name: stops[si].name, reason: typeof allowed === 'string' ? '' : (allowed?.reason ?? '') });
           return; // routed past: the path neither runs to it nor serves it
         }
         routedStops.push(stopId);
@@ -2186,7 +2272,15 @@ export async function buildNetwork(zipBuf, opts = {}) {
       let from = 0;
       let to = routedStops.length - 1;
       let edgesOnPath = null;
-      if (to < 1) throw new Error(`${label} (route ${pattern.route}): fewer than two stops on the rail graph`);
+      const tooFew = () => {
+        const reason = `${label} (route ${pattern.route}): fewer than two stops on the rail graph`;
+        if (!tolerant) throw new Error(reason);
+        unroutable.push({ id: label, route: pattern.route, reason });
+      };
+      if (to < 1) {
+        tooFew();
+        continue;
+      }
       while (edgesOnPath === null) {
         try {
           edgesOnPath = pathThroughStops(graph.edges, outgoing, edgeLen, links.slice(from, to + 1), `${label} (route ${pattern.route})`, (k) => {
@@ -2209,7 +2303,10 @@ export async function buildNetwork(zipBuf, opts = {}) {
             edgesOnPath = undefined;
             break;
           }
-          if (to - from < 1) throw new Error(`${label} (route ${pattern.route}): fewer than two stops on the rail graph`);
+          if (to - from < 1) {
+            tooFew();
+            edgesOnPath = undefined;
+          }
         }
       }
       if (edgesOnPath === undefined) continue;
@@ -2591,7 +2688,10 @@ export async function buildNetwork(zipBuf, opts = {}) {
   // connector, stop being long, and the crossing they really turn at is never
   // noded. A connector therefore repairs a turn the router otherwise takes the
   // long way round; it cannot give a pattern its only route.
-  const connectorEntries = connectorsForFeed(overrides.connectors ?? [], feedVersion);
+  const connectorEntries = tolerant
+    ? connectorVariants(overrides.connectors ?? [], feedVersion).map((variants) => variants.filter((v) => !dropped.has(connectorKey(v))))
+    : connectorsForFeed(overrides.connectors ?? [], feedVersion).map((connector) => [connector]);
+  const unfitted = new Map(); // tolerant: the first complaint of each connector no variant of which fits
   const connect = (g) => {
     if (connectorEntries.length === 0) return { graph: g, connectors: [] };
     const nodeUnits = new Map(); // node -> units, from any edge that starts or ends there
@@ -2620,7 +2720,7 @@ export async function buildNetwork(zipBuf, opts = {}) {
     };
     const added = [];
     const listed = [];
-    for (const entry of connectorEntries) {
+    const addConnector = (entry) => {
       const from = nodeNear(entry.from, endsAt, 'ends', entry);
       const to = nodeNear(entry.to, startsAt, 'starts', entry);
       // Straight from node to node, or through one `via` point where the
@@ -2647,6 +2747,20 @@ export async function buildNetwork(zipBuf, opts = {}) {
       }
       listed.push({ ...entry, fromNode: from, toNode: to, edge: g.edges.length + added.length, metres: Math.round(metres * 100) / 100 });
       added.push({ from, to, units, owners: new Set() });
+    };
+    for (const variants of connectorEntries) {
+      const misfits = [];
+      for (const entry of variants) {
+        try {
+          addConnector(entry);
+          misfits.length = 0;
+          break;
+        } catch (error) {
+          if (!tolerant) throw error;
+          misfits.push(error.message);
+        }
+      }
+      if (misfits.length > 0) unfitted.set(misfits[0], misfits);
     }
     return { graph: { ...g, edges: [...g.edges, ...added] }, connectors: listed };
   };
@@ -2782,18 +2896,22 @@ export async function buildNetwork(zipBuf, opts = {}) {
   }
   // A connector is a turn named for its lines. Every path that runs it must
   // belong to one of them, and some path must: one nothing runs is stale.
+  const stale = [];
   for (const connector of connectors) {
     const users = [...derived.paths, ...derived.loopPaths].filter((path) => path.e.includes(connector.edge));
     connector.usedBy = users.map((path) => path.id);
     const foreign = users.filter((path) => !(connector.routes ?? []).includes(path.route));
     if (users.length === 0 || foreign.length > 0) {
-      throw new Error(
+      const message =
         `Connector ${JSON.stringify(connector.from)} -> ${JSON.stringify(connector.to)} (routes ${(connector.routes ?? []).join(', ')}): ` +
           (users.length === 0 ? 'no path runs it, so the turn it names is not one this feed needs' : `run by ${foreign.map((path) => `${path.id} (route ${path.route})`).join(', ')}, a line it does not name`) +
-          `; update the entry in ${OVERRIDES_PATH}.`,
-      );
+          `; update the entry in ${OVERRIDES_PATH}.`;
+      if (!tolerant) throw new Error(message);
+      stale.push({ key: connectorKey(connector), detail: message });
     }
   }
+  if (stale.length > 0) throw new StaleConnectors(stale.map(({ detail }) => detail).join(' '), stale);
+  for (const [detail] of unfitted) relax('connector', detail);
 
   // A leg that still runs long is either a turn the feed's geometry cannot
   // express -- two digitisations that stop near each other without crossing --
@@ -2801,7 +2919,10 @@ export async function buildNetwork(zipBuf, opts = {}) {
   // overrides file says, with a reason, why the detour has to stand.
   const allowedLongLegs = overrides.longLegs ?? [];
   const longLegAllowance = (leg) => allowedLongLegs.find((entry) => entry.from === leg.from && entry.to === leg.to && (!entry.route || entry.route === leg.route));
-  const longLegs = derived.longLegs.map(({ fromIdx, toIdx, ...named }) => ({ ...named, allowed: longLegAllowance(named)?.reason ?? null }));
+  const longLegs = derived.longLegs.map(({ fromIdx, toIdx, ...named }) => ({ ...named, allowed: longLegAllowance(named)?.reason ?? (tolerant ? 'accepted by a tolerant build' : null) }));
+  for (const leg of tolerant ? longLegs : []) {
+    if (!longLegAllowance(leg)) relax('long-leg', `${leg.path} (route ${leg.route}) ${leg.from} -> ${leg.to}: ${leg.along} m of arc for ${leg.straight} m of ground`);
+  }
   const refusedLongLegs = longLegs.filter((leg) => leg.allowed === null);
   if (refusedLongLegs.length > 0) {
     const listed = refusedLongLegs.map((leg) => `${leg.path} (route ${leg.route}) ${leg.from} -> ${leg.to}: ${leg.along} m of arc for ${leg.straight} m of ground`).join('; ');
@@ -2823,7 +2944,10 @@ export async function buildNetwork(zipBuf, opts = {}) {
   const tramShapeIds = new Set(derived.shapes.filter((sh) => sh.e.length > 0).map((sh) => sh.id));
   const servedGaps = derived.servedDropped
     .filter((drop) => tramShapeIds.has(drop.path))
-    .map((drop) => ({ ...drop, allowed: allowedGaps.find((entry) => entry.path === drop.path && entry.stop === drop.stop)?.reason ?? null }));
+    .map((drop) => ({ ...drop, allowed: allowedGaps.find((entry) => entry.path === drop.path && entry.stop === drop.stop)?.reason ?? (tolerant ? 'accepted by a tolerant build' : null) }));
+  for (const gap of tolerant ? servedGaps : []) {
+    if (!allowedGaps.some((entry) => entry.path === gap.path && entry.stop === gap.stop)) relax('served-gap', `${gap.path} (route ${gap.route}) calls at ${gap.stop} "${gap.name}", ${gap.metres === null ? 'not in stops.txt' : `${gap.metres} m off its rails`}`);
+  }
   const refusedGaps = servedGaps.filter((gap) => gap.allowed === null);
   if (refusedGaps.length > 0) {
     const listed = refusedGaps.map((gap) => `${gap.path} (route ${gap.route}) calls at ${gap.stop} "${gap.name}", ${gap.metres === null ? 'not in stops.txt' : `${gap.metres} m off its rails`}`).join('; ');
@@ -2839,6 +2963,14 @@ export async function buildNetwork(zipBuf, opts = {}) {
   for (let si = 0; si < stops.length; si++) {
     stops[si].onEdge = derived.stopOnEdge[si];
     stops[si].on = derived.stopOn[si];
+  }
+
+  if (tolerant && unroutable.length > 0) {
+    const share = unroutable.length / (paths.length + unroutable.length + tramRows.length);
+    if (share > TOLERANT_UNROUTABLE_MAX) {
+      throw new Error(`Rail graph: ${unroutable.length} tram pattern(s) cannot be routed (${Math.round(share * 100)} % of all, over ${TOLERANT_UNROUTABLE_MAX * 100} %): ${unroutable.slice(0, 5).map((u) => u.reason).join('; ')}`);
+    }
+    for (const u of unroutable) relax('unroutable-path', u.reason);
   }
 
   // --- The octilinear diagram: one line per shape of every diagram-cut route.
@@ -2891,6 +3023,8 @@ export async function buildNetwork(zipBuf, opts = {}) {
   const edges = graph.edges.map((e, idx) => ({ from: e.from, to: e.to, d: edgeD[idx] }));
 
   const report = {
+    /** What a tolerant build left out or let pass, by name; always empty for a strict one. */
+    relaxed,
     invalidShapes: [...invalidShapes].map(([id, repeats]) => ({ id, repeats })),
     movedStops,
     tramShapes: tramRows.length,
@@ -2990,6 +3124,7 @@ export async function main({
   now = /** @type {(() => Date) | null} */ (null),
   diagramBusCount = DIAGRAM_BUS_COUNT,
   overrides = /** @type {NonNullable<Parameters<typeof buildNetwork>[1]>['overrides'] | null} */ (null),
+  tolerant = false,
 } = {}) {
   const stampOf = (text, what) => {
     const ms = text === null || text === undefined ? NaN : Date.parse(text);
@@ -3038,7 +3173,7 @@ export async function main({
     overrides = JSON.parse(await readFile(overridesFile, 'utf8').catch(() => '{}'));
   }
 
-  const { report, ...artefact } = await buildNetwork(buf, { now: builtAt, diagramBusCount, fallbackMtime, log, overrides });
+  const { report, ...artefact } = await buildNetwork(buf, { now: builtAt, diagramBusCount, fallbackMtime, log, overrides, tolerant });
 
   const target = resolve(cwd, out);
   await mkdir(dirname(target), { recursive: true });
@@ -3104,6 +3239,7 @@ export async function main({
   for (const d of report.servedDropped) {
     log(`Served stop dropped from ${d.path} (route ${d.route}): ${d.stop} "${d.name}" is ${d.metres === null ? 'not in stops.txt' : `${d.metres} m off the path`}`);
   }
+  for (const r of report.relaxed) log(`Relaxed (${r.kind}): ${r.detail}`);
   for (const u of report.unroutablePaths) log(`Synthetic path skipped, rails not drawn by any shape: ${u.reason}`);
   for (const u of report.unreachableAllowed) {
     log(`Stop routed past by allowlist (${OVERRIDES_PATH}): ${u.stop} "${u.name}" on ${u.path} (route ${u.route}) -- ${u.reason}`);

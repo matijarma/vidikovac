@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
-import { buildSchema, extractArtwork, identifyLines, matchStopName, projectLine } from '../../scripts/zet-schema.mjs';
+import { buildSchema, carrySchema, extractArtwork, identifyLines, matchStopName, projectLine } from '../../scripts/zet-schema.mjs';
 import { FEED_VERSION } from '../../app/src/motion/network-meta';
 import { decodeNetwork } from '../../shared/motion/network';
 import { createSchemaPlacer, decodeSchema, LOOP_PATH_DIRECTION, matchSchemaPath, pointAt } from '../../shared/motion/schema';
@@ -622,5 +622,18 @@ describe('the ZET line colour table', () => {
     // Deterministic bytes: two runs over the same source produce the same file.
     expect(ids).toEqual([...ids].sort((a, b) => Number(a) - Number(b) || a.localeCompare(b)));
     for (const line of schema.lines) expect(table.colours[line.route], line.route).toBe(line.colour);
+  });
+});
+
+describe('the diagram when a new feed does not fit the artwork', () => {
+  it('is the last good one under the new feed\'s name, which the app still draws and lays trams on', () => {
+    const raw = read('app/public/data/zet-network.json'), schema = read('app/public/data/zet-schema.json'), colours = read('app/src/data/zet-line-colours.json');
+    const kept = carrySchema(schema, colours, { feedVersion: '000999', builtAt: '2027-02-01T08:00:00.000Z' });
+    expect(kept.colours).toEqual({ ...colours, feedVersion: '000999' });
+    const decoded = decodeSchema(kept.schema), net = decodeNetwork({ ...raw, feedVersion: '000999' });
+    expect(decoded.feedVersion).toBe(net.feedVersion);
+    const before = decodeSchema(schema), served = decodeNetwork(raw);
+    const placeable = (diagram: typeof decoded, network: typeof net) => network.paths.filter((_, i) => matchSchemaPath(diagram, network, i).placeable).length;
+    expect(placeable(decoded, net)).toBe(placeable(before, served));
   });
 });

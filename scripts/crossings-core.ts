@@ -116,6 +116,8 @@ import {
 import { dist, toLonLat, toPlane, type XY } from '../shared/motion/geo';
 import { nodeDegrees } from '../shared/motion/junction';
 import { decodeNetwork, type GraphNetwork } from '../shared/motion/network';
+export { decodeCrossings } from '../shared/motion/crossings';
+export { decodeNetwork } from '../shared/motion/network';
 import { at, cumulative, project, projectionsWithin } from '../shared/motion/polyline';
 
 /** Members this close are one crossing whatever the rails say. */
@@ -296,6 +298,8 @@ export interface BuildReport {
   interleaved: string[];
   /** Hard failures: the artefact must not be written. */
   problems: string[];
+  /** The hand-kept entries (names, merges) that do not fit this feed; each is also a problem. An unattended build leaves them out. */
+  staleOverrides: object[];
   /** Where each crossing's name came from, by id. */
   nameSource: Record<string, string>;
 }
@@ -666,6 +670,7 @@ export function deriveCrossings(net: GraphNetwork, input: Omit<BuildInput, 'netw
   const shortTable = overrides.streetShort ?? {};
   const applies = (o: FeedScoped): boolean => !o.feeds || o.feeds.includes(net.feedVersion);
   const problems: string[] = [];
+  const staleOverrides = new Set<object>();
   const toXY = toPlane;
 
   // Members: junction nodes of the graph with duplicate edges collapsed, and diamonds.
@@ -751,8 +756,12 @@ export function deriveCrossings(net: GraphNetwork, input: Omit<BuildInput, 'netw
       });
       if (bestD > MERGE_POINT_M) problems.push(`merge override point ${pt.join(',')} picks no crossing (nearest member ${round(bestD, 1)} m): update ${OVERRIDES_FILE}`);
       else picked.add(best);
+      if (bestD > MERGE_POINT_M) staleOverrides.add(m);
     }
-    if (picked.size === 1) problems.push(`merge override "${m.reason.slice(0, 60)}..." joins nothing on feed ${net.feedVersion}: its points all pick one crossing`);
+    if (picked.size === 1) {
+      problems.push(`merge override "${m.reason.slice(0, 60)}..." joins nothing on feed ${net.feedVersion}: its points all pick one crossing`);
+      staleOverrides.add(m);
+    }
     if (picked.size > 1) join([...picked], { reason: m.reason });
   }
 
@@ -981,8 +990,10 @@ export function deriveCrossings(net: GraphNetwork, input: Omit<BuildInput, 'netw
       usedOverrides.add(k);
       const o = nameOverrides[k];
       const missing = o.streets.filter((name) => !streets.some((st) => st.name === name && inBox(st, d.centroid, NAME_OVERRIDE_BOX_M)));
-      if (missing.length > 0) problems.push(`name override at ${o.at.join(',')}: ${missing.join(', ')} is not a street of the index around the crossing`);
-      else override = o.streets;
+      if (missing.length > 0) {
+        problems.push(`name override at ${o.at.join(',')}: ${missing.join(', ')} is not a street of the index around the crossing`);
+        staleOverrides.add(o);
+      } else override = o.streets;
     }
     const square = squares.find((st) => inBox(st, d.centroid, SQUARE_MARGIN_M));
     if (override) ranked = override;
@@ -1001,7 +1012,9 @@ export function deriveCrossings(net: GraphNetwork, input: Omit<BuildInput, 'netw
     return { streets: ranked, stop, base, source };
   });
   nameOverrides.forEach((o, k) => {
-    if (!usedOverrides.has(k)) problems.push(`name override at ${o.at.join(',')} matches no crossing within ${NAME_OVERRIDE_M} m on feed ${net.feedVersion}: update ${OVERRIDES_FILE}`);
+    if (usedOverrides.has(k)) return;
+    problems.push(`name override at ${o.at.join(',')} matches no crossing within ${NAME_OVERRIDE_M} m on feed ${net.feedVersion}: update ${OVERRIDES_FILE}`);
+    staleOverrides.add(o);
   });
 
   // Unique display names: the platform first, then the side of the place.
@@ -1101,6 +1114,7 @@ export function deriveCrossings(net: GraphNetwork, input: Omit<BuildInput, 'netw
       maxInnerGapM: round(maxInnerGapM, 1),
       interleaved,
       problems,
+      staleOverrides: [...staleOverrides],
       nameSource: Object.fromEntries(drafts.map((_, i) => [ids[i], named[i].source])),
     },
   };

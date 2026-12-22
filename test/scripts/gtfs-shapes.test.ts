@@ -32,6 +32,7 @@ import {
   buildNetwork,
   buildRailGraph,
   connectorsForFeed,
+  connectorVariants,
   decodeEdgeChain,
   decodeStopOn,
   decodeStopOnEdge,
@@ -1462,6 +1463,44 @@ describe('a connector the overrides file names', () => {
     await expect(
       buildNetwork(makeConnectorZip(), { diagramBusCount: 0, overrides: { connectors: [CN_CONNECTOR, stale] } }),
     ).rejects.toThrow(/no path runs it/);
+  });
+});
+
+// The unattended build (scripts/ci-release.mjs): a fix that no longer fits is left out and named, never fatal.
+describe('a tolerant build',()=>{
+  const build=(connectors:any[],zip=makeConnectorZip())=>buildNetwork(zip,{diagramBusCount:0,overrides:{connectors},tolerant:true});
+  const stale={from:cnPoint([0,500]),to:cnPoint([0,300]),routes:['CR'],reason:'Test: a turn no pattern takes.'};
+  it('is the strict build, byte for byte, while every fix fits',async()=>{
+    const now=()=>new Date('2026-12-21T09:54:55.000Z'),overrides={connectors:[CN_CONNECTOR]};
+    const strict=await buildNetwork(makeConnectorZip(),{now,diagramBusCount:0,overrides});
+    const tolerant=await buildNetwork(makeConnectorZip(),{now,diagramBusCount:0,overrides,tolerant:true});
+    expect(tolerant).toEqual(strict);
+    expect(tolerant.report.relaxed).toEqual([]);
+  });
+  it('leaves out a connector nothing runs, one that carries another line and one that meets no track, and keeps the rest',async()=>{
+    const net=await build([CN_CONNECTOR,stale,{...CN_CONNECTOR,from:cnPoint([150,40])}]);
+    expect(net.report.connectors.map((c:any)=>c.from)).toEqual([CN_CONNECTOR.from]);
+    expect(net.report.relaxed.map((r:any)=>r.kind)).toEqual(['connector','connector']);
+    const foreign=await build([{...CN_CONNECTOR,routes:['CR']}]);
+    expect(foreign.report.connectors).toEqual([]);
+    expect(foreign.report.relaxed.map((r:any)=>r.kind).sort()).toEqual(['connector','long-leg']);
+  });
+  it('finds a fix written for another feed by where it is',async()=>{
+    const net=await build([{...CN_CONNECTOR,from:cnPoint([150,40]),byFeed:{'000124':{from:CN_CONNECTOR.from}}}]);
+    expect(net.report.connectors[0]).toMatchObject({from:CN_CONNECTOR.from,edge:4});
+    expect(net.report.relaxed).toEqual([]);
+    expect(connectorVariants([{...CN_CONNECTOR,onlyFeed:'000399'},{...CN_CONNECTOR,onlyFeed:'000400'}],'000401')).toHaveLength(1);
+  });
+  it('still refuses an archive it cannot read',async()=>{
+    await expect(buildNetwork(makeZip([{name:'feed_info.txt',data:FEED_INFO_TXT,method:8}]),{tolerant:true})).rejects.toThrow(/feed_info|not in archive/);
+  });
+  it('puts a platform with a nonsense coordinate beside its station\'s others, and refuses one it knows nothing about',()=>{
+    const stops=[{id:'236_1',name:'Kvatrić',lon:15.99,lat:45.81},{id:'236_2',name:'Kvatrić',lon:15.992,lat:45.812},{id:'236_10',name:'Kvatrić',lon:70.74,lat:74.19}];
+    const notes:string[]=[];
+    placeStops(stops as any,[],(_kind:string,detail:string)=>notes.push(detail));
+    expect(stops[2]).toMatchObject({lon:15.991,lat:45.811});
+    expect(notes).toHaveLength(1);
+    expect(()=>placeStops([{id:'9_1',name:'?',lon:70,lat:74}] as any,[],()=>{})).toThrow(/outside the service area/);
   });
 });
 
