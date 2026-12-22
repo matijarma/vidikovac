@@ -34,6 +34,7 @@ import { openDataResponse } from '../open/route';
 import { FEED_DO_NAME } from './names';
 import { json } from '../http';
 import { logError } from '../log';
+import { STORAGE_RETRY_MS } from '../storage-limit';
 import { metricsStub } from '../metrics';
 import { HourCounters, type HourCounterRow, type HourCountersSnapshot } from '../twin/hour-counters';
 import { TWIN_DO_NAME } from '../twin/twin-name';
@@ -75,20 +76,16 @@ export class FeedDO extends DurableObject<Env> {
   private countersSavedAt = Number.NEGATIVE_INFINITY;
   private countersDirty = false;
   private alarmAt: number | null = null;
+  private opened = false;
+  private openAgainAt = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
-    this.exec(`CREATE TABLE IF NOT EXISTS snapshot (module TEXT PRIMARY KEY, fetched_at INTEGER NOT NULL, body TEXT NOT NULL) WITHOUT ROWID`);
-    this.exec(`CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID`);
-    for (const row of this.sql.exec<{ module: string; fetched_at: number }>('SELECT module, fetched_at FROM snapshot')) {
-      this.persisted.set(row.module, row.fetched_at);
-    }
-    const saved = this.sql.exec<{ value: string }>('SELECT value FROM meta WHERE key = ?', COUNTERS_KEY).toArray()[0];
-    if (saved) {
-      try { this.counters = HourCounters.fromJSON(JSON.parse(saved.value) as HourCountersSnapshot); } catch { /* A broken row starts the hour again. */ }
-    }
-    ctx.blockConcurrencyWhile(async () => { this.alarmAt = await ctx.storage.getAlarm(); });
+    this.open();
+    ctx.blockConcurrencyWhile(async () => {
+      try { this.alarmAt = await ctx.storage.getAlarm(); } catch (error) { logError('feed_alarm_unreadable', error); }
+    });
 
     const store: LastGoodStore = {
       persisted: () => new Map(this.persisted),
@@ -207,6 +204,29 @@ export class FeedDO extends DurableObject<Env> {
 
   // --- last-good copies ---
 
+  /** The tables and what they hold, once per life. A storage that refuses (worker/storage-limit.ts) leaves the object
+   *  serving from its sources and its memory, and is asked again when there is something to write. */
+  private open(): boolean {
+    if (this.opened) return true;
+    if (Date.now() < this.openAgainAt) return false;
+    try {
+      this.exec(`CREATE TABLE IF NOT EXISTS snapshot (module TEXT PRIMARY KEY, fetched_at INTEGER NOT NULL, body TEXT NOT NULL) WITHOUT ROWID`);
+      this.exec(`CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID`);
+      const copies = this.sql.exec<{ module: string; fetched_at: number }>('SELECT module, fetched_at FROM snapshot').toArray();
+      const saved = this.sql.exec<{ value: string }>('SELECT value FROM meta WHERE key = ?', COUNTERS_KEY).toArray()[0];
+      for (const row of copies) this.persisted.set(row.module, row.fetched_at);
+      // Counters already begun in memory are newer than a row this life could not read at its start.
+      if (saved && !this.counters.rows().length) {
+        try { this.counters = HourCounters.fromJSON(JSON.parse(saved.value) as HourCountersSnapshot); } catch { /* A broken row starts the hour again. */ }
+      }
+      this.opened = true;
+    } catch (error) {
+      this.openAgainAt = Date.now() + STORAGE_RETRY_MS;
+      logError('feed_storage_refused', error);
+    }
+    return this.opened;
+  }
+
   private exec(query: string, ...bindings: unknown[]): void {
     const cursor = this.sql.exec(query, ...bindings);
     cursor.toArray();
@@ -214,6 +234,7 @@ export class FeedDO extends DurableObject<Env> {
   }
 
   private async writeBody(id: string, fetchedAtMs: number, body: string): Promise<void> {
+    if (!this.open()) throw new Error('feed-storage-refused');
     let stored = body;
     if (encoder.encode(body).byteLength > R2_BODY_BYTES) {
       if (!this.env.MAPS) return;
@@ -269,12 +290,14 @@ export class FeedDO extends DurableObject<Env> {
   }
 
   private saveCounters(): void {
+    // Also a failed save waits its minute: a refused storage is not asked on every request.
+    this.countersSavedAt = this.now().getTime();
+    if (!this.open()) return;
     try {
       this.exec(
         'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
         COUNTERS_KEY, JSON.stringify(this.counters.toJSON()),
       );
-      this.countersSavedAt = this.now().getTime();
       this.countersDirty = false;
     } catch (error) {
       logError('feed_counters_save_failed', error);

@@ -4,13 +4,11 @@
 // check what a reader meets: the faults first, the keyboard path, phone and
 // desktop layout without sideways scrolling, and an axe pass. Each state is
 // also saved as a full-page screenshot, light and dark, phone and desktop, in
-// OPS_STATS_SCREENS (default test-results/ops-stats). The last test reads the
-// local Worker's own /stats through the test-only Access bypass.
+// OPS_STATS_SCREENS (default test-results/ops-stats).
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
-import { adminBypassToken } from './helpers';
 import { OPS_STATES, opsPage, type OpsState } from './ops-stats-fixtures';
 
 const SCREENS = process.env.OPS_STATS_SCREENS ?? join('test-results', 'ops-stats');
@@ -120,25 +118,4 @@ test.describe('/stats operations page (fixtures)', () => {
       }
     });
   }
-});
-
-test.describe('/stats on the local Worker', () => {
-  test('answers with the status section, every card judged from what the local objects said', async ({ page }) => {
-    const token = adminBypassToken();
-    test.skip(!token, 'no E2E_ADMIN_BYPASS (env or .dev.vars)');
-    await page.setExtraHTTPHeaders({ 'x-e2e-admin-bypass': token! });
-    await page.setViewportSize(VIEWPORTS.desktop);
-    const response = await page.goto('/stats?days=7');
-    expect(response?.status()).toBe(200);
-    await expect(page.getByRole('heading', { level: 2, name: 'Stanje sustava' })).toBeVisible();
-    await expect(page.locator('.check')).toHaveCount(10);
-    // The health answer is read in process: the deployment card judges real DO identities, not "nije pročitano".
-    await expect(page.locator('#provjera-deployment .headline')).not.toHaveText('Stanje objave nije pročitano.');
-    expect(await overflow(page)).toBeLessThanOrEqual(0);
-    // Rework L9: MetricsDO renders the page (on a fresh local store, the empty-window notice); the session, screen,
-    // /hitno and City-dataset blocks are gone either way.
-    await expect(page.locator('main')).not.toContainText(/sesij|zaslon|hitno|grad\.csv/i);
-    expect((await page.request.get('/stats/grad.csv?days=7', { headers: { 'x-e2e-admin-bypass': token! } })).status()).toBe(404);
-    await page.screenshot({ path: join(SCREENS, 'local-worker-desktop.png'), fullPage: true });
-  });
 });

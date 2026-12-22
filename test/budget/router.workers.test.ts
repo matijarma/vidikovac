@@ -244,33 +244,39 @@ describe('the rate limit, charged on a miss only', () => {
   });
 });
 
-describe('Cloudflare Access in front of /stats and /api/admin', () => {
-  it('/stats without an Access JWT returns 404 with no DO call', async () => {
-    const metrics = fakeDo(() => new Response('<p>stats</p>', { headers: { 'content-type': 'text/html; charset=utf-8' } }));
+describe('the old operator page', () => {
+  // One opening read 105,000 database rows; sixty of them took the app's other parts down on 22 December 2026.
+  it('redirects to the public page and asks no Durable Object, with or without an Access login', async () => {
+    const asked = fakeDo(() => new Response('never'));
+    const every = Object.fromEntries(['METRICS_DO', 'TWIN_DO', 'HISTORY_DO', 'CATALOGUE_DO', 'FEED_DO', 'CITY_DO'].map((name) => [name, asked.namespace]));
+    const { get } = await harness(every);
+    for (const path of ['/stats', '/stats/', '/stats/data.json', '/stats/export.csv?days=365']) {
+      for (const headers of [{}, { 'x-e2e-admin-bypass': BYPASS }] as Record<string, string>[]) {
+        const response = await get(path, { headers });
+        expect(response.status, path).toBe(302);
+        expect(response.headers.get('location')).toBe('/statistika/');
+        expect(response.headers.get('cache-control')).toBe('no-store');
+        for (const [k, v] of Object.entries(STATS_SECURITY_HEADERS)) expect(response.headers.get(k), `${path} ${k}`).toBe(v);
+      }
+    }
+    expect(asked.calls).toHaveLength(0);
+  });
+});
+
+describe('Cloudflare Access in front of /api/admin', () => {
+  it('without an Access JWT returns 404 with no DO call', async () => {
     const city = fakeDo(() => Response.json({ ready: true }));
-    const { get } = await harness({ METRICS_DO: metrics.namespace, CITY_DO: city.namespace });
-    for (const path of ['/stats', '/stats/data.json', '/stats/export.csv', '/stats/x']) {
+    const { get } = await harness({ CITY_DO: city.namespace });
+    for (const path of ['/api/admin/transit/health', '/api/admin/metrics/import', '/api/admin/nepoznato']) {
       const response = await get(path, { headers: { 'cf-access-jwt-assertion': 'not.a.jwt' } });
       expect(response.status, path).toBe(404);
       expect(await response.json()).toEqual({ error: 'not-found' });
-      for (const [k, v] of Object.entries(STATS_SECURITY_HEADERS)) expect(response.headers.get(k), `${path} ${k}`).toBe(v);
     }
-    for (const path of ['/api/admin/transit/health', '/api/admin/metrics/import', '/api/admin/nepoznato']) {
-      const response = await get(path);
-      expect(response.status, path).toBe(404);
-      expect(await response.json()).toEqual({ error: 'not-found' });
-    }
-    expect(metrics.calls).toHaveLength(0);
     expect(city.calls).toHaveLength(0);
     // The control: past the gate, the owning object answers, uncached.
-    const allowed = await get('/stats', { headers: { 'x-e2e-admin-bypass': BYPASS } });
-    expect(allowed.status).toBe(200);
-    expect(allowed.headers.get('cache-control')).toBe('no-store');
-    await allowed.arrayBuffer();
-    await (await get('/stats', { headers: { 'x-e2e-admin-bypass': BYPASS } })).arrayBuffer();
-    expect(metrics.calls).toHaveLength(2);
     const health = await get('/api/admin/transit/health', { headers: { 'x-e2e-admin-bypass': BYPASS, 'x-kajima-front-deployment': 'forged' } });
     expect(health.status).toBe(200);
+    expect(health.headers.get('cache-control')).toBe('no-store');
     expect(city.calls).toHaveLength(1);
     expect(city.calls[0]!.headers.get('x-kajima-front-deployment')).not.toBe('forged');
   });
@@ -291,11 +297,10 @@ describe('one header filter on every way out', () => {
   };
 
   it('strips Set-Cookie and x-kajima-* behind Access, on zero-TTL routes, from ASSETS, on 304s and on errors', async () => {
-    const metrics = fakeDo(() => leaky('<p>stats</p>', { headers: { 'content-type': 'text/html; charset=utf-8' } }));
     const city = fakeDo(() => leaky('{"ready":false}', { status: 503, headers: { 'content-type': 'application/json' } }));
     const feed = fakeDo(() => leaky('{}', { headers: { 'content-type': 'application/json', etag: '"t"' } }));
     const assets = { fetch: async () => leaky('<!doctype html>', { headers: { 'content-type': 'text/html' } }) } as unknown as Fetcher;
-    const { get } = await harness({ METRICS_DO: metrics.namespace, CITY_DO: city.namespace, FEED_DO: feed.namespace, ASSETS: assets });
+    const { get } = await harness({ CITY_DO: city.namespace, FEED_DO: feed.namespace, ASSETS: assets });
     const admin = { headers: { 'x-e2e-admin-bypass': BYPASS } };
     await clean(await get('/stats', admin));
     const readiness = await get('/api/admin/transit/health', admin);

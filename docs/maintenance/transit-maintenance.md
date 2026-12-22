@@ -58,7 +58,7 @@ Departure files used only by releases older than 14 days are deleted once a day.
 
 `worker/city/alerts.ts` writes an email, at most once a day per problem and once when it is over: departures reach less than 4 days ahead, live trips unmatched for 2 hours, no live data for 1 hour of service, a source down for a day. It needs the `EMAIL` binding and the secret `ALERT_EMAIL_TO`. If the whole Worker is down, it cannot write.
 
-To look: `/stats`, "Obnova voznog reda"; the build's log in the Cloudflare dashboard (Workers & Pages, kajima, Builds); `transit/builds/last.json`.
+To look: the build's log in the Cloudflare dashboard (Workers & Pages, kajima, Builds); `transit/builds/last.json`.
 
 To start a build by hand: push to `main`, or press *Retry build* in the dashboard.
 

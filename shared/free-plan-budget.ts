@@ -46,7 +46,7 @@ export const DAILY_CEILING: Record<BudgetClass, DailyCeiling> = {
   // 100 alarms and the cron's hourly poke of 4 months (96), about 300 a day on 2026-12-03 (scripts/budget-day.mjs).
   history: { doRequests: 350, rowsWritten: 13_000, rowsRead: 30_000, gbSeconds: 60, r2ClassA: 5, r2ClassB: 5 },
   metrics: { doRequests: 80, rowsWritten: 2_500, rowsRead: 3_000, gbSeconds: 5, r2ClassA: 0, r2ClassB: 0 },
-  // The timetable keeper and the alerts, every ten minutes: 144 requests, at most two rows written each look, three
+  // The timetable keeper and the alerts, every ten minutes: 144 requests, at most two rows written and one read past the cache each look, three
   // R2 reads a look and the live release's 32 departure files once an hour (worker/city/release-keeper.ts).
   catalogue: { doRequests: 250, rowsWritten: 600, rowsRead: 3_000, gbSeconds: 150, r2ClassA: 200, r2ClassB: 1_500 },
   // Nobody watching, the alerts still read every source once an hour (worker/city/alerts.ts).

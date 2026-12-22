@@ -45,6 +45,7 @@ import type { ServerEvent, TwinTickDim } from '../../shared/metric-events';
 import type { FeedPayload } from '../feed/payload';
 import { type ZetRoutes } from '../feed/modules/zet-routes';
 import { describeError, logError, logInfo } from '../log';
+import { isStorageLimit, STORAGE_RETRY_MS } from '../storage-limit';
 import { metricsStub } from '../metrics';
 import { createEngine, type Engine } from '../twin/engine';
 import { shapeLive } from '../stats/public';
@@ -80,7 +81,7 @@ import { randomSalt, TransitHistoryStore, type ObservationSalts, type Observatio
 import { historyStub } from './history-do';
 import type { HistoryDelivery, HistoryDeliveryAck } from '../twin/history-delivery';
 import { HourCounters, type HourCounterRow } from '../twin/hour-counters';
-import { CHECKPOINT_MS, CHECKPOINT_OVERSIZE_GZ_BYTES, checkpointCopyKey, readCheckpointAtAnyAge, writeCheckpoint, type CheckpointWrite, type TwinCheckpoint } from '../twin/checkpoint';
+import { CHECKPOINT_MAX_AGE_MS, CHECKPOINT_MS, CHECKPOINT_OVERSIZE_GZ_BYTES, checkpointCopyKey, readCheckpointAtAnyAge, writeCheckpoint, type CheckpointWrite, type TwinCheckpoint } from '../twin/checkpoint';
 import { importLearnedBlob, type LearnedImportResult } from '../twin/learned-import';
 import { TWIN_DO_NAME } from '../twin/twin-name';
 import { newTrack, pushFix } from '../../shared/motion/track';
@@ -346,6 +347,12 @@ export class TwinDO extends DurableObject<Env> {
   private lastShape: { hidden: { depot: number; parked: number; bed: number }; operator: Record<string, number> } | null = null;
   /** The old graph's edge and node partitions could not be dropped: never load them. */
   private graphDropPending = false;
+  /** This life has read its tables, its acquisition switch and its flush mark. */
+  private storageOpen = false;
+  /** Something this life reads once was refused (worker/storage-limit.ts); asked for again once a minute. */
+  private storageBehind = false;
+  private catchUpAtMs = 0;
+  private graphAdopted = false;
   private storageFailure: { sinceMs: number; reason: 'alarm' | 'sql'; error: string } | null = null;
   private lastAlarmAtMs = 0;
   private armedAtMs: number | null = null;
@@ -370,13 +377,53 @@ export class TwinDO extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.forecast = new ForecastStore(ctx.storage.sql);
-    ctx.blockConcurrencyWhile(async () => {
-      ensureSchema(ctx.storage.sql);
+    ctx.blockConcurrencyWhile(async () => { this.openStorage(); });
+  }
+
+  /** The tables, the acquisition switch and the flush mark. A storage that refuses for the rest of the day must not
+   *  keep the vehicles off the map: the twin then runs on its R2 checkpoint, and asks again (catchUp). */
+  private openStorage(): boolean {
+    if (this.storageOpen) return true;
+    const sql = this.ctx.storage.sql;
+    try {
+      ensureSchema(sql);
       const source = acquisitionSource(this.env);
-      if (storedAcquisitionEnabled(metaGet(ctx.storage.sql, ACQUISITION_KEY), source)) this.authorizedSource = source;
-      if (this.acquisitionOn) this.acquisitionNotBeforeMs = phaseAlignUp(this.now(), this.phaseMs, this.intervalMs);
-      this.flushMark = readFlushMark(ctx.storage.sql);
-    });
+      this.authorise(storedAcquisitionEnabled(metaGet(sql, ACQUISITION_KEY), source) ? source : 'off');
+      this.flushMark = readFlushMark(sql);
+      this.storageOpen = true;
+    } catch (error) {
+      this.readRefused(error);
+    }
+    return this.storageOpen;
+  }
+
+  private authorise(source: AcquisitionSource): void {
+    const was = this.acquisitionOn;
+    this.authorizedSource = source;
+    if (this.acquisitionOn && !was) this.acquisitionNotBeforeMs = phaseAlignUp(this.now(), this.phaseMs, this.intervalMs);
+  }
+
+  private readRefused(error: unknown): void {
+    this.storageBehind = true;
+    this.noteStorageFailure('sql', error);
+  }
+
+  /** What this life could not read at its start, once the storage answers again: the learned partitions join what it
+   *  has learned meanwhile, and the next asset check sets the episode history up. */
+  private catchUp(): void {
+    const now = this.now();
+    if (!this.storageBehind || now - this.catchUpAtMs < STORAGE_RETRY_MS) return;
+    this.catchUpAtMs = now;
+    try {
+      metaGet(this.ctx.storage.sql, 'schema');
+    } catch {
+      return;
+    }
+    this.storageBehind = false;
+    if (this.openStorage() && this.engine) this.loadLearnedOnce();
+    if (this.storageBehind) return;
+    this.assetsCheckedMs = 0;
+    if (this.storageFailure?.reason === 'sql') this.noteStorageWorks();
   }
 
   /** Where on its poll grid this twin polls (ZET_POLL_PHASE_MS, default 5000): epoch % intervalMs === phaseMs % intervalMs. */
@@ -503,6 +550,9 @@ export class TwinDO extends DurableObject<Env> {
     if (fresh) {
       const collector = parseCollectorState(saved.collector);
       if (collector) this.collector = collector;
+      // The switch could not be read: a twin that heard from ZET within this checkpoint's quarter of an hour was switched on.
+      const heardAt = this.collector.lastReceivedAtMs;
+      if (!this.storageOpen && heardAt !== null && this.now() - heardAt <= CHECKPOINT_MAX_AGE_MS) this.authorise(acquisitionSource(this.env));
     }
     if (saved.state !== null) {
       try {
@@ -872,6 +922,7 @@ export class TwinDO extends DurableObject<Env> {
     await this.loadCheckpointOnce();
     const entry = this.now();
     this.lastAlarmAtMs = entry;
+    this.catchUp();
     const armedAt = nextCollectorWakeAt(this.collector.poll, entry, this.phaseMs, this.intervalMs);
     await this.arm(armedAt);
     try {
@@ -1324,7 +1375,11 @@ export class TwinDO extends DurableObject<Env> {
       // A rebuilt rail graph renumbers its edges (F8c), so everything keyed
       // by an edge index is about a different piece of track and goes. This
       // must happen BEFORE loadLearnedOnce reads the partitions.
-      if (this.net) this.adoptGraph(this.net.graphHash);
+      try {
+        if (this.net) this.adoptGraph(this.net.graphHash);
+      } catch (error) {
+        this.readRefused(error);
+      }
     }
     if (this.net && this.index && !this.engine) {
       this.loadLearnedOnce();
@@ -1369,6 +1424,7 @@ export class TwinDO extends DurableObject<Env> {
     } catch (error) {
       this.count('twin_measurement', 'setup', 'failed');
       logError('twin_observation_setup_failed', error);
+      if (isStorageLimit(error)) this.readRefused(error);
     }
   }
 
@@ -1384,8 +1440,10 @@ export class TwinDO extends DurableObject<Env> {
 
   /** A new rail graph drops the partitions keyed by its edges and nodes. */
   private adoptGraph(graphHash: string): void {
+    if (this.graphAdopted) return;
     const sql = this.ctx.storage.sql;
     const stored = learnedGraphHash(sql);
+    this.graphAdopted = true;
     if (stored === graphHash) return;
     if (stored === null) {
       // Nothing learned under any graph yet: this one is simply recorded.
@@ -1403,19 +1461,36 @@ export class TwinDO extends DurableObject<Env> {
       this.graphDropPending = true;
       this.noteStorageFailure('sql', error);
     }
-    this.graphChanged = true;
-    this.learned.edges = {};
+    // Read late, after a refusal: everything in memory was learned on this graph already.
+    if (!this.engine) {
+      this.graphChanged = true;
+      this.learned.edges = {};
+    }
     logInfo('twin_graph_changed', { graph: graphHash, droppedPartitions: dropped });
   }
 
-  /** The learned partitions into memory, once per life; later ticks add to it in place. */
+  /** The learned partitions into memory, once per life; later ticks add to it in place. Refused, the twin plans on the
+   *  timetable and on what it learns itself, and flushes no partition before it has read them (flushStorage). */
   private loadLearnedOnce(): void {
     if (this.learnedLoaded) return;
-    const fromTables = loadLearnedPartitions(this.ctx.storage.sql);
+    let fromTables: LearnedAggregates;
+    try {
+      if (this.net) this.adoptGraph(this.net.graphHash);
+      fromTables = loadLearnedPartitions(this.ctx.storage.sql);
+    } catch (error) {
+      this.readRefused(error);
+      return;
+    }
     if (this.graphDropPending) {
       fromTables.edges = {};
       fromTables.nodes = {};
       fromTables.nodePasses = {};
+    }
+    this.learnedLoaded = true;
+    if (this.engine) {
+      // The engine holds this object's tables by reference.
+      mergeAggregates(this.learned, fromTables);
+      return;
     }
     // Anything already counted this life (a tick before the assets arrived) stays.
     mergeAggregates(fromTables, this.learned);
@@ -1423,7 +1498,6 @@ export class TwinDO extends DurableObject<Env> {
     this.learned.stops = fromTables.stops;
     this.learned.nodes = fromTables.nodes;
     this.learned.nodePasses = fromTables.nodePasses;
-    this.learnedLoaded = true;
   }
 
   /**
@@ -1503,6 +1577,9 @@ export class TwinDO extends DurableObject<Env> {
     this.dwellOverridesError = null;
     this.graphChanged = false;
     this.graphDropPending = false;
+    this.graphAdopted = false;
+    this.storageBehind = false;
+    this.catchUpAtMs = 0;
     this.forecast = new ForecastStore(this.ctx.storage.sql);
     this.observation = null;
     this.savedObservation = null;

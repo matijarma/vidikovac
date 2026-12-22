@@ -2,6 +2,9 @@
 // day while it lasts, and one when it is over. What is a problem and what the message says is decided here, purely;
 // CatalogueDO gathers the facts every ten minutes and sends. The address is a secret (ALERT_EMAIL_TO): this repository
 // is public. If the whole Worker is down it cannot write; nothing here pretends otherwise.
+import { STORAGE_GUARD_BYTES, type StorageSight } from './storage-guard';
+import { allowanceBackAt } from '../storage-limit';
+
 const HOUR = 3_600_000, DAY = 24 * HOUR;
 export const URGENT_DEPARTURE_DAYS = 4;
 export const UNMATCHED_ALERT_MS = 2 * HOUR;
@@ -18,13 +21,15 @@ export interface AlertState {
   /** The address already greeted, hashed. */
   greeted: string | null;
   sourcesAt: number;
+  /** When the stored bytes were last added up. */
+  storageAt: number;
   /** When a message last went out, and why the last try failed, until one goes out again. */
   lastSentAt: number | null;
   failure: { at: number; error: string } | null;
 }
-export const NO_ALERTS: AlertState = { since: {}, sent: {}, greeted: null, sourcesAt: 0, lastSentAt: null, failure: null };
+export const NO_ALERTS: AlertState = { since: {}, sent: {}, greeted: null, sourcesAt: 0, storageAt: 0, lastSentAt: null, failure: null };
 
-/** What /stats tells about the emails themselves: they must not fail unseen. */
+/** What is told about the emails themselves: they must not fail unseen. */
 export interface AlertsView { on: boolean; lastSentAt: number | null; failure: AlertState['failure'] }
 
 /** Why a message could not be sent, without any address in it. */
@@ -45,12 +50,17 @@ export interface AlertSight {
   /** The age of ZET's live data, seconds. */
   liveAgeSeconds: number | null;
   sources: { id: string; name: string; live: boolean }[] | null;
+  /** Whether Cloudflare refuses the databases for the rest of the day (worker/storage-limit.ts). */
+  dayLimit: boolean | null;
+  /** What R2 holds, once a day (storage-guard.ts). */
+  storage: StorageSight | null;
 }
 export interface Mail { problem: string; over: boolean; subject: string; text: string }
 
 interface Problem { key: string; /** When it began. */ since: number; /** How long it must last before anyone is written to. */ hold: number; subject: string; text: string }
 
-const PAGE = 'https://kajima.924732.xyz/stats';
+const PAGE = 'https://kajima.924732.xyz/statistika/';
+const gigabytes = (bytes: number): string => (bytes / 1e9).toFixed(1).replace('.', ',');
 const days = (ms: number): string => { const n = Math.max(0, Math.floor(ms / DAY)); return n === 1 ? '1 dan' : `${n} dana`; };
 
 export function decideAlerts(before: AlertState, sight: AlertSight): { state: AlertState; mails: Mail[] } {
@@ -81,6 +91,19 @@ export function decideAlerts(before: AlertState, sight: AlertSight): { state: Al
       text: `Izvor „${source.name}” već cijeli dan ne daje svježe podatke. Aplikacija prikazuje zadnje dobre dok nisu prestari, a zatim taj dio ostaje prazan.\n\nTreba tebe samo ako potraje: izvor je možda promijenio adresu ili oblik podataka.` });
   }
 
+  if (sight.dayLimit !== null) {
+    report('day-limit', !sight.dayLimit ? null : { since: now, hold: 0,
+      subject: 'Potrošen je dnevni besplatni limit baze',
+      text: `Aplikacija je danas potrošila besplatni limit baze na Cloudflareu. Karta, vozila, vrijeme i događanja rade i dalje, ali dio podataka za statistiku danas može nedostajati. Ovo ne košta ništa.\n\nLimit se sam obnavlja u ${String(allowanceBackAt(now)).padStart(2, '0')}:00. Treba tebe samo ako ova poruka stigne i sutra.` });
+  }
+  if (sight.storage !== null) {
+    const { bytes, removed } = sight.storage, full = bytes > STORAGE_GUARD_BYTES;
+    report('storage', !full && !removed ? null : { since: now, hold: 0,
+      subject: full ? 'Pohrana se puni' : 'Pohrana je očišćena',
+      text: full ? `U pohrani na Cloudflareu je ${gigabytes(bytes)} GB, a iznad 10 GB se naplaćuje. Aplikacija nema više što sama obrisati.\n\nOvo treba tebe: pogledaj što zauzima mjesto (R2, kajima-maps i kajima-recordings).`
+        : `Pohrana je prešla ${gigabytes(STORAGE_GUARD_BYTES)} od besplatnih 10 GB, pa je aplikacija obrisala najstarije sirove dnevne arhive (${removed}). Sada je zauzeto ${gigabytes(bytes)} GB. Ne trebaš ništa učiniti.` });
+  }
+
   const mails: Mail[] = [];
   for (const problem of current) {
     state.since[problem.key] = before.since[problem.key] ?? problem.since;
@@ -98,7 +121,8 @@ export function decideAlerts(before: AlertState, sight: AlertSight): { state: Al
 }
 function OVER(key: string, sight: AlertSight): { subject: string; text: string } {
   const name = key.startsWith('source:') ? sight.sources?.find((s) => `source:${s.id}` === key)?.name ?? key.slice(7) : null;
-  const what = name !== null ? `Izvor „${name}” opet radi` : ({ timetable: 'Vozni red je opet u redu', unmatched: 'Vozila se opet prepoznaju po voznom redu', 'live-data': 'Položaji vozila opet stižu' } as Record<string, string>)[key] ?? 'Problem je riješen';
+  const what = name !== null ? `Izvor „${name}” opet radi` : ({ timetable: 'Vozni red je opet u redu', unmatched: 'Vozila se opet prepoznaju po voznom redu', 'live-data': 'Položaji vozila opet stižu',
+    'day-limit': 'Dnevni limit baze je obnovljen', storage: 'Pohrana je opet u redu' } as Record<string, string>)[key] ?? 'Problem je riješen';
   return { subject: `Riješeno: ${what}`, text: `${what}. Ne trebaš ništa učiniti.` };
 }
 

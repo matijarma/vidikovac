@@ -14,11 +14,16 @@ import { dayKey } from '../../shared/city/events';
 import { CONFIRMED_KEY, REJECTED_KEY } from '../../shared/transit-builds';
 import type { CollectorHealth } from '../../shared/collector-health';
 import { zagrebHour } from '../open/time';
+import type { StorageSight } from '../city/storage-guard';
+import { guardStorage } from '../city/storage-sweep';
+import { isStorageLimit } from '../storage-limit';
 import { feedStub } from './feed-do';
 import { twinStub } from './twin-do';
 import { logError, logInfo } from '../log';
 
 const KEEPER_KEY = 'release-keeper', ALERTS_KEY = 'alerts';
+/** What was said to whom, in R2: it must be known on the very day the databases are refused. */
+export const ALERTS_OBJECT = 'private/alerts/state.json';
 const ALERTS_FROM = { email: 'kajima@924732.xyz', name: 'Kaj ima?' };
 const HOUR_MS = 3_600_000, DAY_MS = 24 * HOUR_MS;
 /** Test seam for the timetable keeper: what stands in for the outside. Under APP_ENV=test it runs only with one. */
@@ -27,7 +32,7 @@ let keeperSeam: KeeperSeam | null = null;
 export function setKeeperSeamForTest(seam: KeeperSeam | null): void { keeperSeam = seam; }
 
 /** Test seam for the alerts, likewise. */
-export interface AlertSeam { now(): number; to: string; live(): Promise<{ ageSeconds: number | null; trips: number } | null>; sources(): Promise<SourceState[]>; send(mail: { subject: string; text: string }): Promise<void> }
+export interface AlertSeam { now(): number; to: string; live(): Promise<{ ageSeconds: number | null; trips: number } | null>; sources(): Promise<SourceState[]>; send(mail: { subject: string; text: string }): Promise<void>; storage?(): Promise<StorageSight> }
 let alertSeam: AlertSeam | null = null;
 export function setAlertSeamForTest(seam: AlertSeam | null): void { alertSeam = seam; }
 
@@ -38,6 +43,7 @@ export function setStaticWatchHeadForTest(head: StaticWatchDeps['head'] | null):
 }
 export class CatalogueDO extends DurableObject<Env> {
   private running = false;
+  private probed = false;
   private health: { at: number; read: Promise<CollectorHealth> } | null = null;
   runtimeIdentity(): { apiVersion: 1; deploymentId: string | null } {
     return { apiVersion: 1, deploymentId: this.env.CF_VERSION_METADATA?.id ?? null };
@@ -56,10 +62,26 @@ export class CatalogueDO extends DurableObject<Env> {
   }
   async ensureRunning(): Promise<void> {
     if (!producersEnabled(this.env)) return;
-    if (await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(Date.now() + 1000);
-    await this.watchStatic().catch((error) => logError('static_watch_failed', error));
-    await this.keepRelease().catch((error) => logError('release_keeper_failed', error));
-    await this.sendAlerts().catch((error) => logError('alerts_failed', error));
+    let refused = false;
+    const step = async (failed: string, work: () => Promise<void>) => {
+      try { await work(); } catch (error) {
+        refused ||= isStorageLimit(error);
+        logError(failed, error);
+      }
+    };
+    await step('storage_probe_failed', async () => this.probeStorage());
+    await step('catalogue_alarm_failed', async () => { if (await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(Date.now() + 1000); });
+    await step('static_watch_failed', () => this.watchStatic());
+    await step('release_keeper_failed', () => this.keepRelease());
+    await step('alerts_failed', () => this.sendAlerts(refused));
+  }
+  /** One row through SQL, which no cache answers: this object's own values come from memory for hours, so nothing else
+   *  here would notice that Cloudflare refuses the databases (seen in the logs of 22 December 2026). */
+  private probeStorage(): void {
+    const { sql } = this.ctx.storage;
+    if (!this.probed) sql.exec('CREATE TABLE IF NOT EXISTS probe (id INTEGER PRIMARY KEY)').toArray();
+    if (!sql.exec('SELECT id FROM probe').toArray().length) sql.exec('INSERT INTO probe (id) VALUES (1)').toArray();
+    this.probed = true;
   }
   private async keeperState(): Promise<KeeperState> {
     return { ...EMPTY_STATE, ...await this.ctx.storage.get<KeeperState>(KEEPER_KEY) };
@@ -121,33 +143,45 @@ export class CatalogueDO extends DurableObject<Env> {
       return health.acceptedDataAgeSeconds !== null && health.acceptedDataAgeSeconds < 180 ? { total: health.tripCount, unknown: health.unknownTripCount } : null;
     } catch { return null; }
   }
+  private async alertState(): Promise<AlertState> {
+    const kept = await this.env.RECORDINGS!.get(ALERTS_OBJECT);
+    if (!kept) return { ...NO_ALERTS, ...await this.ctx.storage.get<AlertState>(ALERTS_KEY) }; // where it was until 22 December 2026
+    return { ...NO_ALERTS, ...await kept.json<AlertState>().catch(() => null) };
+  }
+  private async keepAlertState(state: AlertState): Promise<void> {
+    await this.env.RECORDINGS!.put(ALERTS_OBJECT, JSON.stringify(state), { httpMetadata: { contentType: 'application/json' } });
+  }
   /** Writes to the person who runs the app when something needs them (worker/city/alerts.ts). */
-  async sendAlerts(): Promise<void> {
-    const seam = alertSeam, { EMAIL: email, ALERT_EMAIL_TO: to } = this.env;
-    if (!producersEnabled(this.env) || (this.env.APP_ENV === 'test' && !seam) || (!seam && (!email || !to))) return;
+  async sendAlerts(dayLimit = false): Promise<void> {
+    const seam = alertSeam, { EMAIL: email, ALERT_EMAIL_TO: to, MAPS: maps, RECORDINGS: recordings } = this.env;
+    if (!producersEnabled(this.env) || !maps || !recordings || (this.env.APP_ENV === 'test' && !seam) || (!seam && (!email || !to))) return;
     const send = seam?.send ?? (async (mail: { subject: string; text: string }) => { await email!.send({ to: to!, from: ALERTS_FROM, subject: mail.subject, text: mail.text }); });
     const now = seam?.now() ?? Date.now();
-    let state: AlertState = { ...NO_ALERTS, ...await this.ctx.storage.get<AlertState>(ALERTS_KEY) };
+    let state = await this.alertState();
+    const before = JSON.stringify(state);
     const address = await contentHash(seam?.to ?? to!);
     if (state.greeted !== address) {
       try { await send(GREETING); } catch (error) {
-        await this.ctx.storage.put(ALERTS_KEY, { ...state, failure: { at: now, error: mailError(error) } });
+        await this.keepAlertState({ ...state, failure: { at: now, error: mailError(error) } });
         throw new Error(mailError(error));
       }
       state = { ...state, greeted: address, lastSentAt: now, failure: null };
-      await this.ctx.storage.put(ALERTS_KEY, state);
+      await this.keepAlertState(state);
       logInfo('alerts_on');
     }
-    const keeper = await this.keeperState(), release = await this.transitRelease();
+    const keeper = await this.keeperState().catch(() => null), release = await this.transitRelease();
     const live = await (seam ? seam.live() : this.twinHealth().then((h) => ({ ageSeconds: h.acceptedDataAgeSeconds, trips: h.tripCount }))).catch(() => null);
     // The sources once an hour: each is read from its own server when its copy has aged.
     const askSources = now - state.sourcesAt >= HOUR_MS - 60_000;
     const sources = askSources ? await (seam ? seam.sources() : feedStub(this.env).sourceStates()).catch(() => null) : null;
+    const askStorage = now - state.storageAt >= DAY_MS;
+    const storage = askStorage ? await (seam?.storage ? seam.storage() : guardStorage(maps, recordings)).catch((error) => { logError('storage_guard_failed', error); return null; }) : null;
+    if (storage) logInfo('storage_measured', { bytes: storage.bytes, removed: storage.removed });
     const decided = decideAlerts(state, { now, hour: zagrebHour(new Date(now)),
       validUntil: release.mode === 'release' ? Date.parse(release.release.departures.validUntil) : release.mode === 'invalid' && !release.transient ? now : null,
-      unmatchedSince: keeper.unmatchedSince ?? (live && live.ageSeconds !== null && live.ageSeconds < 180 && live.trips >= MIN_TRIPS ? false : null),
-      liveAgeSeconds: live?.ageSeconds ?? null, sources });
-    state = askSources ? { ...decided.state, sourcesAt: now } : decided.state;
+      unmatchedSince: keeper === null ? null : keeper.unmatchedSince ?? (live && live.ageSeconds !== null && live.ageSeconds < 180 && live.trips >= MIN_TRIPS ? false : null),
+      liveAgeSeconds: live?.ageSeconds ?? null, sources, dayLimit, storage });
+    state = { ...decided.state, ...(askSources ? { sourcesAt: now } : {}), ...(storage ? { storageAt: now } : {}) };
     for (const mail of decided.mails) {
       try {
         await send(mail);
@@ -158,11 +192,11 @@ export class CatalogueDO extends DurableObject<Env> {
         logError('alert_not_sent', mailError(error));
       }
     }
-    await this.ctx.storage.put(ALERTS_KEY, state);
+    if (JSON.stringify(state) !== before) await this.keepAlertState(state);
   }
-  /** What the keeper knows, for /stats and the alerts. */
+  /** What the keeper knows, for the readiness contract and the alerts. */
   async keeperView(): Promise<KeeperView> {
-    const state = await this.keeperState(), release = await this.transitRelease(), alerts = await this.ctx.storage.get<AlertState>(ALERTS_KEY);
+    const state = await this.keeperState(), release = await this.transitRelease(), alerts = this.env.RECORDINGS ? await this.alertState().catch(() => null) : null;
     const live = release.mode === 'release' ? release.release : null;
     const builds = this.env.MAPS ? await readBuilds(this.env.MAPS) : { build: null, confirmed: null, rejected: [] };
     return { checkedAtMs: state.checkedAt, live: live && { releaseId: live.releaseId, feedVersion: live.feedVersion, validUntil: live.departures.validUntil },

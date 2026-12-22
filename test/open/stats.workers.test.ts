@@ -5,7 +5,7 @@
 // its store and evidence reads, and a store read left out goes to the real
 // MetricsDO singleton, as production does. A case whose verifier says no goes
 // through the real Worker without credentials.
-import { SELF, env, runInDurableObject } from 'cloudflare:test';
+import { env, runInDurableObject } from 'cloudflare:test';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { FORECAST_METHOD, type ForecastAccuracy, type ForecastMode } from '../../shared/forecast-measurement';
 import type { Env } from '../../worker/env';
@@ -85,15 +85,10 @@ function routeDeps(d: StatsDeps) {
 }
 
 const allow = async () => true;
-const deny = async () => false;
 const STORE = seams(ROWS);
-
-const BYPASS = { 'x-e2e-admin-bypass': String(testEnv.E2E_ADMIN_BYPASS) };
 
 async function call(path: string, deps: StatsDeps, init: RequestInit = {}): Promise<Response> {
   const request = new Request(`https://zagreb.aningfilm.hr${path}`, init);
-  // The router checks Access before anything reaches MetricsDO: without it, the real Worker's answer.
-  if (deps.verify === deny) return SELF.fetch(request);
   return routeDeps(deps).forward(testEnv, request);
 }
 
@@ -109,15 +104,8 @@ const fail = async (): Promise<never> => {
   throw new Error('do-unavailable');
 };
 
-describe('/stats access control', () => {
-  it('404s every /stats path without Access, through the real Worker', async () => {
-    for (const path of ['/stats', '/stats/data.json', '/stats/export.csv', '/stats/grad.csv', '/stats/forecasts.json', '/stats/anything']) {
-      const response = await call(path, { verify: deny, ...STORE, now: NOW });
-      expect(response.status, path).toBe(404);
-      await expect(response.json()).resolves.toEqual({ error: 'not-found' });
-    }
-  });
-
+// The router no longer leads here (it redirects /stats); the modules stay until the new page replaces both.
+describe('what /stats answered', () => {
   it('404s unknown paths, the retired grad.csv and non-GET even when verified', async () => {
     await expectNotFound(await call('/stats/admin', { verify: allow, ...STORE, now: NOW }));
     await expectNotFound(await call('/stats/grad.csv?days=30', { verify: allow, ...STORE, now: NOW }));
@@ -145,23 +133,6 @@ describe('/stats access control', () => {
     const csv = (await call('/stats/export.csv?days=30', { verify: allow, now: NOW, ...STORE, loadPage }))!;
     expect(csv.status).toBe(200);
     await expect(csv.text()).rejects.toThrow();
-  });
-
-  it('404s through the real Worker with no Access vars set', async () => {
-    const response = await SELF.fetch('https://zagreb.aningfilm.hr/stats');
-    expect(response.status).toBe(404);
-    await expect(response.json()).resolves.toEqual({ error: 'not-found' });
-  });
-
-  it('forwards a verified request through the router to the real MetricsDO.fetch; grad.csv is gone there too', async () => {
-    const response = await SELF.fetch('https://zagreb.aningfilm.hr/stats/data.json?days=7', { headers: BYPASS });
-    expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toMatchObject({ days: 7, complete: true });
-    const page = await SELF.fetch('https://zagreb.aningfilm.hr/stats?days=7', { headers: BYPASS });
-    expect(page.status).toBe(200);
-    expect(page.headers.get('content-type')).toContain('text/html');
-    expect(await page.text()).not.toMatch(/sesij|zaslon|hitno|grad\.csv/i);
-    expect((await SELF.fetch('https://zagreb.aningfilm.hr/stats/grad.csv?days=7', { headers: BYPASS })).status).toBe(404);
   });
 });
 

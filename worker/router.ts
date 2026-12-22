@@ -9,8 +9,8 @@
 //      (seconds), written as `Cache-Control: public, max-age=<browser>, s-maxage=<ttl>`; a `no-store` or `private`
 //      answer is never cached. One filter (sanitize) strips every `x-kajima-*` header and any Set-Cookie before a
 //      response is stored and on every way out, and replaces an unexpected 5xx body with a generic one.
-// `/stats*` and `/api/admin/*` pass verifyAccess first (no Access JWT: the uniform 404, no object called) and are
-// never cached. The Worker parses no body: test/architecture/thin-worker.test.ts builds this module and fails if it
+// `/api/admin/*` passes verifyAccess first (no Access JWT: the uniform 404, no object called) and is never cached.
+// `/stats*`, the operator page until 22 December 2026, only redirects: one opening of it read 105,000 rows. The Worker parses no body: test/architecture/thin-worker.test.ts builds this module and fails if it
 // reaches a parser, a feed module, the timetable or a report builder.
 import type { TwinDO } from './do/twin-do';
 import type { Env } from './env';
@@ -48,7 +48,7 @@ export interface Route {
    *  (an R2 stream of a known object). Defaults to 'open'. */
   limit?: string | null;
   /** Cloudflare Access (verifyAccess) before anything else; never cached. */
-  access?: 'stats' | 'admin';
+  access?: 'admin';
 }
 
 const HOME_SECURITY_HEADERS = sameOriginFramed(APP_SECURITY_HEADERS);
@@ -68,6 +68,7 @@ const EDGE_ORIGIN = 'https://edge.kajima.internal';
 const KEY_VERSION = 'k1';
 export const TTL_HEADER = 'x-kajima-ttl';
 export const IMMUTABLE_TTL = 31_536_000;
+const REPORT_TTL = 6 * 3600;
 const IMMUTABLE = 'public, max-age=31536000, immutable';
 /** /api/data/zet-rt: cached until the twin's validUntil, within these bounds (seconds). */
 const ZET_RT_MAX_TTL = 60;
@@ -190,14 +191,15 @@ function routes(now: () => number): readonly Route[] {
     { match: is('/api/statistika/v2/today'), key: (url) => keyOf(url.pathname, url, TRANSIT_TODAY_PARAMS), ttl: 60, limit: 'statistika',
       target: (env, url) => history(env, url, now()) },
 
-    // MetricsDO.
-    { match: is('/api/statistika'), key: (url) => `${url.pathname}?dani=${statistikaWindow(url.searchParams.get('dani'))}`, ttl: 300,
+    // MetricsDO. A computed report reads tens of thousands of rows of the account's five million a day: kept six hours.
+    { match: is('/api/statistika'), key: (url) => `${url.pathname}?dani=${statistikaWindow(url.searchParams.get('dani'))}`, ttl: REPORT_TTL,
       limit: 'statistika', target: metrics },
-    { match: is('/api/statistika/v2/usage'), key: (url) => keyOf(url.pathname, url, ['days']), ttl: 300, limit: 'statistika', target: metrics },
+    { match: is('/api/statistika/v2/usage'), key: (url) => keyOf(url.pathname, url, ['days']), ttl: REPORT_TTL, limit: 'statistika', target: metrics },
 
-    // Behind Access, never cached. /stats reaches MetricsDO with the request as sent (its own Access headers).
-    { match: (url) => url.pathname === '/stats' || url.pathname.startsWith('/stats/'), key: pathOnly, ttl: 0, access: 'stats',
-      target: (env, _url, req) => singleton(env.METRICS_DO, METRICS_DO_NAME, 'METRICS_DO').fetch(req) },
+    // The old operator page: everything worth showing is on the public one. No object is asked.
+    { match: (url) => url.pathname === '/stats' || url.pathname.startsWith('/stats/'), key: pathOnly, ttl: 0,
+      target: async () => withSecurityHeaders(new Response(null, { status: 302, headers: { location: '/statistika/', 'cache-control': 'no-store' } }), STATS_SECURITY_HEADERS) },
+    // Behind Access, never cached.
     { match: (url) => url.pathname === '/api/admin' || url.pathname.startsWith('/api/admin/'), key: pathOnly, ttl: 0, access: 'admin',
       target: (env, url, req) => handleAuthorizedAdmin(req, env, url, { now }) },
 
@@ -298,27 +300,24 @@ async function cached(route: Route, request: Request, env: Env, ctx: ExecutionCo
 
 /** Behind Access: verified first, never cached; every refusal and every failure is the same 404. */
 async function gated(route: Route, request: Request, env: Env, ctx: ExecutionContext, url: URL): Promise<Response> {
-  const stats = route.access === 'stats';
-  const refuse = () => (stats ? withSecurityHeaders(NOT_FOUND(), STATS_SECURITY_HEADERS) : NOT_FOUND());
   let verified = false;
   try {
     verified = await verifyAccess(env, request);
   } catch {
     verified = false;
   }
-  if (!verified) return refuse();
+  if (!verified) return NOT_FOUND();
   let answer: Response;
   try {
     answer = await route.target(env, url, request, ctx);
   } catch (error) {
-    logError('router-gated-failed', error, { route: stats ? 'stats' : 'admin' });
-    return refuse();
+    logError('router-gated-failed', error, { route: 'admin' });
+    return NOT_FOUND();
   }
   const clean = sanitize(answer);
   const headers = new Headers(clean.headers);
   headers.set('cache-control', 'no-store');
-  const response = new Response(clean.body, { status: clean.status, statusText: clean.statusText, headers });
-  return stats ? withSecurityHeaders(response, STATS_SECURITY_HEADERS) : response;
+  return new Response(clean.body, { status: clean.status, statusText: clean.statusText, headers });
 }
 
 export async function handleFetch(request: Request, env: Env, ctx: ExecutionContext, deps: RouterDeps = {}): Promise<Response> {

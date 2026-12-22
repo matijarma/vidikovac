@@ -1,7 +1,7 @@
 import {describe,expect,it} from 'vitest';
 import {NO_ALERTS,decideAlerts,mailError,markSent,sourceStates,type AlertSight,type AlertState} from '../../worker/city/alerts';
 const HOUR=3_600_000,DAY=24*HOUR,NOW=Date.parse('2026-12-22T12:00:00.000Z');
-const calm=(now=NOW,over:Partial<AlertSight>={}):AlertSight=>({now,hour:13,validUntil:now+10*DAY,unmatchedSince:false,liveAgeSeconds:10,sources:[{id:'dhmz-now',name:'DHMZ',live:true}],...over});
+const calm=(now=NOW,over:Partial<AlertSight>={}):AlertSight=>({now,hour:13,validUntil:now+10*DAY,unmatchedSince:false,liveAgeSeconds:10,sources:[{id:'dhmz-now',name:'DHMZ',live:true}],dayLimit:false,storage:null,...over});
 /** Looks every ten minutes; every mail goes out. */
 function watch(hours:number,see:(now:number)=>AlertSight,from:AlertState=NO_ALERTS){
   let state=from;const mails:{at:number;over:boolean;problem:string;subject:string}[]=[];
@@ -28,9 +28,21 @@ describe('alert emails',()=>{
   it('do not call the quiet of the night a fault, nor end one on what was not seen',()=>{
     expect(watch(4,now=>calm(now,{hour:2,liveAgeSeconds:9000})).mails).toEqual([]);
     const told:AlertState={...NO_ALERTS,since:{'live-data':NOW-5*HOUR,'source:dhmz-now':NOW-2*DAY},sent:{'live-data':NOW-HOUR,'source:dhmz-now':NOW-HOUR}};
-    const unseen=watch(3,now=>calm(now,{validUntil:null,unmatchedSince:null,liveAgeSeconds:null,sources:null}),told);
+    const unseen=watch(3,now=>calm(now,{validUntil:null,unmatchedSince:null,liveAgeSeconds:null,sources:null,dayLimit:null}),told);
     expect(unseen.mails).toEqual([]);expect(unseen.state).toEqual(told);
     expect(watch(1,calm,told).mails.map(m=>m.subject)).toEqual(['Riješeno: Položaji vozila opet stižu','Riješeno: Izvor „DHMZ” opet radi']);
+  });
+  it('say once that the free day is spent, when it comes back, and that it is over',()=>{
+    const {mails}=watch(6,now=>calm(now,{dayLimit:now<NOW+4*HOUR}));
+    expect(mails.map(m=>[m.problem,m.at,m.subject])).toEqual([['day-limit',0,'Potrošen je dnevni besplatni limit baze'],['day-limit',4,'Riješeno: Dnevni limit baze je obnovljen']]);
+    expect(decideAlerts(NO_ALERTS,calm(NOW,{dayLimit:true})).mails[0].text).toContain('Limit se sam obnavlja u 01:00.');
+  });
+  it('say what the storage guard removed, and ask for a person only when it could not help',()=>{
+    expect(decideAlerts(NO_ALERTS,calm(NOW,{storage:{bytes:7.9e9,removed:0}})).mails).toEqual([]);
+    const [cleaned]=decideAlerts(NO_ALERTS,calm(NOW,{storage:{bytes:7.5e9,removed:26}})).mails;
+    expect(cleaned.text).toContain('(26). Sada je zauzeto 7,5 GB. Ne trebaš ništa učiniti.');
+    const [full]=decideAlerts(NO_ALERTS,calm(NOW,{storage:{bytes:9.2e9,removed:3}})).mails;
+    expect(full.text).toContain('9,2 GB, a iznad 10 GB se naplaćuje');
   });
   it('never repeat an address when they say why one failed',()=>{
     expect(mailError(Object.assign(new Error('destination a+b@example.test is not verified'),{code:'E_RECIPIENT_NOT_ALLOWED'}))).toBe('E_RECIPIENT_NOT_ALLOWED: destination (adresa) is not verified');

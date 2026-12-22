@@ -1,7 +1,7 @@
 import {env,runInDurableObject} from 'cloudflare:test';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import type {Env} from '../../worker/env';
-import {CatalogueDO,catalogueStub,setAlertSeamForTest} from '../../worker/do/catalogue-do';
+import {ALERTS_OBJECT,CatalogueDO,catalogueStub,setAlertSeamForTest} from '../../worker/do/catalogue-do';
 import {setDeployedTransitReleaseForTest} from '../../worker/city/transit-release';
 import type {SourceState} from '../../worker/city/alerts';
 import type {TransitRelease} from '../../shared/transit-release';
@@ -16,7 +16,8 @@ const alerts=()=>runInDurableObject(catalogueStub(testEnv)!,async(o)=>(await (o 
 beforeEach(async()=>{
   now=START;to='a@example.test';broken=false;sources=[{id:'emsc',name:'potresi',live:true}];mails.length=0;readSources.mockClear();ending(START+14*DAY);
   setAlertSeamForTest({now:()=>now,get to(){return to;},live:async()=>({ageSeconds:9,trips:300}),sources:readSources,
-    send:async(mail)=>{if(broken)throw new Error('email down');mails.push(mail.subject);}});
+    storage:async()=>({bytes:1e9,removed:0}),send:async(mail)=>{if(broken)throw new Error('email down');mails.push(mail.subject);}});
+  await testEnv.RECORDINGS!.delete(ALERTS_OBJECT);
   await runInDurableObject(catalogueStub(testEnv)!,async(_,state)=>{await state.storage.deleteAll();});
 });
 afterEach(async()=>{
@@ -49,5 +50,26 @@ describe('alert emails from CatalogueDO',()=>{
     await look();expect(mails).toEqual([]);expect(await alerts()).toMatchObject({failure:{at:now,error:'email down'}});
     broken=false;await look();expect(await alerts()).toMatchObject({lastSentAt:now,failure:null});await look();
     expect(mails).toEqual(['Vozni red ističe za 2 dana']);
+  });
+  it('writes on the day the databases are refused, and only once',async()=>{
+    vi.spyOn(console,'error').mockImplementation(()=>undefined);
+    await look();mails.length=0;
+    await runInDurableObject(catalogueStub(testEnv)!,async(o,state)=>{
+      const refused=()=>{throw new Error('Exceeded allowed rows read in Durable Objects free tier.');};
+      const spies=[vi.spyOn(state.storage.sql,'exec').mockImplementation(refused),vi.spyOn(state.storage,'get').mockImplementation(async()=>refused()),vi.spyOn(state.storage,'put').mockImplementation(async()=>refused())];
+      const catalogue=o as unknown as CatalogueDO;
+      await catalogue.ensureRunning();await catalogue.ensureRunning();
+      expect(mails).toEqual(['Potrošen je dnevni besplatni limit baze']);
+      spies.forEach((spy)=>spy.mockRestore());
+      await catalogue.ensureRunning();
+      expect(mails).toEqual(['Potrošen je dnevni besplatni limit baze','Riješeno: Dnevni limit baze je obnovljen']);
+    });
+  });
+  it('takes over what it had said before its memory moved to R2',async()=>{
+    await look();mails.length=0;
+    const said=JSON.parse(await (await testEnv.RECORDINGS!.get(ALERTS_OBJECT))!.text());
+    await testEnv.RECORDINGS!.delete(ALERTS_OBJECT);
+    await runInDurableObject(catalogueStub(testEnv)!,async(_,state)=>{await state.storage.put('alerts',said);});
+    await look();expect(mails).toEqual([]);
   });
 });

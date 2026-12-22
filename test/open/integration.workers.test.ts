@@ -54,11 +54,11 @@ describe('Area D through the Worker', () => {
     await expect(response.json()).resolves.toEqual({ error: 'not-found' });
   });
 
-  it('GET /stats without Access is the uniform 404 with the stats set', async () => {
-    for (const path of ['/stats', '/stats/data.json', '/stats/export.csv', '/stats/grad.csv', '/stats/x']) {
-      const response = await SELF.fetch(`https://zagreb.aningfilm.hr${path}`);
-      expect(response.status, path).toBe(404);
-      await expect(response.json()).resolves.toEqual({ error: 'not-found' });
+  it('GET /stats leads to the public page with the stats set', async () => {
+    for (const path of ['/stats', '/stats/data.json', '/stats/x']) {
+      const response = await SELF.fetch(`https://zagreb.aningfilm.hr${path}`, { redirect: 'manual' });
+      expect(response.status, path).toBe(302);
+      expect(response.headers.get('location')).toBe('/statistika/');
       for (const [k, v] of Object.entries(STATS_SECURITY_HEADERS)) expect(response.headers.get(k), `${path} ${k}`).toBe(v);
     }
   });
