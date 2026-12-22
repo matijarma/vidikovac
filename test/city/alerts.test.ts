@@ -55,7 +55,7 @@ describe('alert emails',()=>{
   });
   it('tell a part that fails from a whole source that does, and a slow one from both',()=>{
     const at=(hours:number)=>new Date(NOW-hours*HOUR).toISOString(),live={status:'live'},down={status:'down'};
-    expect(sourceStates('emsc',{status:'live',fetchedAt:at(0)},NOW)).toEqual([{id:'emsc',name:'potresi (EMSC)',live:true}]);
+    expect(sourceStates('emsc',{status:'live',fetchedAt:at(0)},NOW)).toEqual([{id:'emsc',name:'potresi (EMSC)',live:true,at:expect.any(String)}]);
     expect(sourceStates('dogadanja',{status:'stale',fetchedAt:at(0),sources:{zet:live,skupstina:down}},NOW).map(s=>[s.id,s.live])).toEqual([['dogadanja',true],['dogadanja/zet',true],['dogadanja/skupstina',false]]);
     expect(sourceStates('dogadanja',{status:'stale',fetchedAt:at(5),sources:{zet:{status:'stale'},skupstina:down}},NOW).map(s=>[s.id,s.live])).toEqual([['dogadanja',false]]);
     expect(sourceStates('emsc',{status:'stale',stale:true,fetchedAt:at(1)},NOW)).toEqual([]);
