@@ -150,7 +150,7 @@ export function foldPage(all: readonly StoredDay[], ever: readonly DayTotals[], 
   const rhythm: PageFacts['rhythm'] = {};
   for (const kind of ['workday', 'saturday', 'sunday'] as const) {
     const these = whole.filter((d) => dayKind(d.day) === kind);
-    if (these.length) rhythm[kind] = zeros(24).map((_, h) => Math.round(sum(these.map((d) => d.hours.seen[h])) / these.length));
+    if (enough && these.length) rhythm[kind] = zeros(24).map((_, h) => Math.round(sum(these.map((d) => d.hours.seen[h])) / these.length));
   }
 
   const graded = whole.filter((d) => d.accuracy?.length), engines = whole.flatMap((d) => (d.engine ? [d.engine] : []));

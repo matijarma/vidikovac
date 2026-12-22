@@ -3,176 +3,51 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Statistika prijevoza · Kaj ima?</title>
-<meta name="description" content="Koliko se u Zagrebu čeka tramvaj na odabranom stajalištu: procjena iz GPS podataka o vozilima, s granicama, pokrivenošću i razlozima kad podataka nema dovoljno. Sljedeći polasci, zadržavanje na stajalištima i čekanje na križanjima.">
+<title>Statistika · Kaj ima?</title>
+<meta name="description" content="Što tjedni praćenja zagrebačkih tramvaja pokazuju: koliko žure ili kasne, na kojim križanjima stoje, kad ih je najviše, te kako aplikacija od GPS signala dolazi do karte uživo.">
 <meta name="color-scheme" content="light dark">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/src/ui/tokens.css">
 <link rel="stylesheet" href="/src/ui/base.css">
 <script type="module" src="/src/entries/theme-init.ts"></script>
 </head>
-<body class="sv-body">
+<body class="gs-body">
 <a class="skip-link" href="#sadrzaj">Prijeđi na sadržaj</a>
-<header class="sv-top" data-st-chrome>
-  <div class="sv-bound sv-top-row">
-    <a class="sv-brand" href="/">Kaj ima<span class="mark">?</span></a>
-    <span class="sv-top-name">Statistika</span>
-  </div>
+<header class="gs-top gs-bound">
+  <a class="gs-brand" href="/">Kaj ima<span class="mark">?</span></a>
+  <button type="button" class="btn-ghost gs-lang" data-gs="lang" lang="en">English</button>
 </header>
 
-<main id="sadrzaj" class="sv-main">
-  <section id="ukratko" class="sv-intro sv-bound" aria-labelledby="sv-h1">
-    <p class="sv-eyebrow">Javna statistika prijevoza</p>
-    <h1 id="sv-h1">Koliko se čeka na stajalištu?</h1>
-    <p class="sv-selection" data-sv="selection">Učitavam popis stajališta…</p>
-    <p class="sv-adjusted" data-sv="adjusted" hidden></p>
-    <div class="sv-intro-row">
-      <nav class="sv-views" aria-label="Prikaz" data-sv="views">
-        <a href="?prikaz=razdoblje" data-view="razdoblje" aria-current="true">Izmjereno razdoblje</a>
-        <a href="?prikaz=sada" data-view="sada">Sada</a>
-      </nav>
-      <a class="sv-change" href="#izbor">Promijeni stajalište ili razdoblje</a>
+<main id="sadrzaj">
+  <section id="sada" class="gs-hero gs-bound" aria-labelledby="sada-h">
+    <div class="gs-hero-text">
+      <h1 id="sada-h" data-gs="h">Zagreb se upravo vozi</h1>
+      <div data-gs="counts"></div>
+      <p class="gs-lead" data-gs="lead">Kaj ima? svakih deset sekundi čita gdje su ZET-ova vozila i crta ih na karti. Ovdje je što se iz njih vidi.</p>
+      <p><button type="button" class="btn-ghost" data-gs="again" hidden>Pokušaj ponovno</button></p>
+      <noscript><p class="gs-lead">Stranica za brojke treba JavaScript. Podaci su i u datoteci <a href="/api/statistika">/api/statistika</a>.</p></noscript>
+      <nav class="gs-nav" data-gs="nav" aria-label="Na ovoj stranici"></nav>
     </div>
   </section>
 
-  <div class="sv-layout sv-bound">
-    <search class="sv-search">
-      <details class="sv-filters" data-sv="filters">
-        <summary class="sv-summary">
-          <span class="sv-summary-text"><span class="sv-summary-label" data-sv="summary-label" hidden>Odabrano</span> <span class="sv-summary-choice" data-sv="summary">Stajalište i razdoblje</span></span>
-          <span class="sv-summary-action">Promijeni</span>
-        </summary>
-        <form id="izbor" class="sv-form" data-sv="form" method="get" action="/statistika/" aria-labelledby="izbor-h">
-          <h2 id="izbor-h" class="sv-form-title">Odaberi stajalište i razdoblje</h2>
-          <input type="hidden" name="prikaz" value="razdoblje">
-          <fieldset class="sv-fieldset">
-            <legend>Stajalište i linija</legend>
-            <div class="sv-mode" data-sv="mode" hidden><input type="hidden" name="mode" value="tram"></div>
-            <div class="sv-field">
-              <label for="sv-platform">Stajalište</label>
-              <select id="sv-platform" name="platform" aria-describedby="sv-platform-hint"></select>
-              <p class="sv-hint" id="sv-platform-hint">Svaki peron je zaseban izbor; uz ime piše u kojem smjeru vozila s njega idu.</p>
-            </div>
-            <div class="sv-field">
-              <label for="sv-route">Linija</label>
-              <select id="sv-route" name="route"></select>
-            </div>
-            <div class="sv-field">
-              <label for="sv-direction">Smjer</label>
-              <select id="sv-direction" name="direction"></select>
-            </div>
-            <div class="sv-field" data-sv="proxy-field" hidden>
-              <label for="sv-proxy">Što se mjeri</label>
-              <select id="sv-proxy" name="proxy" aria-describedby="sv-proxy-hint"></select>
-              <p class="sv-hint" id="sv-proxy-hint">Ovdje linija i kreće i prolazi, pa se polazak i dolazak mjere zasebno.</p>
-            </div>
-          </fieldset>
-          <fieldset class="sv-fieldset" data-sv="when">
-            <legend>Razdoblje</legend>
-            <fieldset class="sv-radios">
-              <legend>Zadnjih završenih dana</legend>
-              <label class="sv-radio"><input type="radio" name="days" value="7">7 dana</label>
-              <label class="sv-radio"><input type="radio" name="days" value="14">14 dana</label>
-              <label class="sv-radio"><input type="radio" name="days" value="30">30 dana</label>
-              <label class="sv-radio"><input type="radio" name="days" value="90" checked>90 dana</label>
-            </fieldset>
-            <fieldset class="sv-radios">
-              <legend>Dani u tjednu</legend>
-              <label class="sv-radio"><input type="radio" name="day" value="all" checked>Svi dani</label>
-              <label class="sv-radio"><input type="radio" name="day" value="weekday">Radni dani</label>
-              <label class="sv-radio"><input type="radio" name="day" value="weekend">Vikend</label>
-            </fieldset>
-            <div class="sv-field">
-              <label for="sv-band">Doba dana</label>
-              <select id="sv-band" name="band">
-                <option value="day" selected>Dnevno (06–22&nbsp;h)</option>
-                <option value="all">Cijeli dan (00–24&nbsp;h)</option>
-                <option value="morning">Jutro (06–10&nbsp;h)</option>
-                <option value="midday">Sredina dana (10–15&nbsp;h)</option>
-                <option value="afternoon">Poslijepodne (15–19&nbsp;h)</option>
-                <option value="evening">Večer (19–22&nbsp;h)</option>
-                <option value="night">Noć (22–06&nbsp;h)</option>
-              </select>
-            </div>
-            <div class="sv-field">
-              <label for="sv-crossing">Križanje za raspodjelu čekanja</label>
-              <select id="sv-crossing" name="crossing"><option value="" selected>Sva križanja</option></select>
-            </div>
-          </fieldset>
-          <button class="btn btn-primary sv-submit" type="submit">Prikaži</button>
-        </form>
-      </details>
-    </search>
+  <section id="tocnost" class="gs-part gs-bound" aria-labelledby="tocnost-h" hidden></section>
+  <section id="krizanja" class="gs-part gs-bound" aria-labelledby="krizanja-h" hidden></section>
+  <section id="ritam" class="gs-part gs-bound" aria-labelledby="ritam-h" hidden></section>
+  <section id="linije" class="gs-part gs-bound" aria-labelledby="linije-h" hidden></section>
+  <section id="stajalista" class="gs-part gs-bound" aria-labelledby="stajalista-h" hidden></section>
 
-    <section class="sv-answer" data-sv="answer" aria-labelledby="sv-answer-h" aria-busy="true">
-      <h2 id="sv-answer-h" class="sv-answer-title" tabindex="-1">Prosječno čekanje u izmjerenom razdoblju</h2>
-      <span class="skeleton sv-skeleton-figure"></span>
-      <noscript><p class="state">Rezultati trebaju JavaScript. Isti podaci dostupni su kao JSON: <a href="/api/statistika/v2/catalogue">popis stajališta</a> i <a href="/api/statistika/v2">izvještaj</a>. Opis načina mjerenja nalazi se ispod.</p></noscript>
-    </section>
+  <div id="kako" class="gs-how">
+    <p class="gs-how-name gs-bound" data-gs="how">Kako to radi</p>
+    <section id="signal" class="gs-part gs-bound" aria-labelledby="signal-h" hidden></section>
+    <section id="pogreska" class="gs-part gs-bound" aria-labelledby="pogreska-h" hidden></section>
+    <section id="sam" class="gs-part gs-bound" aria-labelledby="sam-h" hidden></section>
+    <section id="podaci" class="gs-part gs-bound" aria-labelledby="podaci-h" hidden></section>
   </div>
-
-  <section id="detalji" class="sv-details sv-bound" aria-labelledby="detalji-h" hidden>
-    <span id="tramvaji" class="sv-anchor"></span>
-    <h2 id="detalji-h">Pojedinosti izvještaja</h2>
-    <div class="sv-details-body" data-sv="details"></div>
-  </section>
-
-  <section id="kako-mjerimo" class="sv-section" aria-labelledby="kako-mjerimo-h">
-    <div class="sv-bound sv-prose">
-      <p class="sv-eyebrow">Metoda</p>
-      <h2 id="kako-mjerimo-h">Kako mjerimo</h2>
-      <h3>Čekanje putnika je izračun, ne brojanje</h3>
-      <p>Iz ZET-ovih javnih podataka o položaju vozila utvrđujemo kada je vozilo prošlo stajalište, svaki put s najranijim i najkasnijim mogućim trenutkom. Zatim računamo koliko bi u prosjeku čekao putnik koji na stajalište dođe u slučajnom trenutku, jednako vjerojatno u bilo kojoj minuti odabranih sati. To je procjena za zamišljenog putnika, a ne opažanje stvarnih ljudi: ne znamo kad su se otvorila vrata, je li vozilo stalo ni je li u njemu bilo mjesta.</p>
-      <h3>Zašto raspon, a ne jedan broj</h3>
-      <p>Svaki je prolazak poznat samo između dvaju trenutaka, a za neke sate podataka nema. Zato objavljujemo donju i gornju granicu prosjeka. Sate bez podataka ne izbacujemo: ostaju u izračunu i šire raspon. Zasebno, s vlastitom oznakom, prikazujemo i samo onaj dio vremena koji je bio potpuno praćen.</p>
-      <h3>Kad objavljujemo procjenu</h3>
-      <p>Procjena se objavljuje tek kad ima najmanje 30 provjerenih razmaka između vozila u najmanje 3 dana, kad svježe i povezane podatke ima najmanje 95&nbsp;% promatranog vremena i kad za najmanje 90&nbsp;% planiranih polazaka znamo jesu li prošli. Dok toga nema, stranica piše što nedostaje.</p>
-      <h3>Vozila i križanja</h3>
-      <p>Zadržavanje vozila na stajalištu, stajanje na okretištu i čekanje na križanju mjere se odvojeno od čekanja putnika i međusobno se ne zbrajaju. Križanje se broji jednom po prolasku, po fizičkom križanju i prilazu. Mjerenja nastala različitim metodama prikazuju se odvojeno i nikad se ne spajaju u jedan prosjek.</p>
-      <h3>Koje razdoblje</h3>
-      <p>Izvještaj obuhvaća samo završene dane po zagrebačkom vremenu. Vrijedi za odabrane dane i doba dana; ne govori kako je obično tijekom cijele godine. Blok „Danas do sada” pokazuje što smo zabilježili danas, do zadnje minute: to su privremeni brojevi bez procjene čekanja, a u izvještaj ulaze tek kad dan završi.</p>
-      <h3>Sada</h3>
-      <p>Odbrojavanje do dolaska prikazujemo samo za procjene koje su prošle provjeru točnosti i još vrijede. Sve ostalo je vozni red, s vremenom na satu i bez odbrojavanja. Procjena kojoj je istekla valjanost nikad se ne prikazuje kao trenutačna.</p>
-    </div>
-  </section>
-
-  <section id="koristenje" class="sv-section" aria-labelledby="koristenje-h">
-    <span id="kako-brojimo" class="sv-anchor"></span><span id="za-grad" class="sv-anchor"></span>
-    <div class="sv-bound sv-prose">
-      <p class="sv-eyebrow">Korištenje</p>
-      <h2 id="koristenje-h">Korištenje usluge</h2>
-      <p>Brojimo događaje, a ne ljude. Zapis ima dan, sat, vrstu događaja, dvije opisne oznake i broj. Nema kolačića ni oznake posjetitelja, a stajalište, linija i filtri koje ovdje odabereš ne bilježe se nigdje.</p>
-      <h3>Pravilo praga: nijedan broj manji od 10</h3>
-      <p>Prije objave svaka ćelija mora imati najmanje 10, a svaki broj zaokružuje se na 5. Mjerenja vozila ne dotiču nijednu osobu, pa su prikazana točno. Što se broji i koliko dugo čuva, piše na stranici <a href="/privatnost/#tocka-4">Privatnost</a>.</p>
-      <div class="sv-usage" data-sv="usage"></div>
-      <noscript><p class="state">Otvaranja stranica dostupna su kao <a href="/api/statistika/v2/usage">JSON</a>.</p></noscript>
-    </div>
-  </section>
-
-  <section id="provjeri" class="sv-section" aria-labelledby="provjeri-h">
-    <span id="otvoreno" class="sv-anchor"></span><span id="izvori" class="sv-anchor"></span>
-    <div class="sv-bound sv-prose">
-      <p class="sv-eyebrow">Provjeri</p>
-      <h2 id="provjeri-h">Ne moraš nam vjerovati na riječ</h2>
-      <ul class="sv-open">
-        <li><a class="sv-link" href="/api/statistika/v2" data-sv-json="report"><span>Ovaj izvještaj kao JSON</span><span aria-hidden="true">↗</span></a></li>
-        <li><a class="sv-link" href="/api/statistika/v2/catalogue"><span>Popis stajališta i križanja kao JSON</span><span aria-hidden="true">↗</span></a></li>
-        <li><a class="sv-link" href="/api/city/arrivals" data-sv-json="arrivals"><span>Sljedeći polasci kao JSON</span><span aria-hidden="true">↗</span></a></li>
-        <li><a class="sv-link" href="/api/statistika"><span>Brojila sustava i modela tramvaja kao JSON</span><span aria-hidden="true">↗</span></a></li>
-        <li><a class="sv-link" href="/api/statistika/v2/usage"><span>Otvaranja stranica kao JSON</span><span aria-hidden="true">↗</span></a></li>
-        <li><a class="sv-link" href="https://github.com/matijarma/vidikovac/blob/main/shared/passenger-wait.ts" rel="noopener noreferrer" target="_blank"><span>Izračun čekanja putnika u kodu</span><span aria-hidden="true">↗</span></a></li>
-        <li><a class="sv-link" href="https://github.com/matijarma/vidikovac/blob/main/shared/statistika-v2.ts" rel="noopener noreferrer" target="_blank"><span>Oblik izvještaja u kodu</span><span aria-hidden="true">↗</span></a></li>
-        <li><a class="sv-link" href="https://github.com/matijarma/vidikovac/blob/main/worker/stats/export.ts" rel="noopener noreferrer" target="_blank"><span>Pravilo praga u kodu</span><span aria-hidden="true">↗</span></a></li>
-        <li><a class="sv-link" href="/izvori/"><span>Izvori i licence</span><span aria-hidden="true">↗</span></a></li>
-      </ul>
-      <p class="sv-note">Izvedeno iz ZET-ova javnog feeda vozila u stvarnom vremenu i ZET-ova voznog reda. Izvori i uvjeti uporabe navedeni su na stranici <a href="/izvori/">Izvori</a>.</p>
-    </div>
-  </section>
-  <div class="visually-hidden" role="status" aria-live="polite" data-sv="announce"></div>
 </main>
 
-<footer class="sv-foot" data-st-chrome>
-  <div class="sv-bound">
+<footer class="gs-foot gs-bound">
+  <a class="gs-open" href="/" data-gs="open">Otvori aplikaciju</a>
+  <div lang="hr">
     <nav class="page-nav" aria-label="Stranice"><a href="/">Aplikacija</a> <a href="/o-aplikaciji/">O aplikaciji</a> <a href="/statistika/" aria-current="page">Statistika</a> <a href="/izvori/">Izvori</a> <a href="/open/">Otvoreni podaci</a> <a href="/privatnost/">Privatnost</a> <a href="/pristupacnost/">Pristupačnost</a></nav>
   </div>
 </footer>

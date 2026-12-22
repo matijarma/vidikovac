@@ -1,17 +1,13 @@
-// /statistika/: the public transit report (v2). The page's prose and its form
-// are static HTML; app/src/statistika/v2-page.ts reads the catalogue, the
-// selected report or the next departures, and draws them. State lives in the
-// address (prikaz, days, day, band, mode, platform, route, direction, proxy,
-// crossing), so a link shows exactly what its sender saw. ?ugradeno=1 is the
-// framed view /prijava/ opens in a dialog: no page chrome, and every link that
-// would leave the page opens a new tab instead of navigating the frame.
+// /statistika/ (app/src/statistika/page.ts). ?ugradeno=1 is the framed view /prijava/ opens in a dialog: no page
+// chrome, and every link that would leave the page opens a new tab instead of navigating the frame.
+import { bootLocale, catalogueLocale, storeLocale } from '../i18n/create-default-i18n';
+import { engage } from '../engagement-hooks';
+import { startPage } from '../statistika/page';
 import { detectLagano, markLagano } from '../ui/lagano';
 import { createThemeController } from '../ui/theme';
-import { startStatistikaPage } from '../statistika/v2-page';
-import { engage } from '../engagement-hooks';
-import '../ui/page.css';
+import '../ui/signage.css';
 import '../ui/print.css';
-import '../ui/statistika-v2.css';
+import '../ui/statistika-page.css';
 
 function safeLocalStorage(): Storage | undefined {
   try { return window.localStorage; } catch { return undefined; }
@@ -22,27 +18,28 @@ const lightweight = detectLagano({
   storage: safeLocalStorage(),
   navigator: { deviceMemory: (navigator as Navigator & { deviceMemory?: number }).deviceMemory },
   matchMedia: (query) => globalThis.matchMedia(query),
-  // No map library here: the only drawing is HTML, so no GPU probe.
-  canWebgl: () => true,
+  canWebgl: () => true, // nothing here draws with it
 });
 markLagano(document.documentElement, lightweight);
 createThemeController();
 if (!lightweight) void import('../ui/fonts.css');
 
-const embedded = new URLSearchParams(location.search).get('ugradeno') === '1';
-if (embedded) {
+if (new URLSearchParams(location.search).get('ugradeno') === '1') {
   document.documentElement.dataset.embed = '1';
-  for (const a of document.querySelectorAll<HTMLAnchorElement>('a[href]')) {
-    const href = a.getAttribute('href') ?? '';
-    if (href.startsWith('#') || href.startsWith('?')) continue;
-    a.target = '_blank';
-    a.rel = 'noopener noreferrer';
-  }
+  document.addEventListener('click', (event) => {
+    const link = (event.target as Element).closest<HTMLAnchorElement>('a[href]');
+    if (!link || link.getAttribute('href')!.startsWith('#')) return;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+  }, true);
 }
 
-// The optional once-per-document anonymous count (app/src/engagement.ts):
-// surface 'statistika' only, no selected stop, line or filter is ever counted;
-// ?ugradeno=1 and a framed copy exclude themselves inside the module.
+// The anonymous, once-per-document count of openings (app/src/engagement.ts): never what was looked at on the page.
 engage({ surface: 'statistika' });
 
-startStatistikaPage();
+startPage(document.querySelector<HTMLElement>('main')!, {
+  lightweight,
+  reducedMotion: globalThis.matchMedia('(prefers-reduced-motion: reduce)').matches,
+  lang: catalogueLocale(bootLocale()),
+  onLang: (lang) => storeLocale(lang),
+});
