@@ -21,7 +21,7 @@ export interface More {
   self: { nav: string; h: string; p: string; checks: string; at(time: string): string; live(f: Format, s: number): string; trips(f: Format, total: number, unknown: number): string; until(day: string): string; sources(live: number, all: number): string; db: string; dbFull: string; stored(used: string, free: string): string; storedName: string; fine: string; problems(n: number): string; renewals: string; renewalNote: string; version(v: string): string; days: string };
   visits: { nav: string; h(f: Format, n: number): string; none(since: string): string; p(since: string): string; before(from: string, to: string, n: string): string; days: string; hours: string; pages: string; opened: string; used: string; names: Record<string, string>; counted: string };
   traffic: { nav: string; h(f: Format, n: number, days: number): string; p: string; days: string; countries: string; others: string; requests: string; visits: string; bytes: string; cpu(f: Format, usual: number, slow: number): string; day: string };
-  limits: { nav: string; h(share: string): string; p: string; names: Record<string, string>; of(used: string, free: string): string; trend: string; day: string };
+  limits: { cost: string; stored: string; nav: string; h(share: string): string; p: string; names: Record<string, string>; of(used: string, free: string): string; trend: string; day: string };
   code: { nav: string; h(f: Format, commits: number, since: string): string; hShort: string; p: string; weeks: string; week(day: string): string; changes: string; lines: string; parts: Record<string, string>; files(f: Format, n: number): string; tests(share: string): string };
 }
 
@@ -109,7 +109,7 @@ const hr: More = {
     days: 'Zahtjevi po danu', countries: 'Odakle stižu', others: 'Ostale zemlje', requests: 'zahtjeva', visits: 'dolazaka na stranicu', bytes: 'poslano podataka', cpu: (f, usual, slow) => `Za jedan zahtjev poslužitelju obično treba ${f.n(usual)} ms rada, a najsporijem od sto ${f.n(slow)} ms.`, day: 'Dan',
   },
   limits: {
-    nav: 'Besplatne granice', h: (share) => `Prosječan dan potroši do ${share} granice`, p: 'Besplatni plan svakoj vrsti rada daje dnevnu granicu. Ovdje je prosječan dan i dan kad se koristilo najviše.',
+    cost: 'mjesečni trošak poslužitelja i pohrane', stored: 'zauzeto od 10 GB pohrane', nav: 'Trošak i granice', h: (share) => `Prosječan dan potroši do ${share} granice`, p: 'Besplatni plan svakoj vrsti rada daje dnevnu granicu. Ovdje je prosječan dan i dan kad se koristilo najviše.',
     names: { workerRequests: 'Zahtjevi poslužitelju', doRequests: 'Pozivi objekata', doGbSeconds: 'Rad u memoriji, GB-s', rowsRead: 'Pročitani redci baze', rowsWritten: 'Zapisani redci baze', r2Writes: 'Zapisi u pohranu', r2Reads: 'Čitanja iz pohrane' },
     of: (used, free) => `${used} od ${free}`, trend: 'Pročitani redci baze, dan po dan', day: 'Dan',
   },
@@ -202,7 +202,7 @@ const en: More = {
     days: 'Requests by day', countries: 'Where they come from', others: 'Other countries', requests: 'requests', visits: 'arrivals at a page', bytes: 'of data sent', cpu: (f, usual, slow) => `One request usually takes the server ${f.n(usual)} ms of work, and the slowest in a hundred ${f.n(slow)} ms.`, day: 'Day',
   },
   limits: {
-    nav: 'Free limits', h: (share) => `An average day uses up to ${share} of a limit`, p: 'The free plan gives every kind of work a daily limit. Here is an average day, and the day that used the most.',
+    cost: 'monthly cost of servers and storage', stored: 'used of 10 GB of storage', nav: 'Cost and limits', h: (share) => `An average day uses up to ${share} of a limit`, p: 'The free plan gives every kind of work a daily limit. Here is an average day, and the day that used the most.',
     names: { workerRequests: 'Requests to the server', doRequests: 'Calls to objects', doGbSeconds: 'Work in memory, GB-s', rowsRead: 'Database rows read', rowsWritten: 'Database rows written', r2Writes: 'Writes to storage', r2Reads: 'Reads from storage' },
     of: (used, free) => `${used} of ${free}`, trend: 'Database rows read, day by day', day: 'Day',
   },

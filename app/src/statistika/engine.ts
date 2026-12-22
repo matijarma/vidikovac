@@ -133,12 +133,13 @@ const DAILY: Record<keyof UsageFacts['used'], number> = { workerRequests: FREE_L
   r2Writes: FREE_LIMITS.r2ClassAPerMonth / 30, r2Reads: FREE_LIMITS.r2ClassBPerMonth / 30 };
 export const limits: Part = {
   id: 'granice', nav: ({ m }) => m.limits.nav,
-  draw({ app }, { m, w, f }) {
+  draw({ app, now }, { m, w, f }) {
     const used = app?.traffic?.used ?? [], known = used.filter((u) => u !== null), t = m.limits;
     if (!app || !known.length) return null;
     const rows = (Object.keys(DAILY) as (keyof UsageFacts['used'])[]).map((id) => ({ id, usual: mean(known.map((u) => u[id])) / DAILY[id], most: Math.max(...known.map((u) => u[id])) / DAILY[id], amount: Math.round(mean(known.map((u) => u[id]))) })).sort((a, b) => b.usual - a.usual);
     const from = used.findIndex((u) => u !== null), shown = app.days.slice(from), read = used.slice(from).map((u) => u?.rowsRead ?? null), high = rows[0].usual;
-    return [heading('granice', t.h(f.percent(Math.max(0.01, high)))), paragraph(t.p),
+    const stored = now?.checks?.stored;
+    return [heading('granice', t.h(f.percent(Math.max(0.01, high)))), paragraph(t.p), facts([['0 €', t.cost], ...(stored ? [[`${f.n(Math.round(stored / GB * 10) / 10)} GB`, t.stored] as [string, string]] : [])]),
       h('div', { class: 'gs-pair' },
         h('ul', { class: 'gs-rows' }, ...rows.map((r) => h('li', null, h('span', { class: 'gs-row-name' }, t.names[r.id]), h('span', { class: 'gs-row-value' }, t.of(f.n(r.amount), f.n(Math.round(DAILY[r.id])))), range({ low: 0, high: Math.max(0.004, r.usual), dot: r.most }, 0, 1, true)))),
         figure(t.trend, columns({ label: t.trend, height: 190, min: 0, max: FREE_LIMITS.rowsRead, lines: [[FREE_LIMITS.rowsRead, f.n(FREE_LIMITS.rowsRead)]], ticks: dayTicks(shown, f), columns: shown.map((day, i) => ({ label: day, value: read[i], tone: (read[i] ?? 0) >= FREE_LIMITS.rowsRead * 0.8 ? 'late' : 'early', readout: [f.n(read[i] ?? 0), f.day(day)] })) }),
