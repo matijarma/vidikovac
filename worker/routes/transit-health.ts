@@ -22,8 +22,7 @@
 //
 // Unknown is not wrong. A check that could not observe what it checks (a
 // transient R2, ASSETS or RPC failure) is `{ok: false, unknown: true}` and is
-// named in the top-level `unknown` list; the runner keeps such an activation
-// pending and never reverts on it. Only what was observed and found wrong (a
+// named in the top-level `unknown` list. Only what was observed and found wrong (a
 // shard missing or corrupt in the store, another release served, an
 // unreadable manifest) is a plain `{ok: false}`.
 import { CITY_PREFIX, readManifest } from '../city/catalogue';

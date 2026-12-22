@@ -24,18 +24,19 @@ Passing a limit makes further operations of that kind fail until 00:00 UTC. R2 i
 
 ## The ceilings
 
-`DAILY_CEILING` gives each Durable Object class its daily share with nobody watching. `FeedDO` and `CityDO` work only when someone asks, so their baseline is 0.
+`DAILY_CEILING` gives each Durable Object class its daily share with nobody watching. `CityDO` works only when someone asks, so its baseline is 0.
 
 | Class | DO requests | Rows written | Rows read | GB-s | R2 class A | R2 class B |
 |---|---:|---:|---:|---:|---:|---:|
-| `TwinDO` | 8,800 | 9,500 | 2,000 | 2,500 | 1,500 | 10 |
+| `TwinDO` | 9,000 | 9,500 | 2,000 | 2,500 | 1,500 | 10 |
 | `HistoryDO` (all months) | 350 | 13,000 | 30,000 | 60 | 5 | 5 |
 | `MetricsDO` | 80 | 2,500 | 3,000 | 5 | 0 | 0 |
-| `CatalogueDO` | 60 | 150 | 200 | 20 | 200 | 100 |
+| `CatalogueDO` | 250 | 600 | 3,000 | 150 | 200 | 1,500 |
+| `FeedDO` (alerts on) | 60 | 800 | 1,500 | 200 | 60 | 60 |
 
 Where the big ones come from:
 - **Twin, rows written:** one `setAlarm` per 10-second tick is 8,640 rows a day; the hourly flush of counters, learned partitions and forecast rollups adds the rest.
-- **Twin, R2 class A:** a recording batch and a checkpoint every 2 minutes is 1,440 puts; the transit runner's 4 runs a day add 2 checkpoint puts each.
+- **Twin, R2 class A:** a recording batch and a checkpoint every 2 minutes is 1,440 puts.
 - **History, requests:** 96 deliveries, about 100 alarms, and the cron's hourly poke of the last 4 months (96).
 - **History, rows:** finalising waits, the nightly rollup, export and default report, and the prune at the retention edges.
 
@@ -113,6 +114,6 @@ The sealed day 2026-12-03 (feed 000398), replayed on 6 December 2026 with `scrip
 | **Account** | **9,168 (9.2%)** | **10,901 (11%)** | **5,564 (0.1%)** | **1,458 (4.4%)** | **36 (0.0%)** |
 
 - The twin's requests are its 8,640 alarms and the cron's 144 pokes; its rows written are 8,641 `setAlarm` and 486 SQL rows.
-- The twin's class A does not include the transit runner's checkpoints (4 runs, 2 puts each).
+- Measured before the timetable keeper: it adds 120 cron pokes of `CatalogueDO` a day (144 instead of 24), each one health request to the twin and three or four R2 reads, and with alerts on, 24 requests to `FeedDO`.
 - Hours 06 to 12 Zagreb alone use the same shares.
 - GB-s cannot be measured locally: the replay's wall-time proxy is 185 GB-s a day, while the old production twin, polling ZET every 10 seconds, was active about 51,700 seconds a day (6,600 GB-s). Read GB-s from the live meter.

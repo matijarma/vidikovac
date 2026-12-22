@@ -7,12 +7,12 @@ private/recovery/snapshots/5f0c1d2e-3a4b-4c5d-8e6f-7a8b9c0d1e2f/twin/manifest.js
 private/recovery/snapshots/5f0c1d2e-3a4b-4c5d-8e6f-7a8b9c0d1e2f/twin/chunks/0.bin
 ```
 
-`test/scripts/export-learned-state.test.ts` turns it into the import blob of `POST /api/admin/twin/import` with `scripts/export-learned-state.mjs --dir test/fixtures/recovery-snapshot-p3`.
+`test/twin/twin-admin.workers.test.ts` turns it into the import blob of `POST /api/admin/twin/import`.
 
 | | |
 |---|---|
 | snapshot id | `5f0c1d2e-3a4b-4c5d-8e6f-7a8b9c0d1e2f` |
-| manifest SHA-256 (the runner's receipt) | `2e30c7b29dd43e8ce67bb2c6034d8507049fe1f6e09247f422b1505c2367f1be` |
+| manifest SHA-256 | `2e30c7b29dd43e8ce67bb2c6034d8507049fe1f6e09247f422b1505c2367f1be` |
 | rows | `meta` 4 (graph `7ad4834435980e22`), `edge_time` 6, `stop_dwell` 4, `node_wait` 3, `stop_dwell_recent` 3, `forecast_daily` 3, `transit_observation_meta` 1; every other profile-3 table empty |
 | chunks | 1 |
 

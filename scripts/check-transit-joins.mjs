@@ -2,7 +2,8 @@
 // Read-only activation gate: the candidate index must join recent source
 // observations. It never treats an old successful build as evidence of a join.
 //
-// Exit codes (the evidence-gate convention scripts/transit-maintenance.py reads):
+// Run by hand over the recordings of the last days; the build on Cloudflare (scripts/ci-release.mjs) uses its
+// `gradeFrame` on the live feed instead. Exit codes:
 //   0 pass                    enough current evidence, and it joins
 //   1 join-regression         enough current evidence, and it does not join; or
 //     candidate-inconsistent  the candidate's own files disagree (index hash, feed)
@@ -15,8 +16,7 @@
 // The recordings are read with --cf <bin>, else KAJIMA_CF_BIN, else `cf`
 // (scripts/cf-instance.mjs). The native cf reads the account CLOUDFLARE_ACCOUNT_ID
 // names and refuses to run without one; an isolated instance (cfa, the new
-// account's own OAuth login, which scripts/transit-maintenance.py passes as
-// KAJIMA_CF_BIN when config.json says "cfBinary": "cfa") reads its login's
+// account's own OAuth login) reads its login's
 // account and gets no CLOUDFLARE_* variable.
 //
 // What can fail the candidate (decision D11, 28 Nov 2026). A report whose trip
@@ -214,7 +214,7 @@ export function sampleFrames(frames, since, until) {
   return [...minutes.values()].sort((a, b) => a.at - b.at);
 }
 
-/** The production adapter: the native `cf` on the account the runner configured, never a guessed one; or an
+/** The production adapter: the native `cf` on the account the environment names, never a guessed one; or an
  *  isolated instance (cfa) on its own login's account, with no CLOUDFLARE_* variable. */
 export function cf(args, binary = false, bin = 'cf') {
   const account = process.env.CLOUDFLARE_ACCOUNT_ID ?? '';

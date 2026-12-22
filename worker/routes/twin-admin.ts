@@ -3,11 +3,10 @@
 // verifies before it calls here):
 //
 //   POST /api/admin/twin/checkpoint    a checkpoint now, kept as a dated copy:
-//                                      {key, sha256, releaseId} (the transit
-//                                      runner's receipt, W4 step 4)
+//                                      {key, sha256, releaseId}
 //   POST /api/admin/twin/import        the old twin's learned state, once: the
-//                                      gzip blob of scripts/export-learned-state.mjs
-//   POST /api/admin/twin/acquisition   {"on": boolean, "source"?: "old-raw-relay"|"direct-zet"}
+//                                      gzip blob, kajima-twin-import/1
+//   POST /api/admin/twin/acquisition   {"on": boolean, "source"?: "direct-zet"}
 //
 // Anything else under /api/admin/twin/ is the dispatcher's 404.
 
@@ -66,7 +65,7 @@ export async function handleAuthorizedTwin(request: Request, env: Env, url: URL)
     if (typeof body?.on !== 'boolean') return json({ error: 'bad-request', field: 'on' }, 400);
     if (!body.on) return json(await twinStub(env).stopAcquisition());
     const { source } = body;
-    if (source !== undefined && source !== 'old-raw-relay' && source !== 'direct-zet') return json({ error: 'bad-request', field: 'source' }, 400);
+    if (source !== undefined && source !== 'direct-zet') return json({ error: 'bad-request', field: 'source' }, 400);
     const configured = acquisitionSource(env);
     if (configured !== 'fixture' && (configured === 'off' || configured !== source)) return json({ error: 'acquisition-source-mismatch' }, 409);
     return json(await twinStub(env).setAcquisition(true, source));

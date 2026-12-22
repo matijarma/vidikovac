@@ -1,5 +1,5 @@
 {
- "_comment": "The Worker's readiness contract (worker/routes/transit-health.ts readinessContract) in each scenario, and the verdict scripts/transit-maintenance.py must reach on it. Pinned by test/city/transit-health.workers.test.ts (the Worker side) and test/maintenance/test_transit_maintenance.py (the runner side).",
+ "_comment": "The Worker's readiness contract (worker/routes/transit-health.ts readinessContract) in each scenario, and the verdict to be drawn from it. Pinned by test/city/transit-health.workers.test.ts.",
  "legacy-ready": {
   "release": null,
   "verdict": "ready",

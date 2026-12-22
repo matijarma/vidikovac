@@ -293,15 +293,13 @@ finalised hour is not recomputed. Night-line waits after midnight (lines 31
 to 34) are reported as unknown: the twin dates those passages by the calendar
 day while their timetable belongs to the previous service day. A day is rolled
 up and exported six hours after it closes. Hourly partitions are kept 14 days, visits and expected boardings
-3 days, rollups 91 days, and the daily private exports 120 days in R2 (older
-days are archived off-line). GET routes are read-only. The source timetable
+3 days, rollups 91 days, and the daily private exports 365 days in R2. GET routes are read-only. The source timetable
 provides service spells and occurrence identities; a report request never
 creates those facts or substitutes the current plan for historical evidence.
 
 Days before this deployment's first full day (its floor) come from the previous
-deployment's daily exports: `scripts/import-history.mjs` loads their cells and
-coverage through an Access-protected admin route, and those days read back as
-the same report rows.
+deployment's daily exports. Their cells and coverage were loaded once, through an
+Access-protected admin route, and those days read back as the same report rows.
 
 Public report windows contain completed Zagreb days. On collection's first day,
 `collected` may already name real evidence while the completed-day selection has

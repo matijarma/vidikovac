@@ -11,8 +11,7 @@
 //                                   (every DO on the Worker's version), and,
 //                                   once lanes A/B add them, `schema` /
 //                                   `ready` / `components` / `capabilities`
-//                                   (release identity, the maintenance
-//                                   runner's readiness contract).
+//                                   (release identity, the readiness contract).
 //   CatalogueDO keeperView()             the timetable keeper: last look, last build.
 //   one ZET departure shard          its validUntil: what the boards serve.
 //   MetricsDO.observationHours       observation gaps (./observation.ts).
@@ -160,7 +159,7 @@ const CAPABILITY_LABEL: Readonly<Record<string, string>> = {
 };
 const VERSION_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 
-/** The maintenance runner's readiness contract (docs/maintenance/transit-maintenance.md, lane B). A null
+/** The readiness contract (docs/maintenance/transit-maintenance.md). A null
  *  component version is a runtime that did not answer; `unknown` marks a capability that could not be
  *  observed just now (store or runtime unreachable): neither is evidence of a fault. */
 export interface ReleaseReadiness {

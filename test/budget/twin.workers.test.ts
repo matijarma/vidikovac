@@ -12,8 +12,7 @@
 //
 // The ceiling itself is sized at the plan's arithmetic: 8,640 alarms a day
 // are 8,640 rows written, and two R2 objects every 2 minutes are 1,440 class A
-// operations (the ceiling of 1,500 leaves the transit runner's 4 runs a day 2
-// checkpoint puts each), so the twin's rows written and class A sit near its
+// operations (the ceiling is 1,500), so the twin's rows written and class A sit near its
 // ceiling by design, and HEADROOM applies to the Free limit (baselineShare in
 // shared/free-plan-budget.ts sums every class against it).
 //

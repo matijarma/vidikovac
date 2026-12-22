@@ -1,7 +1,6 @@
 #!/usr/bin/env node
-// A fake `cf` (1.0.0-beta.28) for test/scripts/migrate-r2.test.ts and
-// test/scripts/pull-recordings.test.ts. The tests copy it to <tmp>/bin/cf and
-// put that directory first on PATH, so the scripts never reach Cloudflare.
+// A fake `cf` (1.0.0-beta.28) for test/scripts/transit-joins.test.ts. The test copies it to <tmp>/bin/cf and
+// puts that directory first on PATH, so the scripts never reach Cloudflare.
 //
 // It serves the tree $FAKE_CF_ROOT/<CLOUDFLARE_ACCOUNT_ID>/<bucket>/<key> and
 // logs every call as {account, argv} to $FAKE_CF_ROOT/calls.ndjson. Optional

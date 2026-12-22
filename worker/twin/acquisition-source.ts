@@ -1,6 +1,6 @@
 import type { Env } from '../env';
 
-export type ProductionAcquisitionSource = 'old-raw-relay' | 'direct-zet';
+export type ProductionAcquisitionSource = 'direct-zet';
 export type AcquisitionSource = ProductionAcquisitionSource | 'off' | 'fixture';
 const MAX_DIRECT_FRAME_BYTES = 2 * 1024 * 1024;
 
@@ -24,13 +24,12 @@ export async function readDirectFrame(response: Response): Promise<Uint8Array<Ar
 
 export function acquisitionSource(env: Pick<Env, 'APP_ENV' | 'ZET_ACQUISITION_SOURCE'>): AcquisitionSource {
   if (env.APP_ENV === 'test') return 'fixture';
-  const source = env.ZET_ACQUISITION_SOURCE;
-  return source === 'old-raw-relay' || source === 'direct-zet' ? source : 'off';
+  return env.ZET_ACQUISITION_SOURCE === 'direct-zet' ? 'direct-zet' : 'off';
 }
 
 /** The old generic grant was never permission to contact ZET from production. */
 export function storedAcquisitionEnabled(value: string | null, source: AcquisitionSource): boolean {
   if (source === 'off') return false;
-  if (value === 'on') return source === 'fixture' || source === 'old-raw-relay';
+  if (value === 'on') return source === 'fixture';
   return value === `on:${source}`;
 }

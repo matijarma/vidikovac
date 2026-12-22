@@ -2,8 +2,7 @@
 // The twin's private maintenance routes (worker/routes/twin-admin.ts) behind
 // the Access gate of /api/admin: an on-demand checkpoint with its receipt,
 // the acquisition switch, and the one-time import of the old twin's learned
-// state (scripts/export-learned-state.mjs's blob, built here from the same
-// profile-3 snapshot fixture).
+// state (a blob built here from the profile-3 snapshot fixture).
 
 import { SELF, env, runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -23,7 +22,7 @@ const BYPASS = { 'x-e2e-admin-bypass': String(testEnv.E2E_ADMIN_BYPASS) };
 const MANIFEST = import.meta.glob('../fixtures/recovery-snapshot-p3/**/manifest.json', { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
 const CHUNKS = import.meta.glob('../fixtures/recovery-snapshot-p3/**/*.bin', { query: '?base64', import: 'default', eager: true }) as Record<string, string>;
 
-/** What scripts/export-learned-state.mjs writes for the fixture snapshot. */
+/** The import blob of the fixture snapshot. */
 function importBlob(): Uint8Array {
   const manifestBytes = Buffer.from(Object.values(MANIFEST)[0], 'utf8');
   const file = (suffix: string) => Buffer.from(Object.entries(CHUNKS).find(([path]) => path.endsWith(suffix))![1], 'base64');

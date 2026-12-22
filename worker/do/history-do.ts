@@ -21,7 +21,7 @@ export const HISTORY_REPORT_PATH = '/api/statistika/v2';
 export const HISTORY_IMPORT_PATH = '/api/admin/history/import';
 export const HISTORY_FLOOR_PATH = '/api/admin/history/floor';
 /** Daily exports stay this long in R2; older days live on in the VM's mirror. */
-export const EXPORT_KEEP_DAYS = 120;
+export const EXPORT_KEEP_DAYS = 365;
 /** The default report (90 days, all lines, 06 to 22), precomputed once a day after the night's rollup. */
 export const DEFAULT_REPORT_KEY = 'private/history/reports/default.json';
 const DEFAULT_REPORT_FROM_HOUR = 7;
@@ -285,7 +285,7 @@ export class HistoryDO extends DurableObject<Env> {
   }
 
   /** A legacy day (history-jsonl-v1, gzip) before the floor: its cells and coverage become the day's
-   * partitions and rollup; the export object itself is copied to R2 by scripts/migrate-r2.mjs. */
+   * partitions and rollup. */
   async import(day: string, exportBody: Uint8Array, nowMs = Date.now()): Promise<{ cells: number; coverage: number }> {
     this.prepareBoundary();
     if (!DAY.test(day) || day >= zagrebDate(nowMs - 6 * HOUR_MS)) throw new Error('history: day not closed');
@@ -362,7 +362,7 @@ export class HistoryDO extends DurableObject<Env> {
       if (!DAY.test(day)) return json({ error: 'invalid-day' }, 400);
       try {
         if (url.pathname === HISTORY_IMPORT_PATH) {
-          // No body: the legacy export was already copied to this deployment's bucket (scripts/migrate-r2.mjs).
+          // No body: the legacy export is already in this deployment's bucket.
           let body = new Uint8Array(await request.arrayBuffer());
           if (!body.length) {
             const object = await this.env.RECORDINGS?.get(`private/history/${day}.jsonl.gz`);

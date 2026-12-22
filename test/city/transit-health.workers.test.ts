@@ -81,7 +81,7 @@ describe('the transit readiness contract', () => {
     for (const c of Object.values(all.components)) expect(c).toMatchObject({ version: 'v2', releaseId: RELEASE_ID });
     for (const name of READINESS_CAPABILITIES) expect(all.capabilities[name]).toMatchObject({ ok: true, releaseId: RELEASE_ID });
 
-    // A twin still on the old code: no identity, so no version either (the runner reads that as converging), and unknown.
+    // A twin still on the old code: no identity, so no version either (still converging), and unknown.
     const deployment = deploymentReadiness('v2', fulfilled(ready('v1')), fulfilled(ready('v2')), true, fulfilled(ready('v2')));
     const oldTwin = readinessContract(inputs(release, { deployment, twin: { status: 'rejected', reason: new Error('The RPC receiver does not implement the method "transitIdentity".') } }));
     expect(oldTwin.ready).toBe(false);
@@ -166,13 +166,11 @@ describe('transient readiness evidence is unknown, never a contradiction', () =>
   });
 });
 
-// The Worker's contract joined to the publisher's decision (review B2). Each scenario runs the real checks
+// The Worker's contract, pinned (review B2). Each scenario runs the real checks
 // (departuresCheck, catalogueEntryCheck over a store that answers, refuses or loses objects) and the real
-// readinessContract; the result must equal test/fixtures/transit-readiness-contract.json byte for byte, and
-// test/maintenance/test_transit_maintenance.py feeds the very same documents to the runner's verdict and to a
-// full publish. Change either side and one of the two suites fails.
-describe('the readiness contract the runner decides on', () => {
-  const CANDIDATE = '000399-0123456789abcdef';  // the runner tests' candidate release
+// readinessContract; the result must equal test/fixtures/transit-readiness-contract.json byte for byte.
+describe('the readiness contract', () => {
+  const CANDIDATE = '000399-0123456789abcdef';  // the candidate release
   const FIXED = Date.parse('2026-11-27T12:00:00.000Z');
   const day = zagrebDay(FIXED);
   const days = Array.from({ length: 15 }, (_, i) => shift(day, i - 1));
@@ -238,7 +236,7 @@ describe('the readiness contract the runner decides on', () => {
     'release-catalogue-object-on-release-0': () => contract({}, () => ({ catalogue: fulfilled<TransitIdentity>(transitIdentityOf('v2', { mode: 'legacy' })) })),
     'legacy-ready': () => contract({}, () => ({ catalogueEntry: { ok: true, releaseId: null }, departures: { ok: true } }), { mode: 'legacy' }),
   };
-  it('answers every scenario exactly as the shared fixture the runner decides on', async () => {
+  it('answers every scenario exactly as the shared fixture', async () => {
     const { _comment: _, ...fixtures } = contractFixtures as unknown as Record<string, { release: string | null; verdict: string; contract: ReadinessContract }>;
     const got: Record<string, ReadinessContract> = {};
     for (const [name, make] of Object.entries(scenarios)) got[name] = await make();

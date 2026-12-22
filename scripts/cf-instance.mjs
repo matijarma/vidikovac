@@ -1,15 +1,14 @@
-// Which `cf` CLI a VM script runs, and the environment each call gets. Two instances of the one `cf` binary live
-// on this VM:
+// Which `cf` CLI a local script runs, and the environment each call gets. Two instances of the one `cf` binary live
+// on the developer's machine:
 //
 //   cf   the native instance. The account of a call is CLOUDFLARE_ACCOUNT_ID in its environment; the credential is
 //        CLOUDFLARE_API_TOKEN when set, else cf's own login (the old account's).
 //   cfa  ~/.local/bin/cfa, an isolated instance: its own config directory and OAuth login (the new account's). It
-//        unsets every CLOUDFLARE_* variable itself and refreshes its login on each call, so it works unattended from
-//        a systemd timer, with no wrapper and no token.
+//        unsets every CLOUDFLARE_* variable itself and refreshes its login on each call, so it needs
+//        no wrapper and no token.
 //
 // The binary is `--cf <bin>`, else KAJIMA_CF_BIN, else `cf`. Any binary whose file name is not `cf` is treated as
-// an isolated instance: its calls get no CLOUDFLARE_* variable and no token at all; the account is its own login's
-// (scripts/install-transit-maintenance.py checks that login against the configured account).
+// an isolated instance: its calls get no CLOUDFLARE_* variable and no token at all; the account is its own login's.
 
 /** The default binary: the native instance. */
 export const DEFAULT_CF_BIN = 'cf';

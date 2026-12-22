@@ -12,6 +12,7 @@ import { decideAlerts, GREETING, markSent, NO_ALERTS, type AlertState, type Sour
 import { cleanReleases, departuresStored, readBuilds } from '../city/release-store';
 import { dayKey } from '../../shared/city/events';
 import { CONFIRMED_KEY, REJECTED_KEY } from '../../shared/transit-builds';
+import type { CollectorHealth } from '../../shared/collector-health';
 import { zagrebHour } from '../open/time';
 import { feedStub } from './feed-do';
 import { twinStub } from './twin-do';
@@ -37,6 +38,7 @@ export function setStaticWatchHeadForTest(head: StaticWatchDeps['head'] | null):
 }
 export class CatalogueDO extends DurableObject<Env> {
   private running = false;
+  private health: { at: number; read: Promise<CollectorHealth> } | null = null;
   runtimeIdentity(): { apiVersion: 1; deploymentId: string | null } {
     return { apiVersion: 1, deploymentId: this.env.CF_VERSION_METADATA?.id ?? null };
   }
@@ -107,10 +109,15 @@ export class CatalogueDO extends DurableObject<Env> {
       await this.ctx.storage.put(KEEPER_KEY, { ...state, cleanedAt: now });
     }
   }
+  /** One request to the twin serves the keeper and the alerts of the same look. */
+  private twinHealth(): Promise<CollectorHealth> {
+    if (!this.health || Date.now() - this.health.at > 60_000) this.health = { at: Date.now(), read: twinStub(this.env).health() };
+    return this.health.read;
+  }
   /** The trips on the road and how many of them the live timetable lacks; null while the live data is not current. */
   private async liveTrips(): Promise<{ total: number; unknown: number } | null> {
     try {
-      const health = await twinStub(this.env).health();
+      const health = await this.twinHealth();
       return health.acceptedDataAgeSeconds !== null && health.acceptedDataAgeSeconds < 180 ? { total: health.tripCount, unknown: health.unknownTripCount } : null;
     } catch { return null; }
   }
@@ -129,7 +136,7 @@ export class CatalogueDO extends DurableObject<Env> {
       logInfo('alerts_on');
     }
     const keeper = await this.keeperState(), release = await this.transitRelease();
-    const live = await (seam ? seam.live() : twinStub(this.env).health().then((h) => ({ ageSeconds: h.acceptedDataAgeSeconds, trips: h.tripCount }))).catch(() => null);
+    const live = await (seam ? seam.live() : this.twinHealth().then((h) => ({ ageSeconds: h.acceptedDataAgeSeconds, trips: h.tripCount }))).catch(() => null);
     // The sources once an hour: each is read from its own server when its copy has aged.
     const askSources = now - state.sourcesAt >= HOUR_MS - 60_000;
     const sources = askSources ? await (seam ? seam.sources() : feedStub(this.env).sourceStates()).catch(() => null) : null;

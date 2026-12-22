@@ -8,14 +8,18 @@ describe('free-plan budget', () => {
     for (const [limit, share] of Object.entries(baselineShare())) expect(share, limit).toBeLessThanOrEqual(HEADROOM);
   });
 
-  it('sums rows written over the classes against 100,000 a day', () => {
-    expect(Math.abs(baselineShare().rowsWritten - (9_500 + 13_000 + 2_500 + 150) / 100_000)).toBeLessThan(1e-9);
+  it('has room for the twin: its alarms, the cron and the timetable keeper', () => {
+    expect(DAILY_CEILING.twin.doRequests).toBeGreaterThanOrEqual(8_640 + 144 + 144);
   });
 
-  it('gives the twin 1,500 R2 class A a day: two puts every 2 minutes, plus 2 checkpoint puts for each of 4 runner runs', () => {
+  it('sums rows written over the classes against 100,000 a day', () => {
+    expect(Math.abs(baselineShare().rowsWritten - (9_500 + 13_000 + 2_500 + 600 + 800) / 100_000)).toBeLessThan(1e-9);
+  });
+
+  it('gives the twin 1,500 R2 class A a day: two puts every 2 minutes', () => {
     expect(DAILY_CEILING.twin.r2ClassA).toBe(1_500);
-    expect(DAILY_CEILING.twin.r2ClassA).toBeGreaterThanOrEqual(2 * (86_400_000 / 120_000) + 4 * 2);
+    expect(DAILY_CEILING.twin.r2ClassA).toBeGreaterThanOrEqual(2 * (86_400_000 / 120_000));
     // Summed over the classes against a thirtieth of the 1 million a month.
-    expect(Math.abs(baselineShare().r2ClassA - (1_500 + 5 + 0 + 200) / (1_000_000 / 30))).toBeLessThan(1e-9);
+    expect(Math.abs(baselineShare().r2ClassA - (1_500 + 5 + 0 + 200 + 60) / (1_000_000 / 30))).toBeLessThan(1e-9);
   });
 });

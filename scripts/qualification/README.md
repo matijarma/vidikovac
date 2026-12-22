@@ -7,8 +7,6 @@ are required. Only the seal reads R2. Replay and freeze work offline.
 ```sh
 python3 scripts/qualification/seal-corpus.py --date 2026-11-27 \
   --output "$corpus" --gtfs "$archive" --release-dir "$recorded_release"
-python3 scripts/qualification/install-seal-timer.py --unit-dir "$staging" \
-  --output "$corpus" --gtfs "$archive" --release-dir "$recorded_release"
 ```
 
 The release directory must contain the descriptor, network, trip index,
@@ -21,9 +19,8 @@ without fetching anything or changing its cutoff. Incomplete days can be
 resumed; a completed seal's input inventory and cutoff are immutable. Keep the
 raw objects, receipt and processing evidence, manifest and release assets
 together. Legacy header-only
-recordings cannot supply a replay clock. The staged timer runs at 04:30 Zagreb
-time, waits for the previous day's overnight service when necessary, and has
-`Persistent=true`. The generator does not install it.
+recordings cannot supply a replay clock. R2 keeps recordings for
+3 days, so a day is sealed by hand soon after it ends or not at all.
 
 D12 permits incomplete frame evidence for up to 1% of receipts when at least
 95% of the full service window still has fresh feed coverage after those frames

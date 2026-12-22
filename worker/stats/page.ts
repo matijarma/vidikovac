@@ -79,7 +79,7 @@ export interface OpsView {
   nowMs: number;
   /** GET /api/admin/transit/health, parsed (ops.ts parseTransitHealth). */
   health: TransitHealthView;
-  /** The maintenance runner's heartbeat from R2. */
+  /** What the timetable keeper knows (CatalogueDO.keeperView). */
   maintenance: MaintenanceRead;
   /** One ZET departure shard's validity, or null when it could not be read. */
   departures: DeparturesRead | null;

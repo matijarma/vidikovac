@@ -36,18 +36,21 @@ export interface DailyCeiling {
 
 const IDLE: DailyCeiling = { doRequests: 0, rowsWritten: 0, rowsRead: 0, gbSeconds: 0, r2ClassA: 0, r2ClassB: 0 };
 
-/** No-viewer baseline per class per day. Feed and city work only when someone asks, so they are 0 at baseline. */
+/** No-viewer baseline per class per day. City works only when someone asks, so it is 0 at baseline. */
 export const DAILY_CEILING: Record<BudgetClass, DailyCeiling> = {
-  // R2 class A: a recording batch and a checkpoint every 2 minutes (1,440), plus the transit runner's 4 runs a
-  // day, each adding 2 checkpoint puts (decision OD14 of 5 Dec 2026: 1,500).
-  twin: { doRequests: 8_800, rowsWritten: 9_500, rowsRead: 2_000, gbSeconds: 2_500, r2ClassA: 1_500, r2ClassB: 10 },
+  // R2 class A: a recording batch and a checkpoint every 2 minutes (1,440). Requests: 8,640 alarms, the cron's
+  // 144 pokes and the timetable keeper's 144 looks at its health.
+  twin: { doRequests: 9_000, rowsWritten: 9_500, rowsRead: 2_000, gbSeconds: 2_500, r2ClassA: 1_500, r2ClassB: 10 },
   // Spike S5 on the sealed day 2026-12-03: 7,275 rows written and 16,212 read a day, plus about 1,500 read
   // per uncached 90-day report (decision of 5 Dec 2026: ceilings 13,000 and 30,000). Requests: 96 deliveries, about
   // 100 alarms and the cron's hourly poke of 4 months (96), about 300 a day on 2026-12-03 (scripts/budget-day.mjs).
   history: { doRequests: 350, rowsWritten: 13_000, rowsRead: 30_000, gbSeconds: 60, r2ClassA: 5, r2ClassB: 5 },
   metrics: { doRequests: 80, rowsWritten: 2_500, rowsRead: 3_000, gbSeconds: 5, r2ClassA: 0, r2ClassB: 0 },
-  catalogue: { doRequests: 60, rowsWritten: 150, rowsRead: 200, gbSeconds: 20, r2ClassA: 200, r2ClassB: 100 },
-  feed: IDLE,
+  // The timetable keeper and the alerts, every ten minutes: 144 requests, at most two rows written each look, three
+  // R2 reads a look and the live release's 32 departure files once an hour (worker/city/release-keeper.ts).
+  catalogue: { doRequests: 250, rowsWritten: 600, rowsRead: 3_000, gbSeconds: 150, r2ClassA: 200, r2ClassB: 1_500 },
+  // Nobody watching, the alerts still read every source once an hour (worker/city/alerts.ts).
+  feed: { doRequests: 60, rowsWritten: 800, rowsRead: 1_500, gbSeconds: 200, r2ClassA: 60, r2ClassB: 60 },
   city: IDLE,
 };
 

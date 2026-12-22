@@ -1,5 +1,5 @@
 // The old twin's learned state, brought over once at cutover (rework L5):
-// the blob scripts/export-learned-state.mjs cut from a verified profile-3
+// a blob cut from a verified profile-3
 // recovery snapshot. Every table's rows are chained again exactly as the
 // snapshot writer chained them (SHA-256 over `[table, values]` records from a
 // zero seed) and must reproduce the manifest's row count and content hash

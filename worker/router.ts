@@ -134,8 +134,7 @@ async function rateLimited(env: Env, bucket: string, request: Request): Promise<
 const RATE_LIMITED = (): Response => json({ error: 'rate-limited' }, 429, { 'retry-after': '60' });
 const NOT_FOUND = (): Response => json({ error: 'not-found' }, 404);
 
-/** R2 MAPS, else the build's ASSETS; a hash in neither is charged to the budget before CityDO is asked (it pulls the
- *  chunk through from LEGACY_ORIGIN before cutover). A known hash never spends the budget: a household of devices
+/** R2 MAPS, else the build's ASSETS; a hash in neither is charged to the budget before CityDO is asked. A known hash never spends the budget: a household of devices
  *  loads ~80 of them on a cold start. */
 async function chunk(env: Env, url: URL, request: Request): Promise<Response> {
   const hash = CHUNK_PATH.exec(url.pathname)![1]!;
