@@ -20,6 +20,8 @@ export interface More {
   sources: { nav: string; h(live: number, all: number): string; p: string; asked(f: Format, n: number): string; ok(share: string): string; spark(name: string): string; read(time: string): string; silent: string; names: Record<string, string> };
   self: { nav: string; h: string; p: string; checks: string; at(time: string): string; live(f: Format, s: number): string; trips(f: Format, total: number, unknown: number): string; until(day: string): string; sources(live: number, all: number): string; db: string; dbFull: string; stored(used: string, free: string): string; storedName: string; fine: string; problems(n: number): string; renewals: string; renewalNote: string; version(v: string): string; days: string };
   visits: { nav: string; h(f: Format, n: number): string; none(since: string): string; p(since: string): string; before(from: string, to: string, n: string): string; days: string; hours: string; pages: string; opened: string; used: string; names: Record<string, string>; counted: string };
+  traffic: { nav: string; h(f: Format, n: number, days: number): string; p: string; days: string; countries: string; others: string; requests: string; visits: string; bytes: string; cpu(f: Format, usual: number, slow: number): string; day: string };
+  limits: { nav: string; h(share: string): string; p: string; names: Record<string, string>; of(used: string, free: string): string; trend: string; day: string };
   code: { nav: string; h(f: Format, commits: number, since: string): string; hShort: string; p: string; weeks: string; week(day: string): string; changes: string; lines: string; parts: Record<string, string>; files(f: Format, n: number): string; tests(share: string): string };
 }
 
@@ -102,6 +104,15 @@ const hr: More = {
     p: () => 'Broji se samo da je stranica bila otvorena barem deset sekundi i je li na njoj nešto dodirnuto. Ne zna se tko, odakle ni s kojeg uređaja.',
     before: (from, to, n) => `Od ${from} do ${to} bilo ih je oko ${n}.`, days: 'Otvaranja po danu', hours: 'U koje doba dana', pages: 'Po stranicama', opened: 'otvaranja', used: 'dodirnuto',
     names: { dashboard: 'Aplikacija', about: 'O aplikaciji', statistika: 'Statistika', snimka: 'Snimka', proposal: 'Prijava', sources: 'Izvori', privacy: 'Privatnost', accessibility: 'Pristupačnost' }, counted: 'Kako se broji',
+  },
+  traffic: {
+    nav: 'Promet', h: (f, n, days) => `${f.round(n)} zahtjeva u ${f.n(days)} ${many(days, 'dan', 'dana', 'dana')}`, p: 'Ovako promet vidi Cloudflare, na čijoj mreži aplikacija radi. U tome su i roboti i provjere tijekom izrade (one iz Austrije), a jedno otvaranje aplikacije šalje više desetaka zahtjeva.',
+    days: 'Zahtjevi po danu', countries: 'Odakle stižu', others: 'Ostale zemlje', requests: 'zahtjeva', visits: 'dolazaka na stranicu', bytes: 'poslano podataka', cpu: (f, usual, slow) => `Za jedan zahtjev poslužitelju obično treba ${f.n(usual)} ms rada, a najsporijem od sto ${f.n(slow)} ms.`, day: 'Dan',
+  },
+  limits: {
+    nav: 'Besplatne granice', h: (share) => `Prosječan dan potroši do ${share} granice`, p: 'Besplatni plan svakoj vrsti rada daje dnevnu granicu. Kad se prijeđe, aplikacija staje do 1 h, ali se ništa ne naplaćuje. Ovdje je prosječan dan i dan kad se koristilo najviše.',
+    names: { workerRequests: 'Zahtjevi poslužitelju', doRequests: 'Pozivi objekata', doGbSeconds: 'Rad u memoriji, GB-s', rowsRead: 'Pročitani redci baze', rowsWritten: 'Zapisani redci baze', r2Writes: 'Zapisi u pohranu', r2Reads: 'Čitanja iz pohrane' },
+    of: (used, free) => `${used} od ${free}`, trend: 'Pročitani redci baze, dan po dan', day: 'Dan',
   },
   code: {
     nav: 'Kod', h: (f, commits, since) => `${f.n(commits)} izmjena od ${since}`, hShort: 'Kod je javan', p: 'Cijela aplikacija, od čitanja ZET-ovih podataka do ove stranice, u jednom je javnom repozitoriju. Svaka izmjena sama ide u rad.',
@@ -187,6 +198,15 @@ const en: More = {
     p: () => 'All that is counted is that a page was open for at least ten seconds, and whether anything on it was touched. Who it was, from where or on what device isn’t known.',
     before: (from, to, n) => `From ${from} to ${to} there were about ${n}.`, days: 'Openings by day', hours: 'Time of day', pages: 'By page', opened: 'opened', used: 'touched',
     names: { dashboard: 'The app', about: 'About', statistika: 'Statistics', snimka: 'Snapshot', proposal: 'Proposal', sources: 'Sources', privacy: 'Privacy', accessibility: 'Accessibility' }, counted: 'How it is counted',
+  },
+  traffic: {
+    nav: 'Traffic', h: (f, n, days) => `${f.round(n)} requests in ${f.n(days)} days`, p: 'This is the traffic as Cloudflare sees it, on whose network the app runs. Robots and checks made during development (those from Austria) are in it too, and opening the app once sends dozens of requests.',
+    days: 'Requests by day', countries: 'Where they come from', others: 'Other countries', requests: 'requests', visits: 'arrivals at a page', bytes: 'of data sent', cpu: (f, usual, slow) => `One request usually takes the server ${f.n(usual)} ms of work, and the slowest in a hundred ${f.n(slow)} ms.`, day: 'Day',
+  },
+  limits: {
+    nav: 'Free limits', h: (share) => `An average day uses up to ${share} of a limit`, p: 'The free plan gives every kind of work a daily limit. Past it the app stops until 01:00, but nothing is billed. Here is an average day, and the day that used the most.',
+    names: { workerRequests: 'Requests to the server', doRequests: 'Calls to objects', doGbSeconds: 'Work in memory, GB-s', rowsRead: 'Database rows read', rowsWritten: 'Database rows written', r2Writes: 'Writes to storage', r2Reads: 'Reads from storage' },
+    of: (used, free) => `${used} of ${free}`, trend: 'Database rows read, day by day', day: 'Day',
   },
   code: {
     nav: 'Code', h: (f, commits, since) => `${f.n(commits)} changes since ${since}`, hShort: 'The code is public', p: 'The whole app, from reading ZET’s data to this page, is in one public repository. Every change goes live by itself.',

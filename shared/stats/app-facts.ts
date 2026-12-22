@@ -1,6 +1,7 @@
 // How the app itself did, day by day, for the public statistics page: ZET's answers, the plans it had to correct, how
 // far off they were, every source, and how often its pages were opened. Pure: the nightly step (worker/stats/
 // publish-day.ts) folds the days' own counters, the page (app/src/statistika/) reads the result.
+import { foldTraffic, type TrafficFacts } from './usage-facts';
 import { MIN_DAYS, PAGE_DAYS, type StoredDay } from './page-facts';
 
 export interface CounterCell { hour: number; event: string; dim1: string; dim2: string; count: number }
@@ -67,6 +68,8 @@ export interface AppFacts {
   /** What the plans were corrected for, on an average day: "order/hold", "plan/junction_wait" and so on. */
   corrections: Record<string, number>;
   sources: SourceFacts[];
+  /** Cloudflare's own counts; null until it is asked. */
+  traffic: TrafficFacts | null;
   /** Bytes in R2 at the end of each day. */
   stored: (number | null)[];
   openings: { since: string; /** Everything before `since`, to the nearest five; null under ten. */ before: number | null; days: ([number, number] | null)[]; pages: PageOpenings[]; hours: number[] };
@@ -114,7 +117,7 @@ export function foldApp(all: readonly StoredDay[], openedBefore: number, builtAt
   return {
     version: 1, builtAt, days: days.map((d) => d.day),
     zet: { asked: each((app) => sum(app.hours.asked)), frames: each((app) => sum(app.hours.frames)), failed: each((app) => sum(app.hours.failed)) },
-    hours: each((app) => app.hours.frames), accuracy, corrections, sources, stored: days.map((d) => d.stored ?? null),
+    hours: each((app) => app.hours.frames), accuracy, corrections, sources, traffic: foldTraffic(days.map((d) => d.usage)), stored: days.map((d) => d.stored ?? null),
     openings: { since: OPEN_SINCE, before: openedBefore < 10 ? null : Math.round(openedBefore / 5) * 5,
       days: days.map((d) => (d.app && d.day >= OPEN_SINCE ? [count(d.app, 'page_visible'), count(d.app, 'page_engaged')] : null)),
       pages: [...pages.values()].sort((a, b) => b.opened - a.opened), hours: zeros(24).map((_, h) => sum(open.map((d) => d.app!.hours.opened[h]))) },

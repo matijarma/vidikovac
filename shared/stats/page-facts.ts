@@ -2,6 +2,7 @@
 // newest WINDOW_DAYS of them; the day-by-day row shows every day of PAGE_DAYS, the broken ones marked. A number that too few
 // days or too few trams stand behind is null, and the page then leaves its sentence out.
 import type { DayApp } from './app-facts';
+import type { UsageFacts } from './usage-facts';
 import { isPublicHoliday } from '../city/holidays';
 import { addHistogram, LATE_BINS, LATE_FROM_SEC, LATE_STEP_SEC, type DayFacts, type Histogram } from './day-facts';
 
@@ -37,7 +38,7 @@ export interface AccuracyFacts {
   signed: number; ahead50: number; behind50: number;
 }
 /** A day's file: the city, and from the same night how the app did. */
-export interface StoredDay extends DayFacts { accuracy?: AccuracyFacts[]; app?: DayApp; /** Bytes in R2 that night. */ stored?: number }
+export interface StoredDay extends DayFacts { accuracy?: AccuracyFacts[]; app?: DayApp; /** Cloudflare's own count of the day. */ usage?: UsageFacts; /** Bytes in R2 that night. */ stored?: number }
 /** What a day adds to the totals since the beginning; its file carries them as metadata, so a listing adds them up. */
 export interface DayTotals { day: string; seen: number; passes: number; frames: number }
 

@@ -7,7 +7,7 @@ import type { NowFacts } from '../../../shared/stats/now-facts';
 import type { PageFacts, PageStop } from '../../../shared/stats/page-facts';
 import { addHistogram, LATE_BINS, LATE_FROM_SEC, LATE_STEP_SEC } from '../../../shared/stats/day-facts';
 import { h, lineBadge } from './dom';
-import { code, learning, path, precision, sources, upkeep, visits, watching } from './engine';
+import { code, learning, limits, path, precision, sources, traffic, upkeep, visits, watching } from './engine';
 import { createLive } from './live';
 import { days, rankings, speed } from './more-city';
 import { floating, grid } from './more-plots';
@@ -180,7 +180,7 @@ const signal: Part = {
 };
 
 const CHAPTERS: Record<Chapter, Part[]> = {
-  grad: [late, cross, speed, rhythm, lines, stops, days], kako: [signal, path, precision, learning, watching, sources, upkeep], posjeti: [visits], kod: [code, data],
+  grad: [late, cross, speed, rhythm, lines, stops, days], kako: [signal, path, precision, learning, watching, sources, limits, upkeep], posjeti: [visits, traffic], kod: [code, data],
 };
 /** What needs none of the files. */
 const ALWAYS = new Set([signal]);

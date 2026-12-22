@@ -1,6 +1,8 @@
 // How the app works and how it is doing: the path of the data, its own errors, what it learns and corrects, the
 // watching, the sources, the upkeep, the visits and the code.
 import type { AppFacts } from '../../../shared/stats/app-facts';
+import { FREE_LIMITS } from '../../../shared/free-plan-budget';
+import type { UsageFacts } from '../../../shared/stats/usage-facts';
 import { h } from './dom';
 import { grid, spark } from './more-plots';
 import { columns, figure, numbers, range } from './plots';
@@ -107,6 +109,40 @@ export const visits: Part = {
             numbers(w.numbers, t.days, [w.lines.day, t.opened, t.used], shown.map((day, i) => [f.day(day), rows[i] ? f.n(rows[i]![0]) : '–', rows[i] ? f.n(rows[i]![1]) : '–']))),
           figure(t.hours, columns({ label: t.hours, height: 130, min: 0, max: Math.max(4, busiest), ticks: new Map([0, 4, 8, 12, 16, 20].map((i) => [i, f.hour(HOURS[i])])), columns: HOURS.map((hour) => ({ label: f.hour(hour), value: v.hours[hour], tone: v.hours[hour] === busiest ? 'early' : 'even', readout: [`${f.n(v.hours[hour])} ${t.opened}`, f.hour(hour)] })) }))),
         figure(t.pages, h('ol', { class: 'gs-rows' }, ...v.pages.map((p) => h('li', null, h('span', { class: 'gs-row-name' }, t.names[p.id] ?? p.id), h('span', { class: 'gs-row-value' }, `${f.n(p.opened)}, ${t.used} ${f.n(p.used)}`), range({ low: 0, high: p.opened }, 0, most, true))))))];
+  },
+};
+
+const MB = 1e6;
+const size = (bytes: number, n: (v: number) => string): string => (bytes >= GB ? `${n(bytes / GB)} GB` : `${n(Math.round(bytes / MB))} MB`);
+export const traffic: Part = {
+  id: 'promet', nav: ({ m }) => m.traffic.nav,
+  draw({ app }, { m, w, f }) {
+    const t = m.traffic, c = app?.traffic, days = c?.requests.filter((v) => v !== null).length ?? 0;
+    if (!app || !c || !days) return null;
+    const from = c.requests.findIndex((v) => v !== null), shown = app.days.slice(from), requests = c.requests.slice(from), sum = (list: (number | null)[]): number => list.reduce<number>((n, v) => n + (v ?? 0), 0), all = sum(c.requests), names = new Intl.DisplayNames([document.documentElement.lang], { type: 'region' });
+    const top = c.countries.filter(([id]) => id !== 'XX').slice(0, 9), rest = all - top.reduce((n, [, v]) => n + v, 0), rows: [string, number][] = [...top.map(([id, n]): [string, number] => [names.of(id) ?? id, n]), ...(rest > 0 ? [[t.others, rest] as [string, number]] : [])];
+    return [heading('promet', t.h(f, all, days)), paragraph(t.p), facts([[f.n(sum(c.visits)), t.visits], [size(sum(c.bytes), f.n), t.bytes]]),
+      h('div', { class: 'gs-pair' },
+        figure(t.days, columns({ label: t.days, height: 190, min: 0, ticks: dayTicks(shown, f), columns: shown.map((day, i) => ({ label: day, value: requests[i], tone: 'early', readout: [`${f.n(requests[i] ?? 0)} ${t.requests}`, f.day(day)] })) }), c.cpuMs ? note(t.cpu(f, ...c.cpuMs)) : null,
+          numbers(w.numbers, t.days, [t.day, t.requests, t.visits, t.bytes], shown.map((day, i) => [f.day(day), ...[requests[i], c.visits[from + i]].map((v) => (v === null ? '–' : f.n(v))), c.bytes[from + i] === null ? '–' : size(c.bytes[from + i]!, f.n)]))),
+        figure(t.countries, h('ol', { class: 'gs-rows' }, ...rows.map(([name, n], i) => h('li', null, h('span', { class: 'gs-row-name' }, name), h('span', { class: 'gs-row-value' }, f.n(n)), range({ low: 0, high: n }, 0, Math.max(...rows.map((r) => r[1])), i === 0))))))];
+  },
+};
+
+const DAILY: Record<keyof UsageFacts['used'], number> = { workerRequests: FREE_LIMITS.workerRequests, doRequests: FREE_LIMITS.doRequests, doGbSeconds: FREE_LIMITS.doGbSeconds, rowsRead: FREE_LIMITS.rowsRead, rowsWritten: FREE_LIMITS.rowsWritten,
+  r2Writes: FREE_LIMITS.r2ClassAPerMonth / 30, r2Reads: FREE_LIMITS.r2ClassBPerMonth / 30 };
+export const limits: Part = {
+  id: 'granice', nav: ({ m }) => m.limits.nav,
+  draw({ app }, { m, w, f }) {
+    const used = app?.traffic?.used ?? [], known = used.filter((u) => u !== null), t = m.limits;
+    if (!app || !known.length) return null;
+    const rows = (Object.keys(DAILY) as (keyof UsageFacts['used'])[]).map((id) => ({ id, usual: mean(known.map((u) => u[id])) / DAILY[id], most: Math.max(...known.map((u) => u[id])) / DAILY[id], amount: Math.round(mean(known.map((u) => u[id]))) })).sort((a, b) => b.usual - a.usual);
+    const from = used.findIndex((u) => u !== null), shown = app.days.slice(from), read = used.slice(from).map((u) => u?.rowsRead ?? null), high = rows[0].usual;
+    return [heading('granice', t.h(f.percent(Math.max(0.01, high)))), paragraph(t.p),
+      h('div', { class: 'gs-pair' },
+        h('ul', { class: 'gs-rows' }, ...rows.map((r) => h('li', null, h('span', { class: 'gs-row-name' }, t.names[r.id]), h('span', { class: 'gs-row-value' }, t.of(f.n(r.amount), f.n(Math.round(DAILY[r.id])))), range({ low: 0, high: Math.max(0.004, r.usual), dot: r.most }, 0, 1, true)))),
+        figure(t.trend, columns({ label: t.trend, height: 190, min: 0, max: FREE_LIMITS.rowsRead, lines: [[FREE_LIMITS.rowsRead, f.n(FREE_LIMITS.rowsRead)]], ticks: dayTicks(shown, f), columns: shown.map((day, i) => ({ label: day, value: read[i], tone: (read[i] ?? 0) >= FREE_LIMITS.rowsRead * 0.8 ? 'late' : 'early', readout: [f.n(read[i] ?? 0), f.day(day)] })) }),
+          numbers(w.numbers, t.trend, [t.day, t.names.rowsRead], shown.map((day, i) => [f.day(day), read[i] === null ? '–' : f.n(read[i]!)]))))];
   },
 };
 

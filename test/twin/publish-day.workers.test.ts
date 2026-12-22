@@ -22,7 +22,7 @@ async function clear() {
 beforeEach(clear);
 
 const read = async <T>(key: string) => (await (await testEnv.MAPS!.get(key))!.json()) as T;
-const none: DaySources = { accuracy: async () => { throw new Error('not now'); }, counters: async () => [], model: async () => null };
+const none: DaySources = { accuracy: async () => { throw new Error('not now'); }, counters: async () => [], model: async () => null, usage: async () => null };
 
 async function exported(day: string): Promise<DayFacts> {
   const facts = new DayFactsBuilder(day, zagrebHour, new Set(JUNCTIONS.crossings.map((c) => c.id)));
@@ -52,7 +52,7 @@ describe('the nightly step', () => {
     expect(await testEnv.MAPS!.head(STATS_PAGE)).toBeNull();
     works = true;
     await tick();
-    const stored = await read<StoredDay>(`${STATS_DAYS}${day}.json`), { accuracy: _a, app: _b, stored: _s, ...facts } = stored;
+    const stored = await read<StoredDay>(`${STATS_DAYS}${day}.json`), { accuracy: _a, app: _b, usage: _u, stored: _s, ...facts } = stored;
     expect(facts.seen).toBeGreaterThan(5_000);
     expect(Object.keys(facts.crossings)).toEqual(['x6-0', 'x6-1', 'x6-2', 'x6-3']);
     expect(facts).toEqual(await exported(day));

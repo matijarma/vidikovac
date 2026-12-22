@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { DurableObject } from 'cloudflare:workers';
 import { metricsStub, recordMetric } from '../metrics';
 import { logError } from '../log';
+import { cloudflareUsage } from '../stats/cloudflare-usage';
 import { publishDay } from '../stats/publish-day';
 import { twinStub } from './twin-do';
 import { DayFactsBuilder } from '../../shared/stats/day-facts';
@@ -202,6 +203,7 @@ export class HistoryDO extends DurableObject<Env> {
       await publishDay(this.env, builder.finish(), {
         accuracy: (d) => twinStub(this.env).forecastAccuracy('tram', d, d) as unknown as Promise<ForecastAccuracy>,
         counters: (d) => metricsStub(this.env).closedDay(d),
+        usage: (d) => cloudflareUsage(this.env, d),
         model: () => twinStub(this.env).modelFacts() as unknown as Promise<ModelFacts | null>,
       }, nowMs);
       return settle(true);

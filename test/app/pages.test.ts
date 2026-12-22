@@ -96,7 +96,7 @@ describe('static pages', () => {
     expect(html).toContain('<a class="skip-link" href="#sadrzaj">');
     expect(html).toContain('<main id="sadrzaj">');
     expect(html).toContain('Kaj ima<span class="mark">?</span>');
-    for (const id of ['sada', 'grad', 'tocnost', 'krizanja', 'brzina', 'ritam', 'linije', 'stajalista', 'dani', 'kako', 'signal', 'put', 'pogreska', 'ucenje', 'pracenje', 'izvori', 'sam', 'posjeti', 'otvaranja', 'kod', 'repozitorij', 'podaci']) expect(html, id).toMatch(new RegExp(`<section id="${id}" [^>]*aria-labelledby="${id}-h"`));
+    for (const id of ['sada', 'grad', 'tocnost', 'krizanja', 'brzina', 'ritam', 'linije', 'stajalista', 'dani', 'kako', 'signal', 'put', 'pogreska', 'ucenje', 'pracenje', 'izvori', 'granice', 'sam', 'posjeti', 'otvaranja', 'promet', 'kod', 'repozitorij', 'podaci']) expect(html, id).toMatch(new RegExp(`<section id="${id}" [^>]*aria-labelledby="${id}-h"`));
     expect(html).toContain('<noscript>');
     for (const [href] of PAGE_LINKS) expect(html.split('<footer')[1], href).toContain(`href="${href}"`);
     // The privacy page lists every counter; this page may only read.

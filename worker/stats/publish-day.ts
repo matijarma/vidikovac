@@ -5,6 +5,7 @@
 import { dayApp, foldApp, isOpening, openingsIn, OPEN_SINCE, type CounterCell } from '../../shared/stats/app-facts';
 import type { DayFacts } from '../../shared/stats/day-facts';
 import type { ModelFacts } from '../../shared/stats/model-facts';
+import type { UsageFacts } from '../../shared/stats/usage-facts';
 import type { NowFacts } from '../../shared/stats/now-facts';
 import { dayTotals, foldPage, PAGE_DAYS, type AccuracyFacts, type DayTotals, type StoredDay } from '../../shared/stats/page-facts';
 import type { ForecastAccuracy } from '../../shared/forecast-measurement';
@@ -19,9 +20,11 @@ export const VISITS_DAYS = 'private/stats/visits/';
 const JSON_TYPE = { httpMetadata: { contentType: 'application/json; charset=utf-8' } };
 /** Days whose own numbers of the app are still asked for: about 2,000 rows read each, so a whole month in one night. */
 const FILL_DAYS = 30;
+/** Days asked of Cloudflare's analytics in one night: well under the fifty outside requests a free invocation may make. */
+const USAGE_A_NIGHT = 20;
 
 /** Where a day's own numbers come from: TwinDO's accuracy rows and learned tables, MetricsDO's counters. */
-export interface DaySources { accuracy(day: string): Promise<ForecastAccuracy>; counters(day: string): Promise<CounterCell[]>; model(): Promise<ModelFacts | null> }
+export interface DaySources { accuracy(day: string): Promise<ForecastAccuracy>; counters(day: string): Promise<CounterCell[]>; model(): Promise<ModelFacts | null>; usage(day: string): Promise<UsageFacts | null> }
 
 export function accuracyFacts(measured: ForecastAccuracy): AccuracyFacts[] {
   const by = new Map<number, AccuracyFacts>();
@@ -35,7 +38,7 @@ export function accuracyFacts(measured: ForecastAccuracy): AccuracyFacts[] {
 }
 
 /** Adds what the day's file still lacks. Whether anything was added. `silent` holds the sources that failed tonight: they are not asked again for thirty days one after another. */
-async function complete(env: Env, day: StoredDay, sources: DaySources, silent: Set<string>): Promise<boolean> {
+async function complete(env: Env, day: StoredDay, sources: DaySources, silent: Set<string>, asked: { usage: number }): Promise<boolean> {
   let added = false;
   if (!day.accuracy && !silent.has('accuracy')) {
     try {
@@ -50,6 +53,13 @@ async function complete(env: Env, day: StoredDay, sources: DaySources, silent: S
       const opened = openingsIn(cells);
       if (opened && day.day < OPEN_SINCE) await env.RECORDINGS?.put(`${VISITS_DAYS}${day.day}.json`, JSON.stringify(cells.filter((c) => isOpening(c.event))), { ...JSON_TYPE, customMetadata: { opened: String(opened) } });
     } catch (error) { silent.add('counters'); logError('stats_counters_missing', error, { day: day.day }); }
+  }
+  if (!day.usage && !silent.has('usage') && asked.usage < USAGE_A_NIGHT) {
+    asked.usage++;
+    try {
+      const usage = await sources.usage(day.day);
+      if (usage) { day.usage = usage; added = true; } else silent.add('usage');
+    } catch (error) { silent.add('usage'); logError('stats_usage_missing', error, { day: day.day }); }
   }
   return added;
 }
@@ -73,8 +83,8 @@ export async function publishDay(env: Env, facts: DayFacts, sources: DaySources,
   const put = (day: StoredDay) => bucket.put(keyOf(day.day), JSON.stringify(day), { ...JSON_TYPE, customMetadata: metadataOf(dayTotals(day)) });
   const today: StoredDay = { ...facts }, state = await bucket.get(STATS_NOW).then((o) => o?.json<NowFacts>()).catch(() => null);
   if (state?.checks?.stored) today.stored = state.checks.stored;
-  const silent = new Set<string>();
-  await complete(env, today, sources, silent);
+  const silent = new Set<string>(), asked = { usage: 0 };
+  await complete(env, today, sources, silent, asked);
   await put(today);
 
   const totals = new Map<string, DayTotals | null>();
@@ -94,7 +104,7 @@ export async function publishDay(env: Env, facts: DayFacts, sources: DaySources,
     const object = await bucket.get(keyOf(name)), day = object && await object.json<StoredDay>();
     if (!day || day.version !== 1) continue;
     let changed = totals.get(name) === null; // written by the backfill script, without the metadata
-    if (day.day >= fillFrom && (!day.accuracy || !day.app)) changed = await complete(env, day, sources, silent) || changed;
+    if (day.day >= fillFrom && (!day.accuracy || !day.app || !day.usage)) changed = await complete(env, day, sources, silent, asked) || changed;
     if (changed) await put(day);
     totals.set(name, dayTotals(day));
     days.push(day);
