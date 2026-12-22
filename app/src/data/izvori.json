@@ -34,7 +34,7 @@
     },
     {
       "module": "dhmz-cap",
-      "naziv": "DHMZ, upozorenja (CAP, područje HR002)",
+      "naziv": "DHMZ, upozorenja (CAP, područje HR031)",
       "tier": "open",
       "url": "https://meteo.hr/proizvodi.php?section=podaci&param=xml_korisnici",
       "text": "Izvor: DHMZ, Otvorena dozvola, {vrijeme}",

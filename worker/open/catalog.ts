@@ -48,9 +48,9 @@ const ADAPTED =
 export const OPEN_DATASETS: readonly OpenDataset[] = [
   {
     module: 'dhmz-cap',
-    title: 'Meteorološka upozorenja za Zagrebačku regiju (DHMZ, CAP)',
+    title: 'Meteorološka upozorenja za Zagreb (DHMZ, CAP)',
     description:
-      'Upozorenja Državnog hidrometeorološkog zavoda u formatu CAP 1.2 za područje EMMA_ID HR002 (Zagrebačka regija), svedena na naslov, opis, stupanj (u riječima) i vrijeme trajanja.',
+      'Upozorenja Državnog hidrometeorološkog zavoda u formatu CAP 1.2 za područje EMMA_ID HR031 (Grad Zagreb), svedena na naslov, opis, stupanj (u riječima) i vrijeme trajanja.',
     keywords: ['vrijeme', 'upozorenja', 'DHMZ', 'CAP', 'sigurnost'],
     ttl: 300,
     source: {

@@ -2,13 +2,15 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { CAP_SEVERITY, CAP_URL, ZAGREB_EMMA_ID, fetchDhmzCap, parseDhmzCap } from '../../worker/feed/modules/dhmz-cap';
 
+// The regional document DHMZ published until December 2026, and the county one since (22 December 2026).
 const xml = readFileSync(new URL('../fixtures/cap_hr_today.xml', import.meta.url), 'utf8');
+const counties = readFileSync(new URL('../fixtures/cap_hr_counties.xml', import.meta.url), 'utf8');
 
 describe('parseDhmzCap', () => {
   const payload = parseDhmzCap(xml);
 
   it('keeps only the Croatian block per Zagreb alert, exactly one item', () => {
-    expect(ZAGREB_EMMA_ID).toBe('HR002');
+    expect(ZAGREB_EMMA_ID).toBe('HR031');
     expect(payload.items).toHaveLength(1);
     expect(payload.items.map((item) => item.id)).toEqual([
       '2.49.0.0.191.0.HR.260911082407.LDZM:hr:Žuto upozorenje za grmljavinsku oluju@2026-09-11T00:00:00+02:00',
@@ -103,12 +105,9 @@ describe('CAP validity before geographic filtering', () => {
     xml.replace(/<sent>.*?<\/sent>/s, '<sent>unknown</sent>'),
     xml.replace('<status>Actual</status>', '<status>Test</status>'),
     xml.replace(/<info>[\s\S]*<\/info>/, ''),
-    xml.replace('<event>', '<event><broken>').replace('</event>', '</broken></event>'),
     xml.replace(/<area>[\s\S]*?<\/area>/, '<area>missing structure</area>'),
     xml.replace(/<valueName>EMMA_ID<\/valueName>/, '<valueName/>'),
-    xml.replace(/<expires>.*?<\/expires>/, '<expires>invalid date</expires>'),
     xml.replace(/<sent>.*?<\/sent>/, '<sent>2026-02-30T06:24:07Z</sent>'),
-    xml.replace(/<expires>.*?<\/expires>/, '<expires>0</expires>'),
     xml + '<foreign/>',
   ])('refuses a foreign or malformed warning document instead of confirming no warnings', badXml => {
     expect(() => parseDhmzCap(badXml)).toThrow();
@@ -117,6 +116,39 @@ describe('CAP validity before geographic filtering', () => {
   it('accepts a valid national document with no Zagreb blocks as confirmed empty', () => {
     const elsewhere = xml.replaceAll('HR002', 'HR005').replaceAll('Zagrebačka regija', 'Osječka regija');
     expect(parseDhmzCap(elsewhere)).toMatchObject({ items: [], sourceUpdatedAt: '2026-09-11T06:24:07.000Z' });
+  });
+});
+
+describe('the county document (since December 2026)', () => {
+  // The document's yellow warnings, moved from Šibensko-kninska (HR025) to Zagreb.
+  const forZagreb = counties.replaceAll('Šibensko-kninska', 'Grad Zagreb').replaceAll('HR025', 'HR031');
+
+  it('confirms no warnings while Zagreb is green, though other counties are yellow', () => {
+    expect(parseDhmzCap(counties)).toEqual({ items: [], sourceUpdatedAt: '2026-12-22T07:50:46.000Z' });
+  });
+
+  it('reads a Zagreb warning whose times have a space instead of a T', () => {
+    const { items } = parseDhmzCap(forZagreb);
+    expect(items.length).toBeGreaterThan(0);
+    expect(items.every((item) => item.severity === 'moderate' && item.title.startsWith('Žuto upozorenje'))).toBe(true);
+    expect(items[0]).toMatchObject({ at: '2026-12-21T23:00:00.000Z', until: '2026-12-22T07:00:00.000Z' });
+  });
+
+  it('does not take the county around Zagreb for the city', () => {
+    const around = counties.replaceAll('Šibensko-kninska', 'Zagrebačka').replaceAll('HR025', 'HR011');
+    expect(parseDhmzCap(around).items).toEqual([]);
+  });
+
+  it('keeps a Zagreb warning whose end cannot be read, without an end', () => {
+    const [item] = parseDhmzCap(forZagreb.replace(/<expires>.*?<\/expires>/, '<expires>invalid date</expires>')).items;
+    expect(item).toMatchObject({ title: 'Žuto upozorenje za grmljavinsku oluju', at: '2026-12-21T23:00:00.000Z' });
+    expect(item!.until).toBeUndefined();
+  });
+
+  it('skips a malformed block of another county, and refuses one about Zagreb', () => {
+    const broken = (document: string) => document.replace('<event>', '<event><broken>').replace('</event>', '</broken></event>');
+    expect(parseDhmzCap(broken(counties)).items).toEqual([]);
+    expect(() => parseDhmzCap(broken(forZagreb))).toThrow('dhmz-cap-invalid-document');
   });
 });
 

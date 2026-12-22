@@ -6,12 +6,21 @@ import { parseXml, xmlArray, xmlText } from '../xml';
 import { isCalendarDate, isoOrUndefined } from '../time';
 
 // DHMZ publishes one CAP 1.2 document for the whole country, with one <info>
-// block per region and per language. Zagreb is EMMA_ID HR002; the areaDesc is a
-// second, human-readable way of saying the same thing, so either identifies it.
+// block per area and per language. Until December 2026 the areas were weather
+// regions (Zagreb: HR002, "Zagrebačka regija"); since then they are counties
+// (Zagreb: HR031, "Grad Zagreb"; HR011 "Zagrebačka" is the county around it).
+// The areaDesc is a second, human-readable way of saying the same thing, so
+// either identifies it.
+//
+// One bad block never hides the others: a time that cannot be read is left out
+// of its warning, and a malformed block that is certainly about another area is
+// skipped. A malformed block that could be about Zagreb still refuses the
+// document, so a warning we could not read is never shown as "no warnings".
 
 export const CAP_URL = 'https://meteo.hr/upozorenja/cap_hr_today.xml';
-export const ZAGREB_EMMA_ID = 'HR002';
-export const ZAGREB_AREA_DESC = 'Zagrebačka regija';
+export const ZAGREB_EMMA_ID = 'HR031';
+const ZAGREB_EMMA_IDS: ReadonlySet<string> = new Set([ZAGREB_EMMA_ID, 'HR002']);
+const ZAGREB_AREA_DESCS = ['Grad Zagreb', 'Zagrebačka regija'];
 
 export const CAP_SEVERITY: Record<string, Severity> = {
   Minor: 'minor',
@@ -21,6 +30,10 @@ export const CAP_SEVERITY: Record<string, Severity> = {
 };
 
 interface CapGeocode {
+  valueName?: unknown;
+  value?: unknown;
+}
+interface CapParameter {
   valueName?: unknown;
   value?: unknown;
 }
@@ -38,6 +51,7 @@ interface CapInfo {
   expires?: unknown;
   description?: unknown;
   instruction?: unknown;
+  parameter?: CapParameter | CapParameter[];
   area?: CapArea | CapArea[];
 }
 interface CapAlert {
@@ -51,37 +65,46 @@ interface CapAlert {
   info?: CapInfo | CapInfo[];
 }
 
-const ARRAY_PATHS = ['alert.info', 'alert.info.area', 'alert.info.area.geocode'];
+const ARRAY_PATHS = ['alert.info', 'alert.info.parameter', 'alert.info.area', 'alert.info.area.geocode'];
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = (value: unknown): value is string => typeof value === 'string' && value.trim() !== '';
-const DATE_TIME = /^(\d{4})-(\d{2})-(\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+// DHMZ writes some times with a space where ISO 8601 has a T: "2026-12-22 08:00:00+01:00".
+const DATE_TIME = /^(\d{4})-(\d{2})-(\d{2})[T ](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 
 function capTime(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const parts = DATE_TIME.exec(value);
   if (!parts || !isCalendarDate({ year: Number(parts[1]), month: Number(parts[2]), day: Number(parts[3]) })) return undefined;
-  return isoOrUndefined(value);
+  return isoOrUndefined(value.replace(' ', 'T'));
 }
 
-/** Validate the DHMZ public warning profile and fields we interpret, before finding Zagreb. */
+/** The document around the warnings: the DHMZ public profile, with at least one <info> block. */
 function validAlert(value: unknown): value is CapAlert {
-  if (!record(value) || value['@_xmlns'] !== 'urn:oasis:names:tc:emergency:cap:1.2' || value['#text'] !== undefined
-    || !text(value.identifier) || !text(value.sender) || !capTime(value.sent)
-    || value.status !== 'Actual' || value.scope !== 'Public' || (value.msgType !== 'Alert' && value.msgType !== 'Update')) return false;
-  const infos = xmlArray(value.info);
-  return infos.length > 0 && infos.every(info => {
-    if (!record(info) || info['#text'] !== undefined || !text(info.event) || !text(info.severity)
-      || (info.severity !== 'Unknown' && !Object.prototype.hasOwnProperty.call(CAP_SEVERITY, info.severity))) return false;
-    for (const field of ['onset', 'expires']) if (info[field] !== undefined && !capTime(info[field])) return false;
-    for (const field of ['language', 'certainty', 'urgency', 'description', 'instruction']) {
-      if (info[field] !== undefined && typeof info[field] !== 'string') return false;
-    }
-    const areas = xmlArray(info.area);
-    return areas.length > 0 && areas.every(area => {
-      if (!record(area) || area['#text'] !== undefined || !text(area.areaDesc)) return false;
-      return xmlArray(area.geocode).every(code => record(code) && code['#text'] === undefined && text(code.valueName) && text(code.value));
-    });
-  });
+  return record(value) && value['@_xmlns'] === 'urn:oasis:names:tc:emergency:cap:1.2' && value['#text'] === undefined
+    && text(value.identifier) && text(value.sender) && capTime(value.sent) !== undefined
+    && value.status === 'Actual' && value.scope === 'Public' && (value.msgType === 'Alert' || value.msgType === 'Update')
+    && xmlArray(value.info).length > 0;
+}
+
+/** Whether a block says which areas it is about, in the form we read. */
+function readableAreas(info: unknown): info is CapInfo {
+  if (!record(info)) return false;
+  const areas = xmlArray(info.area);
+  return areas.length > 0 && areas.every(area => record(area) && area['#text'] === undefined && text(area.areaDesc)
+    && xmlArray(area.geocode).every(code => record(code) && code['#text'] === undefined && text(code.valueName) && text(code.value)));
+}
+
+/** The fields of a block we interpret. Its times are not among them: capTime leaves an unreadable one out. */
+function readableWarning(info: CapInfo): boolean {
+  if ((info as Record<string, unknown>)['#text'] !== undefined || !text(info.event) || !text(info.severity)
+    || (info.severity !== 'Unknown' && !Object.prototype.hasOwnProperty.call(CAP_SEVERITY, info.severity))) return false;
+  return (['language', 'certainty', 'urgency', 'description', 'instruction'] as const)
+    .every(field => info[field] === undefined || typeof info[field] === 'string');
+}
+
+/** Meteoalarm level 1, green: DHMZ lists an area with nothing to warn about. */
+function isGreen(info: CapInfo): boolean {
+  return xmlArray(info.parameter).some(p => record(p) && xmlText(p.valueName) === 'awareness_level' && /^1\s*(?:;|$)/.test(xmlText(p.value)));
 }
 
 export function parseDhmzCap(xml: string): FeedPayload {
@@ -91,10 +114,14 @@ export function parseDhmzCap(xml: string): FeedPayload {
   if (Object.keys(document).some(key => key !== 'alert' && !key.startsWith('?')) || !validAlert(alert)) {
     throw new Error('dhmz-cap-invalid-document');
   }
+  const infos = xmlArray(alert.info);
+  if (!infos.every(readableAreas)) throw new Error('dhmz-cap-invalid-document');
   const identifier = xmlText(alert.identifier);
   const idSeen = new Map<string, number>();
 
-  const zagrebInfos = xmlArray(alert.info).filter((info) => zagrebArea(info) !== null);
+  const aboutZagreb = infos.filter((info) => zagrebArea(info) !== null);
+  if (!aboutZagreb.every(readableWarning) || !infos.some(readableWarning)) throw new Error('dhmz-cap-invalid-document');
+  const zagrebInfos = aboutZagreb.filter((info) => !isGreen(info));
   // DHMZ carries the same warning once per language (hr, en, ...) as sibling
   // <info> blocks; without this, every Zagreb warning rendered twice. Keep
   // only the Croatian block(s); fall back to the first block when none of the
@@ -115,8 +142,8 @@ export function parseDhmzCap(xml: string): FeedPayload {
       title: xmlText(info.event),
       ...(summary ? { summary } : {}),
       severity: CAP_SEVERITY[xmlText(info.severity)] ?? 'info',
-      ...(isoOrUndefined(xmlText(info.onset)) ? { at: isoOrUndefined(xmlText(info.onset)) } : {}),
-      ...(isoOrUndefined(xmlText(info.expires)) ? { until: isoOrUndefined(xmlText(info.expires)) } : {}),
+      ...(capTime(info.onset) ? { at: capTime(info.onset) } : {}),
+      ...(capTime(info.expires) ? { until: capTime(info.expires) } : {}),
       data: compactData({
         event: xmlText(info.event) || undefined,
         certainty: xmlText(info.certainty) || undefined,
@@ -151,7 +178,7 @@ function zagrebArea(info: CapInfo): { areaDesc: string; emmaId?: string } | null
       .filter((code) => xmlText(code.valueName) === 'EMMA_ID')
       .map((code) => xmlText(code.value))
       .find(Boolean);
-    if (emmaId === ZAGREB_EMMA_ID || areaDesc.includes(ZAGREB_AREA_DESC)) {
+    if ((emmaId !== undefined && ZAGREB_EMMA_IDS.has(emmaId)) || ZAGREB_AREA_DESCS.some((name) => areaDesc.includes(name))) {
       return emmaId ? { areaDesc, emmaId } : { areaDesc };
     }
   }
