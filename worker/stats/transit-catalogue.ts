@@ -1,6 +1,5 @@
 import { CROSSINGS_VERSION } from '../../shared/motion/crossings';
-import { STATISTIKA_V2, type PlatformRouteDirection, type TransitCatalogueEnvelope, type TransitCrossing,
-  type TransitPlatform, type TransitRoute } from '../../shared/statistika-v2';
+import { type PlatformRouteDirection, type TransitCatalogueEnvelope, type TransitCrossing, type TransitPlatform, type TransitRoute } from '../../shared/statistika-v2';
 import type { Env } from '../env';
 import { loadTimetableCatalogue, timetableMode, transitDigest } from './transit-timetable';
 
@@ -89,8 +88,4 @@ export function loadTransitCatalogue(env: Pick<Env, 'ASSETS'>): Promise<Catalogu
     catalogues.set(env.ASSETS, result);
   }
   return result;
-}
-export function transitCatalogueEnvelope(data: CatalogueData, nowMs: number): TransitCatalogueEnvelope {
-  return { version: STATISTIKA_V2, status: 'ready', reasons: data.releaseId === null ? ['unpinned-timetable'] : [],
-    generatedAtMs: nowMs, ...data };
 }

@@ -4,8 +4,6 @@
 //
 //   POST /api/admin/twin/checkpoint    a checkpoint now, kept as a dated copy:
 //                                      {key, sha256, releaseId}
-//   POST /api/admin/twin/import        the old twin's learned state, once: the
-//                                      gzip blob, kajima-twin-import/1
 //   POST /api/admin/twin/acquisition   {"on": boolean, "source"?: "direct-zet"}
 //
 // Anything else under /api/admin/twin/ is the dispatcher's 404.
@@ -13,7 +11,6 @@
 import { twinStub } from '../do/twin-do';
 import type { Env } from '../env';
 import { json } from '../http';
-import { IMPORT_MAX_BYTES } from '../twin/learned-import-limit';
 import { acquisitionSource } from '../twin/acquisition-source';
 
 const PREFIX = '/api/admin/twin/';
@@ -55,23 +52,17 @@ async function readCappedBytes(request: Request, maxBytes: number): Promise<Uint
 export async function handleAuthorizedTwin(request: Request, env: Env, url: URL): Promise<Response | null> {
   if (!url.pathname.startsWith(PREFIX)) return null;
   const route = url.pathname.slice(PREFIX.length);
-  if (route !== 'checkpoint' && route !== 'import' && route !== 'acquisition') return null;
+  if (route !== 'checkpoint' && route !== 'acquisition') return null;
   if (request.method !== 'POST') return json({ error: 'method-not-allowed' }, 405, { allow: 'POST' });
   if (route === 'checkpoint') return json(await twinStub(env).checkpointNow());
-  if (route === 'acquisition') {
-    const bytes = await readCappedBytes(request, ACQUISITION_BODY_MAX_BYTES);
-    let body: { on?: unknown; source?: unknown } | null = null;
-    try { if (bytes !== null) body = JSON.parse(new TextDecoder().decode(bytes)); } catch { /* Invalid JSON. */ }
-    if (typeof body?.on !== 'boolean') return json({ error: 'bad-request', field: 'on' }, 400);
-    if (!body.on) return json(await twinStub(env).stopAcquisition());
-    const { source } = body;
-    if (source !== undefined && source !== 'direct-zet') return json({ error: 'bad-request', field: 'source' }, 400);
-    const configured = acquisitionSource(env);
-    if (configured !== 'fixture' && (configured === 'off' || configured !== source)) return json({ error: 'acquisition-source-mismatch' }, 409);
-    return json(await twinStub(env).setAcquisition(true, source));
-  }
-  const blob = await readCappedBytes(request, IMPORT_MAX_BYTES);
-  if (blob === null || blob.byteLength === 0) return json({ error: 'bad-request', field: 'body' }, 400);
-  const outcome = await twinStub(env).importLearned(blob);
-  return outcome.ok ? json(outcome.value) : json({ error: outcome.error }, outcome.error === 'already-imported' ? 409 : 422);
+  const bytes = await readCappedBytes(request, ACQUISITION_BODY_MAX_BYTES);
+  let body: { on?: unknown; source?: unknown } | null = null;
+  try { if (bytes !== null) body = JSON.parse(new TextDecoder().decode(bytes)); } catch { /* Invalid JSON. */ }
+  if (typeof body?.on !== 'boolean') return json({ error: 'bad-request', field: 'on' }, 400);
+  if (!body.on) return json(await twinStub(env).stopAcquisition());
+  const { source } = body;
+  if (source !== undefined && source !== 'direct-zet') return json({ error: 'bad-request', field: 'source' }, 400);
+  const configured = acquisitionSource(env);
+  if (configured !== 'fixture' && (configured === 'off' || configured !== source)) return json({ error: 'acquisition-source-mismatch' }, 409);
+  return json(await twinStub(env).setAcquisition(true, source));
 }

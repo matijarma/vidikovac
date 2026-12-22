@@ -564,20 +564,3 @@ export function validateHistoryQuery(query: TransitReportQuery): void {
       throw new TypeError('transit history: invalid selection');
   }
 }
-
-/** Explicit HTTP-safe echo; unknown RPC properties are never reflected. */
-export function publicHistoryQuery(query: TransitReportQuery): TransitReportQuery {
-  validateHistoryQuery(query);
-  return {
-    fromMs: query.fromMs,
-    toMs: query.toMs,
-    resolution: query.resolution,
-    windows: query.windows.map((w) => ({ fromMs: w.fromMs, toMs: w.toMs })),
-    ...(query.mode === undefined ? {} : { mode: query.mode }),
-    ...(query.direction === undefined ? {} : { direction: query.direction }),
-    ...(query.proxy === undefined ? {} : { proxy: query.proxy }),
-    ...(query.platformId === undefined ? {} : { platformId: query.platformId }),
-    ...(query.routeId === undefined ? {} : { routeId: query.routeId }),
-    ...(query.crossingId === undefined ? {} : { crossingId: query.crossingId }),
-  };
-}

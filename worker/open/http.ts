@@ -115,24 +115,3 @@ export async function openRateLimited(env: Env, bucket: string, request: Request
 export function cacheControl(seconds: number): string {
   return `public, max-age=0, s-maxage=${seconds}`;
 }
-
-/**
- * Serve from caches.default when present, otherwise produce and store. Only
- * 2xx responses that carry an s-maxage are stored; a 429 or a no-store page
- * is never cached.
- */
-export async function edgeCached(
-  ctx: ExecutionContext,
-  cacheKey: Request,
-  produce: () => Promise<Response>,
-): Promise<{ response: Response; hit: boolean }> {
-  const cache = caches.default;
-  const hit = await cache.match(cacheKey);
-  if (hit) return { response: hit, hit: true };
-  const response = await produce();
-  const cc = response.headers.get('cache-control') ?? '';
-  if (response.ok && cc.includes('s-maxage')) {
-    ctx.waitUntil(cache.put(cacheKey, response.clone()));
-  }
-  return { response, hit: false };
-}

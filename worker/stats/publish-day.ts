@@ -2,7 +2,7 @@
 // the tram model has learned, in R2 (kajima-maps, stats/). HistoryDO calls this after the day's export, in a step of its
 // own. The page is then served from R2 alone: no visitor's request reaches a database (worker/router.ts,
 // docs/free-plan-budget.md).
-import { dayApp, foldApp, isOpening, OPEN_SINCE, type CounterCell } from '../../shared/stats/app-facts';
+import { dayApp, foldApp, isOpening, openingsIn, OPEN_SINCE, type CounterCell } from '../../shared/stats/app-facts';
 import type { DayFacts } from '../../shared/stats/day-facts';
 import type { ModelFacts } from '../../shared/stats/model-facts';
 import type { NowFacts } from '../../shared/stats/now-facts';
@@ -47,7 +47,7 @@ async function complete(env: Env, day: StoredDay, sources: DaySources, silent: S
     try {
       const cells = await sources.counters(day.day), app = dayApp(day.day, cells);
       if (app) { day.app = app; added = true; }
-      const opened = cells.reduce((n, c) => (c.event === 'page_visible' ? n + c.count : n), 0);
+      const opened = openingsIn(cells);
       if (opened && day.day < OPEN_SINCE) await env.RECORDINGS?.put(`${VISITS_DAYS}${day.day}.json`, JSON.stringify(cells.filter((c) => isOpening(c.event))), { ...JSON_TYPE, customMetadata: { opened: String(opened) } });
     } catch (error) { silent.add('counters'); logError('stats_counters_missing', error, { day: day.day }); }
   }

@@ -1,12 +1,7 @@
-// CityDO (docs/rework-2026-12.md, "Architecture"): the city's manifest, departures, arrivals, the statistics
-// catalogue and the readiness contract. One object; the router (worker/router.ts) asks it on an edge miss with a
-// fresh GET of exactly the keyed URL, caches the answer for the route's own lifetime (manifest and departures 60 s,
-// arrivals 5 s, catalogue 300 s) and is the only caller. The handler bodies are the former worker/routes/city.ts,
-// the arrivals route (worker/city/arrivals.ts), the catalogue part of worker/routes/statistika-v2.ts and the
-// transit health route (worker/routes/transit-health.ts), unchanged in what they compute.
-//
+// CityDO (docs/rework-2026-12.md, "Architecture"): the city's manifest, departures, arrivals and the readiness contract.
+// One object; the router (worker/router.ts) asks it on an edge miss with a fresh GET of exactly the keyed URL, caches the
+// answer for the route's own lifetime (manifest and departures 60 s, arrivals 5 s) and is the only caller.
 import { DurableObject } from 'cloudflare:workers';
-import { STATISTIKA_V2, type TransitCatalogueEnvelope } from '../../shared/statistika-v2';
 import type { Env } from '../env';
 import { json } from '../http';
 import { logError } from '../log';
@@ -14,23 +9,16 @@ import { CITY_PREFIX, readManifest } from '../city/catalogue';
 import { ARRIVALS_API, arrivalsResponse, type ArrivalsDeps } from '../city/arrivals';
 import { departuresFrom, stopShard, type SchedulePart } from '../city/schedules';
 import { loadTransitRelease, releaseSchedulePart } from '../city/transit-release';
-import { cacheControl } from '../open/http';
 import { TRANSIT_HEALTH_PATH } from '../routes/admin';
 import { transitHealthResponse } from '../routes/transit-health';
-import { loadTransitCatalogue, transitCatalogueEnvelope } from '../stats/transit-catalogue';
-import { transitDigest } from '../stats/transit-timetable';
 import { FRONT_DEPLOYMENT_HEADER } from './names';
 
 const IMMUTABLE = 'public, max-age=31536000, immutable';
-const CATALOGUE_API = '/api/statistika/v2/catalogue';
-const CATALOGUE_TTL_SECONDS = 300;
-const CATALOGUE_CORS = { 'access-control-allow-origin': '*', 'access-control-expose-headers': 'etag' };
 const CHUNK = /^\/api\/city\/chunks\/([a-f0-9]{64})(?:\.json)?$/;
 
 export interface CityDeps {
   now?: () => number;
   arrivals?: ArrivalsDeps;
-  catalogue?: (env: Env) => ReturnType<typeof loadTransitCatalogue>;
 }
 
 const notFound = (): Response => json({ error: 'not-found' }, 404);
@@ -72,26 +60,6 @@ async function departures(env: Env, url: URL, nowMs: number): Promise<Response> 
   return json(board, 200, { 'cache-control': 'public, max-age=30' });
 }
 
-function unavailableCatalogue(nowMs: number): TransitCatalogueEnvelope {
-  return { version: STATISTIKA_V2, status: 'unavailable', reasons: ['catalogue-unavailable'], generatedAtMs: nowMs,
-    catalogueVersion: null, releaseId: null, platforms: [], routes: [], crossings: [] };
-}
-
-/** GET /api/statistika/v2/catalogue, as worker/routes/statistika-v2.ts answered it: an ETag over everything but the
- *  serialisation time, 503 while the catalogue cannot be read. */
-async function catalogue(env: Env, nowMs: number, deps: CityDeps): Promise<Response> {
-  let body: TransitCatalogueEnvelope;
-  try {
-    body = transitCatalogueEnvelope(await (deps.catalogue ?? loadTransitCatalogue)(env), nowMs);
-  } catch (error) {
-    logError('statistika-v2-catalogue-failed', error);
-    body = unavailableCatalogue(nowMs);
-  }
-  if (body.status === 'unavailable') return json(body, 503, { ...CATALOGUE_CORS, 'retry-after': '60' });
-  const etag = 'W/"' + await transitDigest(new TextEncoder().encode(JSON.stringify({ ...body, generatedAtMs: 0 }))) + '"';
-  return json(body, 200, { ...CATALOGUE_CORS, etag, 'cache-control': cacheControl(CATALOGUE_TTL_SECONDS) });
-}
-
 /** Every path CityDO answers. Exported for tests; the class below is its only production caller. */
 export async function cityResponse(request: Request, env: Env, deps: CityDeps = {}): Promise<Response> {
   const url = new URL(request.url);
@@ -106,7 +74,6 @@ export async function cityResponse(request: Request, env: Env, deps: CityDeps = 
   let response: Response;
   if (url.pathname === '/api/city/manifest') response = json(await readManifest(env), 200, { 'cache-control': 'public, max-age=60' });
   else if (url.pathname === '/api/city/departures') response = await departures(env, url, nowMs);
-  else if (url.pathname === CATALOGUE_API) response = await catalogue(env, nowMs, deps);
   else {
     const chunk = CHUNK.exec(url.pathname);
     response = (chunk ? await storedChunk(env, chunk[1]!) : null) ?? notFound();

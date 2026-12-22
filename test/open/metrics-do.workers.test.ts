@@ -2,9 +2,8 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { Env } from '../../worker/env';
 import { metricsStub, recordMetric, zagrebDayHour } from '../../worker/metrics';
-import { BATCH_MAX_ROWS, EXPORT_PAGE_ROWS, METRICS_DO_NAME, MetricsDO, QUERY_MAX_ROWS, RETENTION_DAYS, retentionCutoff, type MetricsBatchRow, type MetricsDailyRow, type MetricsRowKey } from '../../worker/metrics-do';
+import { BATCH_MAX_ROWS, METRICS_DO_NAME, MetricsDO, QUERY_MAX_ROWS, RETENTION_DAYS, retentionCutoff, type MetricsBatchRow, type MetricsDailyRow } from '../../worker/metrics-do';
 import { HourCounters } from '../../worker/twin/hour-counters';
-import { summarizeRows } from '../../worker/metrics-rows';
 import { waitForRows } from './metrics-helpers';
 
 const testEnv = env as unknown as Env;
@@ -156,20 +155,6 @@ describe('MetricsDO', () => {
     expect(list.filter((r) => r.event === 'not_an_event')).toHaveLength(0);
   });
 
-  it('totals sums the named events over hours, per day or over the window', async () => {
-    const s = stub();
-    await runInDurableObject(s, (_instance: MetricsDO, state) => {
-      for (const [day, hour, count] of [['2026-09-20', 1, 5], ['2026-09-20', 2, 7], ['2026-09-21', 3, 11]] as const) {
-        state.storage.sql.exec(`INSERT INTO metrics_hourly (day, hour, event, dim1, dim2, count) VALUES (?, ?, 'source_fetch', 'zet-rt', 'ok', ?)`, day, hour, count);
-      }
-    });
-    expect(await s.totals('2026-09-20', ['source_fetch'], true)).toEqual([
-      { day: '2026-09-20', event: 'source_fetch', dim1: 'zet-rt', dim2: 'ok', count: 12 },
-      { day: '2026-09-21', event: 'source_fetch', dim1: 'zet-rt', dim2: 'ok', count: 11 },
-    ]);
-    expect(await s.totals('2026-09-21', ['source_fetch'], false)).toEqual([{ day: '', event: 'source_fetch', dim1: 'zet-rt', dim2: 'ok', count: 11 }]);
-  });
-
   it('keeps the newest rows when a window runs past the cap', async () => {
     const s = stub();
     await runInDurableObject(s, async (instance: MetricsDO, state) => {
@@ -203,28 +188,6 @@ describe('MetricsDO', () => {
     expect(retentionCutoff('2028-09-24')).toBe('2026-09-25');
   });
 
-  it('usageCells folds the public openings per day and surface where they live, and names the paused day', async () => {
-    const s = stub();
-    await runInDurableObject(s, (_instance: MetricsDO, state) => {
-      const put = (day: string, hour: number, event: string, dim1: string, dim2: string, count: number) =>
-        state.storage.sql.exec(`INSERT INTO metrics_hourly (day, hour, event, dim1, dim2, count) VALUES (?, ?, ?, ?, ?, ?)`, day, hour, event, dim1, dim2, count);
-      put('2026-03-01', 10, 'page_visible', 'statistika', 'public', 13);
-      put('2026-03-01', 11, 'page_visible', 'statistika', 'public', 9);
-      put('2026-03-01', 11, 'page_engaged', 'statistika', 'public', 12);
-      put('2026-03-01', 12, 'page_visible', 'about', 'public', 4);
-      put('2026-03-01', 12, 'page_visible', 'dashboard', 'session-venue', 400);
-      put('2026-03-01', 12, 'twin_tick', 'ok', 'warm', 360);
-      state.storage.sql.exec(`INSERT INTO meta (key, value) VALUES ('engagementPausedDay', '2026-03-01')`);
-    });
-    const usage = await s.usageCells('2026-03-01');
-    const march = usage.cells.filter((c) => c.day === '2026-03-01');
-    expect(march).toEqual([
-      { month: '2026-03', day: '2026-03-01', hour: '', event: 'page_engaged', dim1: 'statistika', dim2: '', count: 10 },
-      { month: '2026-03', day: '2026-03-01', hour: '', event: 'page_visible', dim1: 'statistika', dim2: '', count: 20 },
-    ]);
-    expect(usage.pausedDay).toBe('2026-03-01');
-  });
-
 });
 
 // More rows than QUERY_MAX_ROWS, in the real SQLite table, written in one
@@ -254,7 +217,7 @@ async function writeBigWindow(s: DurableObjectStub<MetricsDO>, event: string): P
   });
 }
 
-describe('MetricsDO over more rows than the old cap', () => {
+describe('MetricsDO over more rows than the cap', () => {
   beforeEach(async () => {
     // Workerd storage is isolated per file here; each large fixture needs its
     // own empty local counter table, independent of earlier tests in this file.
@@ -271,76 +234,4 @@ describe('MetricsDO over more rows than the old cap', () => {
     expect(capped.some((r) => r.day === BIG_SINCE)).toBe(false);
   });
 
-  it('summary sums every stored row, the oldest day included, with coverage of the stored days', async () => {
-    const s = stub();
-    await writeBigWindow(s, `CASE WHEN i % 2 = 0 THEN 'session_start' ELSE 'source_fetch' END`);
-    const summary = await s.summary(BIG_SINCE, BIG_UNTIL);
-    const cellTotal = summary.cells.reduce((t, c) => t + c.count, 0);
-    expect(cellTotal).toBe(bigTotal());
-    expect(summary.daily.reduce((t, d) => t + d.count, 0)).toBe(bigTotal());
-    expect(summary.hourly.reduce((t, h) => t + h.count, 0)).toBe(bigTotal());
-    expect(summary.cells.filter((c) => c.event === 'session_start').reduce((t, c) => t + c.count, 0)).toBe(bigTotal((i) => i % 2 === 0));
-    // Day 0 holds rows 0..239.
-    const firstDay = summary.daily.filter((d) => d.day === BIG_SINCE).reduce((t, d) => t + d.count, 0);
-    let expectedFirst = 0;
-    for (let i = 0; i < 240; i++) expectedFirst += (i % 97) + 1;
-    expect(firstDay).toBe(expectedFirst);
-    expect(summary.coverage).toMatchObject({ firstDay: BIG_SINCE, lastDay: BIG_UNTIL, dayCount: BIG_DAYS, rowCount: BIG_ROWS });
-    expect(summary.coverage.days).toHaveLength(BIG_DAYS);
-    // A narrower window reads only its own days.
-    const lastDay = await s.summary(BIG_UNTIL, BIG_UNTIL);
-    expect(lastDay.coverage).toMatchObject({ firstDay: BIG_UNTIL, lastDay: BIG_UNTIL, dayCount: 1, rowCount: 240 });
-  });
-
-  it('page walks every row in ascending key order, and agrees with the summary', async () => {
-    const s = stub();
-    await writeBigWindow(s, `CASE WHEN i % 2 = 0 THEN 'session_start' ELSE 'source_fetch' END`);
-    const all: MetricsDailyRow[] = [];
-    let after: MetricsRowKey | null = null;
-    let pages = 0;
-    do {
-      const page: Awaited<ReturnType<MetricsDO['page']>> = await s.page(BIG_SINCE, BIG_UNTIL, after, EXPORT_PAGE_ROWS);
-      expect(page.rows.length).toBeLessThanOrEqual(EXPORT_PAGE_ROWS);
-      all.push(...page.rows);
-      after = page.next;
-      pages += 1;
-    } while (after !== null && pages < 100);
-    expect(pages).toBe(BIG_ROWS / EXPORT_PAGE_ROWS);
-    expect(all).toHaveLength(BIG_ROWS);
-    expect(all[0]).toMatchObject({ day: BIG_SINCE, hour: 0, dim1: 'k0' });
-    const keys = all.map((r) => `${r.day}|${String(r.hour).padStart(2, '0')}|${r.event}|${r.dim1}|${r.dim2}`);
-    for (let i = 1; i < keys.length; i++) if (!(keys[i - 1] < keys[i])) throw new Error(`out of order at ${i}: ${keys[i - 1]} then ${keys[i]}`);
-    expect(all.reduce((t, r) => t + r.count, 0)).toBe(bigTotal());
-    expect(await s.summary(BIG_SINCE, BIG_UNTIL)).toEqual(summarizeRows(all, BIG_SINCE, BIG_UNTIL));
-    // A page asked for more than the bound still answers at most the bound.
-    expect((await s.page(BIG_SINCE, BIG_UNTIL, null, 1_000_000)).rows).toHaveLength(EXPORT_PAGE_ROWS);
-  });
-
-  it('summary and page refuse a bad window or a cursor from outside it', async () => {
-    const s = stub();
-    await runInDurableObject(s, async (instance: MetricsDO) => {
-      await expect(instance.summary('2026-02-30', '2026-03-01')).rejects.toThrow(/invalid-since-day/);
-      await expect(instance.summary('2026-03-02', '2026-03-01')).rejects.toThrow(/invalid-until-day/);
-      await expect(instance.page('2026-03-01', 'tomorrow', null)).rejects.toThrow(/invalid-until-day/);
-      const key = { day: '2026-02-28', hour: 0, event: 'twin_tick', dim1: '', dim2: '' };
-      await expect(instance.page('2026-03-01', '2026-03-31', key)).rejects.toThrow(/invalid-cursor/);
-      await expect(instance.page('2026-03-01', '2026-03-31', { ...key, day: '2026-03-02', hour: 24 })).rejects.toThrow(/invalid-cursor/);
-      await expect(instance.page('2026-03-01', '2026-03-31', { ...key, day: '2026-03-02', dim1: 'x'.repeat(65) })).rejects.toThrow(/invalid-cursor/);
-      await expect(instance.page('2026-03-01', '2026-03-31', { ...key, day: '2026-03-02', hour: 1.5 })).rejects.toThrow(/invalid-cursor/);
-    });
-  });
-
-  it('an empty window is an empty summary and one empty last page', async () => {
-    const s = stub();
-    const summary = await s.summary('2024-12-01', '2024-12-31');
-    expect(summary).toEqual({
-      since: '2024-12-01',
-      until: '2024-12-31',
-      cells: [],
-      daily: [],
-      hourly: [],
-      coverage: { firstDay: null, lastDay: null, days: [], dayCount: 0, rowCount: 0 },
-    });
-    expect(await s.page('2024-12-01', '2024-12-31', null)).toEqual({ rows: [], next: null });
-  });
 });

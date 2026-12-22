@@ -87,6 +87,12 @@ afterEach(() => {
   setTwinRecordingBucketForTest(null);
 });
 
+/** What the twin made of the owner's file of dwell defaults. */
+const overrides = (stub: DurableObjectStub<TwinDO>) => runInDurableObject(stub, (instance: TwinDO) => {
+  const { dwellOverrides, dwellOverridesError } = instance as unknown as { dwellOverrides: unknown[]; dwellOverridesError: string | null };
+  return { entries: dwellOverrides.length, error: dwellOverridesError };
+});
+
 describe('TwinDO keeps the F11 tables across an eviction', () => {
   let network = NET;
 
@@ -120,7 +126,7 @@ describe('TwinDO keeps the F11 tables across an eviction', () => {
     expect(recent['T600'].every(([, seconds]) => seconds < 30)).toBe(true);
     expect(await runInDurableObject(stub, (instance: TwinDO) => instance.junctionCellsForTest())).toEqual({ nodes: 1, passes: 1 });
     // The owner's file reached the engine: one entry, and the table shows it.
-    expect((await stub.tables(nowSec)).overrides).toBe(1);
+    expect(await overrides(stub)).toEqual({ entries: 1, error: null });
 
     // A rebuilt rail graph renumbers the nodes as it renumbers the edges, so
     // a wait learned for "node 1" is about a different crossing: it goes.
@@ -137,7 +143,7 @@ describe('TwinDO keeps the F11 tables across an eviction', () => {
   // then be indistinguishable from "no overrides written": every hand-made
   // default silently out of the planner. The twin keeps planning -- the
   // layer is optional, and a broken file may never take the twin down -- but
-  // it carries the parser's own complaint to /stats.
+  // it keeps the parser's own complaint, and logs it.
   it('keeps planning when the overrides file will not parse, and says why on the tables', async () => {
     // A real read of a real malformed file, through the real parser: only
     // the ASSETS binding under it is the test's.
@@ -151,9 +157,9 @@ describe('TwinDO keeps the F11 tables across an eviction', () => {
 
     const stub = (await freshTwin());
     const payload = await stub.publish();
-    const tables = await stub.tables();
-    expect(tables.overrides).toBe(0);
-    expect(tables.overridesError).toContain('defaultSec');
+    const read = await overrides(stub);
+    expect(read.entries).toBe(0);
+    expect(read.error).toContain('defaultSec');
     // And the twin is still a twin: the tram in the frame is planned on the
     // rails, off a tick that loaded both artefacts and reported a good frame.
     expect(payload.items.some((item) => item.id.startsWith('vehicle:') && item.motion !== null)).toBe(true);
@@ -168,8 +174,6 @@ describe('TwinDO keeps the F11 tables across an eviction', () => {
     setTwinOverridesSourceForTest(() => fetchDwellOverrides({ ASSETS: { fetch: async () => new Response('', { status: 404 }) } } as unknown as Env));
     const stub = (await freshTwin());
     await stub.publish();
-    const tables = await stub.tables();
-    expect(tables.overrides).toBe(0);
-    expect(tables.overridesError).toBeNull();
+    expect(await overrides(stub)).toEqual({ entries: 0, error: null });
   });
 });

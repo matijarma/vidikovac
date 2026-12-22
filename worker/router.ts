@@ -16,12 +16,12 @@ import type { TwinDO } from './do/twin-do';
 import type { Env } from './env';
 import { verifyAccess } from './access';
 import { VERSION } from './config';
-import { CITY_DO_NAME, FEED_DO_NAME, historyDoName, zagrebMonth } from './do/names';
+import { cityResponse } from './do/city-do';
+import { keepCopy, lastCopy } from './last-copy';
+import { CITY_DO_NAME, FEED_DO_NAME } from './do/names';
 import { clientIp, json } from './http';
 import { logError } from './log';
-import { METRICS_DO_NAME } from './metrics-do-name';
 import { APP_SECURITY_HEADERS, STATS_SECURITY_HEADERS, sameOriginFramed, securityHeadersFor, withSecurityHeaders, withoutEdgeTransforms } from './security-headers';
-import { TRANSIT_QUERY_PARAMS } from './stats/transit-query';
 import { TWIN_DO_NAME } from './twin/twin-name';
 import { handleAuthorizedAdmin } from './routes/admin';
 import { handleEngagement } from './routes/engagement';
@@ -31,7 +31,6 @@ import { ENGAGEMENT_EVENT_PATH, ENGAGEMENT_START_PATH } from '../shared/engageme
 import { SITE } from '../shared/site';
 import { STATS_DAYS, STATS_APP, STATS_MODEL, STATS_PAGE } from './stats/publish-day';
 import { STATS_NOW } from './stats/publish-now';
-import { TRANSIT_TODAY_PARAMS } from '../shared/statistika-v2-today';
 
 /** A handler that answers its own paths and returns null for the rest (the route modules' shape). */
 export type RouteHandler = (request: Request, env: Env, ctx: ExecutionContext, url: URL) => Promise<Response | null>;
@@ -50,11 +49,13 @@ export interface Route {
   limit?: string | null;
   /** Cloudflare Access (verifyAccess) before anything else; never cached. */
   access?: 'admin';
+  /** What answers when the object cannot: 'copy' is the last good answer kept in R2 (worker/last-copy.ts); a function
+   *  computes it without an object. */
+  rescue?: 'copy' | ((env: Env, url: URL) => Promise<Response>);
 }
 
 const HOME_SECURITY_HEADERS = sameOriginFramed(APP_SECURITY_HEADERS);
 
-export { zagrebMonth };
 
 export interface RouterDeps {
   /** Test seam: the cache to read and write; caches.default in production. */
@@ -69,8 +70,9 @@ const EDGE_ORIGIN = 'https://edge.kajima.internal';
 const KEY_VERSION = 'k1';
 export const TTL_HEADER = 'x-kajima-ttl';
 export const IMMUTABLE_TTL = 31_536_000;
-const REPORT_TTL = 6 * 3600;
 const IMMUTABLE = 'public, max-age=31536000, immutable';
+/** A rescued answer is asked for again after this long, seconds. */
+const RESCUE_TTL = 60;
 /** /api/data/zet-rt: cached until the twin's validUntil, within these bounds (seconds). */
 const ZET_RT_MAX_TTL = 60;
 const ZET_RT_MIN_TTL = 2;
@@ -111,11 +113,8 @@ function ask(stub: DurableObjectStub, url: URL): Promise<Response> {
 
 const feed = (env: Env, url: URL) => ask(singleton(env.FEED_DO, FEED_DO_NAME, 'FEED_DO'), url);
 const city = (env: Env, url: URL) => ask(singleton(env.CITY_DO, CITY_DO_NAME, 'CITY_DO'), url);
-const metrics = (env: Env, url: URL) => ask(singleton(env.METRICS_DO, METRICS_DO_NAME, 'METRICS_DO'), url);
 
-function history(env: Env, url: URL, nowMs: number): Promise<Response> {
-  return ask(singleton(env.HISTORY_DO, historyDoName(zagrebMonth(nowMs)), 'HISTORY_DO'), url);
-}
+const cityHere = (env: Env, url: URL): Promise<Response> => cityResponse(new Request(url.toString()), env);
 
 async function zetRt(env: Env, nowMs: number): Promise<Response> {
   const twin = singleton(env.TWIN_DO, TWIN_DO_NAME, 'TWIN_DO') as DurableObjectStub<TwinDO>;
@@ -177,28 +176,21 @@ function routes(now: () => number): readonly Route[] {
     // Live vehicles, straight from the twin's memory.
     { match: is('/api/data/zet-rt'), key: pathOnly, ttl: 'header', limit: 'data', target: (env) => zetRt(env, now()) },
     // FeedDO: every other module, the radar crop, city live data and air, /open/.
-    { match: (url) => MODULE_PATH.test(url.pathname), key: pathOnly, ttl: 'header', limit: 'data', target: feed },
+    { match: (url) => MODULE_PATH.test(url.pathname), key: pathOnly, ttl: 'header', limit: 'data', target: feed, rescue: 'copy' },
     { match: is('/api/radar/zagreb.png'), key: pathOnly, ttl: 'header', limit: 'data', target: feed },
-    { match: is('/api/city/live'), key: pathOnly, ttl: 'header', limit: 'city', target: feed },
+    { match: is('/api/city/live'), key: pathOnly, ttl: 'header', limit: 'city', target: feed, rescue: 'copy' },
     { match: is('/api/city/air'), key: (url) => keyOf(url.pathname, url, ['station']), ttl: 'header', limit: 'city', target: feed },
-    { match: (url) => OPEN_PATH.test(url.pathname), key: pathOnly, ttl: 'header', limit: 'open', target: feed },
+    { match: (url) => OPEN_PATH.test(url.pathname), key: pathOnly, ttl: 'header', limit: 'open', target: feed, rescue: 'copy' },
 
-    // CityDO.
-    { match: is('/api/city/manifest'), key: pathOnly, ttl: 60, limit: 'city', target: city },
-    { match: is('/api/city/departures'), key: (url) => keyOf(url.pathname, url, ['operator', 'stop']), ttl: 60, limit: 'city', target: city },
+    // CityDO. Both read only R2 and the build's files, so the Worker can do it as well when the object is refused.
+    { match: is('/api/city/manifest'), key: pathOnly, ttl: 60, limit: 'city', target: city, rescue: cityHere },
+    { match: is('/api/city/departures'), key: (url) => keyOf(url.pathname, url, ['operator', 'stop']), ttl: 60, limit: 'city', target: city, rescue: cityHere },
     { match: is('/api/city/arrivals'), key: (url) => keyOf(url.pathname, url, ['platform', 'route', 'direction']), ttl: 5, limit: 'city', target: city },
-    { match: is('/api/statistika/v2/catalogue'), key: pathOnly, ttl: 300, limit: 'statistika', target: city },
     {
       match: (url) => CHUNK_PATH.test(url.pathname),
       key: (url) => `/api/city/chunks/${CHUNK_PATH.exec(url.pathname)![1]}.json`,
       ttl: IMMUTABLE_TTL, limit: null, target: chunk,
     },
-
-    // HistoryDO, the current Zagreb month's.
-    { match: is('/api/statistika/v2'), key: (url) => keyOf(url.pathname, url, TRANSIT_QUERY_PARAMS), ttl: 300, limit: 'statistika',
-      target: (env, url) => history(env, url, now()) },
-    { match: is('/api/statistika/v2/today'), key: (url) => keyOf(url.pathname, url, TRANSIT_TODAY_PARAMS), ttl: 60, limit: 'statistika',
-      target: (env, url) => history(env, url, now()) },
 
     // The statistics page: a few files the nightly and hourly work left in R2. No object is asked, whoever comes.
     { match: is('/api/statistika'), key: pathOnly, ttl: 900, limit: 'statistika', target: (env) => statsFile(env, STATS_PAGE) },
@@ -207,7 +199,6 @@ function routes(now: () => number): readonly Route[] {
     { match: is('/api/statistika/sada'), key: pathOnly, ttl: 300, limit: 'statistika', target: (env) => statsFile(env, STATS_NOW) },
     { match: (url) => STATS_DAY_PATH.test(url.pathname), key: pathOnly, ttl: 3600, limit: 'statistika',
       target: (env, url) => statsFile(env, `${STATS_DAYS}${STATS_DAY_PATH.exec(url.pathname)![1]}.json`) },
-    { match: is('/api/statistika/v2/usage'), key: (url) => keyOf(url.pathname, url, ['days']), ttl: REPORT_TTL, limit: 'statistika', target: metrics },
 
     // The old operator page: everything worth showing is on the public one. No object is asked.
     { match: (url) => url.pathname === '/stats' || url.pathname.startsWith('/stats/'), key: pathOnly, ttl: 0,
@@ -292,21 +283,32 @@ function toClient(request: Request, response: Response): Response {
   return request.method === 'HEAD' ? new Response(null, response) : response;
 }
 
-async function cached(route: Route, request: Request, env: Env, ctx: ExecutionContext, url: URL, cache: Cache): Promise<Response> {
+async function cached(route: Route, request: Request, env: Env, ctx: ExecutionContext, url: URL, cache: Cache, now: () => number): Promise<Response> {
   if (request.method !== 'GET' && request.method !== 'HEAD') return json({ error: 'method-not-allowed' }, 405, { allow: 'GET, HEAD' });
   const key = route.key(url);
   const cacheKey = new Request(`${EDGE_ORIGIN}/${KEY_VERSION}${key}`);
   const hit = await cache.match(cacheKey).catch(() => undefined);
   if (hit) return toClient(request, hit);
   if (route.limit !== null && (await rateLimited(env, route.limit ?? 'open', request))) return RATE_LIMITED();
-  let answer: Response;
+  const asked = new URL(key, SITE.origin), clock = now();
+  let answer: Response | null = null;
   try {
-    answer = await route.target(env, new URL(key, SITE.origin), request, ctx);
+    answer = await route.target(env, asked, request, ctx);
   } catch (error) {
     logError('router-target-failed', error, { route: url.pathname });
-    return json({ error: 'unavailable' }, 503, { 'retry-after': '60' });
   }
+  if ((answer === null || answer.status >= 500) && route.rescue) {
+    const rescued = route.rescue === 'copy' ? await lastCopy(env, key, clock) : await route.rescue(env, asked).catch(() => null);
+    if (rescued?.ok) {
+      await answer?.body?.cancel();
+      const { response } = prepare({ ...route, ttl: RESCUE_TTL }, rescued);
+      ctx.waitUntil(cache.put(cacheKey, response.clone()).catch((error) => logError('router-cache-put-failed', error)));
+      return toClient(request, response);
+    }
+  }
+  if (answer === null) return json({ error: 'unavailable' }, 503, { 'retry-after': '60' });
   const { response, cacheable } = prepare(route, answer);
+  if (cacheable && route.rescue === 'copy') ctx.waitUntil(keepCopy(env, cache, new Request(`${EDGE_ORIGIN}/kept${key}`), key, response.clone(), clock));
   if (cacheable) ctx.waitUntil(cache.put(cacheKey, response.clone()).catch((error) => logError('router-cache-put-failed', error)));
   return toClient(request, response);
 }
@@ -362,6 +364,6 @@ async function dispatch(request: Request, env: Env, ctx: ExecutionContext, deps:
     }
   }
   const cache = deps.cache ?? caches.default;
-  const response = sanitize(await cached(route, request, env, ctx, url, cache));
+  const response = sanitize(await cached(route, request, env, ctx, url, cache, deps.now ?? Date.now));
   return withoutEdgeTransforms(withSecurityHeaders(response, securityHeadersFor(response)));
 }

@@ -117,16 +117,11 @@ export const PUBLIC_USAGE_REASONS = [
 ] as const;
 export type PublicUsageReason = (typeof PUBLIC_USAGE_REASONS)[number];
 
-/** Every code of every list above, for a reader that words them all. */
-export type TransitPublicReason = TransitReportReason | TransitCatalogueReason | TransitRowReason
-  | ArrivalsReason | ArrivalRowReason | PublicUsageReason;
-
 export function isListed<const T extends string>(list: readonly T[], value: unknown): value is T {
   return typeof value === 'string' && (list as readonly string[]).includes(value);
 }
 export const TRANSIT_REPORT_DAYS = [7, 14, 30, 90] as const;
 export type TransitReportDays = (typeof TRANSIT_REPORT_DAYS)[number];
-export const TRANSIT_DEFAULT_DAYS: TransitReportDays = 90;
 export const TRANSIT_DAY_CLASSES = ['all', 'weekday', 'weekend'] as const;
 export type TransitDayClass = (typeof TRANSIT_DAY_CLASSES)[number];
 export const TRANSIT_TIME_BANDS = ['day', 'all', 'morning', 'midday', 'afternoon', 'evening', 'night'] as const;
@@ -316,8 +311,6 @@ export interface PassengerWaitReportRow extends TransitRowBase {
 }
 
 export type TransitReportRow = DurationReportRow | PassengerWaitReportRow;
-export const TRANSIT_ROW_KINDS = ['passenger-wait', 'stop-dwell', 'crossing-wait'] as const;
-export type TransitRowKind = (typeof TRANSIT_ROW_KINDS)[number];
 export interface TransitReportEnvelope {
   version: typeof STATISTIKA_V2;
   status: ReportDataStatus;
@@ -513,7 +506,6 @@ export interface PublicArrivals {
 
 export const PUBLIC_USAGE_DAYS = [7, 30, 90] as const;
 export type PublicUsageDays = (typeof PUBLIC_USAGE_DAYS)[number];
-export const PUBLIC_USAGE_DEFAULT_DAYS: PublicUsageDays = 90;
 /** The cohorts in wire order: public pages alone. */
 export const PUBLIC_USAGE_COHORTS: readonly EngagementCohort[] = ENGAGEMENT_COHORTS;
 /** The surfaces' day cells that fell under the threshold, folded together. */
@@ -581,78 +573,6 @@ function reasonProblems(where: string, value: unknown, list: readonly string[]):
   return value.flatMap((r, i) => (isListed(list, r) ? [] : [`${where}.reasons[${i}]: unlisted code ${JSON.stringify(r)}`]));
 }
 
-/** Bounded public dates only: no source identities or arbitrary metadata in the migration annotation. */
-export function isPartialCollectionDays(value: unknown): value is readonly string[] {
-  if (!Array.isArray(value) || value.length > 90 || new Set(value).size !== value.length) return false;
-  return value.every((day: unknown) => {
-    if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return false;
-    const at = Date.parse(day + 'T00:00:00Z');
-    return Number.isFinite(at) && new Date(at).toISOString().slice(0, 10) === day;
-  });
-}
-
-/** Problems with a public report's codes, row methods, duration statistics, ranks and order; [] when it conforms. */
-export function publicTransitReportProblems(value: unknown): string[] {
-  if (!isBag(value) || value.version !== STATISTIKA_V2) return ['report: not a v2 object'];
-  const out = reasonProblems('report', value.reasons, TRANSIT_REPORT_REASONS);
-  if (value.partialCollectionDays !== undefined && !isPartialCollectionDays(value.partialCollectionDays))
-    out.push('report: partial collection days malformed');
-  if (!Array.isArray(value.rows)) return [...out, 'report: rows must be an array'];
-  const kinds: string[] = [];
-  const current = new Set<string>();
-  const seenKinds = new Set<string>();
-  let crossingPhase = 0; // 0 ranked, 1 classified, 2 insufficient
-  const ranks = new Map<string, { rank: number; lower: number }>();
-  value.rows.forEach((row: unknown, i: number) => {
-    const at = `rows[${i}]`;
-    if (!isBag(row) || !isListed(TRANSIT_ROW_KINDS, row.kind)) { out.push(`${at}: unknown kind`); return; }
-    kinds.push(row.kind);
-    seenKinds.add(row.kind);
-    const m = row.method;
-    if (!isBag(m) || typeof m.id !== 'string' || m.id.length === 0 || typeof m.current !== 'boolean') out.push(`${at}: method must be { id, current }`);
-    else if (m.current) current.add(row.kind);
-    if (row.kind === 'passenger-wait') {
-      out.push(...reasonProblems(at, row.reasons, TRANSIT_WAIT_ROW_REASONS));
-      return;
-    }
-    out.push(...reasonProblems(at, row.reasons, TRANSIT_DURATION_REASONS));
-    const p = row.publication;
-    if (!isBag(p)) { out.push(`${at}: publication missing`); return; }
-    out.push(...reasonProblems(`${at}.publication`, p.reasons, TRANSIT_DURATION_REASONS));
-    if (!isListed(DURATION_PUBLICATION_STATISTICS, p.statistic)) out.push(`${at}.publication: unlisted statistic`);
-    if (!isListed(DURATION_PUBLICATION_BOUNDS, p.bounds)) out.push(`${at}.publication: unlisted bounds`);
-    const rank = row.rank;
-    if (rank !== null && !(isCount(rank) && rank > 0)) { out.push(`${at}: rank must be null or a positive integer`); return; }
-    if (row.kind === 'stop-dwell') {
-      if (rank !== null) out.push(`${at}: a stop-dwell row is never ranked`);
-      return;
-    }
-    const insufficient = p.status === 'insufficient' || p.lowerSec === null;
-    const classified = Array.isArray(row.reasons) && (row.reasons.includes('blockage') || row.reasons.includes('uncertain-long'));
-    const phase = rank !== null ? 0 : insufficient ? 2 : 1;
-    if (rank !== null && (insufficient || classified)) out.push(`${at}: an insufficient or separately classified crossing is never ranked`);
-    if (rank === null && !insufficient && !classified) out.push(`${at}: a publishable crossing wait must be ranked`);
-    if (phase < crossingPhase) out.push(`${at}: crossing order (ranked, classified, insufficient) broken`);
-    crossingPhase = Math.max(crossingPhase, phase);
-    if (rank !== null && isBag(m) && typeof m.id === 'string') {
-      const last = ranks.get(m.id);
-      const lower = p.lowerSec as number;
-      if ((last?.rank ?? 0) + 1 !== rank) out.push(`${at}: ranks within a method must run 1, 2, 3 in order`);
-      if (last && lower > last.lower) out.push(`${at}: a lower bound above the previous rank`);
-      ranks.set(m.id, { rank, lower });
-    }
-  });
-  const order = kinds.map((k) => TRANSIT_ROW_KINDS.indexOf(k as TransitRowKind));
-  if (order.some((k, i) => i > 0 && k < order[i - 1]!)) out.push('report: rows must run passenger-wait, stop-dwell, crossing-wait');
-  for (const kind of seenKinds) if (!current.has(kind)) out.push(`report: no current method among the ${kind} rows`);
-  return out;
-}
-
-export function transitCatalogueProblems(value: unknown): string[] {
-  if (!isBag(value) || value.version !== STATISTIKA_V2) return ['catalogue: not a v2 object'];
-  return reasonProblems('catalogue', value.reasons, TRANSIT_CATALOGUE_REASONS);
-}
-
 /** The fields a public arrival row has, and nothing else: a trip, vehicle or registry identity is never one of them. */
 export const PUBLIC_ARRIVAL_ROW_FIELDS = ['platformId', 'routeId', 'routeName', 'direction', 'headsign', 'proxy', 'atMs', 'scheduledAtMs',
   'source', 'issuedAtMs', 'sourceObservedAtMs', 'validUntilMs', 'minutes', 'reasons', 'serviceDate', 'stopSequence'] as const satisfies readonly (keyof PublicArrivalRow)[];
@@ -676,52 +596,4 @@ export function publicArrivalsProblems(value: unknown): string[] {
 
 function nextDay(day: string): string {
   return new Date(Date.parse(`${day}T12:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
-}
-
-/** Problems with a usage report: codes, window, row order, that every count is a publishable one, that every page
- *  together is the surfaces summed, and the paused day. */
-export function publicUsageReportProblems(value: unknown): string[] {
-  if (!isBag(value) || value.version !== STATISTIKA_V2) return ['usage: not a v2 object'];
-  const out = reasonProblems('usage', value.reasons, PUBLIC_USAGE_REASONS);
-  if (value.status !== 'ready' && value.status !== 'unavailable') out.push('usage: unknown status');
-  const w = value.window;
-  if (!isBag(w) || !isListed(PUBLIC_USAGE_DAYS.map(String), String(w.days)) || w.timeZone !== 'Europe/Zagreb' || w.completedDaysOnly !== true) out.push('usage: window malformed');
-  const days = value.days;
-  if (!Array.isArray(days) || !isBag(w) || days.length !== w.days || days[0] !== w.fromDay || days.at(-1) !== w.throughDay) out.push('usage: days must list the window');
-  const rules = value.rules;
-  if (!isBag(rules) || !isCount(rules.minCell) || !isCount(rules.roundTo) || rules.roundTo === 0) return [...out, 'usage: rules malformed'];
-  const cohorts = value.cohorts;
-  if (!Array.isArray(cohorts)) return [...out, 'usage: cohorts must be an array'];
-  if (value.status === 'ready' && cohorts.map((c) => (isBag(c) ? c.cohort : null)).join() !== PUBLIC_USAGE_COHORTS.join()) out.push('usage: cohorts must be exactly PUBLIC_USAGE_COHORTS, in order');
-  const surfaces = value.surfaces;
-  if (!Array.isArray(surfaces)) return [...out, 'usage: surfaces must be an array'];
-  if (value.status === 'ready' && surfaces.map((c) => (isBag(c) ? c.surface : null)).join() !== PUBLIC_USAGE_ROWS.join()) out.push('usage: surfaces must be exactly PUBLIC_USAGE_ROWS, in order');
-  if (value.status === 'unavailable' && (cohorts.length > 0 || surfaces.length > 0)) out.push('usage: an unavailable report carries no rows');
-  const paused = value.pausedDay;
-  const today = isBag(w) && typeof w.throughDay === 'string' ? nextDay(w.throughDay) : null;
-  if (paused !== null && !(typeof paused === 'string' && ((Array.isArray(days) && days.includes(paused)) || paused === today))) out.push('usage: pausedDay must be null, today or a day of the window');
-  const published = (n: unknown): boolean => isCount(n) && n >= (rules.minCell as number) && n % (rules.roundTo as number) === 0;
-  const measure = (m: unknown, at: string): (number | null)[] | null => {
-    if (!isBag(m) || !Array.isArray(m.daily) || !Array.isArray(days) || m.daily.length !== days.length) { out.push(`${at}: daily must align with days`); return null; }
-    const daily = m.daily as unknown[];
-    if (daily.some((d) => d !== null && !published(d))) out.push(`${at}: a daily count is not publishable`);
-    const sum = daily.reduce<number>((a, d) => a + (typeof d === 'number' ? d : 0), 0);
-    const expected = daily.some((d) => d !== null) ? sum : null;
-    if (m.total !== expected) out.push(`${at}: total must be the published days summed, or null`);
-    return daily.map((d) => (typeof d === 'number' ? d : null));
-  };
-  for (const key of ['qualified', 'interacted'] as const) {
-    const rows = surfaces.map((c: unknown, i: number) => measure(isBag(c) ? c[key] : null, `surfaces[${i}].${key}`));
-    cohorts.forEach((c: unknown, i: number) => {
-      const daily = measure(isBag(c) ? c[key] : null, `cohorts[${i}].${key}`);
-      if (daily === null || value.status !== 'ready' || rows.some((r) => r === null)) return;
-      // Every page together is exactly the published surface cells summed, never a figure of its own.
-      const summed = daily.map((_, d) => {
-        const cells = rows.map((r) => r![d]).filter((v): v is number => v !== null);
-        return cells.length ? cells.reduce((a, b) => a + b, 0) : null;
-      });
-      if (summed.join() !== daily.join()) out.push(`cohorts[${i}].${key}: must be the surfaces' published cells summed`);
-    });
-  }
-  return out;
 }

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { Env } from '../../worker/env';
 import { CITY_PREFIX } from '../../worker/city/catalogue';
 import { STATS_SECURITY_HEADERS } from '../../worker/security-headers';
-import { handleFetch, ROUTES, zagrebMonth } from '../../worker/router';
+import { handleFetch, ROUTES } from '../../worker/router';
 
 // The thin Worker's request budget (docs/rework-2026-12.md, "Architecture"): an edge hit costs no Durable Object
 // call, a miss exactly one, and nothing a client adds to the URL or the headers reaches an object or the cache.
@@ -56,6 +56,38 @@ async function harness(over: Partial<Env> = {}) {
   return { get, cache };
 }
 
+describe('the evening the objects are refused', () => {
+  const refused = fakeDo(() => { throw new Error('Exceeded allowed rows read or written in Durable Objects free tier.'); });
+
+  it('answers with the last good copy, asks again after a minute, and never with old vehicles', async () => {
+    const feedDo = fakeDo(feedBody), { get } = await harness({ FEED_DO: feedDo.namespace }), later = await harness({ FEED_DO: refused.namespace, TWIN_DO: refused.namespace });
+    for (const path of ['/api/data/dhmz-now', '/api/city/live', '/open/']) {
+      expect(await (await later.get(path)).json(), path).toEqual({ error: 'unavailable' });
+      const good = await (await get(path)).text(), rescued = await later.get(path);
+      expect(rescued.status, path).toBe(200);
+      expect(await rescued.text(), path).toBe(good);
+      expect(rescued.headers.get('cache-control'), path).toBe('public, max-age=60, s-maxage=60');
+    }
+    expect((await later.get('/api/data/zet-rt')).status).toBe(503);
+  });
+  it('keeps one copy in half an hour, and none of a failure', async () => {
+    const puts: string[] = [], MAPS = { get: async () => null, put: async (key: string) => { puts.push(key); } } as unknown as R2Bucket;
+    const { get, cache } = await harness({ FEED_DO: fakeDo(feedBody).namespace, MAPS });
+    await get('/api/data/emsc');
+    await cache.delete(new Request('https://edge.kajima.internal/k1/api/data/emsc'));
+    await get('/api/data/emsc');
+    expect(puts).toEqual(['last/api/data/emsc']);
+    const failing = await harness({ FEED_DO: fakeDo(() => Response.json({ error: 'unavailable' }, { status: 503 })).namespace, MAPS });
+    expect((await failing.get('/api/data/glasnik')).status).toBe(503);
+    expect(puts).toHaveLength(1);
+  });
+  it('works out departures in the Worker when CityDO is refused', async () => {
+    const { get } = await harness({ CITY_DO: refused.namespace });
+    expect((await get('/api/city/manifest')).status).toBe(200);
+    expect((await get('/api/city/departures?operator=zet&stop=106_1')).status).toBe(200);
+  });
+});
+
 describe('the statistics page', () => {
   it('reads files and never an object, whatever is asked and whether or not the file is there', async () => {
     const never = fakeDo(() => { throw new Error('a statistics address asked a Durable Object'); });
@@ -71,7 +103,7 @@ describe('the statistics page', () => {
       await base.MAPS!.delete(key);
       expect((await get(path)).status, `${path} from the edge`).toBe(200);
     }
-    for (const path of ['/api/statistika/dan/2026-12-3', '/api/statistika/dan/../page', '/api/statistika/dan/', '/api/statistika/nesto']) expect((await get(path)).status, path).toBe(404);
+    for (const path of ['/api/statistika/dan/2026-12-3', '/api/statistika/dan/../page', '/api/statistika/dan/', '/api/statistika/nesto', '/api/statistika/v2', '/api/statistika/v2/usage?days=90', '/api/statistika/v2/catalogue']) expect((await get(path)).status, path).toBe(404);
     expect(never.calls).toHaveLength(0);
   });
 });
@@ -118,9 +150,7 @@ describe('the edge cache in front of every Durable Object', () => {
     const samples = [
       '/api/data/zet-rt', '/api/data/dhmz-now', '/api/radar/zagreb.png', '/api/city/live', '/api/city/air?station=158',
       '/open', '/open/', '/open/catalog.json', '/api/city/manifest', '/api/city/departures?operator=zet&stop=106_1',
-      '/api/city/arrivals?platform=106_1&route=6&direction=0', '/api/statistika/v2/catalogue', '/api/statistika/v2?days=7&route=6',
-      '/api/statistika/v2/today?platform=106_1&route=6&direction=0&proxy=arrival&mode=tram',
-      '/api/statistika/v2/usage?days=90', `/api/city/chunks/${'a'.repeat(64)}.json`,
+      '/api/city/arrivals?platform=106_1&route=6&direction=0', '/api/statistika', '/api/statistika/aplikacija', '/api/statistika/dan/2026-12-20', `/api/city/chunks/${'a'.repeat(64)}.json`,
     ];
     for (const sample of samples) {
       const clean = new URL(ORIGIN + sample);
@@ -203,14 +233,14 @@ describe('the edge cache in front of every Durable Object', () => {
       () => new Response('<html>secret</html>', { status: 503, headers: { 'content-type': 'text/html' } }),
     ]) {
       answer = make;
-      const response = await get('/api/data/emsc');
+      const response = await get('/api/city/air?station=158');
       expect(response.status).toBe(503);
       expect(response.headers.get('cache-control')).toBe('no-store');
       const text = await response.text();
       expect(text).toBe('{"error":"unavailable"}');
     }
     answer = () => Response.json({ status: 'unavailable', reasons: ['history-unavailable'] }, { status: 503, headers: { 'retry-after': '60' } });
-    const typed = await get('/api/data/emsc');
+    const typed = await get('/api/city/air?station=158');
     expect(typed.status).toBe(503);
     expect(await typed.json()).toEqual({ status: 'unavailable', reasons: ['history-unavailable'] });
   });
@@ -218,14 +248,14 @@ describe('the edge cache in front of every Durable Object', () => {
   it('answers HEAD and a matching If-None-Match from the edge copy', async () => {
     const city = fakeDo(() => new Response('{"a":1}', { headers: { 'content-type': 'application/json', etag: 'W/"abc"' } }));
     const { get } = await harness({ CITY_DO: city.namespace });
-    await (await get('/api/statistika/v2/catalogue')).arrayBuffer();
-    const head = await get('/api/statistika/v2/catalogue', { method: 'HEAD' });
+    await (await get('/api/city/arrivals?platform=106_1&route=6&direction=0')).arrayBuffer();
+    const head = await get('/api/city/arrivals?platform=106_1&route=6&direction=0', { method: 'HEAD' });
     expect(head.status).toBe(200);
     expect(await head.text()).toBe('');
-    const conditional = await get('/api/statistika/v2/catalogue', { headers: { 'if-none-match': 'W/"abc"' } });
+    const conditional = await get('/api/city/arrivals?platform=106_1&route=6&direction=0', { headers: { 'if-none-match': 'W/"abc"' } });
     expect(conditional.status).toBe(304);
     expect(city.calls).toHaveLength(1);
-    expect((await get('/api/statistika/v2/catalogue', { method: 'POST' })).status).toBe(405);
+    expect((await get('/api/city/arrivals?platform=106_1&route=6&direction=0', { method: 'POST' })).status).toBe(405);
     expect(city.calls).toHaveLength(1);
   });
 });
@@ -362,18 +392,6 @@ describe('the targets', () => {
     validUntilMs = Date.now() + 600_000;
     const other = await harness({ TWIN_DO: twin.namespace });
     expect((await other.get('/api/data/zet-rt')).headers.get('cache-control')).toBe('public, max-age=0, s-maxage=60');
-  });
-
-  it('routes the report and today to the current Zagreb month\'s HistoryDO with only their own parameters', async () => {
-    const history = fakeDo(() => Response.json({ ok: true }, { headers: { 'cache-control': 'public, max-age=0, s-maxage=300' } }));
-    const { get } = await harness({ HISTORY_DO: history.namespace });
-    await (await get('/api/statistika/v2?route=6&days=7&x=1')).arrayBuffer();
-    await (await get('/api/statistika/v2/today?mode=tram&platform=106_1&route=6&direction=0&proxy=arrival&days=7')).arrayBuffer();
-    expect(history.names).toEqual([`history:${zagrebMonth(Date.now())}`, `history:${zagrebMonth(Date.now())}`]);
-    expect(history.calls.map((r) => { const u = new URL(r.url); return u.pathname + u.search; })).toEqual([
-      '/api/statistika/v2?days=7&route=6',
-      '/api/statistika/v2/today?platform=106_1&route=6&direction=0&proxy=arrival&mode=tram',
-    ]);
   });
 
   it('streams a stored city chunk from R2 with no limiter charge and no DO call; only a missing one reaches CityDO', async () => {

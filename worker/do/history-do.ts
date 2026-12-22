@@ -9,34 +9,22 @@ import type { ModelFacts } from '../../shared/stats/model-facts';
 import type { ForecastAccuracy } from '../../shared/forecast-measurement';
 import type { Env } from '../env';
 import { canonicalHistoryDay, producersEnabled } from '../launch-state';
-import { HistoryStore, nextDay, SegmentRow, type PartitionSegment } from '../twin/history-archive';
-import { type HistoryBatch, zagrebHour, zagrebMidnight } from '../twin/history-batch';
+import { HistoryStore } from '../twin/history-archive';
+import { zagrebHour } from '../twin/history-batch';
 import { HISTORY_DELIVERY_MS, type HistoryDelivery, type HistoryDeliveryAck } from '../twin/history-delivery';
-import { HISTORY_TODAY_FLOOR_MONTH, HISTORY_TODAY_SINCE_KEY, readHistoryToday, type HistoryTodayQuery } from '../twin/history-today';
-import { EDGE_TTL_HEADER, historyMonthsOf, STATISTIKA_CORS, TRANSIT_REPORT_TTL_SECONDS, transitReportResponse, transitTodayResponse,
-  type HistoryMonths } from '../twin/history-reader';
-import { cacheControl } from '../open/http';
-import { parseTransitQuery } from '../stats/transit-query';
 import { json } from '../http';
-import { STATISTIKA_V2_TODAY_PATH } from '../../shared/statistika-v2-today';
 import type { TransitReportQuery } from '../../shared/statistika-v2';
 import { zagrebDate } from '../../shared/motion/episode-learning';
 import { DAY_MS, HOUR_MS } from '../../shared/motion/transit-history';
 
-export const HISTORY_REPORT_PATH = '/api/statistika/v2';
-export const HISTORY_IMPORT_PATH = '/api/admin/history/import';
-export const HISTORY_FLOOR_PATH = '/api/admin/history/floor';
 /** Daily exports stay this long in R2; older days live on in the VM's mirror. */
 export const EXPORT_KEEP_DAYS = 365;
-/** The default report (90 days, all lines, 06 to 22), precomputed once a day after the night's rollup. */
-export const DEFAULT_REPORT_KEY = 'private/history/reports/default.json';
-const DEFAULT_REPORT_FROM_HOUR = 7;
 const FACT_ATTEMPTS = 6;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 /** One Zagreb month of transit history (`history:YYYY-MM`). The twin delivers every 15 minutes; a 15-minute
- * alarm finalises waiting times, rolls up and exports closed days and prunes; fetch() serves the public
- * report and "today" for the router, and the legacy import for the admin route. */
+ * alarm finalises waiting times, rolls up and exports closed days, makes the statistics page's files from them
+ * (worker/stats/publish-day.ts) and prunes. */
 export class HistoryDO extends DurableObject<Env> {
   private readonly store: HistoryStore;
   constructor(ctx: DurableObjectState, env: Env) {
@@ -88,49 +76,9 @@ export class HistoryDO extends DurableObject<Env> {
     await this.ctx.storage.setAlarm(next);
     return { alarmMs: next, armed: true };
   }
-  /** Version-1 batches of the pre-rewrite twin outbox, applied as one delivery. Kept only until the
-   * twin's own rewrite (lane L5) replaces the outbox; nothing in production calls it after that. */
-  async ingest(batch: HistoryBatch): Promise<{ duplicate: boolean; rejected?: 'refused' }> {
-    const times = [...batch.cells.map((c) => c.bucketStartMs), ...batch.visits.map((v) => v.evidenceThroughMs),
-      ...batch.expected.map((e) => e.originalScheduledMs), ...batch.coverage.map((c) => c.fromMs)];
-    const fromMs = times.length ? Math.min(...times) : 0, throughMs = times.length ? Math.max(...times) : 0;
-    const { version: _v, ...rest } = batch;
-    const ack = await this.deliver({ ...rest, version: 2, fromMs, throughMs });
-    return ack.accepted || ack.duplicate ? { duplicate: ack.duplicate } : { duplicate: false, rejected: 'refused' };
-  }
-
+  /** The month's cells for a selection, as the archive keeps them. */
   read(query: TransitReportQuery) {
     return { ...this.store.readCells(query), collected: this.store.bounds() };
-  }
-  today(query: HistoryTodayQuery) {
-    return readHistoryToday(this.store, query, this.store.state().through);
-  }
-  todayThrough(): number | null {
-    return this.store.state().through;
-  }
-  todayFirstVisit(): number | null {
-    return this.store.state().firstVisit;
-  }
-  /** The floor shard owns this cache so it survives civil-month rollover and visit retention. */
-  async todayObservedSince(month: string): Promise<number | null> {
-    const cached = this.store.meta(HISTORY_TODAY_SINCE_KEY);
-    if (cached !== null) return Number(cached);
-    let first = this.todayFirstVisit();
-    if (first === null && month > HISTORY_TODAY_FLOOR_MONTH) {
-      const date = new Date(month + '-01T12:00:00Z');
-      for (let shard = month; shard > HISTORY_TODAY_FLOOR_MONTH;) {
-        const at = await historyStub(this.env, shard).todayFirstVisit();
-        if (at !== null) first = at; // Every visit in an older civil month is earlier.
-        date.setUTCMonth(date.getUTCMonth() - 1);
-        shard = date.toISOString().slice(0, 7);
-      }
-    }
-    // Empty results must be retried: collection might not have started.
-    if (first === null) return null;
-    const written = this.store.meta(HISTORY_TODAY_SINCE_KEY);
-    if (written !== null) return Number(written);
-    this.store.setMeta(HISTORY_TODAY_SINCE_KEY, String(first));
-    return first;
   }
 
   /** Roll up, seal and export one closed Zagreb day to private/history/<day>.jsonl.gz (history-jsonl-v1).
@@ -235,7 +183,6 @@ export class HistoryDO extends DurableObject<Env> {
       else more = await this.publishFacts(facts, nowMs);
     }
     if (this.store.prune(nowMs)) await this.pruneExports(nowMs);
-    if (!more) await this.precomputeDefaultReport(nowMs);
     return { more, finalized: finalized.hours, exported };
   }
   /** One exported day into the statistics page's files (worker/stats/publish-day.ts). Whether to go on at once. A day
@@ -271,44 +218,6 @@ export class HistoryDO extends DurableObject<Env> {
     await this.env.RECORDINGS.delete(days.map(({ day }) => `private/history/${day}.jsonl.gz`));
     for (const { day } of days) this.store.q('DELETE FROM exports WHERE day=?', day);
   }
-  /** Once a day, in the month object of the current Zagreb month, after the night's rollup: the default
-   * report (about 26 MB of JSON on 90 days, beyond a SQLite value) goes to R2 and is served from there. */
-  private async precomputeDefaultReport(nowMs: number) {
-    const today = zagrebDate(nowMs), state = this.store.state();
-    if (!this.env.RECORDINGS || this.store.meta('month') !== today.slice(0, 7) || zagrebHour(nowMs) < DEFAULT_REPORT_FROM_HOUR) return;
-    const url = new URL('https://history.internal' + HISTORY_REPORT_PATH);
-    const through = parseTransitQuery(url, new Date(nowMs)).window.throughDay;
-    if (state.defaultReportThrough === through) return;
-    // One attempt a day: a failure is logged and the report is computed per request until tomorrow.
-    state.defaultReportThrough = through;
-    this.store.saveState(state);
-    try {
-      const response = await transitReportResponse(this.env, url, new Date(nowMs), { months: this.months() });
-      if (response.status !== 200) return;
-      await this.env.RECORDINGS.put(DEFAULT_REPORT_KEY, await response.arrayBuffer(), {
-        customMetadata: { through, etag: response.headers.get('etag') ?? '', generatedAtMs: String(nowMs) },
-        httpMetadata: { contentType: 'application/json; charset=utf-8' },
-      });
-    } catch (error) {
-      console.error(`[history] default-report-failed ${error instanceof Error ? error.message : 'error'}`);
-    }
-  }
-  /** The precomputed default report, when the request is the default query and the copy is today's. */
-  private async defaultReport(url: URL, nowMs: number): Promise<Response | null> {
-    if (!this.env.RECORDINGS) return null;
-    let parsed: ReturnType<typeof parseTransitQuery>;
-    try { parsed = parseTransitQuery(url, new Date(nowMs)); } catch { return null; }
-    const { window, selection } = parsed;
-    if (Object.keys(selection).length || window.days !== 90 || window.dayClass !== 'all' || window.timeBand !== 'day') return null;
-    const object = await this.env.RECORDINGS.get(DEFAULT_REPORT_KEY);
-    if (!object || object.customMetadata?.through !== window.throughDay) {
-      await object?.body.cancel();
-      return null;
-    }
-    return new Response(object.body, { headers: { ...STATISTIKA_CORS, 'content-type': 'application/json; charset=utf-8',
-      etag: object.customMetadata.etag, 'cache-control': cacheControl(TRANSIT_REPORT_TTL_SECONDS),
-      [EDGE_TTL_HEADER]: String(TRANSIT_REPORT_TTL_SECONDS) } });
-  }
   async alarm() {
     if (!producersEnabled(this.env)) return;
     this.prepareBoundary();
@@ -323,136 +232,13 @@ export class HistoryDO extends DurableObject<Env> {
     if (result.more) await this.ctx.storage.setAlarm(this.now() + 1000);
   }
 
-  /** A legacy day (history-jsonl-v1, gzip) before the floor: its cells and coverage become the day's
-   * partitions and rollup. */
-  async import(day: string, exportBody: Uint8Array, nowMs = Date.now()): Promise<{ cells: number; coverage: number }> {
-    this.prepareBoundary();
-    if (!DAY.test(day) || day >= zagrebDate(nowMs - 6 * HOUR_MS)) throw new Error('history: day not closed');
-    const month = this.store.meta('month');
-    if (month && month !== day.slice(0, 7)) throw new TypeError('history: wrong shard');
-    const floor = this.store.floor();
-    if (floor !== null && day >= floor) throw new Error('history: day not before the floor');
-    const sha256 = createHash('sha256').update(exportBody).digest('hex');
-    const prior = this.store.meta('import:' + day);
-    if (prior) {
-      const done = JSON.parse(prior) as { sha256: string; cells: number; coverage: number };
-      if (done.sha256 !== sha256) throw new Error('history: conflicting import');
-      return { cells: done.cells, coverage: done.coverage };
-    }
-    if (this.store.q('SELECT day FROM exports WHERE day=?', day).length || this.store.hasDayData(day))
-      throw new Error('history: day has own data');
-    // A day's export is ~150 MB of JSON: decompress and parse line by line, keep each hour's cells as an
-    // encoded row (cells are ordered by hour), and apply coverage and the rollup in one transaction.
-    const from = zagrebMidnight(day), to = zagrebMidnight(nextDay(day));
-    const hours = new Map<number, SegmentRow>();
-    const coverage: { routeId: string; fromMs: number; toMs: number; fresh: number; joined: number; sourceThroughMs: number | null }[] = [];
-    const open: { current: { bucket: number; row: SegmentRow } | null } = { current: null };
-    let cells = 0, firstVisit: number | null = null;
-    const flush = () => {
-      if (open.current) hours.set(open.current.bucket, new SegmentRow(open.current.row.encode()));
-      open.current = null;
-    };
-    for await (const line of exportLines(exportBody)) {
-      if (line.startsWith('{"version":1,"kind":"expected"')) continue;
-      const record = JSON.parse(line) as { version: number; kind: string; value: Record<string, unknown> };
-      if (record.version !== 1) throw new TypeError('history: unknown export version');
-      if (record.kind === 'cell') {
-        const cell = record.value as unknown as PartitionSegment['cells'][number];
-        if (cell.bucketStartMs < from || cell.bucketStartMs >= to) throw new TypeError('history: export outside its day');
-        const bucket = Math.floor(cell.bucketStartMs / HOUR_MS) * HOUR_MS;
-        if (open.current?.bucket !== bucket) {
-          flush();
-          open.current = { bucket, row: hours.get(bucket) ?? new SegmentRow() };
-        }
-        const segment = open.current.row.get<PartitionSegment>(cell.routeId) ?? { cells: [], coverage: [], source: null };
-        segment.cells.push(cell);
-        open.current.row.set(cell.routeId, segment);
-        cells++;
-      } else if (record.kind === 'coverage') {
-        const c = record.value as unknown as (typeof coverage)[number];
-        if (c.fromMs < from || c.fromMs >= to) throw new TypeError('history: export outside its day');
-        coverage.push(c);
-      } else if (record.kind === 'visit') {
-        const at = record.value.evidenceThroughMs as number;
-        firstVisit = firstVisit === null ? at : Math.min(firstVisit, at);
-      } else throw new TypeError('history: unknown export record');
-    }
-    flush();
-    return this.store.importDay(day, hours, coverage, firstVisit, sha256);
-  }
-
+  /** GET /api/admin/history/status, behind Access. */
   async fetch(request: Request): Promise<Response> {
-    const url = new URL(request.url), nowMs = this.now();
-    const months = this.months();
-    if (url.pathname === '/api/admin/history/status') {
-      if (request.method !== 'GET') return json({ error: 'method-not-allowed' }, 405, { allow: 'GET' });
-      return json({ floor: this.store.floor(), configuredFrom: canonicalHistoryDay(this.env),
-        partialDay: this.store.floor(), empty: this.store.empty() }, 200, { 'cache-control': 'no-store' });
-    }
-    if (url.pathname === HISTORY_REPORT_PATH || url.pathname === STATISTIKA_V2_TODAY_PATH) {
-      if (request.method !== 'GET' && request.method !== 'HEAD') return json({ error: 'method-not-allowed' }, 405, { allow: 'GET, HEAD' });
-      if (url.pathname === HISTORY_REPORT_PATH) return (await this.defaultReport(url, nowMs))
-        ?? transitReportResponse(this.env, url, new Date(nowMs), { months });
-      return transitTodayResponse(this.env, url, nowMs, { months });
-    }
-    if (url.pathname === HISTORY_IMPORT_PATH || url.pathname === HISTORY_FLOOR_PATH) {
-      if (request.method !== 'POST') return json({ error: 'method-not-allowed' }, 405, { allow: 'POST' });
-      const day = url.searchParams.get('day') ?? '';
-      if (!DAY.test(day)) return json({ error: 'invalid-day' }, 400);
-      try {
-        if (url.pathname === HISTORY_IMPORT_PATH) {
-          // No body: the legacy export is already in this deployment's bucket.
-          let body = new Uint8Array(await request.arrayBuffer());
-          if (!body.length) {
-            const object = await this.env.RECORDINGS?.get(`private/history/${day}.jsonl.gz`);
-            if (!object) throw new Error('history: export not found');
-            body = new Uint8Array(await object.arrayBuffer());
-          }
-          return json({ day, ...(await this.import(day, body, nowMs)) }, 200, { 'cache-control': 'no-store' });
-        }
-        const month = this.store.meta('month');
-        if (month && month !== day.slice(0, 7)) throw new TypeError('history: wrong shard');
-        // ?day selects the month; ?floor may name a later global launch day for legacy shards.
-        const requestedFloor = url.searchParams.get('floor') ?? day;
-        if (requestedFloor !== canonicalHistoryDay(this.env)) throw new Error('history: boundary does not match configuration');
-        this.store.initialiseFloor(requestedFloor);
-        return json({ floor: requestedFloor }, 200, { 'cache-control': 'no-store' });
-      } catch (error) {
-        const message = error instanceof Error ? error.message : 'error';
-        return json({ error: message.replace(/^history: /, '') }, error instanceof TypeError ? 400 : 409, { 'cache-control': 'no-store' });
-      }
-    }
-    return json({ error: 'not-found' }, 404);
+    if (new URL(request.url).pathname !== '/api/admin/history/status') return json({ error: 'not-found' }, 404);
+    if (request.method !== 'GET') return json({ error: 'method-not-allowed' }, 405, { allow: 'GET' });
+    return json({ floor: this.store.floor(), configuredFrom: canonicalHistoryDay(this.env),
+      partialDay: this.store.floor(), empty: this.store.empty() }, 200, { 'cache-control': 'no-store' });
   }
-  /** Sibling months over RPC; this month directly (a self-call would queue behind the current request). */
-  private months(): HistoryMonths {
-    const remote = historyMonthsOf(this.env);
-    const own = this.ctx.id.name?.startsWith('history:') ? this.ctx.id.name.slice('history:'.length) : null;
-    return {
-      read: async (month, query) => (month === own ? this.read(query) : remote.read(month, query)),
-      today: async (month, query) => (month === own ? this.today(query) : remote.today(month, query)),
-      todayThrough: async (month) => (month === own ? this.todayThrough() : remote.todayThrough(month)),
-      todayObservedSince: (floorMonth, month) => (floorMonth === own ? this.todayObservedSince(month) : remote.todayObservedSince(floorMonth, month)),
-    };
-  }
-}
-
-/** Lines of a gzip history-jsonl-v1 body, decompressed as a stream. */
-async function* exportLines(body: Uint8Array): AsyncGenerator<string> {
-  const reader = new Blob([body]).stream().pipeThrough(new DecompressionStream('gzip')).pipeThrough(new TextDecoderStream()).getReader();
-  let rest = '';
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    rest += value;
-    let newline: number;
-    while ((newline = rest.indexOf('\n')) >= 0) {
-      const line = rest.slice(0, newline);
-      rest = rest.slice(newline + 1);
-      if (line) yield line;
-    }
-  }
-  if (rest) yield rest;
 }
 
 export function historyStub(env: Pick<Env, 'HISTORY_DO'>, month: string): DurableObjectStub<HistoryDO> {

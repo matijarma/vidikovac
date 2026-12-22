@@ -27,18 +27,6 @@ export function count(n: number, forms: Forms): string {
   return `${num(n)} ${plural(n, forms)}`;
 }
 
-/** "24. 9." */
-export function dayShort(day: string): string {
-  const [, m, d] = day.split('-');
-  return `${Number(d)}. ${Number(m)}.`;
-}
-
-/** "24. 9. 2026." */
-export function dayLong(day: string): string {
-  const [y, m, d] = day.split('-');
-  return `${Number(d)}. ${Number(m)}. ${y}.`;
-}
-
 /** "17 h" */
 export function hourLabel(hour: number): string {
   return `${hour} h`;
@@ -58,20 +46,3 @@ export function seconds(value: number | null): string {
 export function clock(at: Date): string {
   return new Intl.DateTimeFormat('hr-HR', { timeZone: 'Europe/Zagreb', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(at);
 }
-
-export const FORMS = {
-  zahtjev: ['zahtjev', 'zahtjeva', 'zahtjeva'],
-  sesija: ['sesija', 'sesije', 'sesija'],
-  pregled: ['pregled', 'pregleda', 'pregleda'],
-  dohvat: ['dohvat', 'dohvata', 'dohvata'],
-  otvaranje: ['otvaranje', 'otvaranja', 'otvaranja'],
-  izvoz: ['izvoz', 'izvoza', 'izvoza'],
-  skeniranje: ['neuspjelo skeniranje', 'neuspjela skeniranja', 'neuspjelih skeniranja'],
-  zaslonDan: ['dan rada zaslona', 'dana rada zaslona', 'dana rada zaslona'],
-  procjena: ['procjena', 'procjene', 'procjena'],
-  otkucaj: ['otkucaj', 'otkucaja', 'otkucaja'],
-  prolaz: ['prolaz', 'prolaza', 'prolaza'],
-  uzorak: ['uzorak', 'uzorka', 'uzoraka'],
-  provjera: ['provjera', 'provjere', 'provjera'],
-  dan: ['dan', 'dana', 'dana'],
-} as const satisfies Record<string, Forms>;

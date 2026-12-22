@@ -1,22 +1,12 @@
-// The history golden scenario. One sequence of deliveries, alarms and reads, run against two
-// implementations through the same public readers:
-// - scripts/golden-history.mjs runs it against the HistoryDO it is bundled with, inside Miniflare, and
-//   writes test/fixtures/golden/history/ (captured once, on the pre-rewrite code);
-// - test/twin/history-golden.workers.test.ts runs it against the current HistoryDO and compares.
-// Only two steps differ between implementations: how a delivery reaches the month object, and how its
-// alarm work is driven to a given clock. Everything else goes through readTransitHistory,
-// readTransitToday, HistoryDO.read and the R2 export.
+// The history golden scenario: one sequence of deliveries, alarms and reads through HistoryDO.read and the R2 export,
+// whose outputs were captured once on the archive before its rewrite (test/fixtures/golden/history/).
 import { HOUR_MS, historyCellKey, type HistoryCell } from '../../shared/motion/transit-history';
 import { zagrebDate } from '../../shared/motion/episode-learning';
-import { TRANSIT_BAND_HOURS, TRANSIT_TIME_BANDS, type TransitReportEnvelope } from '../../shared/statistika-v2';
-import type { PublicTransitToday } from '../../shared/statistika-v2-today';
-import type { BoardingScope } from '../../shared/transit-observations';
+import { TRANSIT_BAND_HOURS, TRANSIT_TIME_BANDS } from '../../shared/statistika-v2';
 import type { Env } from '../../worker/env';
 import { historyStub } from '../../worker/do/history-do';
-import { parseTransitQuery } from '../../worker/stats/transit-query';
-import { historyMonth, historyScopeKey, zagrebHour, zagrebMidnight } from '../../worker/twin/history-batch';
+import { historyMonth, zagrebHour, zagrebMidnight } from '../../worker/twin/history-batch';
 import type { HistoryDelivery } from '../../worker/twin/history-delivery';
-import { readTransitHistory, readTransitToday } from '../../worker/twin/history-reader';
 import { crossingWait, expected, selection as fixtureSelection, stopDwell, visit } from './history-today-fixture';
 
 export interface GoldenDriver {
@@ -28,8 +18,6 @@ export interface GoldenDriver {
 
 export interface GoldenOutputs {
   rollups: Record<string, Record<string, unknown[]>>;
-  reports: Record<string, TransitReportEnvelope>;
-  today: Record<string, PublicTransitToday>;
   exports: Record<string, { sha256: string; size: number; base64: string }>;
 }
 
@@ -98,15 +86,6 @@ export function terminalChainDeliveries(): HistoryDelivery[] {
   ];
 }
 
-function busiest<T>(values: readonly T[], key: (value: T) => string | null): string | null {
-  const counts = new Map<string, number>();
-  for (const v of values) {
-    const k = key(v);
-    if (k !== null) counts.set(k, (counts.get(k) ?? 0) + 1);
-  }
-  return [...counts].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))[0]?.[0] ?? null;
-}
-
 /** Every band of a closed day, as the month object answers a whole-band query for it. */
 async function rollupsOf(env: Env, day: string): Promise<Record<string, unknown[]>> {
   const out: Record<string, unknown[]> = {};
@@ -129,11 +108,8 @@ async function rollupsOf(env: Env, day: string): Promise<Record<string, unknown[
   return out;
 }
 
-const report = (env: Env, query: string, nowMs: number) =>
-  readTransitHistory(env, parseTransitQuery(new URL('https://golden.test/api/statistika/v2' + query), new Date(nowMs)).query, nowMs);
-
 export async function runGoldenScenario(env: Env, driver: GoldenDriver, twinDeliveries: readonly HistoryDelivery[]): Promise<GoldenOutputs> {
-  const outputs: GoldenOutputs = { rollups: {}, reports: {}, today: {}, exports: {} };
+  const outputs: GoldenOutputs = { rollups: {}, exports: {} };
   const exportOf = async (day: string) => {
     const object = await env.RECORDINGS!.get(`private/history/${day}.jsonl.gz`);
     if (!object) return;
@@ -148,30 +124,10 @@ export async function runGoldenScenario(env: Env, driver: GoldenDriver, twinDeli
     const days = [...new Set(cells.map((c) => zagrebDate(c.bucketStartMs)))].sort();
     const months = [...new Set(twinDeliveries.map((d) => d.month))].sort();
     const lastDay = days.at(-1)!, after = zagrebMidnight(nextDay(lastDay));
-    const route = busiest(cells, (c) => c.routeId)!;
-    const crossing = busiest(cells, (c) => (c.kind === 'crossing-wait' ? c.entityId : null));
-    const visits = twinDeliveries.flatMap((d) => d.visits).filter((v) => v.mode !== null && v.direction !== null);
-    const scopeVisit = visits.find((v) => historyScopeKey({ platformId: v.platformId, routeId: v.routeId,
-      direction: v.direction!, mode: v.mode!, proxy: 'arrival' }) === busiest(visits, (v) =>
-      historyScopeKey({ platformId: v.platformId, routeId: v.routeId, direction: v.direction!, mode: v.mode!, proxy: 'arrival' })));
-    const throughMs = Math.max(...twinDeliveries.map((d) => d.throughMs));
-    if (scopeVisit) {
-      const scope: BoardingScope = { platformId: scopeVisit.platformId, routeId: scopeVisit.routeId, direction: scopeVisit.direction!,
-        mode: scopeVisit.mode!, proxy: 'arrival' };
-      outputs.today.twin = await readTransitToday(env, scope, throughMs + 60_000);
-    }
     // Two hours after the last day closes: every wait is final, the last day is not yet rolled up.
     for (const month of months) await driver.settle(month, after + 2 * HOUR_MS);
-    outputs.reports['hourly-all-14'] = await report(env, '?days=14&band=all', after + 2 * HOUR_MS);
     // Seven hours after: every day is rolled up and exported.
     for (const month of months) await driver.settle(month, after + 7 * HOUR_MS);
-    const now = after + 7 * HOUR_MS;
-    outputs.reports.default = await report(env, '', now);
-    outputs.reports['route'] = await report(env, `?days=14&band=all&route=${route}`, now);
-    if (scopeVisit)
-      outputs.reports['platform-scope'] = await report(env, `?days=14&band=morning&platform=${scopeVisit.platformId}`
-        + `&route=${scopeVisit.routeId}&direction=${scopeVisit.direction}&proxy=arrival&mode=${scopeVisit.mode}`, now);
-    if (crossing) outputs.reports['crossing'] = await report(env, `?days=30&band=day&crossing=${crossing}`, now);
     for (const day of days) {
       outputs.rollups[day] = await rollupsOf(env, day);
       await exportOf(day);
@@ -181,15 +137,10 @@ export async function runGoldenScenario(env: Env, driver: GoldenDriver, twinDeli
   // Part B: the today fixture on 28 November, in the floor month of the "observed since" walk.
   const fixture = fixtureDeliveries();
   for (const d of fixture) await driver.deliver(d.month, d);
-  const noon = Date.parse('2026-11-28T12:00:00Z');
-  outputs.today.fixture = await readTransitToday(env, fixtureSelection, noon);
-  outputs.today['fixture-terminal'] = await readTransitToday(env, { ...fixtureSelection, proxy: 'terminal-departure' }, noon);
-  // Part C: a terminal chain on the day before, delivered after the today reads so they stay as captured.
+  // Part C: a terminal chain on the day before.
   for (const d of terminalChainDeliveries()) await driver.deliver(d.month, d);
   const closed = Date.parse('2026-11-29T06:00:00Z');
   await driver.settle('2026-11', closed);
-  outputs.reports['fixture-platform'] = await report(env, '?days=7&band=all&platform=platform&route=17&direction=0&proxy=arrival', closed);
-  outputs.reports['terminal-chain'] = await report(env, '?days=7&band=all&platform=platform&route=17&direction=0&proxy=terminal-departure', closed);
   outputs.rollups['2026-11-27'] = await rollupsOf(env, '2026-11-27');
   outputs.rollups['2026-11-28'] = await rollupsOf(env, '2026-11-28');
   await exportOf('2026-11-27');

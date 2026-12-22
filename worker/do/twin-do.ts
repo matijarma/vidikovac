@@ -49,16 +49,12 @@ import { describeError, logError, logInfo } from '../log';
 import { isStorageLimit, STORAGE_RETRY_MS } from '../storage-limit';
 import { metricsStub } from '../metrics';
 import { createEngine, type Engine } from '../twin/engine';
-import { shapeLive } from '../stats/public';
-import type { LiveTables } from '../../shared/statistika';
-import { zagrebBands } from '../../shared/motion/times';
 import { decodeFeed } from '../twin/feed-decode';
 import { BUCKETS, horizonKey, type HindsightCounts, type HindsightSignCounts, HORIZONS_S, SIGN_BUCKETS } from '../../shared/motion/hindsight';
 import { emptyAggregates, emptyHistogram, histogramMedian, isEmptyAggregates, mergeAggregates, mergeHistograms, parseHistogram, parseKey, recordEvidence, type LearnedAggregates } from '../../shared/motion/learn';
-import { pushDwellRecent, trimDwellRecent, type DwellOverride, type DwellRecent, type DwellRow } from '../../shared/motion/dwell';
-import type { JunctionRow } from '../../shared/motion/junction';
+import { pushDwellRecent, trimDwellRecent, type DwellOverride, type DwellRecent } from '../../shared/motion/dwell';
 import { INDEX_RECHECK_MS, deserializeState, ensureSchema, learnedGraphHash, metaGet, metaSet, serializeState } from '../twin/persist';
-import { dropGraphPartitions, loadLearnedPartitions, touchedPartitions, writePartitions, allPartitions } from '../twin/learned-store';
+import { dropGraphPartitions, loadLearnedPartitions, touchedPartitions, writePartitions } from '../twin/learned-store';
 import { buildPayload, type TripJoin } from '../twin/publish';
 import { legacyFrameKey, processingFile, receiptFile, type AcquisitionReceipt } from '../twin/record';
 import { RECORDING_PUT_TIMEOUT_MS, RecordingBatch } from '../twin/recording-batch';
@@ -82,8 +78,7 @@ import { randomSalt, TransitHistoryStore, type ObservationSalts, type Observatio
 import { historyStub } from './history-do';
 import type { HistoryDelivery, HistoryDeliveryAck } from '../twin/history-delivery';
 import { HourCounters, type HourCounterRow } from '../twin/hour-counters';
-import { CHECKPOINT_MAX_AGE_MS, CHECKPOINT_MS, CHECKPOINT_OVERSIZE_GZ_BYTES, checkpointCopyKey, readCheckpointAtAnyAge, writeCheckpoint, type CheckpointWrite, type TwinCheckpoint } from '../twin/checkpoint';
-import { importLearnedBlob, type LearnedImportResult } from '../twin/learned-import';
+import { CHECKPOINT_MS, CHECKPOINT_OVERSIZE_GZ_BYTES, checkpointCopyKey, readCheckpointAtAnyAge, writeCheckpoint, type CheckpointWrite, type TwinCheckpoint } from '../twin/checkpoint';
 import { TWIN_DO_NAME } from '../twin/twin-name';
 import { newTrack, pushFix } from '../../shared/motion/track';
 
@@ -96,6 +91,9 @@ export { TWIN_DO_NAME };
  *  depot move with a placeholder id) is normal on any day. */
 export const STALE_INDEX_SHARE = 0.5;
 
+/** The longest the platform can refuse storage: from just after one 00:00 UTC to the next. */
+const REFUSAL_MAX_MS = 24 * 3_600_000;
+
 /** The outcomes a tick reports: ok, unchanged, error, stale_index, and the
  *  two headers that are not a new frame (`regressed`: older than the last
  *  one; `future`: more than FUTURE_TOLERANCE_S ahead of the clock). The
@@ -103,26 +101,6 @@ export const STALE_INDEX_SHARE = 0.5;
  *  fault of the object and not of a tick, so it is not one of these; all
  *  live in shared/metric-events.ts's TWIN_TICK_DIMS. */
 export type TickOutcome = Exclude<TwinTickDim, 'overrides_unreadable'>;
-
-/** The live F11 tables, as /stats asks for them over RPC. */
-export interface TwinTables {
-  /** The instant the rows were read at, epoch seconds. */
-  at: number;
-  dwell: DwellRow[];
-  junctions: JunctionRow[];
-  /** Entries the owner's file carries. */
-  overrides: number;
-  /** Why the owner's file could not be read, when it could not be (I3).
-   *  Null when it parsed, and null when it is simply not there: both of
-   *  those are an honest empty table. Set, every owner default is missing
-   *  and /stats says so in bold. */
-  overridesError: string | null;
-  /** Entries that matched no platform of the loaded network: a renamed stop,
-   *  a typo. Shown rather than thrown, so a rebuilt artefact cannot take the
-   *  twin down over one stale line of a hand-edited file. */
-  unmatched: { stop: string; route: string | null }[];
-  collector?: CollectorHealth;
-}
 
 export interface TickReport {
   outcome: TickOutcome;
@@ -551,10 +529,11 @@ export class TwinDO extends DurableObject<Env> {
     if (fresh) {
       const collector = parseCollectorState(saved.collector);
       if (collector) this.collector = collector;
-      // The switch could not be read: a twin that heard from ZET within this checkpoint's quarter of an hour was switched on.
-      const heardAt = this.collector.lastReceivedAtMs;
-      if (!this.storageOpen && heardAt !== null && this.now() - heardAt <= CHECKPOINT_MAX_AGE_MS) this.authorise(acquisitionSource(this.env));
     }
+    // The switch could not be read. A refusal lasts until 00:00 UTC, so a twin that heard from ZET within the day was
+    // switched on; its fleet is too old to resume, but ZET sends a new one with the first answer.
+    const heardAt = parseCollectorState(saved.collector)?.lastReceivedAtMs ?? null;
+    if (!this.storageOpen && heardAt !== null && this.now() - heardAt <= REFUSAL_MAX_MS) this.authorise(acquisitionSource(this.env));
     if (saved.state !== null) {
       try {
         const state = deserializeState(saved.state);
@@ -856,43 +835,6 @@ export class TwinDO extends DurableObject<Env> {
     this.acquisitionDrain = drain;
     try { return await drain; }
     finally { if (this.acquisitionDrain === drain) this.acquisitionDrain = null; }
-  }
-
-  /** POST /api/admin/twin/import: the learned state of the old twin, once. */
-  async importLearned(blob: Uint8Array): Promise<{ ok: true; value: LearnedImportResult } | { ok: false; error: string }> {
-    try {
-      const sql = this.ctx.storage.sql;
-      await this.loadCheckpointOnce();
-      const prior = metaGet(sql, IMPORT_KEY);
-      if (prior) return { ok: false, error: 'already-imported' };
-      // The rail graph decides whether edge and node cells carry over; the
-      // partitions the import merges into must be in memory first.
-      await this.ensureAssets(this.now(), !this.warm);
-      this.loadLearnedOnce();
-      const graph = this.net?.graphHash ?? learnedGraphHash(sql);
-      const result = importLearnedBlob(blob, graph);
-      mergeAggregates(this.learned, result.learned);
-      // Every partition is rewritten from memory, the hour's pending evidence included: marked durable with it.
-      const mark: FlushMark = { ...this.flushMark, learnedAtMs: this.now() };
-      this.ctx.storage.transactionSync(() => {
-        writePartitions(this.ctx.storage, this.learned, allPartitions(this.learned));
-        for (const row of result.forecastDaily) {
-          sql.exec('INSERT OR IGNORE INTO forecast_daily (mode, day, horizon, provenance, body) VALUES (?, ?, ?, ?, ?)',
-            row.mode, row.day, row.horizon, row.provenance, row.body);
-        }
-        metaSet(sql, IMPORT_KEY, JSON.stringify({ snapshotId: result.summary.snapshotId, manifestSha256: result.summary.manifestSha256, atMs: this.now() }));
-        metaSet(sql, FLUSH_MARK_KEY, JSON.stringify(mark));
-      });
-      this.flushMark = mark;
-      if (this.state) this.state.pendingLearned = emptyAggregates();
-      logInfo('twin_learned_imported', { snapshotId: result.summary.snapshotId, edges: result.summary.edges, stops: result.summary.stops, nodes: result.summary.nodes });
-      return { ok: true, value: result.summary };
-    } catch (error) {
-      const message = error instanceof Error ? error.message : '';
-      if (/^[a-z][a-z-]{1,80}$/.test(message)) return { ok: false, error: message };
-      logError('twin_import_failed', error);
-      return { ok: false, error: 'import-failed' };
-    }
   }
 
   private decoratePayload(payload: FeedPayload): FeedPayload {
@@ -1501,42 +1443,9 @@ export class TwinDO extends DurableObject<Env> {
     this.learned.nodePasses = fromTables.nodePasses;
   }
 
-  /**
-   * The two F11 tables as /stats renders them: what every platform the twin
-   * knows anything about is planned to hold a tram for, and where the rails
-   * branch and how long a tram waits there. Read from the live engine, so an
-   * operator sees what the planner is using right now and not an hourly
-   * counter of it. Empty before the assets load.
-   */
-  async tables(nowSec?: number): Promise<TwinTables> {
-    const at = nowSec ?? Math.floor(this.now() / 1000);
-    const bands = zagrebBands(at);
-    const collector = await this.health();
-    if (!this.engine) return { at, dwell: [], junctions: [], overrides: 0, overridesError: this.dwellOverridesError, unmatched: [], collector };
-    return {
-      at,
-      collector,
-      dwell: this.engine.dwell.rows(at, bands.hourBand, bands.dayType),
-      junctions: this.engine.junctions.rows(bands.hourBand, bands.dayType),
-      overrides: this.dwellOverrides.length,
-      overridesError: this.dwellOverridesError,
-      unmatched: this.engine.dwell.unmatchedOverrides.map((entry) => ({ stop: entry.stop, route: entry.route ?? null })),
-    };
-  }
-
   /** What watching has taught the twin, for the statistics page: from memory, once a night (shared/stats/model-facts.ts). */
   modelFacts(): ModelFacts | null {
     return this.engine ? modelFacts(this.learned, this.engine.net, new Date(this.now()).toISOString()) : null;
-  }
-
-  /**
-   * The live tables as the public report shows them (/statistika/): the
-   * stops with the most measured stands and the costliest crossings, placed
-   * on the map. Read-only, and without the owner's override text: that and
-   * the unmatched entries stay on /stats.
-   */
-  async publicLive(nowSec?: number): Promise<LiveTables> {
-    return shapeLive(await this.tables(nowSec), this.engine?.net ?? null);
   }
 
   // ---- test seams ------------------------------------------------------------

@@ -368,27 +368,3 @@ describe('MetricsDO engagement: the W0 inert seam and the one queue', () => {
     }
   });
 });
-
-describe('MetricsDO.usageCells', () => {
-  it('folds the public openings per day and surface, ignores rows of the retired session cohorts, and holds no nonce', async () => {
-    const stub = fresh();
-    await runInDurableObject(stub, (_i: MetricsDO, state) => {
-      const put = (event: string, dim1: string, dim2: string, n: number) =>
-        state.storage.sql.exec('INSERT INTO metrics_hourly (day, hour, event, dim1, dim2, count) VALUES (?, ?, ?, ?, ?, ?)', '2030-01-15', 10, event, dim1, dim2, n);
-      put('page_visible', 'statistika', 'public', 42);
-      put('page_engaged', 'statistika', 'public', 17);
-      put('page_visible', 'dashboard', 'session-venue', 12);
-      put('page_visible', 'dashboard', 'session-evaluation', 3);
-      put('session_start', 'kiosk', 'donji-grad', 30);
-    });
-    const usage = await stub.usageCells('2030-01-01');
-    expect(usage.cells.map((c) => [c.event, c.dim1, c.hour, c.count])).toEqual([
-      ['page_engaged', 'statistika', '', 15],
-      ['page_visible', 'statistika', '', 40],
-    ]);
-    expect(usage.pausedDay).toBeNull();
-    expect(JSON.stringify(usage)).not.toContain('session');
-    expect(JSON.stringify(usage)).not.toMatch(/nonce|[0-9a-f]{64}/);
-    await expect(runInDurableObject(stub, (instance: MetricsDO) => instance.usageCells('bad'))).rejects.toThrow();
-  });
-});

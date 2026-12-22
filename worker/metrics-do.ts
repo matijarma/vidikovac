@@ -9,12 +9,8 @@
 //   recordMetric (worker/metrics.ts) is a one-row batch of the current hour;
 // - recordEngagement(token, milestone): one page-engagement milestone, at most
 //   ENGAGEMENT_DAY_ROWS_CAP SQL rows a Zagreb day, metered in `meta`.
-// and one operator import, importLegacy (cutover step 3).
-//
-// fetch() serves what reads the store (worker/stats/serve.ts): /stats and its
-// exports, GET /api/statistika, GET /api/statistika/v2/usage and POST
-// /api/admin/metrics/import. The Worker checks Cloudflare Access before it
-// forwards /stats* and /api/admin/*; nothing reaches this object otherwise.
+// It answers one reader, over RPC: the nightly end of a day for the statistics page (closedDay). Nothing asks it over
+// HTTP, so no visitor's request ever reads its rows.
 import type { CounterCell } from '../shared/stats/app-facts';
 import { DurableObject } from 'cloudflare:workers';
 import type { Env } from './env';
@@ -30,12 +26,8 @@ import {
   engagementTiming,
   verifyEngagementToken,
 } from './engagement';
-import { foldUsage, type UsageCells } from './stats/engagement';
-import type { LegacyEngagementRow } from './stats/legacy-import';
-import { serveMetrics } from './stats/serve';
 import { producersEnabled } from './launch-state';
 import type { ServerEvent } from '../shared/metric-events';
-export type { UsageCells } from './stats/engagement';
 
 // METRICS_DO_NAME lives in the dependency-free worker/metrics-do-name.ts
 // (fix round 1, R-42 finding), not declared directly here: this file imports
@@ -48,34 +40,8 @@ export { METRICS_DO_NAME } from './metrics-do-name';
 // The row shapes live in the dependency-free worker/metrics-rows.ts, so code
 // that only reads rows (the exports, the public report, the e2e fixtures)
 // never has to resolve 'cloudflare:workers' to type-check.
-import {
-  ACQUISITION_FAILURES,
-  OBSERVATION_EVENTS,
-  rowKey,
-  type MetricsCellTotal,
-  type MetricsDailyRow,
-  type MetricsDayTotal,
-  type MetricsHourTotal,
-  type MetricsRowKey,
-  type MetricsRowPage,
-  type MetricsSummary,
-  type MetricsTotalRow,
-  type ObservationHour,
-  type ObservationRecord,
-} from './metrics-rows';
-export type {
-  MetricsCoverage,
-  MetricsCellTotal,
-  MetricsDailyRow,
-  MetricsDayTotal,
-  MetricsHourTotal,
-  MetricsRowKey,
-  MetricsRowPage,
-  MetricsSummary,
-  MetricsTotalRow,
-  ObservationHour,
-  ObservationRecord,
-} from './metrics-rows';
+import type { MetricsDailyRow } from './metrics-rows';
+export type { MetricsDailyRow };
 
 /** One row of a producer's batch ({@link MetricsDO.recordBatch}): a counter cell at the Zagreb day and hour its
  *  counts happened in, whenever it is delivered. The shape of L5's HourCounterRow. */
@@ -112,13 +78,9 @@ const STRING_MAX_CHARS = 64;
 /** The cap exists so a query can never build an unbounded response. The
  *  engine and source counters alone fill about 50 cells an hour, so a long
  *  window can reach it: when it does, the OLDEST rows are the ones left out.
- *  Because of exactly that, nothing that reports a window reads {@link
- *  MetricsDO.query}: /stats reads {@link MetricsDO.summary} (sums, no cap) and
- *  its exports page through {@link MetricsDO.page} (every row, in pages). */
+ *  Because of exactly that, nothing that reports a window reads {@link MetricsDO.query}: the statistics page's files
+ *  come from {@link MetricsDO.closedDay}, whole days at a time. */
 export const QUERY_MAX_ROWS = 50_000;
-
-/** The most rows one {@link MetricsDO.page} call hands back. */
-export const EXPORT_PAGE_ROWS = 5_000;
 
 /** How long an hourly cell is kept: 24 months, the promise of /privatnost/
  *  point 6. Enforced on write, at most once per Zagreb day. */
@@ -172,51 +134,6 @@ export interface EngagementMeter {
   rows: number;
   /** The latest Zagreb day on which the cap stopped counting (meta.engagementPausedDay), or null. */
   pausedDay: string | null;
-}
-
-/** What importLegacy did. */
-export interface LegacyImportResult {
-  /** Public engagement rows in the export. */
-  rows: number;
-  /** Cells whose count moved (new, or grown since an earlier import of the same export). */
-  cellsChanged: number;
-  /** The counts added to the store by this call (0 when the same export is imported again). */
-  countAdded: number;
-  /** Rows refused: past retention, or later than today. */
-  outsideRetention: number;
-  firstDay: string | null;
-  lastDay: string | null;
-}
-
-/** A closed window of real calendar days, or a throw: the callers are the
- *  operator routes, where a bad argument is a programmer error. */
-function checkWindow(sinceDay: string, untilDay: string): void {
-  if (!isCivilDay(sinceDay)) throw new Error('invalid-since-day');
-  if (!isCivilDay(untilDay) || untilDay < sinceDay) throw new Error('invalid-until-day');
-}
-
-function isKeyText(value: unknown): value is string {
-  return typeof value === 'string' && value.length <= STRING_MAX_CHARS;
-}
-
-/** A cursor this object could have handed out for the window: a row key whose day lies inside it. */
-function isCursor(after: unknown, sinceDay: string, untilDay: string): after is MetricsRowKey {
-  if (typeof after !== 'object' || after === null) return false;
-  const k = after as Record<string, unknown>;
-  return (
-    typeof k.day === 'string' &&
-    isCivilDay(k.day) &&
-    k.day >= sinceDay &&
-    k.day <= untilDay &&
-    typeof k.hour === 'number' &&
-    Number.isInteger(k.hour) &&
-    k.hour >= 0 &&
-    k.hour <= 23 &&
-    isKeyText(k.event) &&
-    k.event !== '' &&
-    isKeyText(k.dim1) &&
-    isKeyText(k.dim2)
-  );
 }
 
 /** A batch row recordBatch stores: a writable non-engagement event, a real day from the retention cutoff to `latest`, an
@@ -301,19 +218,6 @@ export class MetricsDO extends DurableObject<Env> {
            PRIMARY KEY (source, day, hour)
          ) WITHOUT ROWID`,
       );
-      // What importLegacy has already added per cell, so importing the same export twice adds nothing the second
-      // time, and a later export of the same old store adds only what grew.
-      ctx.storage.sql.exec(
-        `CREATE TABLE IF NOT EXISTS legacy_import (
-           day TEXT NOT NULL,
-           hour INTEGER NOT NULL,
-           event TEXT NOT NULL,
-           dim1 TEXT NOT NULL,
-           dim2 TEXT NOT NULL,
-           count INTEGER NOT NULL,
-           PRIMARY KEY (day, hour, event, dim1, dim2)
-         ) WITHOUT ROWID`,
-      );
       // Rows with no alarm (an instance from before the alarm existed, or one an operator restored) get one now. Queued
       // like every other engagement step; an inert instance rearms nothing (checked inside).
       await this.rearmEngagementCleanup();
@@ -377,8 +281,7 @@ export class MetricsDO extends DurableObject<Env> {
    * The rows on or after sinceDay (YYYY-MM-DD, Zagreb), ordered by day, hour,
    * event, dim1, dim2, but at most QUERY_MAX_ROWS of them, the newest. A
    * capped read for tests and diagnostics only: it silently drops the oldest
-   * rows of a long window, so no report may total over it (/stats uses
-   * {@link summary} and {@link page}). A bad argument throws, so a programmer
+   * rows of a long window, so no report may total over it. A bad argument throws, so a programmer
    * error surfaces instead of reading as an empty deployment.
    */
   async query(sinceDay: string): Promise<MetricsDailyRow[]> {
@@ -392,158 +295,12 @@ export class MetricsDO extends DurableObject<Env> {
     );
   }
 
-  /**
-   * The named events summed over hours: per Zagreb day when `byDay`, else
-   * over the whole window (day ''). Ordered by day, event, dim1, dim2. Only
-   * for counters with no person in them (the engine, the sources): the public
-   * page shows those exactly, and a sum over hours is all it draws.
-   */
-  async totals(sinceDay: string, events: readonly string[], byDay: boolean): Promise<MetricsTotalRow[]> {
-    if (!DAY_RE.test(sinceDay)) throw new Error('invalid-since-day');
-    const wanted = eventList(events);
-    if (wanted.length === 0) return [];
-    const day = byDay ? 'day' : "''";
-    return this.ctx.storage.sql
-      .exec<MetricsTotalRow>(
-        `SELECT ${day} AS day, event, dim1, dim2, SUM(count) AS count FROM metrics_hourly
-          WHERE day >= ? AND event IN (${wanted.map(() => '?').join(', ')})
-          GROUP BY ${byDay ? 'day, ' : ''}event, dim1, dim2
-          ORDER BY ${byDay ? 'day, ' : ''}event, dim1, dim2
-          LIMIT ${QUERY_MAX_ROWS}`,
-        sinceDay,
-        ...wanted,
-      )
-      .toArray();
-  }
-
   /** One ended day's counters by the hour: the day's own rows only (about 1,100), once a night. */
   closedDay(day: string): CounterCell[] {
     if (!DAY_RE.test(day)) throw new Error('invalid-day');
     return this.ctx.storage.sql.exec<{ hour: number; event: string; dim1: string; dim2: string; count: number }>(
       'SELECT hour, event, dim1, dim2, count FROM metrics_hourly WHERE day = ?', day).toArray();
   }
-
-  /**
-   * What /stats draws for the window sinceDay..untilDay (inclusive, Zagreb
-   * days), summed here over every stored row, with no row cap: the window's
-   * (event, dim1, dim2) totals, each event per day, each event per hour of the
-   * day, and which days have any stored row at all (coverage). The answers
-   * are small whatever the window (the vocabulary's cells; days x events;
-   * 24 x events), and the four reads run with no await between them, so they
-   * describe one state of the table.
-   */
-  async summary(sinceDay: string, untilDay: string): Promise<MetricsSummary> {
-    checkWindow(sinceDay, untilDay);
-    const sql = this.ctx.storage.sql;
-    const where = `WHERE day >= ? AND day <= ?`;
-    const cells = sql
-      .exec<MetricsCellTotal>(`SELECT event, dim1, dim2, SUM(count) AS count FROM metrics_hourly ${where} GROUP BY event, dim1, dim2 ORDER BY event, dim1, dim2`, sinceDay, untilDay)
-      .toArray();
-    const daily = sql
-      .exec<MetricsDayTotal>(`SELECT day, event, SUM(count) AS count FROM metrics_hourly ${where} GROUP BY day, event ORDER BY day, event`, sinceDay, untilDay)
-      .toArray();
-    const hourly = sql
-      .exec<MetricsHourTotal>(`SELECT hour, event, SUM(count) AS count FROM metrics_hourly ${where} GROUP BY hour, event ORDER BY hour, event`, sinceDay, untilDay)
-      .toArray();
-    const perDay = sql
-      .exec<{ day: string; n: number }>(`SELECT day, COUNT(*) AS n FROM metrics_hourly ${where} GROUP BY day ORDER BY day`, sinceDay, untilDay)
-      .toArray();
-    const days = perDay.map((d) => d.day);
-    return {
-      since: sinceDay,
-      until: untilDay,
-      cells,
-      daily,
-      hourly,
-      coverage: {
-        firstDay: days[0] ?? null,
-        lastDay: days[days.length - 1] ?? null,
-        days,
-        dayCount: days.length,
-        rowCount: perDay.reduce((total, d) => total + d.n, 0),
-      },
-    };
-  }
-
-  /**
-   * The tram engine's own counters per Zagreb hour of sinceDay..untilDay
-   * (inclusive), summed here where the rows live (metrics-rows.ts
-   * ObservationHour; observationHoursOf is the reference definition). At most
-   * one row per stored hour, so a year is under 9,000 small rows and nothing
-   * is capped, plus the first stored engine hour of the whole store. Read-only;
-   * /stats tells an hour without any record from a recorded hour in which
-   * nothing new arrived, and both from the time before the engine first wrote.
-   */
-  async observationHours(sinceDay: string, untilDay: string): Promise<ObservationRecord> {
-    checkWindow(sinceDay, untilDay);
-    const failures = ACQUISITION_FAILURES.map((f) => `'${f}'`).join(', ');
-    const events = OBSERVATION_EVENTS.map((e) => `'${e}'`).join(', ');
-    const sql = this.ctx.storage.sql;
-    const first = sql
-      .exec<{ day: string; hour: number }>(`SELECT day, hour FROM metrics_hourly WHERE event IN (${events}) ORDER BY day, hour LIMIT 1`)
-      .toArray()[0];
-    const hours = sql
-      .exec<ObservationHour>(
-        `SELECT day, hour,
-            SUM(CASE WHEN event = 'twin_tick' AND dim1 <> 'overrides_unreadable' THEN count ELSE 0 END) AS ticks,
-            SUM(CASE WHEN event = 'twin_tick' AND dim1 IN ('ok', 'stale_index') THEN count ELSE 0 END) AS ticksFresh,
-            SUM(CASE WHEN event = 'twin_tick' AND dim1 = 'error' THEN count ELSE 0 END) AS ticksError,
-            SUM(CASE WHEN event = 'twin_acquisition' THEN count ELSE 0 END) AS attempts,
-            SUM(CASE WHEN event = 'twin_acquisition' AND dim1 IN (${failures}) THEN count ELSE 0 END) AS failures,
-            SUM(CASE WHEN event = 'twin_acquisition' AND dim1 = 'rate_limited' THEN count ELSE 0 END) AS rateLimited,
-            SUM(CASE WHEN event = 'twin_processing' THEN count ELSE 0 END) AS processed,
-            SUM(CASE WHEN event = 'twin_processing' AND dim1 = 'accepted' THEN count ELSE 0 END) AS accepted
-          FROM metrics_hourly
-          WHERE day >= ? AND day <= ? AND event IN (${events})
-          GROUP BY day, hour
-          ORDER BY day, hour`,
-        sinceDay,
-        untilDay,
-      )
-      .toArray();
-    return { first: first ? { day: first.day, hour: first.hour } : null, hours };
-  }
-
-  /**
-   * One page of the raw rows of sinceDay..untilDay (inclusive), in ascending
-   * primary-key order (day, hour, event, dim1, dim2), starting after the row
-   * `after` names (null: from the first). At most `limit` rows, clamped to
-   * EXPORT_PAGE_ROWS; `next` is the key to ask after, null on the last page.
-   * Keyset paging on the primary key, so a page costs the same wherever it
-   * starts and every row of the window is reached. Pages are separate reads:
-   * a later page may hold counts written after an earlier one was read (the
-   * current hour keeps counting), so a paged export is as-read, not a snapshot.
-   */
-  async page(sinceDay: string, untilDay: string, after: MetricsRowKey | null, limit: number = EXPORT_PAGE_ROWS): Promise<MetricsRowPage> {
-    checkWindow(sinceDay, untilDay);
-    if (after !== null && !isCursor(after, sinceDay, untilDay)) throw new Error('invalid-cursor');
-    const size = Number.isInteger(limit) ? Math.min(EXPORT_PAGE_ROWS, Math.max(1, limit)) : EXPORT_PAGE_ROWS;
-    const select = `SELECT day, hour, event, dim1, dim2, count FROM metrics_hourly WHERE day >= ? AND day <= ?`;
-    // One row past the page says whether another page follows, without a
-    // trailing empty page. `size` is a clamped integer, written as a literal
-    // like QUERY_MAX_ROWS above.
-    const order = `ORDER BY day, hour, event, dim1, dim2 LIMIT ${size + 1}`;
-    const rows =
-      after === null
-        ? this.ctx.storage.sql.exec<MetricsDailyRow>(`${select} ${order}`, sinceDay, untilDay).toArray()
-        : this.ctx.storage.sql
-            .exec<MetricsDailyRow>(
-              `${select} AND (day, hour, event, dim1, dim2) > (?, ?, ?, ?, ?) ${order}`,
-              sinceDay,
-              untilDay,
-              after.day,
-              after.hour,
-              after.event,
-              after.dim1,
-              after.dim2,
-            )
-            .toArray();
-    if (rows.length <= size) return { rows, next: null };
-    const page = rows.slice(0, size);
-    return { rows: page, next: rowKey(page[page.length - 1]) };
-  }
-
-  // ---- page engagement (worker/engagement.ts, worker/routes/engagement.ts) ---------------
 
   /**
    * Counts one milestone of one signed engagement token, at most once per token and milestone. The token itself is
@@ -641,93 +398,6 @@ export class MetricsDO extends DurableObject<Env> {
   /** The engagement meter of the current Zagreb day (this object's clock) and the latest paused day. Read-only. */
   async engagementMeter(): Promise<EngagementMeter> {
     return { ...this.meterToday(), pausedDay: this.pausedDay() };
-  }
-
-  /**
-   * The public engagement counters on or after sinceDay, summed per day and folded per surface under the publication
-   * rule (worker/stats/engagement.ts foldUsage), and the latest paused day. GET /api/statistika/v2/usage publishes
-   * them for completed days (buildPublicUsage); never the nonce table.
-   */
-  async usageCells(sinceDay: string): Promise<UsageCells> {
-    if (!DAY_RE.test(sinceDay)) throw new Error('invalid-since-day');
-    const events = [...ENGAGEMENT_EVENTS];
-    const rows = this.ctx.storage.sql
-      .exec<MetricsDailyRow>(
-        `SELECT day, hour, event, dim1, dim2, count FROM metrics_hourly
-          WHERE day >= ? AND event IN (${events.map(() => '?').join(', ')})`,
-        sinceDay,
-        ...events,
-      )
-      .toArray();
-    return { cells: foldUsage(rows), pausedDay: this.pausedDay() };
-  }
-
-  /**
-   * Adds the old site's public page openings (worker/stats/legacy-import.ts) to the store, cell by cell, at the day
-   * and hour the old store kept them. Additive, because the two sites counted different visitors on the days both
-   * ran; idempotent, because legacy_import remembers what each cell already received, so the same export imported
-   * again adds nothing and a later export of the same old store adds only what grew. Not under the daily cap: one
-   * operator call at cutover. Rows past retention or later than today are refused. One transaction.
-   */
-  async importLegacy(rows: readonly LegacyEngagementRow[]): Promise<LegacyImportResult> {
-    const today = zagrebDayHour(new Date(this.clock())).day;
-    this.prune(today);
-    const cutoff = retentionCutoff(today);
-    const kept = rows.filter((r) => r.day >= cutoff && r.day <= today);
-    // One cell may appear once per export; sum duplicates so the ledger compares like with like.
-    const cells = new Map<string, LegacyEngagementRow>();
-    for (const r of kept) {
-      const key = `${r.day}|${r.hour}|${r.event}|${r.dim1}|${r.dim2}`;
-      const seen = cells.get(key);
-      if (seen) seen.count += r.count;
-      else cells.set(key, { ...r });
-    }
-    const sql = this.ctx.storage.sql;
-    let cellsChanged = 0;
-    let countAdded = 0;
-    this.ctx.storage.transactionSync(() => {
-      for (const c of cells.values()) {
-        const previous =
-          sql
-            .exec<{ count: number }>(
-              `SELECT count FROM legacy_import WHERE day = ? AND hour = ? AND event = ? AND dim1 = ? AND dim2 = ?`,
-              c.day, c.hour, c.event, c.dim1, c.dim2,
-            )
-            .toArray()[0]?.count ?? 0;
-        const delta = c.count - previous;
-        if (delta === 0) continue;
-        sql.exec(
-          `INSERT INTO metrics_hourly (day, hour, event, dim1, dim2, count) VALUES (?, ?, ?, ?, ?, ?)
-           ON CONFLICT (day, hour, event, dim1, dim2) DO UPDATE SET count = MAX(0, count + excluded.count)`,
-          c.day, c.hour, c.event, c.dim1, c.dim2, delta,
-        );
-        sql.exec(
-          `INSERT INTO legacy_import (day, hour, event, dim1, dim2, count) VALUES (?, ?, ?, ?, ?, ?)
-           ON CONFLICT (day, hour, event, dim1, dim2) DO UPDATE SET count = excluded.count`,
-          c.day, c.hour, c.event, c.dim1, c.dim2, c.count,
-        );
-        cellsChanged += 1;
-        countAdded += delta;
-      }
-    });
-    const days = kept.map((r) => r.day).sort();
-    return {
-      rows: rows.length,
-      cellsChanged,
-      countAdded,
-      outsideRetention: rows.length - kept.length,
-      firstDay: days[0] ?? null,
-      lastDay: days[days.length - 1] ?? null,
-    };
-  }
-
-  /**
-   * What reads the store, over HTTP (worker/stats/serve.ts): /stats and its exports, GET /api/statistika, GET
-   * /api/statistika/v2/usage and POST /api/admin/metrics/import. The Worker has already checked Cloudflare Access for
-   * /stats* and /api/admin/*, rate-limited the public paths and looked in its edge cache.
-   */
-  async fetch(request: Request): Promise<Response> {
-    return serveMetrics(request, this.env, { source: this });
   }
 
   /**

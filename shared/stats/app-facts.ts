@@ -16,6 +16,8 @@ export interface DayApp {
  *  enter the page as one sum. */
 export const OPEN_SINCE = '2026-12-24';
 export const isOpening = (event: string): boolean => event === 'page_visible' || event === 'page_engaged';
+/** The other cohorts were the screens of autumn 2026, which are gone. */
+const PUBLIC = 'public';
 
 const zeros = (length: number): number[] => Array.from({ length }, () => 0);
 const sum = (values: readonly number[]): number => values.reduce((a, b) => a + b, 0);
@@ -24,11 +26,14 @@ const share = (part: number, whole: number): number => Math.round((10_000 * part
 /** Answers of ZET that brought nothing usable: no answer, a refusal, a server error. */
 const failed = (outcome: string): boolean => outcome !== 'http_success' && outcome !== 'not_modified';
 
+/** Public openings in a day's counters, whatever the day may tell. */
+export const openingsIn = (cells: readonly CounterCell[]): number => cells.reduce((n, c) => (c.event === 'page_visible' && c.dim2 === PUBLIC ? n + c.count : n), 0);
+
 export function dayApp(day: string, cells: readonly CounterCell[]): DayApp | null {
   if (!cells.length) return null;
   const app: DayApp = { counters: {}, hours: { asked: zeros(24), frames: zeros(24), failed: zeros(24), opened: zeros(24) } };
   for (const { hour, event, dim1, dim2, count } of cells) {
-    if (isOpening(event) && day < OPEN_SINCE) continue;
+    if (isOpening(event) && (day < OPEN_SINCE || dim2 !== PUBLIC)) continue;
     const names = (app.counters[event] ??= {})[dim1] ??= {};
     names[dim2] = (names[dim2] ?? 0) + count;
     if (hour < 0 || hour > 23) continue;

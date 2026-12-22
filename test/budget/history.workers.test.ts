@@ -4,8 +4,6 @@ import { DAILY_CEILING } from '../../shared/free-plan-budget';
 import { DAY_MS, HOUR_MS } from '../../shared/motion/transit-history';
 import type { Env } from '../../worker/env';
 import { historyStub, type HistoryDO } from '../../worker/do/history-do';
-import { parseTransitQuery } from '../../worker/stats/transit-query';
-import { readTransitHistory } from '../../worker/twin/history-reader';
 import { syntheticDelivery } from '../twin/history-delivery-fixture';
 
 const ENV = env as unknown as Env;
@@ -15,10 +13,10 @@ const ROWS_WRITTEN_BOUND = 2_500;
 
 // A whole service day through the month object's real deliver() and alarm(), on its own clock, measured at
 // SQLite's cursor counters: 96 deliveries, an alarm after each, the next morning's alarms (the last waits,
-// the day's rollup and export, the default report), one public report, and the deletes the daily prune makes
+// the day's rollup and export), and the deletes the daily prune makes
 // for one day in steady state (partitions after 14 days, rollups after 91). The day is in 2027, so the alarms
 // it sets never fire for real while the test runs.
-it('a day of deliveries, alarms, one export and one report stays within the history budget', async () => {
+it('a day of deliveries, alarms and one export stays within the history budget', async () => {
   const day = Date.parse('2027-03-02T23:00:00Z'); // 2027-03-03, Zagreb
   const usage = await runInDurableObject(historyStub(ENV, '2027-03'), async (instance: HistoryDO, ctx) => {
     const totals = { written: 0, read: 0, alarms: 0, largestRow: 0 };
@@ -71,9 +69,6 @@ it('a day of deliveries, alarms, one export and one report stays within the hist
       for (let retry = 0; retry < 3; retry++) expect(await instance.exportDay('2027-03-03', now)).toBe(false);
       settle();
       expect(totals.read - afterExport, 'closed-day retry reads').toBeLessThanOrEqual(9);
-      const report = await readTransitHistory(ENV, parseTransitQuery(new URL('https://h/api/statistika/v2'), new Date(now)).query, now);
-      expect(report.rows.length).toBeGreaterThan(0);
-      settle();
       // Steady state deletes one day of each table a day: run the daily alarm as of the day it reaches this one.
       await alarm(day + 15 * DAY_MS + HOUR_MS);
       await alarm(day + 92 * DAY_MS + HOUR_MS);

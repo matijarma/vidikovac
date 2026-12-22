@@ -83,7 +83,7 @@ describe('the files', () => {
     expect(app.corrections).toEqual({ 'order/hold': 40 });
   });
   it('publishes page openings from the day the privacy page says so, and one rounded sum of those before', async () => {
-    const opened = (n: number): DaySources => ({ ...none, counters: async () => [cell('twin_acquisition', 'http_success', 1), cell('page_visible', 'dashboard', n), cell('page_engaged', 'dashboard', 1)] });
+    const opened = (n: number): DaySources => ({ ...none, counters: async () => [cell('twin_acquisition', 'http_success', 1), cell('page_visible', 'dashboard', n, 'public'), cell('page_visible', 'dashboard', 9, 'session-venue'), cell('page_engaged', 'dashboard', 1, 'public')] });
     await publishDay(testEnv, day('2026-12-23'), opened(13), Date.parse('2026-12-24T01:30:00Z'));
     expect(await (await testEnv.MAPS!.get(`${STATS_DAYS}2026-12-23.json`))!.text()).not.toContain('page_');
     expect((await read<AppFacts>(STATS_APP)).openings).toMatchObject({ before: 15, days: [null], pages: [] });

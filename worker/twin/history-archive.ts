@@ -193,14 +193,13 @@ export interface HistoryState {
   /** The largest throughMs of an accepted delivery: what the twin has sent so far. */
   deliveredThroughMs: number | null;
   /** The day whose default report was last precomputed. */
-  defaultReportThrough: string | null;
   /** Exported days still to be boiled down for the statistics page, and how often that failed. */
   factDays: string[];
   factAttempts: number;
 }
 const EMPTY_STATE: HistoryState = { order: 0, firstCell: null, lastCell: null, through: null, firstVisit: null, waitHours: [],
   openDays: [], prunedOn: null, lastDeliveryMs: null, waitErrors: 0, waitFailures: [], waitHourAttempts: {}, dropped: 0, droppedBy: {},
-  emptyDeliveries: 0, deliveredThroughMs: null, defaultReportThrough: null, factDays: [], factAttempts: 0 };
+  emptyDeliveries: 0, deliveredThroughMs: null, factDays: [], factAttempts: 0 };
 
 export interface StorageCounters {
   rowsRead: number;
@@ -953,42 +952,6 @@ export class HistoryStore {
   }
 
   // ---- import ------------------------------------------------------------------------------------
-
-  /** Cells and coverage of a legacy history-jsonl-v1 day, stored as the day's partitions and rollup.
-   * `hours` holds the day's cells by hour as the export listed them (one merged cell per key and hour). */
-  importDay(day: string, hours: Map<number, SegmentRow>, coverage: readonly { routeId: string; fromMs: number; toMs: number;
-    fresh: number; joined: number; sourceThroughMs: number | null }[], firstVisit: number | null, sha256: string): { cells: number; coverage: number } {
-    return this.storage.transactionSync(() => {
-      let cells = 0;
-      for (const c of coverage) {
-        const bucket = hourOf(c.fromMs);
-        let row = hours.get(bucket);
-        if (!row) hours.set(bucket, (row = new SegmentRow()));
-        this.addCoverage(row, { ...(c.routeId === FLEET ? {} : { routeId: c.routeId }), fromMs: c.fromMs, toMs: c.toMs,
-          fresh: !!c.fresh, joined: !!c.joined, sourceThroughMs: c.sourceThroughMs });
-      }
-      const state = this.state();
-      // Merged rows lose the per-slice flags: a legacy watermark counts only rows fresh and joined throughout.
-      for (const c of coverage) state.through = maxNullable(state.through, c.fresh && c.joined ? c.sourceThroughMs : null);
-      for (const [bucket, row] of [...hours].sort((a, b) => a[0] - b[0])) {
-        const n = row.names().reduce((sum, r) => sum + (r === FLEET ? 0 : row.get<PartitionSegment>(r)!.cells.length), 0);
-        if (n) {
-          cells += n;
-          state.firstCell = state.firstCell === null ? bucket : Math.min(state.firstCell, bucket);
-          state.lastCell = state.lastCell === null ? bucket : Math.max(state.lastCell, bucket);
-        }
-        for (const r of row.names()) row.touch(r);
-        this.put('partition', [bucket], row);
-      }
-      this.rollupDay(day);
-      this.q("INSERT INTO exports VALUES (?, 'imported') ON CONFLICT(day) DO UPDATE SET state=excluded.state", day);
-      this.setMeta('import:' + day, JSON.stringify({ sha256, cells, coverage: coverage.length }));
-      // The legacy day's first visit keeps the fleet's "observed since" (the old today:first-pruned-visit).
-      if (firstVisit !== null) state.firstVisit = state.firstVisit === null ? firstVisit : Math.min(state.firstVisit, firstVisit);
-      this.saveState(state);
-      return { cells, coverage: coverage.length };
-    });
-  }
 
   /** Any own observation stored for a day (partitions, visits or expectations). */
   hasDayData(day: string): boolean {

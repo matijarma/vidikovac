@@ -19,7 +19,6 @@ import {
 } from '../../worker/twin/history-delivery';
 import { deliveryWindowOf } from '../../worker/twin/delivery';
 import { createTransitObservationRuntime } from '../../worker/twin/transit-runtime';
-import { buildTransitReport } from '../../worker/twin/transit-report';
 import { durationCell, DAY_MS, HOUR_MS, historyCellKey } from '../../shared/motion/transit-history';
 import { emptyEpisodeCheckpoint, type EpisodeCheckpoint } from '../../shared/motion/episodes';
 import { emptyState } from '../../worker/twin/state';
@@ -54,7 +53,6 @@ const query = (fromMs = START, toMs = START + HOUR_MS): TransitReportQuery => ({
   windows: [{ fromMs, toMs }],
   resolution: 'hour',
 });
-const names = { platform: (id: string) => id, crossing: (id: string) => id, approach: (id: string) => id };
 const cell = () => durationCell(extract(reports())[0].episode, options)!;
 const batch = (sequence = 1): HistoryBatch => ({
   version: 1,
@@ -305,12 +303,9 @@ describe('Twin extraction and isolated month archive', () => {
         { fromMs: START + 60000, toMs: START + 50 * 60000, fresh: false, joined: false, sourceThroughMs: null },
       ],
     }));
-    const data = await h.read(query()),
-      result = buildTransitReport(data.cells, query(), START + HOUR_MS, data.collected, names);
-    expect(result.collected.persistedThroughMs).toBe(START + 40000);
-    expect(result.completeness.availableBuckets).toBe(0);
-    expect(result.completeness.unknownBuckets).toBe(1);
-    expect(result.rows[0].coverage).toMatchObject({ freshMs: 60000, joinedMs: 60000, unknownMs: HOUR_MS - 60000 });
+    const data = await h.read(query());
+    expect(data.collected.persistedThroughMs).toBe(START + 40000);
+    expect(data.cells.length).toBeGreaterThan(0);
   });
   it('counts dropped deliveries and bounds the backlog while remote history fails', async () => {
     const store = new TransitHistoryStore(options, salts()),
@@ -388,8 +383,8 @@ describe('Twin extraction and isolated month archive', () => {
   });
 });
 
-// The month object's own behaviour (dedupe, refusals, floor, finalisation, rollups, exports and the legacy import) is
-// lane L6's: test/twin/history-{deliver,import,golden,today}.workers.test.ts and scripts/history-sealed-day.mjs. What
+// The month object's own behaviour (dedupe, refusals, floor, finalisation, rollups and exports) is
+// lane L6's: test/twin/history-{deliver,golden}.workers.test.ts. What
 // stays here is the twin's side of the contract, delivered to a real month object.
 it('routes civil months correctly at Zagreb midnight and DST', () => {
   expect(historyMonths(Date.parse('2026-10-31T23:00:00Z'), Date.parse('2026-11-01T01:00:00Z'))).toEqual(['2026-11']);
@@ -414,26 +409,6 @@ it('rotates deployment pseudonyms while keeping the private source cursor', () =
   ).toBe(0);
   b.prune(START + 2 * DAY_MS);
   expect(b.toJSON().aliases).toEqual([]);
-});
-it('the Worker reader fans out over the real month objects using the same query contract', async () => {
-  const { historyStub } = await import('../../worker/do/history-do');
-  const { readTransitHistory } = await import('../../worker/twin/history-reader');
-  const from = Date.parse('2026-08-31T22:00:00Z'),
-    to = Date.parse('2026-11-29T22:00:00Z');
-  for (const [month, at] of [
-    ['2026-09', Date.parse('2026-09-10T08:00:00Z')],
-    ['2026-10', Date.parse('2026-10-10T08:00:00Z')],
-    ['2026-11', Date.parse('2026-11-10T08:00:00Z')],
-  ] as const) {
-    await historyStub(e, month).deliver(deliveryOf({
-      ...batch(),
-      month,
-      cells: [{ ...cell(), bucketStartMs: at, bucketEndMs: at + HOUR_MS }],
-    }));
-  }
-  const result = await readTransitHistory(e, { ...query(from, to), crossingId: 'crossing' }, to);
-  expect(result.rows).toHaveLength(1);
-  expect(result.rows[0]).toMatchObject({ samples: 3 });
 });
 
 it('a tram without an actual source clock prevents complete route join exposure', async () => {

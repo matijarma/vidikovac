@@ -69,21 +69,6 @@ export function metricsStub(env: Env): DurableObjectStub<MetricsDO> {
   return namespace.get(namespace.idFromName(METRICS_DO_NAME));
 }
 
-/** The router's edge TTL for a Durable Object answer, in seconds (worker/router.ts, L7); never sent to a browser. */
-export const EDGE_TTL_HEADER = 'x-kajima-ttl';
-
-/**
- * Forwards a request to the MetricsDO singleton (its fetch: /stats*, /api/statistika, /api/statistika/v2/usage,
- * /api/admin/metrics/import) and drops the router-only TTL header from the answer. The caller has done the gates.
- */
-export async function forwardToMetrics(env: Env, request: Request): Promise<Response> {
-  const response = await metricsStub(env).fetch(request);
-  if (!response.headers.has(EDGE_TTL_HEADER)) return response;
-  const out = new Response(response.body, response);
-  out.headers.delete(EDGE_TTL_HEADER);
-  return out;
-}
-
 /** What a Worker invocation lends a counter write so it is not cut off when
  *  the handler returns: the `fetch` or `scheduled` handler's own context. */
 export type MetricLifetime = Pick<ExecutionContext, 'waitUntil'>;

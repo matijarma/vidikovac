@@ -1,17 +1,15 @@
 // worker/routes/admin.ts
 // The operator routes, reached only after Cloudflare Access: the router verifies the Access JWT before it calls here
-// (worker/router.ts), and so does /stats before it reads the health document in process (worker/routes/stats.ts).
+// (worker/router.ts).
 // This module does not verify again; nothing else may call it. Each path goes to its owner:
 //   /api/admin/twin/*            TwinDO, over RPC (worker/routes/twin-admin.ts)
 //   /api/admin/transit/health    CityDO: the readiness contract, judged against this Worker's deployment
 //   /api/admin/history/*         HistoryDO of the month of `?day=`, else of the current Zagreb month
-//   /api/admin/metrics/*         MetricsDO
 // Anything else, and every failure, is the same 404 the router gives an unauthenticated caller.
 import type { Env } from '../env';
 import { json } from '../http';
 import { logError } from '../log';
 import { CITY_DO_NAME, FRONT_DEPLOYMENT_HEADER, historyDoName, zagrebMonth } from '../do/names';
-import { METRICS_DO_NAME } from '../metrics-do-name';
 import { handleAuthorizedTwin } from './twin-admin';
 
 export const TRANSIT_HEALTH_PATH = '/api/admin/transit/health';
@@ -55,10 +53,6 @@ export async function handleAuthorizedAdmin(request: Request, env: Env, url: URL
       const month = DAY.test(day) ? day.slice(0, 7) : zagrebMonth((deps.now ?? Date.now)());
       const history = stub(env.HISTORY_DO, historyDoName(month));
       return history ? await history.fetch(forwarded(request, url)) : notFound();
-    }
-    if (url.pathname.startsWith('/api/admin/metrics/')) {
-      const metrics = stub(env.METRICS_DO, METRICS_DO_NAME);
-      return metrics ? await metrics.fetch(forwarded(request, url)) : notFound();
     }
     return notFound();
   } catch (error) {

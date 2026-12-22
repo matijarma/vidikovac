@@ -115,15 +115,17 @@ describe('TwinDO started while its storage refuses', () => {
     });
   });
 
-  it('stays off when the checkpoint does not show it was polling', async () => {
+  it('polls again also when it was silent for hours, and stays off when it heard nothing for a day', async () => {
     const stub = twinStub(testEnv, 'refused-silent');
     await runInDurableObject(stub, async (_running: TwinDO, state) => {
       refuse(state);
       const started = new TwinDO(state, { ...testEnv, ZET_ACQUISITION_SOURCE: 'fixture' } as Env), inside = started as unknown as Inside;
       await vi.waitFor(() => expect(started.storageHealth().failing).toBe(true));
       vi.spyOn(started, 'now').mockReturnValue(NOW);
-      inside.adoptCheckpoint(checkpoint(NOW - 3_600_000), true);
+      inside.adoptCheckpoint(checkpoint(NOW - 25 * 3_600_000), false);
       expect(inside.acquisitionOn).toBe(false);
+      inside.adoptCheckpoint(checkpoint(NOW - 5 * 3_600_000), false);
+      expect(inside.acquisitionOn).toBe(true);
     });
   });
 });

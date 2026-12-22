@@ -3,8 +3,6 @@ import { describe, expect, it } from 'vitest';
 import { HOUR_MS } from '../../shared/motion/transit-history';
 import type { Env } from '../../worker/env';
 import type { HistoryDO } from '../../worker/do/history-do';
-import { parseTransitQuery } from '../../worker/stats/transit-query';
-import { readTransitHistory } from '../../worker/twin/history-reader';
 import { HISTORY_DELIVERY_MS } from '../../worker/twin/history-delivery';
 import type { HistoryCoverage } from '../../worker/twin/history-batch';
 import { delivery } from './history-delivery-fixture';
@@ -275,32 +273,4 @@ describe('finalisation timing and stalls', () => {
 });
 
 describe('a deploy in the middle of a service day (review focus 4)', () => {
-  it('reports the gap as unfresh and unknown, never interpolated', async () => {
-    // 2026-11-25, 06:00-22:00 Zagreb. The twin delivers every 15 minutes; at 11:00 a deploy restores a
-    // checkpoint three minutes old (the twin marks those minutes fresh:false), and from 15:00 to 16:30 the
-    // twin is down with no checkpoint, so nothing at all is delivered for that span.
-    const h = ENV.HISTORY_DO!.get(ENV.HISTORY_DO!.idFromName('history:2026-11')) as DurableObjectStub<HistoryDO>;
-    const day = Date.parse('2026-11-24T23:00:00Z');
-    let sequence = 100;
-    for (let t = day + 6 * HOUR_MS; t < day + 22 * HOUR_MS; t += HISTORY_DELIVERY_MS) {
-      if (t >= day + 15 * HOUR_MS && t < day + 16.5 * HOUR_MS) continue;
-      const restored = t === day + 11 * HOUR_MS;
-      const coverage: HistoryCoverage[] = [{ routeId: '17', fromMs: t, toMs: t + HISTORY_DELIVERY_MS, fresh: true, joined: true, sourceThroughMs: t + 890_000 }];
-      if (restored) coverage.splice(0, 1, { routeId: '17', fromMs: t, toMs: t + 180_000, fresh: false, joined: true, sourceThroughMs: null },
-        { routeId: '17', fromMs: t + 180_000, toMs: t + HISTORY_DELIVERY_MS, fresh: true, joined: true, sourceThroughMs: t + 890_000 });
-      await h.deliver(delivery(sequence++, t, { cells: [{ ...crossingWait(t, 'x', 'east', 6), routeId: '17' }], coverage }));
-    }
-    const now = Date.parse('2026-11-26T08:00:00Z');
-    for (let i = 0; i < 5 && (await h.tick(now)).more; i++);
-    const parsed = parseTransitQuery(new URL('https://h/api/statistika/v2?days=7&band=day&crossing=x'), new Date(now));
-    const report = await readTransitHistory(ENV, parsed.query, now);
-    const row = report.rows.find((r) => r.kind === 'crossing-wait')!;
-    // Hour 15 has no observation at all and stays an unknown bucket; hour 16 has half an hour and hour 11
-    // three unfresh minutes. Nothing in between is filled in.
-    expect(row.coverage).toMatchObject({ exposureMs: 15 * HOUR_MS, freshMs: 14.5 * HOUR_MS - 180_000,
-      freshJoinedMs: 14.5 * HOUR_MS - 180_000, unknownMs: HOUR_MS / 2 + 180_000 });
-    expect(row.completeness).toMatchObject({ expectedBuckets: 7 * 16, availableBuckets: 13 });
-    expect(row.reasons).toContain('missing-hourly-evidence');
-    expect(report.completeness.unknownBuckets).toBe(7 * 16 - 13);
-  });
 });
