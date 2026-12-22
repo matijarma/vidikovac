@@ -42,6 +42,9 @@ export interface Env {
   ENGAGEMENT_SECRET?: string;
   /** Workers Builds deploy hook, a secret address: a POST starts the build that renews ZET's timetable (worker/city/release-keeper.ts). */
   RELEASE_DEPLOY_HOOK?: string;
+  /** Cloudflare's email binding and the one verified address alerts go to, a secret (worker/city/alerts.ts). Without both, none are sent. */
+  EMAIL?: SendEmail;
+  ALERT_EMAIL_TO?: string;
   CF_ACCESS_TEAM_DOMAIN?: string;
   CF_ACCESS_AUD?: string;
   /**

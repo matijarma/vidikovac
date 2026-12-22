@@ -7,19 +7,28 @@ import type {ReferenceSource} from '../city/sources';
 import { loadRetainedReleases, loadTransitRelease, protectedReleaseHashes, refreshableSources, transitIdentityOf, type TransitIdentity, type TransitReleaseState } from '../city/transit-release';
 import type {CatalogueEntry} from '../../shared/city/types';
 import { staticWatchDeps, watchStaticFeed, type StaticWatchDeps } from '../feed/static-watch';
-import { askForBuild, decide, EMPTY_STATE, type KeeperState, type KeeperView } from '../city/release-keeper';
+import { askForBuild, decide, EMPTY_STATE, MIN_TRIPS, type KeeperState, type KeeperView } from '../city/release-keeper';
+import { decideAlerts, GREETING, markSent, NO_ALERTS, type AlertState, type SourceState } from '../city/alerts';
 import { cleanReleases, departuresStored, readBuilds } from '../city/release-store';
 import { dayKey } from '../../shared/city/events';
 import { CONFIRMED_KEY, REJECTED_KEY } from '../../shared/transit-builds';
+import { zagrebHour } from '../open/time';
+import { feedStub } from './feed-do';
 import { twinStub } from './twin-do';
 import { logError, logInfo } from '../log';
 
-const KEEPER_KEY = 'release-keeper';
+const KEEPER_KEY = 'release-keeper', ALERTS_KEY = 'alerts';
+const ALERTS_FROM = { email: 'kajima@924732.xyz', name: 'Kaj ima?' };
 const HOUR_MS = 3_600_000, DAY_MS = 24 * HOUR_MS;
 /** Test seam for the timetable keeper: what stands in for the outside. Under APP_ENV=test it runs only with one. */
 export interface KeeperSeam { now(): number; trips(): Promise<{ total: number; unknown: number } | null>; ask(): Promise<string | null> }
 let keeperSeam: KeeperSeam | null = null;
 export function setKeeperSeamForTest(seam: KeeperSeam | null): void { keeperSeam = seam; }
+
+/** Test seam for the alerts, likewise. */
+export interface AlertSeam { now(): number; to: string; live(): Promise<{ ageSeconds: number | null; trips: number } | null>; sources(): Promise<SourceState[]>; send(mail: { subject: string; text: string }): Promise<void> }
+let alertSeam: AlertSeam | null = null;
+export function setAlertSeamForTest(seam: AlertSeam | null): void { alertSeam = seam; }
 
 /** Test seam for the static-feed watch: a stand-in for its HEAD. Under APP_ENV=test the watch runs only with one. */
 let staticWatchHead: StaticWatchDeps['head'] | null = null;
@@ -48,6 +57,7 @@ export class CatalogueDO extends DurableObject<Env> {
     if (await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(Date.now() + 1000);
     await this.watchStatic().catch((error) => logError('static_watch_failed', error));
     await this.keepRelease().catch((error) => logError('release_keeper_failed', error));
+    await this.sendAlerts().catch((error) => logError('alerts_failed', error));
   }
   private async keeperState(): Promise<KeeperState> {
     return { ...EMPTY_STATE, ...await this.ctx.storage.get<KeeperState>(KEEPER_KEY) };
@@ -103,6 +113,39 @@ export class CatalogueDO extends DurableObject<Env> {
       const health = await twinStub(this.env).health();
       return health.acceptedDataAgeSeconds !== null && health.acceptedDataAgeSeconds < 180 ? { total: health.tripCount, unknown: health.unknownTripCount } : null;
     } catch { return null; }
+  }
+  /** Writes to the person who runs the app when something needs them (worker/city/alerts.ts). */
+  async sendAlerts(): Promise<void> {
+    const seam = alertSeam, { EMAIL: email, ALERT_EMAIL_TO: to } = this.env;
+    if (!producersEnabled(this.env) || (this.env.APP_ENV === 'test' && !seam) || (!seam && (!email || !to))) return;
+    const send = seam?.send ?? (async (mail: { subject: string; text: string }) => { await email!.send({ to: to!, from: ALERTS_FROM, ...mail }); });
+    const now = seam?.now() ?? Date.now();
+    let state: AlertState = { ...NO_ALERTS, ...await this.ctx.storage.get<AlertState>(ALERTS_KEY) };
+    const address = await contentHash(seam?.to ?? to!);
+    if (state.greeted !== address) {
+      await send(GREETING);
+      state = { ...state, greeted: address };
+      await this.ctx.storage.put(ALERTS_KEY, state);
+      logInfo('alerts_on');
+    }
+    const keeper = await this.keeperState(), release = await this.transitRelease();
+    const live = await (seam ? seam.live() : twinStub(this.env).health().then((h) => ({ ageSeconds: h.acceptedDataAgeSeconds, trips: h.tripCount }))).catch(() => null);
+    // The sources once an hour: each is read from its own server when its copy has aged.
+    const askSources = now - state.sourcesAt >= HOUR_MS - 60_000;
+    const sources = askSources ? await (seam ? seam.sources() : feedStub(this.env).sourceStates()).catch(() => null) : null;
+    const decided = decideAlerts(state, { now, hour: zagrebHour(new Date(now)),
+      validUntil: release.mode === 'release' ? Date.parse(release.release.departures.validUntil) : release.mode === 'invalid' && !release.transient ? now : null,
+      unmatchedSince: keeper.unmatchedSince ?? (live && live.ageSeconds !== null && live.ageSeconds < 180 && live.trips >= MIN_TRIPS ? false : null),
+      liveAgeSeconds: live?.ageSeconds ?? null, sources });
+    state = askSources ? { ...decided.state, sourcesAt: now } : decided.state;
+    for (const mail of decided.mails) {
+      try {
+        await send(mail);
+        state = markSent(state, mail, now);
+        logInfo('alert_sent', { problem: mail.problem, over: mail.over });
+      } catch (error) { logError('alert_not_sent', error); }
+    }
+    await this.ctx.storage.put(ALERTS_KEY, state);
   }
   /** What the keeper knows, for /stats and the alerts. */
   async keeperView(): Promise<KeeperView> {

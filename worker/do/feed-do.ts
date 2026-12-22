@@ -27,9 +27,11 @@ import { TTL_HEADER } from '../feed/feed-stub';
 import { makeFetchContext } from '../feed/http';
 import { RadarImage } from '../feed/radar';
 import { RADAR_IMAGE_PATH } from '../feed/modules/dhmz-radar';
-import { isModuleId } from '../feed/registry';
+import { isModuleId, MODULE_IDS, MODULES } from '../feed/registry';
+import { sourceStates, type SourceState } from '../city/alerts';
 import { airDetail, LIVE_TTL, loadCityLive, type CachedLive, type LiveStore } from '../city/live';
 import { openDataResponse } from '../open/route';
+import { FEED_DO_NAME } from './names';
 import { json } from '../http';
 import { logError } from '../log';
 import { metricsStub } from '../metrics';
@@ -133,6 +135,22 @@ export class FeedDO extends DurableObject<Env> {
     } finally {
       this.afterRefresh();
     }
+  }
+
+  /** Every source as it stands, for the alerts (worker/city/alerts.ts). One after another: together the bodies are many megabytes. */
+  async sourceStates(): Promise<SourceState[]> {
+    const states: SourceState[] = [];
+    if (!producersEnabled(this.env)) return states;
+    try {
+      for (const id of MODULE_IDS) {
+        if (MODULES[id].twin) continue;
+        const [snapshot] = await this.feeds.getMany([id]);
+        states.push(...sourceStates(id, snapshot, this.now().getTime()));
+      }
+    } finally {
+      this.afterRefresh();
+    }
+    return states;
   }
 
   async alarm(): Promise<void> {
@@ -284,4 +302,9 @@ export class FeedDO extends DurableObject<Env> {
   countersForTest() {
     return this.counters.rows();
   }
+}
+
+/** The one FeedDO, typed for its RPC methods. */
+export function feedStub(env: Env): DurableObjectStub<FeedDO> {
+  return env.FEED_DO.get(env.FEED_DO.idFromName(FEED_DO_NAME)) as unknown as DurableObjectStub<FeedDO>;
 }
