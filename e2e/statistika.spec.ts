@@ -145,3 +145,32 @@ test('fewer than seven whole days: the days, no findings', async ({ page }) => {
   await expect(page.locator('#sam h3')).toBeVisible();
   for (const id of ['tocnost', 'krizanja', 'ritam', 'linije', 'stajalista']) await expect(page.locator(`#${id}`), id).toBeHidden();
 });
+
+test('the recorded ride: runs, stops at its moments, and moves by keyboard', async ({ page }) => {
+  await open(page);
+  const ride = page.locator('.gs-ride'), slider = ride.locator('input[type=range]'), at = async (): Promise<number> => Number(await slider.inputValue());
+  await expect(ride.locator('h4').first()).toHaveText('Stiže javljanje');
+  const before = await at();
+  await ride.getByRole('button', { name: 'Pokreni vožnju' }).click();
+  await expect.poll(at).toBeGreaterThan(before + 5);
+  await ride.getByRole('button', { name: 'Zaustavi vožnju' }).click();
+  await ride.getByRole('button', { name: 'Netko je ispred' }).click();
+  await expect(ride.locator('dd').nth(3)).toContainText('m ispred');
+  await ride.getByRole('button', { name: 'Zaustavi vožnju' }).click();
+  const paused = await at();
+  await slider.focus();
+  for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowRight');
+  expect(await at()).toBe(paused + 3);
+  await ride.getByRole('button', { name: 'Samo javljanja' }).click();
+  await expect(ride.locator('h4').first()).toHaveText('Samo javljanja');
+});
+
+test('for who asks for less motion the ride moves only when told to', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await open(page);
+  const ride = page.locator('.gs-ride'), slider = ride.locator('input[type=range]');
+  await ride.getByRole('button', { name: 'Stoji na stajalištu' }).click();
+  const chosen = await slider.inputValue();
+  await page.waitForTimeout(800);
+  expect(await slider.inputValue()).toBe(chosen);
+});

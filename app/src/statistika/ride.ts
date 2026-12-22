@@ -76,7 +76,7 @@ export function rideView(ride: Ride, w: RideWords, f: Format, reducedMotion: boo
     paint();
   }
   play.addEventListener('click', () => run(!playing));
-  slider.addEventListener('input', () => { run(false); go(Number(slider.value)); });
+  slider.addEventListener('input', () => { const to = Number(slider.value); run(false); go(to); }); // read first: stopping paints the old moment into it
   const drag = (e: PointerEvent): void => { if (e.type === 'pointerdown') graph.setPointerCapture(e.pointerId); else if (!graph.hasPointerCapture(e.pointerId)) return; run(false); const b = graph.getBoundingClientRect(); go(((e.clientX - b.left) / b.width) * m.length); };
   graph.addEventListener('pointerdown', drag); graph.addEventListener('pointermove', drag);
 
