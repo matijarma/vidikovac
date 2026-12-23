@@ -13,12 +13,17 @@ export async function nowIsDue(bucket: R2Bucket, now: number): Promise<boolean> 
 }
 
 const MANIFESTS = 'transit/releases/manifests/';
-/** The timetables taken over, one entry per number: the first release cut from each. */
+/** Manifests older than this were copied here in the move of December 2026: their dates say nothing about ZET's timetable. */
+const OWN_SINCE = Date.parse('2026-12-10T00:00:00Z');
+/** The timetables taken over, one entry per number with the first date seen. Old manifests are cleaned away and every build
+ *  writes a new one, so a date already published is kept. */
 export async function renewals(bucket: R2Bucket): Promise<NonNullable<NowFacts['renewals']>> {
   const first = new Map<string, number>();
+  const published = await bucket.get(STATS_NOW).then((o) => o?.json<NowFacts>()).catch(() => null);
+  for (const { version, at } of published?.renewals ?? []) first.set(version, Date.parse(at));
   for (const { key, uploaded } of (await bucket.list({ prefix: MANIFESTS })).objects) {
     const version = /^(\d{6})-/.exec(key.slice(MANIFESTS.length))?.[1];
-    if (version && uploaded.getTime() < (first.get(version) ?? Infinity)) first.set(version, uploaded.getTime());
+    if (version && uploaded.getTime() >= OWN_SINCE && uploaded.getTime() < (first.get(version) ?? Infinity)) first.set(version, uploaded.getTime());
   }
   return [...first].sort((a, b) => a[1] - b[1]).slice(-20).map(([version, at]) => ({ version, at: new Date(at).toISOString() }));
 }

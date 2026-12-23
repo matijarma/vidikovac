@@ -1,3 +1,4 @@
+import { renewals } from '../../worker/stats/publish-now';
 import {env,runInDurableObject} from 'cloudflare:test';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import type {Env} from '../../worker/env';
@@ -89,4 +90,12 @@ describe('alert emails from CatalogueDO',()=>{
     now+=10*60_000;await publish();expect((await facts()).at).toBe(first.at);
     now+=50*60_000;await publish();expect((await facts()).at).toBe(new Date(now).toISOString());
   });
+});
+
+it('dates a timetable by when it was first taken over, however often it is built again', async () => {
+  const files = new Map<string, string>(), listed = [['000398-a', '2026-12-09T22:54:20Z'], ['000400-b', '2026-12-23T00:45:51Z'], ['000401-c', '2026-12-29T18:00:00Z']];
+  const bucket = { get: async (key: string) => (files.has(key) ? { json: async () => JSON.parse(files.get(key)!) as unknown } : null), list: async ({ prefix }: { prefix: string }) => ({ objects: listed.map(([id, at]) => ({ key: `${prefix}${id}.json`, uploaded: new Date(at) })) }) } as unknown as R2Bucket;
+  expect(await renewals(bucket)).toEqual([{ version: '000400', at: '2026-12-23T00:45:51.000Z' }, { version: '000401', at: '2026-12-29T18:00:00.000Z' }]);
+  files.set('stats/now.json', JSON.stringify({ renewals: [{ version: '000399', at: '2026-12-15T13:38:02.000Z' }, { version: '000400', at: '2026-12-22T19:00:41.000Z' }] }));
+  expect((await renewals(bucket)).map((r) => r.at)).toEqual(['2026-12-15T13:38:02.000Z', '2026-12-22T19:00:41.000Z', '2026-12-29T18:00:00.000Z']);
 });
