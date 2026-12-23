@@ -80,7 +80,7 @@ export const PHONE_PROBES = Object.freeze({
 /** Departure rows fully inside the phone's first viewport (principle 3). */
 export const PHONE_DEPARTURES = 3;
 /** The tab labels, in order ("Sada · Karta · Još"). */
-export const TAB_LABELS: readonly string[] = Object.freeze(['Sada', 'Karta', 'Još']);
+export const TAB_LABELS: readonly string[] = Object.freeze(['Sada', 'Karta', 'Statistika', 'Još']);
 /** The header button's label, byte-exact. */
 export const SHARE_CITY_LABEL = 'Podijeli grad';
 /** The Još row that folds the agenda, byte-exact. */
