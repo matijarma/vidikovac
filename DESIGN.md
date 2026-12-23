@@ -77,7 +77,7 @@ honour reduced motion. Do not animate layout width for countdown bars.
 ### Phone and desktop
 
 The app at `/` answers before it explains. The phone's destinations are the
-three tabs Sada · Karta · Još; the current destination keeps a readable label
+four tabs Sada · Karta · Statistika · Još; the current destination keeps a readable label
 at text zoom. The desktop is the phone, wider: the Sada feed and the Karta map
 stand side by side, and there is no six-domain bar; weather and civic content
 arrive as rows of the feed, as search results or through Još. Do not
@@ -215,7 +215,9 @@ same nav from `PAGE_LINKS`. `/prijava/` keeps the look of the submitted
 document; the decision on the application stands in a band between its status
 line and the document.
 
-`/statistika/` is in Croatian and English and shares the footer. It has four
+`/statistika/` is in Croatian and English and shares the footer; inside the app
+it is the third tab (Sada, Karta, Statistika, Još) and at the desk a link beside
+Još. It has four
 chapters in one column of the full page width, with a bar of four links that
 follows the reading. A section opens with its finding as a sentence in large
 type, and the figure under it is the proof: no cards, no grid of equal tiles.

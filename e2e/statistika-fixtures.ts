@@ -3,6 +3,7 @@
 import { LATE_BINS, lateBin, packHistogram, type LineFacts, type StopFacts } from '../shared/stats/day-facts';
 import { dayTotals, foldPage, type PageFacts, type StoredDay } from '../shared/stats/page-facts';
 import { dayApp, foldApp, type AppFacts, type CounterCell } from '../shared/stats/app-facts';
+import type { CrossingsFacts } from '../shared/stats/crossing-facts';
 import type { ModelFacts } from '../shared/stats/model-facts';
 import type { NowFacts } from '../shared/stats/now-facts';
 
@@ -40,6 +41,8 @@ export const appFixture = (count = 12): AppFacts => foldApp(daysFixture(count), 
 /** Speeds for every stretch of the network as built, so the map has something to colour. */
 export const modelFixture = (network: { graphHash: string; edges: { from: number[] } }): ModelFacts => ({ version: 1, at: '2026-12-28T01:30:00.000Z', graph: network.graphHash,
   speeds: network.edges.from.map((_, i) => [i, 8 + (i % 28), 500 + i]), learned: { stretches: 366, passages: 1_540_000, stops: 250, stands: 890_000, crossings: 60, crossingPasses: 610_000 } });
+/** One crossing with three sides, for the chooser. */
+export const crossingsFixture: CrossingsFacts = { version: 1, builtAt: '2026-12-28T01:30:00.000Z', days: 12, crossings: [{ id: CROSSING, hours: Array.from({ length: 24 }, (_, i) => (i > 4 ? [40, 30 + i, 70 + i] : null)), from: [['SW', 370, 44, 100], ['N', 404, 29, 73], ['E', 178, 30, 72]], lines: [['5', 165, 39, 89], ['4', 160, 37, 87]] }] };
 export const codeFixture = { files: 1100, lines: { tests: 100_000, app: 54_000, scripts: 30_000, worker: 25_000, shared: 17_000 }, history: { commits: 2289, since: '2026-09-11', weeks: [['2026-09-07', 274], ['2026-09-14', 472], ['2026-09-21', 0]] } };
 export const nowFixture: NowFacts = { version: 1, at: '2026-12-21T09:00:00.000Z', timetable: { version: '000400', publishedAt: '2026-12-21T09:54:55.000Z', validUntil: '2027-01-05T04:19:50.000Z' },
   sources: [{ id: 'emsc', live: true, at: '2026-12-21T08:59:50.000Z' }, { id: 'glasnik', live: false, at: null }, { id: 'dogadanja/muzej', live: false, at: null }],

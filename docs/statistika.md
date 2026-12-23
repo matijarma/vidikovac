@@ -1,5 +1,8 @@
 # The statistics page
 
+It has its own address, `/statistika/`, and is also the app's third tab (`app/src/layers/statistika.ts`): one code, fetched when the
+tab is first opened and kept where the reader left it.
+
 `/statistika/` shows everything the app knows: what trams show about the city, how the app works and how it is doing, how
 often it is opened, and what it is made of. It is made of files, so no visitor's request reads a database: one opening of
 the old operator page read 105,000 rows, and on 22 December 2026 up to sixty openings spent the whole account's free day.
@@ -12,9 +15,11 @@ All are in R2 `kajima-maps`, open to any page or script, and need no key.
 |---|---|---|---|
 | `/api/statistika` | `stats/page.json` | every night | the city: lateness, crossings, lines, stops, rhythm, every day (`shared/stats/page-facts.ts`) |
 | `/api/statistika/aplikacija` | `stats/app.json` | every night | the app: ZET's answers by day and hour, forecast errors, corrections, sources, stored bytes, page openings (`shared/stats/app-facts.ts`) |
+| `/api/statistika/krizanja` | `stats/crossings.json` | every night | every crossing: waits by hour, by the side trams come from and by line (`shared/stats/crossing-facts.ts`) |
 | `/api/statistika/model` | `stats/model.json` | every night | speed of every stretch of tram track, learned from passages (`shared/stats/model-facts.ts`) |
 | `/api/statistika/sada` | `stats/now.json` | every hour | timetable in use and those before it, every source, the app's own checks (`shared/stats/now-facts.ts`) |
 | `/api/statistika/dan/<YYYY-MM-DD>` | `stats/days/<day>.json` | every night | one day: every line, stop, crossing and counter (`shared/stats/day-facts.ts`) |
+| `/data/ride.json`, `/data/centre.json` | in the repository | once, by hand | a recorded ride and every tram on the same street on 3 December 2026 (`scripts/build-ride.mjs`) |
 | `/data/code.json` | in the build | every build | files, lines and changes by week (`scripts/build-code-facts.mjs`) |
 
 ## Who makes them

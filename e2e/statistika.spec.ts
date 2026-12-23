@@ -4,7 +4,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import { analyzeAtRest } from './axe-at-rest';
 import { readFileSync } from 'node:fs';
-import { appFixture, codeFixture, modelFixture, nowFixture, pageFixture } from './statistika-fixtures';
+import { appFixture, codeFixture, crossingsFixture, modelFixture, nowFixture, pageFixture } from './statistika-fixtures';
 
 const MODEL = modelFixture(JSON.parse(readFileSync('app/public/data/zet-network.json', 'utf8')));
 
@@ -18,6 +18,7 @@ async function open(page: Page, { query = '', files = {} as Files, size = PHONE 
     if (pathname === '/api/statistika') return route.fulfill(answer(files.page === undefined ? pageFixture() : files.page));
     if (pathname === '/api/statistika/sada') return route.fulfill(answer(files.now === undefined ? nowFixture : files.now));
     if (pathname === '/api/statistika/aplikacija') return route.fulfill({ json: appFixture() });
+    if (pathname === '/api/statistika/krizanja') return route.fulfill({ json: crossingsFixture });
     if (pathname === '/api/statistika/model') return route.fulfill({ json: MODEL });
     return route.fulfill({ status: 503, json: { error: 'unavailable' } });
   });
@@ -34,7 +35,7 @@ for (const [name, size] of [['phone', PHONE], ['desk', DESK]] as const) for (con
     await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
     await open(page, { size });
     for (const id of ['grad', 'kako', 'posjeti', 'kod']) await expect(page.locator(`#${id} h2`), id).toBeVisible();
-    for (const id of ['tocnost', 'krizanja', 'brzina', 'ritam', 'linije', 'stajalista', 'dani', 'signal', 'put', 'pogreska', 'ucenje', 'pracenje', 'izvori', 'sam', 'otvaranja', 'repozitorij', 'podaci']) await expect(page.locator(`#${id} h3`), id).toBeVisible();
+    for (const id of ['tocnost', 'krizanja', 'krizanje', 'centar', 'brzina', 'ritam', 'linije', 'stajalista', 'dani', 'signal', 'put', 'pogreska', 'ucenje', 'pracenje', 'izvori', 'sam', 'otvaranja', 'repozitorij', 'podaci']) await expect(page.locator(`#${id} h3`), id).toBeVisible();
     await expect(page.locator('#brzina .gs-stretch').first()).toBeAttached();
     await page.locator('details').evaluateAll((all) => { for (const d of all) (d as HTMLDetailsElement).open = true; });
     expect(await overflow(page)).toBe(0);
@@ -186,4 +187,15 @@ test('every tram through the centre: a line singled out, a tram read out by keyb
   await expect(said).toContainText('km/h sa stajanjima');
   await page.keyboard.press('Escape');
   await expect(said).toContainText('Linija 17: 23 prolaska.');
+});
+
+test('one crossing: who waits, by side, hour and line', async ({ page }) => {
+  await open(page);
+  const section = page.locator('#krizanje');
+  await expect(section.locator('h3')).toContainText('najdulje čeka tko dolazi s jugozapada');
+  await expect(section.locator('.gs-junction')).toHaveAttribute('aria-label', /sa sjevera[^:]*: 29–73 s/);
+  await section.getByRole('img', { name: /Prosječno čekanje po satu/ }).focus();
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowRight');
+  await expect(section.locator('.gs-tip')).toContainText('s');
 });
