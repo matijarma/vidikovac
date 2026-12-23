@@ -7,6 +7,7 @@ import { h } from './dom';
 import type { Live } from './live';
 import type { More } from './more-words';
 import type { Column } from './plots';
+import type { Centre } from './centre';
 import type { Ride } from './ride-model';
 import type { Format, Lang, Words } from './words';
 
@@ -15,7 +16,7 @@ export interface Stop { id: string; name: string; routes: string[] }
 /** What the build counted in the repository (scripts/build-code-facts.mjs). */
 export interface CodeFacts { files: number; lines: Record<string, number>; history: { commits: number; since: string; weeks: [string, number][] } | null }
 /** Everything but `page` may be missing: the parts that need it are then left out. */
-export interface Loaded { page: PageFacts; app: AppFacts | null; model: ModelFacts | null; now: NowFacts | null; code: CodeFacts | null; ride: Ride | null; crossings: Map<string, Crossing>; stops: Map<string, Stop> }
+export interface Loaded { page: PageFacts; app: AppFacts | null; model: ModelFacts | null; now: NowFacts | null; code: CodeFacts | null; ride: Ride | null; centre: Centre | null; crossings: Map<string, Crossing>; stops: Map<string, Stop> }
 
 export interface PageOptions { lightweight: boolean; reducedMotion: boolean; lang: Lang; onLang(lang: Lang): void }
 export interface Tools { w: Words; m: More; f: Format; o: PageOptions; live: Live }

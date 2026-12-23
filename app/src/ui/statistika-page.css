@@ -289,6 +289,17 @@
 .gs-ride-live { margin-block-start: var(--sp-8) !important; font-size: var(--type-head) !important; }
 @media (min-width: 60rem) { .gs-ride-stage { grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: var(--sp-10); } }
 
+.gs-centre { block-size: clamp(22rem, 60vw, 36rem); cursor: crosshair; }
+.gs-centre-tram { stroke: var(--tone-action-brand); stroke-width: 2; opacity: 0.8; }
+.gs-centre-tram[data-on='0'] { stroke: var(--tone-text-muted); }
+.gs-centre-tram[data-dim] { opacity: 0.13; }
+.gs-centre-tram[data-strong] { opacity: 1; stroke-width: 3.5; }
+.gs-centre-lines { display: flex; flex-wrap: wrap; gap: var(--sp-1); }
+.gs-centre-lines button { display: grid; place-items: center; min-inline-size: var(--target-primary); min-block-size: var(--target-primary); padding: 0; border: 2px solid transparent; border-radius: var(--r-md); background: none; cursor: pointer; }
+.gs-centre-lines button:hover { background: var(--tone-surface-2); }
+.gs-centre-lines button[aria-pressed='true'] { border-color: var(--tone-action-brand); background: var(--tone-tint-action); }
+.gs-centre-said { margin: 0; min-block-size: 3em; font-weight: var(--weight-medium); line-height: var(--lh-body); }
+
 /* Stops that stand out */
 .gs-ranks { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr)); gap: var(--sp-6) var(--sp-8); }
 .gs-rank { display: grid; gap: var(--sp-2); align-content: start; }

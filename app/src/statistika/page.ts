@@ -14,6 +14,7 @@ import { floating, grid } from './more-plots';
 import { MORE, type Chapter } from './more-words';
 import { directions, rails, type Direction } from './network';
 import { dayTone, facts, heading, HOURS, note, paragraph, toneOf, type CodeFacts, type Crossing, type Loaded, type PageOptions, type Part, type Stop, type Tools } from './parts';
+import { centre as throughCentre, type Centre } from './centre';
 import { rideLead, rideView } from './ride';
 import type { Ride } from './ride-model';
 import { RIDE } from './ride-words';
@@ -186,7 +187,7 @@ const signal: Part = {
 };
 
 const CHAPTERS: Record<Chapter, Part[]> = {
-  grad: [late, cross, speed, rhythm, lines, stops, days], kako: [signal, path, precision, learning, watching, sources, limits, upkeep], posjeti: [visits, traffic], kod: [code, data],
+  grad: [late, cross, throughCentre, speed, rhythm, lines, stops, days], kako: [signal, path, precision, learning, watching, sources, limits, upkeep], posjeti: [visits, traffic], kod: [code, data],
 };
 /** What needs none of the files. */
 const ALWAYS = new Set([signal]);
@@ -236,10 +237,10 @@ export function startPage(root: HTMLElement, o: PageOptions): void {
     paint();
     const optional = <T>(url: string): Promise<T | null> => get<T>(url).catch(() => null);
     try {
-      const [page, app, model, now, code, ride, crossings, stopList] = await Promise.all([get<PageFacts>('/api/statistika'), optional<AppFacts>('/api/statistika/aplikacija'), o.lightweight ? null : optional<ModelFacts>('/api/statistika/model'),
-        optional<NowFacts>('/api/statistika/sada'), optional<CodeFacts>('/data/code.json'), o.lightweight ? null : optional<Ride>('/data/ride.json'), get<{ crossings: Crossing[] }>('/data/zet-crossings.json'), get<Stop[]>('/data/stops.json')]);
+      const [page, app, model, now, code, ride, centre, crossings, stopList] = await Promise.all([get<PageFacts>('/api/statistika'), optional<AppFacts>('/api/statistika/aplikacija'), o.lightweight ? null : optional<ModelFacts>('/api/statistika/model'),
+        optional<NowFacts>('/api/statistika/sada'), optional<CodeFacts>('/data/code.json'), o.lightweight ? null : optional<Ride>('/data/ride.json'), o.lightweight ? null : optional<Centre>('/data/centre.json'), get<{ crossings: Crossing[] }>('/data/zet-crossings.json'), get<Stop[]>('/data/stops.json')]);
       if (page.version !== 1) throw new Error('page version');
-      loaded = { page, app, model, now, code, ride, crossings: new Map(crossings.crossings.map((c) => [c.id, c])), stops: new Map(stopList.map((s) => [s.id, s])) };
+      loaded = { page, app, model, now, code, ride, centre, crossings: new Map(crossings.crossings.map((c) => [c.id, c])), stops: new Map(stopList.map((s) => [s.id, s])) };
     } catch (error) { failed = true; console.error('[statistika]', error); }
     paint();
     // The sections came after the address was read.

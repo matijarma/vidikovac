@@ -174,3 +174,16 @@ test('for who asks for less motion the ride moves only when told to', async ({ p
   await page.waitForTimeout(800);
   expect(await slider.inputValue()).toBe(chosen);
 });
+
+test('every tram through the centre: a line singled out, a tram read out by keyboard', async ({ page }) => {
+  await open(page);
+  const section = page.locator('#centar'), said = section.locator('.gs-centre-said');
+  await section.getByRole('button', { name: 'Istakni liniju 17' }).click();
+  await expect(said).toContainText('Linija 17: 23 prolaska.');
+  await expect(section.locator('.gs-centre-tram[data-strong]')).toHaveCount(23);
+  await section.locator('.gs-centre').focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(said).toContainText('km/h sa stajanjima');
+  await page.keyboard.press('Escape');
+  await expect(said).toContainText('Linija 17: 23 prolaska.');
+});

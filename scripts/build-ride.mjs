@@ -3,7 +3,8 @@
 //
 //   node scripts/build-ride.mjs <dir of .pb frames> <dir of artefacts> <vehicle id>
 //
-// Writes app/public/data/ride.json, which is committed: the ride is a recording, not something that changes.
+// Writes app/public/data/ride.json, and centre.json with every tram that used the same tracks in those minutes. Both are
+// committed: they are recordings, not something that changes.
 import { writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { build } from 'esbuild';
@@ -44,3 +45,23 @@ const out = { version: 1, line: ride.route, headsign: null, start: t0, from, ste
   plans: steps.map((s) => [s.at - t0, names.indexOf(s.leader ?? ''), s.plan]), ahead: names.map((id) => ahead[id]) };
 writeFileSync(join(root, 'app/public/data/ride.json'), JSON.stringify(out) + '\n');
 console.log(`line ${out.line}, ${Math.round(to - from)} m, ${out.stops.length} stops, ${out.reports.length} reports, ${out.plans.length} plans, ${names.length} trams ahead, ${JSON.stringify(out).length} bytes`);
+
+// Every tram on the same street, both ways, as [seconds, metres] between reports; a minute without one is a gap.
+const trams = [];
+for (const [, { route, steps: all }] of rides) {
+  let part = [], seen = null;
+  const close = () => { if (part.length > 4 && Math.abs(part.at(-1)[1] - part[0][1]) > 250) trams.push([route, part.at(-1)[1] > part[0][1] ? 1 : 0, part]); part = []; };
+  for (const s of all) {
+    if (s.fix[0] === seen) continue;
+    seen = s.fix[0];
+    const hit = net.projectOntoPath(middle.path, toPlane(s.fix[1], s.fix[2])), row = [s.fix[0] - t0, Math.round(hit.s)];
+    if (hit.d > 25 || hit.s < from || hit.s > to) { close(); continue; }
+    // A jump no tram makes is another street that crosses this one, or a gap.
+    if (part.length && (row[0] - part.at(-1)[0] > 60 || Math.abs(row[1] - part.at(-1)[1]) > 25 * (row[0] - part.at(-1)[0]) + 60)) close();
+    part.push(row);
+  }
+  close();
+}
+const centre = { version: 1, start: t0, length: steps.at(-1).at - t0, stops: out.stops, trams };
+writeFileSync(join(root, 'app/public/data/centre.json'), JSON.stringify(centre) + '\n');
+console.log(`centre: ${trams.length} passages, ${new Set(trams.map((t) => t[0])).size} lines, ${JSON.stringify(centre).length} bytes`);

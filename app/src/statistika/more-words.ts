@@ -9,6 +9,7 @@ export interface More {
   totals: { arrivals: string; passes: string; lines(n: number): string; platforms(n: number): string; days(n: number): string };
   week: { figure: string; days: string[]; note: string; key: [string, string, string] };
   crossHours: { figure: string; note(hour: string): string };
+  centre: { nav: string; h(f: Format, n: number, min: number): string; p(a: string, b: string, day: string, time: string): string; figure: string; read: string; hint: string; pick(line: string): string; pickLabel: string; towards(stop: string): string; line(f: Format, line: string, n: number): string; tram(f: Format, line: string, from: string, to: string, at: string, sec: number, metres: number): string };
   speed: { nav: string; h(f: Format, kmh: number): string; p(f: Format, stretches: number, passages: string): string; figure: string; map: string; slow: string; fast: string; near(a: string, b: string): string; at(name: string): string; passages(f: Format, n: number): string; stretch: string; key(from: number | null, to: number | null): string };
   ranks: { figure: string; busy: string; early: string; late: string; stand: string; perDay(f: Format, n: number): string };
   days: { nav: string; h(f: Format, best: string, n: number): string; p: string; seen: string; middle: string; wait: string; covered: string; day: string; broken: string };
@@ -36,6 +37,11 @@ const hr: More = {
   totals: { arrivals: 'dolazaka na stajališta', passes: 'prolazaka kroz križanja', lines: (n) => many(n, 'linija', 'linije', 'linija'), platforms: (n) => many(n, 'peron', 'perona', 'perona'), days: (n) => many(n, 'dan mjerenja', 'dana mjerenja', 'dana mjerenja') },
   week: { figure: 'Kad žure, a kad kasne', days: ['pon', 'uto', 'sri', 'čet', 'pet', 'sub', 'ned'], note: 'Srednje odstupanje za svaki dan u tjednu i svaki sat. Prazna polja su sati s premalo tramvaja.', key: ['ranije', 'po voznom redu', 'kasnije'] },
   crossHours: { figure: 'Koliko svi zajedno stoje, sat po sat', note: (hour) => `Najviše se stoji oko ${hour}. Stupac ide od najmanje do najveće moguće vrijednosti, u satima stajanja unutar jednog sata.` },
+  centre: {
+    nav: 'Kroz centar', h: (f, n, min) => `${f.n(n)} prolazaka u ${f.n(min)} minuta`, p: (a, b, day, time) => `Svi tramvaji između stajališta ${a} i ${b}, ${day} od ${time}. Svaka je crta jedan tramvaj.`,
+    figure: 'Vrijeme vodoravno, put okomito', read: 'Strma crta je brza vožnja, a vodoravna stajanje. Gdje su crte blizu, tramvaji idu jedan za drugim. Gdje se križaju, mimoilaze se.', hint: 'Odaberi liniju ili prijeđi preko crte.', pick: (line) => `Istakni liniju ${line}`, pickLabel: 'Linije na slici', towards: (stop) => `prema stajalištu ${stop}`,
+    line: (f, line, n) => `Linija ${line}: ${f.n(n)} ${many(n, 'prolazak', 'prolaska', 'prolazaka')}.`, tram: (f, line, from, to, at, sec, metres) => `Linija ${line}, ${from} – ${to}, od ${at}: ${f.n(Math.round(metres / 100) / 10)} km za ${f.span(sec)}, prosječno ${f.n(Math.round((36 * metres) / sec) / 10)} km/h sa stajanjima.`,
+  },
   speed: {
     nav: 'Brzina', h: (f, kmh) => `Između stajanja tramvaj vozi ${f.n(kmh)} km/h`,
     p: (f, n, passages) => `Aplikacija mjeri koliko tramvaju treba za svaki dio pruge kad ne stoji. Naučila je ${f.n(n)} dionica iz ${passages} prolazaka. Što je crta jača, vožnja je sporija.`,
@@ -129,6 +135,11 @@ const en: More = {
   totals: { arrivals: 'arrivals at stops', passes: 'passages through crossings', lines: (n) => (n === 1 ? 'line' : 'lines'), platforms: (n) => (n === 1 ? 'platform' : 'platforms'), days: (n) => (n === 1 ? 'day measured' : 'days measured') },
   week: { figure: 'When they run early and when late', days: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'], note: 'The middle value for every weekday and hour. Empty cells are hours with too few trams.', key: ['early', 'on time', 'late'] },
   crossHours: { figure: 'How long all of them stand, hour by hour', note: (hour) => `They stand the most around ${hour}. A column runs from the lowest to the highest possible value, in hours of standing within one hour.` },
+  centre: {
+    nav: 'Through the centre', h: (f, n, min) => `${f.n(n)} passages in ${f.n(min)} minutes`, p: (a, b, day, time) => `Every tram between ${a} and ${b} on ${day}, from ${time}. Each line is one tram.`,
+    figure: 'Time across, distance up', read: 'A steep line is a fast ride, a level one a halt. Where lines are close, trams follow one another. Where they cross, trams pass each other.', hint: 'Choose a line, or point at one in the picture.', pick: (line) => `Highlight line ${line}`, pickLabel: 'Lines in the picture', towards: (stop) => `towards ${stop}`,
+    line: (f, line, n) => `Line ${line}: ${f.n(n)} ${n === 1 ? 'passage' : 'passages'}.`, tram: (f, line, from, to, at, sec, metres) => `Line ${line}, ${from} – ${to}, from ${at}: ${f.n(Math.round(metres / 100) / 10)} km in ${f.span(sec)}, ${f.n(Math.round((36 * metres) / sec) / 10)} km/h on average with halts.`,
+  },
   speed: {
     nav: 'Speed', h: (f, kmh) => `Between halts a tram runs at ${f.n(kmh)} km/h`,
     p: (f, n, passages) => `The app measures how long a tram needs for every part of the track when it isn’t standing. It has learned ${f.n(n)} stretches from ${passages} passages. The stronger the line, the slower the ride.`,
