@@ -273,7 +273,7 @@ test.describe(`phone (Pixel 7 at ${PHONE.width}×${PHONE.height})`, () => {
     expect(fixture.forbidden, 'no sentence request, no socket').toEqual([]);
   });
 
-  test('tabs Sada · Karta · Još, and Još carries "Događanja ovaj tjedan" with its count line', async ({ page }) => {
+  test('tabs Sada · Karta · Statistika · Još, and Još carries "Događanja ovaj tjedan" with its count line', async ({ page }) => {
     await openApp(page);
     await expect(page.locator(`.ki-tabs ${PHONE_PROBES.tab}:visible`), `the tabs read ${TAB_LABELS.join(' · ')}`).toHaveText([...TAB_LABELS]);
     await page.locator(PHONE_PROBES.tabMore).click();

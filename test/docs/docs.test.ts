@@ -247,7 +247,7 @@ describe('the §11 rewrite of PRODUCT.md, DESIGN.md and docs/history/kiosk.md', 
       /Otherwise\s+touch\s+opens\s+only\s+Osnovno/,
       /Phone\s+destinations\s+are\s+Sada,\s+Karta,\s+Događanja\s+and\s+Još/,
     ]) expect(design).not.toMatch(re);
-    expect(design).toMatch(/Sada\s+·\s+Karta\s+·\s+Još/);
+    expect(design).toMatch(/Sada\s+·\s+Karta\s+·\s+Statistika\s+·\s+Još/);
   });
 
   // §16.8 and WP5 §0 ruling 3: the owner reads every new or changed Croatian

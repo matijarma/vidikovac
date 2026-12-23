@@ -40,7 +40,7 @@ describe('metric vocabulary', () => {
     // EXPORT_KINDS lives only in shared/metric-events.ts (R-44); metrics.ts no
     // longer duplicates it.
     expect(EXPORT_KINDS).toEqual(['copy', 'share', 'ics', 'geojson', 'print']);
-    expect(LAYERS).toEqual(['grad-sada', 'u-pokretu', 'zrak-i-nebo', 'uprava-i-pravo', 'kultura']);
+    expect(LAYERS).toEqual(['grad-sada', 'u-pokretu', 'zrak-i-nebo', 'uprava-i-pravo', 'kultura', 'statistika']);
   });
 });
 
