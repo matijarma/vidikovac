@@ -166,7 +166,7 @@ describe('the phone\'s probe names and owner strings', () => {
       sessionEnded: '[data-testid=session-ended]', tabMore: '[data-testid=tab-more]', dirKultura: '[data-testid=dir-kultura]', stopBoard: '[data-testid=stop-board]',
     });
     expect(PHONE_DEPARTURES).toBe(3);
-    expect(TAB_LABELS).toEqual(['Sada', 'Karta', 'Još']);
+    expect(TAB_LABELS).toEqual(['Sada', 'Karta', 'Statistika', 'Još']);
     expect(SHARE_CITY_LABEL).toBe('Podijeli grad');
     expect(WEEK_EVENTS_LABEL).toBe('Događanja ovaj tjedan');
     // Today's phone Sada carries two of the retired strings.
