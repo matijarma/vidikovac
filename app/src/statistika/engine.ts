@@ -33,7 +33,7 @@ export const precision: Part = {
         figure(t.figure, h('div', { class: 'gs-scroll', tabindex: 0, role: 'region', 'aria-label': t.figure }, h('table', { class: 'gs-accuracy' }, h('thead', null, h('tr', null, h('td'), h('th', { scope: 'col' }, t.mean), ...[25, 50, 100].map((metres) => h('th', { scope: 'col' }, t.within(metres))))),
           h('tbody', null, ...app.accuracy.map((a) => h('tr', null, h('th', { scope: 'row' }, t.after(a.seconds)), h('td', null, h('span', null, `${f.n(Math.round(a.mean))} m`)), ...[a.within25, a.within50, a.within100].map((share) => h('td', null, h('span', null, f.percent(share)), range({ low: 0, high: share }, 0, 1, true)))))))),
           note(t.graded(f, app.accuracy.reduce((n, a) => n + a.graded, 0)))),
-        figure(t.trend(lead.seconds), columns({ label: t.trend(lead.seconds), height: 190, min: 0, ticks: dayTicks(app.days, f), columns: app.days.map((day, i) => ({ label: day, value: trend[i], tone: 'early', readout: [trend[i] === null ? w.broken : `${f.n(trend[i]!)} m`, f.day(day)] })) }),
+        trend.every((v) => v === null) ? null : figure(t.trend(lead.seconds), columns({ label: t.trend(lead.seconds), height: 190, min: 0, ticks: dayTicks(app.days, f), columns: app.days.map((day, i) => ({ label: day, value: trend[i], tone: 'early', readout: [trend[i] === null ? w.broken : `${f.n(trend[i]!)} m`, f.day(day)] })) }),
           numbers(w.numbers, t.trend(lead.seconds), [w.lines.day, t.mean], app.days.map((day, i) => [f.day(day), trend[i] === null ? '–' : `${f.n(trend[i]!)} m`]))))];
   },
 };
@@ -73,7 +73,7 @@ export const sources: Part = {
     return [heading('izvori', t.h(live, main.length)), paragraph(t.p),
       h('ul', { class: 'gs-sources' }, ...[...main].sort((a, b) => Number(a.live) - Number(b.live) || (counted.get(b.id)?.asked ?? 0) - (counted.get(a.id)?.asked ?? 0)).map((s) => {
         const c = counted.get(s.id), name = t.names[s.id] ?? s.id;
-        return h('li', { 'data-live': String(s.live) }, h('h4', null, name), c && app ? spark(t.spark(name), c.days.slice(-21)) : null, h('p', null, s.live && s.at ? t.read(f.time(s.at)) : t.silent), c ? h('p', null, `${t.asked(f, c.asked)}, ${t.ok(f.percent(Math.floor(c.ok * 100) / 100))}`) : null);
+        return h('li', { 'data-live': String(s.live) }, h('h4', null, name), c?.days.some((v) => v !== null) ? spark(t.spark(name), c.days.slice(-21)) : null, h('p', null, s.live && s.at ? t.read(f.time(s.at)) : t.silent), c ? h('p', null, `${t.asked(f, c.asked)}, ${t.ok(f.percent(Math.floor(c.ok * 100) / 100))}`) : null);
       }))];
   },
 };
