@@ -14,10 +14,10 @@ import { build } from 'esbuild';
 
 const root = resolve(import.meta.dirname, '..');
 const { outputFiles } = await build({
-  stdin: { contents: `export * from './shared/stats/day-facts'; export * from './shared/stats/page-facts'; export { zagrebHour } from './worker/twin/history-batch';`, resolveDir: root, loader: 'ts' },
+  stdin: { contents: `export * from './shared/stats/day-facts'; export * from './shared/stats/page-facts'; export * from './shared/stats/crossing-facts'; export { zagrebHour } from './worker/twin/history-batch';`, resolveDir: root, loader: 'ts' },
   bundle: true, write: false, format: 'esm', platform: 'neutral', target: 'es2022', logLevel: 'error',
 });
-const { DayFactsBuilder, dayTotals, foldPage, zagrebHour } = await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].contents).toString('base64')}`);
+const { DayFactsBuilder, dayTotals, foldCrossings, foldPage, zagrebHour } = await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].contents).toString('base64')}`);
 
 async function unpacked(input) {
   const chunks = input[Symbol.asyncIterator](), first = await chunks.next();
@@ -51,6 +51,7 @@ if (command === 'day' && /^\d{4}-\d{2}-\d{2}$/.test(a ?? '') && b) {
 } else if (command === 'fold' && a) {
   const days = readdirSync(join(a, 'days')).filter((f) => f.endsWith('.json')).map((f) => JSON.parse(readFileSync(join(a, 'days', f), 'utf8')));
   writeFileSync(join(a, 'page.json'), JSON.stringify(foldPage(days, days.map(dayTotals), new Date().toISOString())));
+  writeFileSync(join(a, 'crossings.json'), JSON.stringify(foldCrossings(days, new Date().toISOString())));
   console.log(`page.json from ${days.length} days, ${days.filter((d) => d.complete).length} whole`);
 } else {
   console.error('usage: backfill-day-facts.mjs day <YYYY-MM-DD> <dir> < export.jsonl | fold <dir>');

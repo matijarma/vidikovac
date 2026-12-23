@@ -9,6 +9,7 @@ export interface More {
   totals: { arrivals: string; passes: string; lines(n: number): string; platforms(n: number): string; days(n: number): string };
   week: { figure: string; days: string[]; note: string; key: [string, string, string] };
   crossHours: { figure: string; note(hour: string): string };
+  crossing: { nav: string; h(name: string, side: string): string; one(name: string): string; side(street: string | null, compass: string): string; pick: string; figure: string; low: string; high: string; sides: string; lines: string; hours: string; few: string; passes(f: Format, n: number): string; note(f: Format, days: number): string };
   centre: { nav: string; h(f: Format, n: number, min: number): string; p(a: string, b: string, day: string, time: string): string; figure: string; read: string; hint: string; pick(line: string): string; pickLabel: string; towards(stop: string): string; line(f: Format, line: string, n: number): string; tram(f: Format, line: string, from: string, to: string, at: string, sec: number, metres: number): string };
   speed: { nav: string; h(f: Format, kmh: number): string; p(f: Format, stretches: number, passages: string): string; figure: string; map: string; slow: string; fast: string; near(a: string, b: string): string; at(name: string): string; passages(f: Format, n: number): string; stretch: string; key(from: number | null, to: number | null): string };
   ranks: { figure: string; busy: string; early: string; late: string; stand: string; perDay(f: Format, n: number): string };
@@ -37,6 +38,10 @@ const hr: More = {
   totals: { arrivals: 'dolazaka na stajališta', passes: 'prolazaka kroz križanja', lines: (n) => many(n, 'linija', 'linije', 'linija'), platforms: (n) => many(n, 'peron', 'perona', 'perona'), days: (n) => many(n, 'dan mjerenja', 'dana mjerenja', 'dana mjerenja') },
   week: { figure: 'Kad žure, a kad kasne', days: ['pon', 'uto', 'sri', 'čet', 'pet', 'sub', 'ned'], note: 'Srednje odstupanje za svaki dan u tjednu i svaki sat. Prazna polja su sati s premalo tramvaja.', key: ['ranije', 'po voznom redu', 'kasnije'] },
   crossHours: { figure: 'Koliko svi zajedno stoje, sat po sat', note: (hour) => `Najviše se stoji oko ${hour}. Stupac ide od najmanje do najveće moguće vrijednosti, u satima stajanja unutar jednog sata.` },
+  crossing: {
+    nav: 'Jedno križanje', h: (name, side) => `${name}: najdulje čeka tko dolazi ${side}`, one: (name) => name, side: (street, c) => `${({ N: 'sa sjevera', NE: 'sa sjeveroistoka', E: 's istoka', SE: 's jugoistoka', S: 's juga', SW: 's jugozapada', W: 'sa zapada', NW: 'sa sjeverozapada' } as Record<string, string>)[c] ?? c}${street ? ` (${street})` : ''}`,
+    pick: 'Odaberi križanje', figure: 'Što je krak dulji, čeka se dulje', low: 'najmanje', high: 'najviše', sides: 'Odakle dolaze', lines: 'Koje linije najviše gube', hours: 'Prosječno čekanje po satu', few: 'premalo prolazaka', passes: (f, n) => `${f.n(n)} na dan`, note: (f, days) => `Prosjek ${f.n(days)} cijelih dana. Između dva javljanja ne vidi se kad je tramvaj točno stao i krenuo, pa svaka vrijednost ima najmanju i najveću moguću.`,
+  },
   centre: {
     nav: 'Kroz centar', h: (f, n, min) => `${f.n(n)} prolazaka u ${f.n(min)} minuta`, p: (a, b, day, time) => `Svi tramvaji između stajališta ${a} i ${b}, ${day} od ${time}. Svaka je crta jedan tramvaj.`,
     figure: 'Vrijeme vodoravno, put okomito', read: 'Strma crta je brza vožnja, a vodoravna stajanje. Gdje su crte blizu, tramvaji idu jedan za drugim. Gdje se križaju, mimoilaze se.', hint: 'Odaberi liniju ili prijeđi preko crte.', pick: (line) => `Istakni liniju ${line}`, pickLabel: 'Linije na slici', towards: (stop) => `prema stajalištu ${stop}`,
@@ -135,6 +140,10 @@ const en: More = {
   totals: { arrivals: 'arrivals at stops', passes: 'passages through crossings', lines: (n) => (n === 1 ? 'line' : 'lines'), platforms: (n) => (n === 1 ? 'platform' : 'platforms'), days: (n) => (n === 1 ? 'day measured' : 'days measured') },
   week: { figure: 'When they run early and when late', days: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'], note: 'The middle value for every weekday and hour. Empty cells are hours with too few trams.', key: ['early', 'on time', 'late'] },
   crossHours: { figure: 'How long all of them stand, hour by hour', note: (hour) => `They stand the most around ${hour}. A column runs from the lowest to the highest possible value, in hours of standing within one hour.` },
+  crossing: {
+    nav: 'One crossing', h: (name, side) => `${name}: trams ${side} wait the longest`, one: (name) => name, side: (street, c) => `${({ N: 'from the north', NE: 'from the north-east', E: 'from the east', SE: 'from the south-east', S: 'from the south', SW: 'from the south-west', W: 'from the west', NW: 'from the north-west' } as Record<string, string>)[c] ?? c}${street ? ` (${street})` : ''}`,
+    pick: 'Choose a crossing', figure: 'The longer the arm, the longer the wait', low: 'at least', high: 'at most', sides: 'Where they come from', lines: 'Lines that lose the most', hours: 'Average wait by hour', few: 'too few passages', passes: (f, n) => `${f.n(n)} a day`, note: (f, days) => `The average of ${f.n(days)} whole days. Between two reports it can’t be seen when exactly a tram stopped and left, so every value has a lowest and a highest possible one.`,
+  },
   centre: {
     nav: 'Through the centre', h: (f, n, min) => `${f.n(n)} passages in ${f.n(min)} minutes`, p: (a, b, day, time) => `Every tram between ${a} and ${b} on ${day}, from ${time}. Each line is one tram.`,
     figure: 'Time across, distance up', read: 'A steep line is a fast ride, a level one a halt. Where lines are close, trams follow one another. Where they cross, trams pass each other.', hint: 'Choose a line, or point at one in the picture.', pick: (line) => `Highlight line ${line}`, pickLabel: 'Lines in the picture', towards: (stop) => `towards ${stop}`,

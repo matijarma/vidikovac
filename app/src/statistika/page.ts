@@ -1,6 +1,7 @@
 // /statistika/: everything the app knows about the city's trams, about itself, about its visits and its code, in four
 // chapters. It comes from files made at night and once an hour (worker/stats/), from the build, and from the app's own
 // live feed. A section whose finding the numbers don't support yet is left out.
+import type { CrossingsFacts } from '../../../shared/stats/crossing-facts';
 import type { AppFacts } from '../../../shared/stats/app-facts';
 import type { ModelFacts } from '../../../shared/stats/model-facts';
 import type { NowFacts } from '../../../shared/stats/now-facts';
@@ -14,6 +15,7 @@ import { floating, grid } from './more-plots';
 import { MORE, type Chapter } from './more-words';
 import { directions, rails, type Direction } from './network';
 import { dayTone, facts, heading, HOURS, note, paragraph, toneOf, type CodeFacts, type Crossing, type Loaded, type PageOptions, type Part, type Stop, type Tools } from './parts';
+import { crossing } from './crossing';
 import { centre as throughCentre, type Centre } from './centre';
 import { rideLead, rideView } from './ride';
 import type { Ride } from './ride-model';
@@ -187,7 +189,7 @@ const signal: Part = {
 };
 
 const CHAPTERS: Record<Chapter, Part[]> = {
-  grad: [late, cross, throughCentre, speed, rhythm, lines, stops, days], kako: [signal, path, precision, learning, watching, sources, limits, upkeep], posjeti: [visits, traffic], kod: [code, data],
+  grad: [late, cross, crossing, throughCentre, speed, rhythm, lines, stops, days], kako: [signal, path, precision, learning, watching, sources, limits, upkeep], posjeti: [visits, traffic], kod: [code, data],
 };
 /** What needs none of the files. */
 const ALWAYS = new Set([signal]);
@@ -237,10 +239,10 @@ export function startPage(root: HTMLElement, o: PageOptions): void {
     paint();
     const optional = <T>(url: string): Promise<T | null> => get<T>(url).catch(() => null);
     try {
-      const [page, app, model, now, code, ride, centre, crossings, stopList] = await Promise.all([get<PageFacts>('/api/statistika'), optional<AppFacts>('/api/statistika/aplikacija'), o.lightweight ? null : optional<ModelFacts>('/api/statistika/model'),
+      const [page, app, details, model, now, code, ride, centre, crossings, stopList] = await Promise.all([get<PageFacts>('/api/statistika'), optional<AppFacts>('/api/statistika/aplikacija'), optional<CrossingsFacts>('/api/statistika/krizanja'), o.lightweight ? null : optional<ModelFacts>('/api/statistika/model'),
         optional<NowFacts>('/api/statistika/sada'), optional<CodeFacts>('/data/code.json'), o.lightweight ? null : optional<Ride>('/data/ride.json'), o.lightweight ? null : optional<Centre>('/data/centre.json'), get<{ crossings: Crossing[] }>('/data/zet-crossings.json'), get<Stop[]>('/data/stops.json')]);
       if (page.version !== 1) throw new Error('page version');
-      loaded = { page, app, model, now, code, ride, centre, crossings: new Map(crossings.crossings.map((c) => [c.id, c])), stops: new Map(stopList.map((s) => [s.id, s])) };
+      loaded = { page, app, model, now, code, ride, centre, details, crossings: new Map(crossings.crossings.map((c) => [c.id, c])), stops: new Map(stopList.map((s) => [s.id, s])) };
     } catch (error) { failed = true; console.error('[statistika]', error); }
     paint();
     // The sections came after the address was read.

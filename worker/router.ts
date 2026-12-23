@@ -29,7 +29,7 @@ import { handleMaps } from './routes/maps';
 import { handleSnimka } from './routes/snimka';
 import { ENGAGEMENT_EVENT_PATH, ENGAGEMENT_START_PATH } from '../shared/engagement';
 import { SITE } from '../shared/site';
-import { STATS_DAYS, STATS_APP, STATS_MODEL, STATS_PAGE } from './stats/publish-day';
+import { STATS_CROSSINGS, STATS_DAYS, STATS_APP, STATS_MODEL, STATS_PAGE } from './stats/publish-day';
 import { STATS_NOW } from './stats/publish-now';
 
 /** A handler that answers its own paths and returns null for the rest (the route modules' shape). */
@@ -195,6 +195,7 @@ function routes(now: () => number): readonly Route[] {
     // The statistics page: a few files the nightly and hourly work left in R2. No object is asked, whoever comes.
     { match: is('/api/statistika'), key: pathOnly, ttl: 900, limit: 'statistika', target: (env) => statsFile(env, STATS_PAGE) },
     { match: is('/api/statistika/aplikacija'), key: pathOnly, ttl: 900, limit: 'statistika', target: (env) => statsFile(env, STATS_APP) },
+    { match: is('/api/statistika/krizanja'), key: pathOnly, ttl: 900, limit: 'statistika', target: (env) => statsFile(env, STATS_CROSSINGS) },
     { match: is('/api/statistika/model'), key: pathOnly, ttl: 900, limit: 'statistika', target: (env) => statsFile(env, STATS_MODEL) },
     { match: is('/api/statistika/sada'), key: pathOnly, ttl: 300, limit: 'statistika', target: (env) => statsFile(env, STATS_NOW) },
     { match: (url) => STATS_DAY_PATH.test(url.pathname), key: pathOnly, ttl: 3600, limit: 'statistika',

@@ -300,6 +300,19 @@
 .gs-centre-lines button[aria-pressed='true'] { border-color: var(--tone-action-brand); background: var(--tone-tint-action); }
 .gs-centre-said { margin: 0; min-block-size: 3em; font-weight: var(--weight-medium); line-height: var(--lh-body); }
 
+/* One crossing as a junction */
+.gs-search select { inline-size: min(100%, 26rem); min-block-size: var(--target-primary); padding-inline: var(--sp-3); border: 1px solid var(--tone-stroke-strong); border-radius: var(--r-md); background: var(--tone-surface-1); color: var(--tone-text-primary); font: inherit; }
+.gs-junction-all { display: grid; gap: var(--sp-8); }
+.gs-junction { display: block; inline-size: min(100%, 27rem); block-size: auto; margin-inline: auto; }
+.gs-arm-road { stroke: var(--tone-surface-3); stroke-width: 22; stroke-linecap: round; }
+.gs-arm-high { stroke: color-mix(in oklab, var(--tone-action-brand) 38%, var(--tone-surface-3)); stroke-width: 22; }
+.gs-arm-low { stroke: var(--tone-action-brand); stroke-width: 22; }
+.gs-junction text { fill: var(--tone-text-primary); font-size: 16px; font-weight: 600; paint-order: stroke; stroke: var(--tone-surface-canvas); stroke-width: 5px; }
+.gs-junction [data-worst] text { font-weight: 800; font-size: 18px; }
+.gs-junction-heart { fill: var(--tone-surface-canvas); stroke: var(--tone-text-primary); stroke-width: 3; }
+.gs-key li[data-arm='low']::before { background: var(--tone-action-brand); }
+.gs-key li[data-arm='high']::before { background: color-mix(in oklab, var(--tone-action-brand) 38%, var(--tone-surface-3)); }
+
 /* Stops that stand out */
 .gs-ranks { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr)); gap: var(--sp-6) var(--sp-8); }
 .gs-rank { display: grid; gap: var(--sp-2); align-content: start; }

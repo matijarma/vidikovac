@@ -28,6 +28,10 @@ export interface LineFacts { timetabled: number; seen: number; late: Histogram; 
 export interface StopFacts { timetabled: number; seen: number; late: Histogram; dwell: [number, number, number] }
 /** [passages, of them timed, sum of the shortest, sum of the longest possible seconds]. */
 export type CrossingFacts = [number, number, number, number];
+/** Timed passages, and the seconds they stood added up: at least and at most. */
+export type Waits = [timed: number, low: number, high: number];
+/** One crossing's waits by Zagreb hour, by the side trams come from (N, SW, ...) and by line. */
+export interface CrossingWaits { hours: Record<string, Waits>; from: Record<string, Waits>; lines: Record<string, Waits> }
 
 export interface DayFacts {
   version: 1;
@@ -45,6 +49,8 @@ export interface DayFacts {
   lines: Record<string, LineFacts>;
   stops: Record<string, StopFacts>;
   crossings: Record<string, CrossingFacts>;
+  /** Not in files made before 23 December 2026. */
+  waits?: Record<string, CrossingWaits>;
 }
 
 interface Bounds { lowerMs: number | null; upperMs: number | null }
@@ -54,7 +60,7 @@ export interface VisitLike {
 }
 export interface ExpectedLike { key: string; scope: { platformId: string; routeId: string; proxy: string }; originalScheduledMs: number }
 export interface CellLike {
-  kind: string; entityId?: string; classification?: string | null; bucketStartMs: number; samples?: number;
+  kind: string; entityId?: string; approachId?: string | null; routeId?: string; classification?: string | null; bucketStartMs: number; samples?: number;
   counts?: { complete: number; ambiguous: number }; lowerDurationSumSec?: number; finiteUpperDurationSumSec?: number | null;
 }
 export interface CoverageLike { routeId: string; fromMs: number; toMs: number; fresh: boolean | number }
@@ -91,6 +97,7 @@ export class DayFactsBuilder {
   private readonly lines = new Map<string, LineCount>();
   private readonly stops = new Map<string, StopCount>();
   private readonly crossings = new Map<string, CrossingFacts>();
+  private readonly waits = new Map<string, CrossingWaits>();
   private readonly late = new Uint32Array(LATE_BINS);
   private readonly hourLate = Array.from({ length: 24 }, () => new Uint32Array(LATE_BINS));
   private readonly byHour = { timetabled: hours(), seen: hours(), waitLowSec: hours(), waitHighSec: hours() };
@@ -166,6 +173,15 @@ export class DayFactsBuilder {
     crossing[3] += high;
     this.byHour.waitLowSec[hour] += low;
     this.byHour.waitHighSec[hour] += high;
+    const timed = (c.counts?.complete ?? 0) + (c.counts?.ambiguous ?? 0);
+    if (!timed) return;
+    let waits = this.waits.get(c.entityId);
+    if (!waits) this.waits.set(c.entityId, waits = { hours: {}, from: {}, lines: {} });
+    for (const [table, key] of [[waits.hours, String(hour)], [waits.from, c.approachId?.split(':')[1] ?? ''], [waits.lines, c.routeId ?? '']] as const) {
+      if (!key) continue;
+      const sum = table[key] ??= [0, 0, 0];
+      sum[0] += timed; sum[1] += low; sum[2] += high;
+    }
   }
 
   /** The fleet-wide slices only, in time order: when the app had live data at all. */
@@ -195,6 +211,7 @@ export class DayFactsBuilder {
       lines: named(this.lines, (l) => ({ ...l, late: packHistogram(l.late) })),
       stops: named(this.stops, (s) => ({ ...s, late: packHistogram(s.late), dwell: whole(s.dwell) as StopFacts['dwell'] })),
       crossings: named(this.crossings, (c) => whole(c) as CrossingFacts),
+      waits: named(this.waits, (w) => { const round = (t: Record<string, Waits>) => Object.fromEntries(Object.entries(t).map(([k, v]) => [k, whole(v) as Waits])); return { hours: round(w.hours), from: round(w.from), lines: round(w.lines) }; }),
     };
   }
 }

@@ -1,4 +1,5 @@
 // What every part of the page is made of: the files it was given, the words of both files, and the small pieces of text.
+import type { CrossingsFacts } from '../../../shared/stats/crossing-facts';
 import type { AppFacts } from '../../../shared/stats/app-facts';
 import type { ModelFacts } from '../../../shared/stats/model-facts';
 import type { NowFacts } from '../../../shared/stats/now-facts';
@@ -11,12 +12,12 @@ import type { Centre } from './centre';
 import type { Ride } from './ride-model';
 import type { Format, Lang, Words } from './words';
 
-export interface Crossing { id: string; name: string; at: [number, number] }
+export interface Crossing { id: string; name: string; at: [number, number]; approaches?: { compass: string; street: string | null }[] }
 export interface Stop { id: string; name: string; routes: string[] }
 /** What the build counted in the repository (scripts/build-code-facts.mjs). */
 export interface CodeFacts { files: number; lines: Record<string, number>; history: { commits: number; since: string; weeks: [string, number][] } | null }
 /** Everything but `page` may be missing: the parts that need it are then left out. */
-export interface Loaded { page: PageFacts; app: AppFacts | null; model: ModelFacts | null; now: NowFacts | null; code: CodeFacts | null; ride: Ride | null; centre: Centre | null; crossings: Map<string, Crossing>; stops: Map<string, Stop> }
+export interface Loaded { page: PageFacts; app: AppFacts | null; model: ModelFacts | null; now: NowFacts | null; code: CodeFacts | null; ride: Ride | null; centre: Centre | null; details: CrossingsFacts | null; crossings: Map<string, Crossing>; stops: Map<string, Stop> }
 
 export interface PageOptions { lightweight: boolean; reducedMotion: boolean; lang: Lang; onLang(lang: Lang): void }
 export interface Tools { w: Words; m: More; f: Format; o: PageOptions; live: Live }

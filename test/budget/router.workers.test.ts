@@ -92,7 +92,7 @@ describe('the statistics page', () => {
   it('reads files and never an object, whatever is asked and whether or not the file is there', async () => {
     const never = fakeDo(() => { throw new Error('a statistics address asked a Durable Object'); });
     const { get } = await harness({ FEED_DO: never.namespace, CITY_DO: never.namespace, TWIN_DO: never.namespace, HISTORY_DO: never.namespace, METRICS_DO: never.namespace, CATALOGUE_DO: never.namespace } as Partial<Env>);
-    const files: [string, string][] = [['/api/statistika', 'stats/page.json'], ['/api/statistika/sada', 'stats/now.json'], ['/api/statistika/aplikacija', 'stats/app.json'], ['/api/statistika/model', 'stats/model.json'], ['/api/statistika/dan/2026-12-03', 'stats/days/2026-12-03.json']];
+    const files: [string, string][] = [['/api/statistika', 'stats/page.json'], ['/api/statistika/sada', 'stats/now.json'], ['/api/statistika/aplikacija', 'stats/app.json'], ['/api/statistika/model', 'stats/model.json'], ['/api/statistika/krizanja', 'stats/crossings.json'], ['/api/statistika/dan/2026-12-03', 'stats/days/2026-12-03.json']];
     for (const [path] of files) expect((await get(path)).status, path).toBe(404);
     for (const [path, key] of files) {
       await base.MAPS!.put(key, JSON.stringify({ key }));

@@ -3,6 +3,7 @@
 // own. The page is then served from R2 alone: no visitor's request reaches a database (worker/router.ts,
 // docs/free-plan-budget.md).
 import { dayApp, foldApp, isOpening, openingsIn, OPEN_SINCE, type CounterCell } from '../../shared/stats/app-facts';
+import { foldCrossings } from '../../shared/stats/crossing-facts';
 import type { DayFacts } from '../../shared/stats/day-facts';
 import type { ModelFacts } from '../../shared/stats/model-facts';
 import type { UsageFacts } from '../../shared/stats/usage-facts';
@@ -14,7 +15,7 @@ import type { Env } from '../env';
 import { logError, logInfo } from '../log';
 import { STATS_NOW } from './publish-now';
 
-export const STATS_DAYS = 'stats/days/', STATS_PAGE = 'stats/page.json', STATS_APP = 'stats/app.json', STATS_MODEL = 'stats/model.json';
+export const STATS_DAYS = 'stats/days/', STATS_PAGE = 'stats/page.json', STATS_APP = 'stats/app.json', STATS_MODEL = 'stats/model.json', STATS_CROSSINGS = 'stats/crossings.json';
 /** Page openings of the days before OPEN_SINCE, kept where the public does not see them (kajima-recordings). */
 export const VISITS_DAYS = 'private/stats/visits/';
 const JSON_TYPE = { httpMetadata: { contentType: 'application/json; charset=utf-8' } };
@@ -111,6 +112,7 @@ export async function publishDay(env: Env, facts: DayFacts, sources: DaySources,
   }
   const builtAt = new Date(now).toISOString();
   await bucket.put(STATS_PAGE, JSON.stringify(foldPage(days, [...totals.values()].filter((t) => t !== null), builtAt)), JSON_TYPE);
+  await bucket.put(STATS_CROSSINGS, JSON.stringify(foldCrossings(days, builtAt)), JSON_TYPE);
   await bucket.put(STATS_APP, JSON.stringify(foldApp(days, await openedBefore(env), builtAt)), JSON_TYPE);
   try {
     const model = await sources.model();
