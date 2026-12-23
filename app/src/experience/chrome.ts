@@ -22,7 +22,7 @@ export type Surface = 'phone' | 'desktop';
 /** A phone tab: a domain, a shell surface and never a LayerId (D9). */
 export type PhoneTab = { kind: 'layer'; layer: LayerId };
 /** Sada · Karta, then Još [O-51]: Događanja is a Još row now, no longer a tab. */
-export const PHONE_TABS: readonly PhoneTab[] = [{ kind: 'layer', layer: 'grad-sada' }, { kind: 'layer', layer: 'u-pokretu' }];
+export const PHONE_TABS: readonly PhoneTab[] = [{ kind: 'layer', layer: 'grad-sada' }, { kind: 'layer', layer: 'u-pokretu' }, { kind: 'layer', layer: 'statistika' }];
 /** Još's destinations in the owner's order [O-60]: the week's agenda first, then Vrijeme and Grad. */
 export const MORE_LAYERS: readonly LayerId[] = ['kultura', 'zrak-i-nebo', 'uprava-i-pravo'];
 
@@ -32,6 +32,7 @@ export const LAYER_ICONS: Record<LayerId, IconName> = {
   'zrak-i-nebo': 'cloud-sun',
   'uprava-i-pravo': 'landmark',
   kultura: 'calendar-days',
+  statistika: 'chart-column',
 };
 
 export interface ShellState {
@@ -95,7 +96,7 @@ export function statusLineMarkup(i18n: I18n, s: ShellState): string {
   const pwa = s.pwa ?? '';
   const location = s.location ? `<div class="ki-location" data-key="location">${locationControlMarkup(i18n, s.location.snapshot, s.location.now)}</div>` : '';
   if (s.surface === 'phone') return `${wordmark}${weather}${location}${pwa}`;
-  return `${wordmark}${weather}${location}<div class="ki-status-space" data-key="space"></div>${pwa}${moreButtonMarkup(i18n, s)}`;
+  return `${wordmark}${weather}${location}<div class="ki-status-space" data-key="space"></div>${pwa}${statisticsLinkMarkup(i18n, s)}${moreButtonMarkup(i18n, s)}`;
 }
 
 /**
@@ -137,7 +138,13 @@ function layerTab(i18n: I18n, s: ShellState, layer: LayerId): string {
   return `<li><a class="ki-tab" href="#layer=${layer}" data-action="nav" data-layer="${layer}" aria-current="${current ? 'page' : 'false'}">${iconMarkup(LAYER_ICONS[layer])}<span class="ki-nav-label">${escapeHtml(layerLabel(i18n, layer))}</span></a></li>`;
 }
 
-/** The phone tab bar: Sada, Karta and Još, which names the open extra domain. Nothing at the desk. */
+/** Desktop: the statistics beside Još; Sada and Karta already share the desk. */
+export function statisticsLinkMarkup(i18n: I18n, s: ShellState): string {
+  const current = s.layer === 'statistika' && !s.directory;
+  return `<a class="ki-more" data-key="statistics" href="#layer=statistika" data-action="nav" data-layer="statistika" data-testid="status-statistics" aria-current="${current ? 'page' : 'false'}">${iconMarkup('chart-column')}<span>${escapeHtml(layerLabel(i18n, 'statistika'))}</span></a>`;
+}
+
+/** The phone tab bar: Sada, Karta, Statistika and Još, which names the open extra domain. Nothing at the desk. */
 export function tabbarMarkup(i18n: I18n, s: ShellState): string {
   if (s.surface === 'desktop') return '';
   const inMore = MORE_LAYERS.includes(s.layer);

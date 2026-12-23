@@ -93,6 +93,7 @@ html:has(.ki) { scroll-padding-block: calc(3.25rem + env(safe-area-inset-top, 0p
    its width to the map first (round 2, desktop F1: at 960 CSS px, 1920×1080 at 200 %, a greedy 32rem feed left the
    map 6 px). */
 .ki[data-stage='desk'] .ki-desk { display: grid; grid-template-columns: minmax(22rem, min(32rem, 36%)) minmax(0, 1fr); gap: var(--sp-6); align-items: start; }
+.ki[data-stage='page'] .ki-main { padding: 0 0 var(--ki-tabs); }   /* Statistika reaches the edges and brings its own insets */
 .ki[data-stage='desk'] .ki-main { padding-block-end: var(--sp-3); }   /* round 2, desktop F15: the sticky Karta column plus a 24 px foot scrolled the page 12 px */
 /* .ki-alert is the assertive live region: .visually-hidden hides it while readers
    still hear it. It is never display: none, which would silence it. */
@@ -134,7 +135,7 @@ html:has(.ki) { scroll-padding-block: calc(3.25rem + env(safe-area-inset-top, 0p
 
 /* Phone tab bar: Sada · Karta · Još, three labelled targets, 44 px and up, safe-area aware. */
 .ki-tabbar { position: fixed; inset-inline: 0; inset-block-end: 0; z-index: var(--z-sticky); background: var(--tone-surface-1); box-shadow: inset 0 1px 0 var(--tone-stroke); padding-block-end: env(safe-area-inset-bottom, 0px); container-type: inline-size; container-name: tabs; }
-.ki-tabs { display: grid; grid-template-columns: repeat(3, 1fr); margin: 0; padding: 0; list-style: none; }
+.ki-tabs { display: grid; grid-template-columns: repeat(4, 1fr); margin: 0; padding: 0; list-style: none; }
 .ki-tab { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.25rem; inline-size: 100%; min-block-size: 3.5rem; padding: var(--sp-1) 0; border: 0; background: transparent; color: var(--tone-text-muted); font: inherit; font-size: var(--text-sm); font-weight: var(--weight-medium); text-decoration: none; cursor: pointer; touch-action: manipulation; }
 .ki-tab .icon { width: 1.5rem; height: 1.5rem; }
 .ki-tab[aria-current='page'] { color: var(--tone-action-brand); font-weight: var(--weight-bold); }
@@ -156,17 +157,18 @@ html:has(.ki) { scroll-padding-block: calc(3.25rem + env(safe-area-inset-top, 0p
 
 /* Desktop: the status line spans the page as one 56 px row over one full
    workspace column (spec §3, D4, D10): wordmark, the weather chip, the spacer,
-   the area kept for the offline and update icon, and Još. No six-domain bar,
+   the area kept for the offline and update icon, Statistika and Još. No six-domain bar,
    no clock and no way into Karta [O-56]: Karta stands beside Sada on the page
    (.ki-desk); the tab bar leaves. */
 @media (min-width: 60rem) {
   .ki { --ki-top: 3.5rem; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto 1fr; grid-template-areas: 'status' 'banners' 'main'; }
   html:has(.ki) { scroll-padding-block: 3.5rem 0; }
-  .ki-head { grid-template-columns: auto auto auto minmax(44px, 18rem) minmax(0, 1fr) auto auto; grid-template-areas: 'wordmark dev weather location space pwa more'; column-gap: var(--sp-3); padding-inline: var(--sp-6); }
+  .ki-head { grid-template-columns: auto auto auto minmax(44px, 18rem) minmax(0, 1fr) auto auto auto; grid-template-areas: 'wordmark dev weather location space pwa statistics more'; column-gap: var(--sp-3); padding-inline: var(--sp-6); }
   .ki-wordmark-text { font-size: var(--type-title); }
   /* The desk's two extra areas; the shared keys keep the placement above. */
   .ki-head > [data-key='space'] { grid-area: space; }
   .ki-head > [data-key='more'] { grid-area: more; }
+  .ki-head > [data-key='statistics'] { grid-area: statistics; text-decoration: none; }
   .ki-more { display: inline-flex; align-items: center; gap: var(--sp-1); min-block-size: var(--target); padding: 0 var(--sp-3); border: 0; border-radius: var(--r-md); background: transparent; color: var(--tone-text-muted); font: inherit; font-size: var(--type-control); font-weight: var(--weight-medium); cursor: pointer; touch-action: manipulation; }
   .ki-more[aria-current='page'] { background: var(--tone-tint-action); color: var(--tone-text-primary); }
   .ki-more[aria-disabled='true'] { opacity: 0.5; pointer-events: none; }
@@ -174,6 +176,7 @@ html:has(.ki) { scroll-padding-block: calc(3.25rem + env(safe-area-inset-top, 0p
   .ki-tabbar { display: none; }
   .ki-banners { grid-area: banners; padding: var(--sp-4) var(--sp-6) 0; }
   .ki-main { grid-area: main; padding: var(--sp-3) var(--sp-6) var(--sp-10); }   /* spec §3: page inset 24 px, band to content 12 px */
+  .ki[data-stage='page'] .ki-main { padding: 0; }
   @media (hover: hover) { .ki-more:hover { background: var(--tone-surface-2); color: var(--tone-text-primary); } }
 }
 @media (min-width: 90rem) {

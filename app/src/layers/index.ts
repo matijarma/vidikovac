@@ -6,6 +6,7 @@ import { PROGRAMME_MODULES } from '../city/curated';
 import { renderGradSada } from './grad-sada';
 import { renderKultura } from './kultura';
 import type { LayerContext, LayerRenderer } from './types';
+import { renderStatistika } from './statistika';
 import { renderUPokretu } from './u-pokretu';
 import { renderUpravaIPravo } from './uprava-i-pravo';
 import { renderZrakINebo } from './zrak-i-nebo';
@@ -19,6 +20,7 @@ export const LAYER_RENDERERS: Record<LayerId, LayerRenderer> = {
   'zrak-i-nebo': renderZrakINebo,
   'uprava-i-pravo': renderUpravaIPravo,
   kultura: renderKultura,
+  statistika: renderStatistika,
 };
 
 /** Read on every layer besides the layer's own: the header's weather chip (experience/chrome.ts) needs DHMZ's observation
@@ -41,6 +43,8 @@ export const LAYER_MODULES: Record<LayerId, ModuleId[]> = {
   // programme (programi), whose every item is culture.
   'uprava-i-pravo': ['glasnik', 'dogadanja'],
   kultura: ['dogadanja', 'kultura-zg', 'programi'],
+  // Asks for its own files, and for the vehicles only while they are in view (app/src/statistika/).
+  statistika: [],
 };
 
 /** Every module any layer needs, once: what the wide grid polls. */

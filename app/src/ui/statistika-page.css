@@ -313,6 +313,12 @@
 .gs-key li[data-arm='low']::before { background: var(--tone-action-brand); }
 .gs-key li[data-arm='high']::before { background: color-mix(in oklab, var(--tone-action-brand) 38%, var(--tone-surface-3)); }
 
+/* Inside the app: edge to edge in its main, the bar under its header */
+.gs-in-app { min-block-size: 70vh; }
+.gs-in-app .gs-bar { inset-block-start: var(--ki-top); }
+.gs-in-app .gs-chapter { scroll-margin-block-start: var(--ki-top); }
+.gs-in-app .gs-part { scroll-margin-block-start: calc(var(--ki-top) + 3.5rem); }
+
 /* Stops that stand out */
 .gs-ranks { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr)); gap: var(--sp-6) var(--sp-8); }
 .gs-rank { display: grid; gap: var(--sp-2); align-content: start; }

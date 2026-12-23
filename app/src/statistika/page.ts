@@ -21,7 +21,7 @@ import { rideLead, rideView } from './ride';
 import type { Ride } from './ride-model';
 import { RIDE } from './ride-words';
 import { bubbles, columns, figure, numbers, range } from './plots';
-import { formatOf, WORDS } from './words';
+import { formatOf, WORDS, type Lang } from './words';
 
 const get = async <T>(url: string): Promise<T> => { const r = await fetch(url), body = await r.text(); if (!r.ok) throw new Error(`${url} ${r.status}`); return JSON.parse(body) as T; }; // read to its end also when refused, or the request stays open
 
@@ -194,29 +194,32 @@ const CHAPTERS: Record<Chapter, Part[]> = {
 /** What needs none of the files. */
 const ALWAYS = new Set([signal]);
 
-export function startPage(root: HTMLElement, o: PageOptions): void {
+/** Every chapter's sections in order, for the skeleton (in-app.ts) and its test. */
+export const CHAPTER_PARTS = Object.fromEntries(Object.entries(CHAPTERS).map(([id, parts]) => [id, parts.map((part) => part.id)])) as Record<Chapter, string[]>;
+
+/** Draws the page into `root`; what comes back changes its language. In the app the document stays the app's. */
+export function startPage(root: HTMLElement, o: PageOptions): (lang: Lang) => void {
+  const own: ParentNode = o.inApp ? root : document;
   const live = createLive(o), at = (id: string): HTMLElement => root.querySelector<HTMLElement>(`#${id}`)!;
   let lang = o.lang, loaded: Loaded | null = null, failed = false;
 
   function paint(): void {
     const w = WORDS[lang], m = MORE[lang], f = formatOf(lang), tools: Tools = { w, m, f, o: { ...o, lang }, live };
-    const text = (selector: string, value: string): void => { for (const e of document.querySelectorAll(selector)) e.textContent = value; };
-    document.documentElement.lang = lang;
-    document.title = w.title;
+    const text = (selector: string, value: string): void => { for (const e of own.querySelectorAll(selector)) e.textContent = value; };
+    if (!o.inApp) { document.documentElement.lang = lang; document.title = w.title; }
     live.speak(w, f, m);
     text('.skip-link', w.skip);
     text('[data-gs=h]', w.hero.h);
     text('[data-gs=open]', w.hero.open);
-    const toggle = document.querySelector<HTMLButtonElement>('[data-gs=lang]')!;
-    toggle.textContent = w.other;
-    toggle.lang = lang === 'hr' ? 'en' : 'hr';
+    const toggle = own.querySelector<HTMLButtonElement>('[data-gs=lang]');
+    if (toggle) { toggle.textContent = w.other; toggle.lang = lang === 'hr' ? 'en' : 'hr'; }
     text('[data-gs=lead]', loaded ? w.hero.lead(f.day(loaded.page.ever.since), f.round(loaded.page.ever.seen)) : failed ? w.missing : w.loading);
-    const again = document.querySelector<HTMLButtonElement>('[data-gs=again]')!;
+    const again = own.querySelector<HTMLButtonElement>('[data-gs=again]')!;
     again.textContent = w.retry;
     again.hidden = !failed;
-    document.querySelector('[data-gs=nav]')!.setAttribute('aria-label', w.navLabel);
+    own.querySelector('[data-gs=nav]')!.setAttribute('aria-label', w.navLabel);
     const { ever, lines: ran, stops: served, days: measured } = loaded?.page ?? { ever: null, lines: [], stops: [], days: [] };
-    document.querySelector('[data-gs=totals]')!.replaceChildren(...(ever && ran.length ? [facts([[f.round(ever.seen), m.totals.arrivals], [f.round(ever.passes), m.totals.passes], [f.n(ran.length), m.totals.lines(ran.length)], [f.n(served.length), m.totals.platforms(served.length)], [f.n(measured.length), m.totals.days(measured.length)]])] : []));
+    own.querySelector('[data-gs=totals]')!.replaceChildren(...(ever && ran.length ? [facts([[f.round(ever.seen), m.totals.arrivals], [f.round(ever.passes), m.totals.passes], [f.n(ran.length), m.totals.lines(ran.length)], [f.n(served.length), m.totals.platforms(served.length)], [f.n(measured.length), m.totals.days(measured.length)]])] : []));
     for (const [chapter, parts] of Object.entries(CHAPTERS) as [Chapter, Part[]][]) {
       const drawn = parts.filter((part) => {
         const content = loaded || ALWAYS.has(part) ? part.draw(loaded!, tools) : null, section = at(part.id);
@@ -227,7 +230,7 @@ export function startPage(root: HTMLElement, o: PageOptions): void {
       at(chapter).hidden = drawn.length === 0;
       text(`#${chapter}-h`, m.chapters[chapter].h);
       text(`[data-gs=nav] a[href="#${chapter}"]`, m.chapters[chapter].name);
-      document.querySelector<HTMLElement>(`[data-gs=nav] a[href="#${chapter}"]`)!.hidden = drawn.length === 0;
+      own.querySelector<HTMLElement>(`[data-gs=nav] a[href="#${chapter}"]`)!.hidden = drawn.length === 0;
       const index = at(chapter).querySelector<HTMLElement>('.gs-index')!;
       index.hidden = drawn.length < 2;
       index.setAttribute('aria-label', m.chapters[chapter].h);
@@ -246,14 +249,15 @@ export function startPage(root: HTMLElement, o: PageOptions): void {
     } catch (error) { failed = true; console.error('[statistika]', error); }
     paint();
     // The sections came after the address was read.
-    if (loaded && location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView();
+    if (loaded && !o.inApp && location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView();
   }
   at('sada').querySelector('[data-gs=counts]')!.replaceWith(live.counts);
   at('sada').append(live.map);
-  document.querySelector('[data-gs=lang]')!.addEventListener('click', () => { lang = lang === 'hr' ? 'en' : 'hr'; o.onLang(lang); paint(); });
-  document.querySelector('[data-gs=again]')!.addEventListener('click', () => void load());
-  followChapters(document.querySelector<HTMLElement>('[data-gs=nav]')!, (Object.keys(CHAPTERS) as Chapter[]).map(at));
+  own.querySelector('[data-gs=lang]')?.addEventListener('click', () => { lang = lang === 'hr' ? 'en' : 'hr'; o.onLang(lang); paint(); });
+  own.querySelector('[data-gs=again]')!.addEventListener('click', () => void load());
+  followChapters(own.querySelector<HTMLElement>('[data-gs=nav]')!, (Object.keys(CHAPTERS) as Chapter[]).map(at));
   void load();
+  return (next) => { if (next !== lang) { lang = next; paint(); } };
 }
 
 /** Marks the chapter being read in the bar. */

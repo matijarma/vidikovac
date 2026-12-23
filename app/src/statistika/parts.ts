@@ -19,7 +19,7 @@ export interface CodeFacts { files: number; lines: Record<string, number>; histo
 /** Everything but `page` may be missing: the parts that need it are then left out. */
 export interface Loaded { page: PageFacts; app: AppFacts | null; model: ModelFacts | null; now: NowFacts | null; code: CodeFacts | null; ride: Ride | null; centre: Centre | null; details: CrossingsFacts | null; crossings: Map<string, Crossing>; stops: Map<string, Stop> }
 
-export interface PageOptions { lightweight: boolean; reducedMotion: boolean; lang: Lang; onLang(lang: Lang): void }
+export interface PageOptions { lightweight: boolean; reducedMotion: boolean; lang: Lang; onLang(lang: Lang): void; /** Inside the app: the document, its title, language and address are the app's. */ inApp?: boolean }
 export interface Tools { w: Words; m: More; f: Format; o: PageOptions; live: Live }
 export interface Part { id: string; nav(tools: Tools): string; draw(d: Loaded, tools: Tools): Node[] | null }
 

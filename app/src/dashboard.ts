@@ -505,7 +505,7 @@ export function mountDashboard(root: HTMLElement, deps: DashboardDeps): Dashboar
     // Karta on the phone is a fixed stage (map.css, .ki[data-stage='map']): the shell is the viewport and main is
     // the stage. The desk pair is its own stage (data-stage='desk': the feed scrolls, the map column sticks). An
     // empty value removes the styling; the 60rem media query stays the one CSS breakpoint.
-    element.dataset.stage = pair ? 'desk' : !lightweight && !directory && layer === 'u-pokretu' ? 'map' : '';
+    element.dataset.stage = pair ? 'desk' : !lightweight && !directory && layer === 'u-pokretu' ? 'map' : !directory && layer === 'statistika' ? 'page' : '';
     let next: HTMLElement;
     if (directory) next = renderDirectory(ctx);
     else if (pair) {
