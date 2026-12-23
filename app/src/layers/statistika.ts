@@ -8,7 +8,14 @@ let host: HTMLElement | null = null, speak: ((lang: 'hr' | 'en') => void) | null
 export const renderStatistika: LayerRenderer = (ctx) => {
   const lang = ctx.i18n.getLocale() === 'en' ? 'en' : 'hr', section = document.createElement('section');
   section.className = 'layer-statistika';
-  section.dataset.key = 'statistika';
+  section.dataset.key = section.dataset.layer = 'statistika';
+  // Where the app puts the focus on arrival; the page's own large heading says the rest.
+  const title = document.createElement('h2');
+  title.id = 'layer-title-statistika';
+  title.className = 'visually-hidden';
+  title.tabIndex = -1;
+  title.textContent = ctx.i18n.t('layers.statistika');
+  section.append(title);
   section.setAttribute('data-reconcile', '');
   if (!host) {
     const element = host = document.createElement('div');

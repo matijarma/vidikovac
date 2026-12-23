@@ -7,7 +7,7 @@ import { CHAPTER_PARTS, startPage } from './page';
 export function skeleton(): Node[] {
   const chapters = Object.entries(CHAPTER_PARTS);
   return [
-    h('section', { id: 'sada', class: 'gs-hero gs-bound', 'aria-labelledby': 'sada-h' }, h('div', { class: 'gs-hero-text' }, h('h1', { id: 'sada-h', 'data-gs': 'h' }), h('div', { 'data-gs': 'counts' }), h('p', { class: 'gs-lead', 'data-gs': 'lead' }), h('p', null, h('button', { type: 'button', class: 'btn-ghost', 'data-gs': 'again', hidden: true })))),
+    h('section', { id: 'sada', class: 'gs-hero gs-bound', 'aria-labelledby': 'sada-h' }, h('div', { class: 'gs-hero-text' }, h('h2', { id: 'sada-h', class: 'gs-title', 'data-gs': 'h' }), h('div', { 'data-gs': 'counts' }), h('p', { class: 'gs-lead', 'data-gs': 'lead' }), h('p', null, h('button', { type: 'button', class: 'btn-ghost', 'data-gs': 'again', hidden: true })))),
     h('nav', { class: 'gs-bar', 'data-gs': 'nav' }, h('div', { class: 'gs-bound' }, ...chapters.map(([id]) => h('a', { href: `#${id}`, hidden: true })))),
     ...chapters.map(([id, parts], i) => h('section', { id, class: `gs-chapter${i % 2 ? ' gs-chapter-tint' : ''}`, 'aria-labelledby': `${id}-h`, tabindex: -1, hidden: true },
       h('header', { class: 'gs-chapter-head gs-bound' }, h('h2', { id: `${id}-h` }), i === 0 ? h('div', { 'data-gs': 'totals' }) : null, h('nav', { class: 'gs-index' })), ...parts.map((part) => h('section', { id: part, class: 'gs-part gs-bound', 'aria-labelledby': `${part}-h`, hidden: true })))),

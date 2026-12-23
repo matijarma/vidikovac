@@ -117,7 +117,7 @@ describe('i18n orphans: every catalogue leaf is read (WP5 A1)', () => {
     expect(onlyHandedOn).toEqual(['panels.cityWorkEmpty', 'panels.eventsEmpty']);
   });
 
-  it('the catalogue holds 611 Croatian leaves and 600 English ones', () => {
+  it('the catalogue holds 612 Croatian leaves and 601 English ones', () => {
     // 1,056 flat hr leaves once lane P, A3, A6, A2 and A5 were merged (lane/c-A1 4a57a61; en 1,020).
     // A1: +56 city words moved out of app/src/city/strings.ts, +21 city.fact-* labels moved out
     // of app/src/city/markup.ts, +2 time.at / time.dateAt (the sentence's time label): 1,135; then
@@ -185,8 +185,8 @@ describe('i18n orphans: every catalogue leaf is read (WP5 A1)', () => {
     // Daily driver Q1: remove the unused highlight copy and add one localized save-limit message.
     // C2/S1: +30 location/useful-now leaves, -7 retired sentence-kicker/map-band captions. Utilities stay.
     // R3: one localized device-fix evidence line, read by the location sheet.
-    expect(leaves.length).toBe(611);
-    expect(leafKeys(en).length).toBe(600);
+    expect(leaves.length).toBe(612);
+    expect(leafKeys(en).length).toBe(601);
     expect(leafKeys(hr.city).length).toBe(175);
   });
 });

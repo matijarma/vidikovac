@@ -170,11 +170,11 @@ describe('dashboard.css desktop (60rem and up)', () => {
     expect(rule('.ki-main', wide)).toContain('padding-inline: var(--sp-8)');
     expect(rule('.ki-banners', wide)).toContain('padding-inline: var(--sp-8)');
   });
-  it('keeps the status line a real box with seven columns on one row, each control placed by its key; the tab bar leaves; nothing places by a retired area name', () => {
+  it('keeps the status line a real box with eight columns on one row, each control placed by its key; the tab bar leaves; nothing places by a retired area name', () => {
     expect(rule('.ki-head', DESKTOP)).not.toContain('display: contents');
-    // Seven with DEV and the bounded location control; Karta remains beside Sada, not in the header.
-    expect(rule('.ki-head', DESKTOP)).toContain('grid-template-columns: auto auto auto minmax(44px, 18rem) minmax(0, 1fr) auto auto;');
-    expect(rule('.ki-head', DESKTOP)).toContain("grid-template-areas: 'wordmark dev weather location space pwa more';");
+    // Eight with DEV and the bounded location control; Karta remains beside Sada, not in the header.
+    expect(rule('.ki-head', DESKTOP)).toContain('grid-template-columns: auto auto auto minmax(44px, 18rem) minmax(0, 1fr) auto auto auto;');
+    expect(rule('.ki-head', DESKTOP)).toContain("grid-template-areas: 'wordmark dev weather location space pwa statistics more';");
     expect(rule('.ki-head', DESKTOP)).not.toContain('grid-template-rows');
     for (const key of ['space', 'more'] as const) expect(DESKTOP).toContain(`.ki-head > [data-key='${key}'] { grid-area: ${key}; }`);
     expect(DESKTOP).not.toContain("[data-key='karta']");
@@ -210,8 +210,8 @@ describe('dashboard.css desktop (60rem and up)', () => {
 // T1.2: the tab bar, zoom-compact containers, hover gating, press states and
 // touch behaviour. map.css is T1.3's except the one deleted 40 px override.
 describe('tab bar: 56 px targets, the current tab a bold peacock bar, labels that never ellipsise', () => {
-  it('holds three equal tabs, Sada · Karta · Još', () => {
-    expect(rule('.ki-tabs')).toContain('grid-template-columns: repeat(3, 1fr)');
+  it('holds four equal tabs, Sada · Karta · Statistika · Još', () => {
+    expect(rule('.ki-tabs')).toContain('grid-template-columns: repeat(4, 1fr)');
   });
   it('the tab is 56 px tall with 14 px labels and a manipulation touch-action (no double-tap zoom delay)', () => {
     const tab = rule('.ki-tab');

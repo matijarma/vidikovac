@@ -337,12 +337,12 @@ describe('the stop catalogue failing (WP4)', () => {
   });
 });
 describe('shell and navigation', () => {
-  it('renders the wordmark and three phone tabs Sada · Karta · Još; no session element, no safety shortcut, no kvart select, no sidebar, no canvas', () => {
+  it('renders the wordmark and four phone tabs Sada · Karta · Statistika · Još; no session element, no safety shortcut, no kvart select, no sidebar, no canvas', () => {
     const { root } = mount();
     expect(text(root.querySelector('.ki-wordmark'))).toBe('Kaj ima?');
     expect(root.querySelector('[data-testid=session-label]')).toBeNull();
     expect(root.querySelector('[data-testid=safety-shortcut]')).toBeNull();
-    expect([...root.querySelectorAll('.ki-tabs .ki-tab')].map((t) => text(t))).toEqual(['Sada', 'Karta', 'Još']);
+    expect([...root.querySelectorAll('.ki-tabs .ki-tab')].map((t) => text(t))).toEqual(['Sada', 'Karta', 'Statistika', 'Još']);
     // Događanja is a Još row now [O-51], never a tab.
     expect(root.querySelector('.ki-tabs [data-layer=kultura]')).toBeNull();
     expect(root.querySelector('[data-testid=tab-more]')).not.toBeNull();
@@ -513,7 +513,7 @@ describe('Još\'s settings rows', () => {
     expect(language.querySelector('.row-title')?.getAttribute('lang')).toBe('hr');
     expect(language.querySelector('.row-sub')?.getAttribute('lang')).toBe('en');
     expect(text(root.querySelector('[data-testid=dash-title]'))).toBe('Kaj ima? · More');
-    expect([...root.querySelectorAll('.ki-tabs .ki-tab')].map((t) => text(t))).toEqual(['Now', 'Map', 'More']);
+    expect([...root.querySelectorAll('.ki-tabs .ki-tab')].map((t) => text(t))).toEqual(['Now', 'Map', 'Statistics', 'More']);
     expect(localStorage.getItem('vidikovac-locale')).toBe('en');
     language.click();
     expect(text(language)).toBe('Language: English Trenutno: hrvatski');
@@ -1246,7 +1246,7 @@ describe('motion: the workspace fades in on a switch, never on a redraw', () => 
 describe('the status line', () => {
   const keys = (root: Root): string[] => [...root.querySelector('[data-testid=status-line]')!.children].map((el) => (el as HTMLElement).dataset.key ?? '');
 
-  it('paints the keyed controls in the documented order from the one builder: the weather chip beside the wordmark once an observation is in, Još after the spacer at the desk, one row without the clock or a domain bar', async () => {
+  it('paints the keyed controls in the documented order from the one builder: the weather chip beside the wordmark once an observation is in, Statistika and Još after the spacer at the desk, one row without the clock or a domain bar', async () => {
     const phone = mount();
     expect(keys(phone.root)).toEqual(['wordmark', 'location']);
     expect(phone.root.querySelector('[data-testid=tab-more]')).not.toBeNull();
@@ -1254,9 +1254,9 @@ describe('the status line', () => {
     expect(keys(phone.root), 'the chip joins once dhmz-now has landed').toEqual(['wordmark', 'weather', 'location']);
     phone.handle.destroy();
     const desk = mount({ wide: true });
-    expect(keys(desk.root)).toEqual(['wordmark', 'location', 'space', 'more']);
+    expect(keys(desk.root)).toEqual(['wordmark', 'location', 'space', 'statistics', 'more']);
     await flush();
-    expect(keys(desk.root)).toEqual(['wordmark', 'weather', 'location', 'space', 'more']);
+    expect(keys(desk.root)).toEqual(['wordmark', 'weather', 'location', 'space', 'statistics', 'more']);
     expect(desk.root.querySelector('[data-testid=desk-karta]'), 'no header link into Karta: it stands beside Sada (chunk E)').toBeNull();
     expect(text(desk.root.querySelector('[data-testid=status-more]'))).toBe('Još');
     expect(desk.root.querySelectorAll('.ki-domains [data-layer]')).toHaveLength(0);

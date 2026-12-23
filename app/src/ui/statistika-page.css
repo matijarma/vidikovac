@@ -10,7 +10,7 @@
 .gs-lang { min-block-size: var(--target); }
 [data-embed='1'] .gs-top .gs-brand, [data-embed='1'] .gs-foot { display: none; }
 
-.gs-body h1 { margin: 0; font-size: clamp(2.5rem, 1.4rem + 5vw, 4.75rem); line-height: 1; letter-spacing: -0.045em; text-wrap: balance; }
+.gs-body :is(h1, .gs-title) { margin: 0; font-size: clamp(2.5rem, 1.4rem + 5vw, 4.75rem); line-height: 1; letter-spacing: -0.045em; text-wrap: balance; }
 .gs-body h2 { margin: 0; max-inline-size: 18ch; font-size: clamp(2.125rem, 1.3rem + 3.4vw, 3.75rem); line-height: 1.03; letter-spacing: -0.04em; text-wrap: balance; }
 .gs-body h3, .gs-body h4 { margin: 0; }
 .gs-body h4 { font-size: var(--type-body); line-height: var(--lh-title); }
@@ -55,7 +55,7 @@
 .gs-chapter-tint .gs-name { stroke: var(--tone-surface-1); }
 .gs-foot { display: none; }
 
-.gs-body h1 { margin: 0; font-size: clamp(2.5rem, 1.4rem + 5vw, 4.75rem); line-height: 1; letter-spacing: -0.045em; text-wrap: balance; }
+.gs-body :is(h1, .gs-title) { margin: 0; font-size: clamp(2.5rem, 1.4rem + 5vw, 4.75rem); line-height: 1; letter-spacing: -0.045em; text-wrap: balance; }
 .gs-body h2 { margin: 0; max-inline-size: 18ch; font-size: clamp(2.125rem, 1.3rem + 3.4vw, 3.75rem); line-height: 1.03; letter-spacing: -0.04em; text-wrap: balance; }
 .gs-body h3, .gs-body h4 { margin: 0; }
 .gs-body h4 { font-size: var(--type-body); line-height: var(--lh-title); }

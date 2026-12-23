@@ -35,15 +35,15 @@ describe('the map has one word: Karta', () => {
     const i18n = createDefaultI18n('hr');
     const tabs = document.createElement('div');
     tabs.innerHTML = tabbarMarkup(i18n, shell());
-    expect([...tabs.querySelectorAll('.ki-tab')].map((t) => t.textContent?.trim())).toEqual(['Sada', TRANSPORT_TAB_WORD, 'Još']);
+    expect([...tabs.querySelectorAll('.ki-tab')].map((t) => t.textContent?.trim())).toEqual(['Sada', TRANSPORT_TAB_WORD, 'Statistika', 'Još']);
     const desk = document.createElement('div');
     desk.innerHTML = statusLineMarkup(i18n, shell({ surface: 'desktop' }));
     expect(desk.querySelector('[data-testid=desk-karta], [data-key=karta]')).toBeNull();
     expect(desk.textContent).not.toContain(TRANSPORT_TAB_WORD);
     expect(i18n.t('shell.documentTitle', { app: i18n.t('common.appName'), layer: i18n.t('layers.u-pokretu') })).toBe(`Kaj ima? · ${TRANSPORT_TAB_WORD}`);
   });
-  it('tabs are Sada and Karta, and Događanja leads Još', () => {
-    expect(PHONE_TABS.map((t) => t.layer)).toEqual(['grad-sada', 'u-pokretu']);
+  it('tabs are Sada, Karta and Statistika, and Događanja leads Još', () => {
+    expect(PHONE_TABS.map((t) => t.layer)).toEqual(['grad-sada', 'u-pokretu', 'statistika']);
     expect(MORE_LAYERS).toEqual(['kultura', 'zrak-i-nebo', 'uprava-i-pravo']);
   });
 });
