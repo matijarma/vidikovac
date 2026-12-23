@@ -56,11 +56,12 @@ export const watching: Part = {
     if (!app) return null;
     const t = m.watch, asked = mean(app.zet.asked), all = app.zet.asked.reduce<number>((n, v) => n + (v ?? 0), 0), lost = app.zet.failed.reduce<number>((n, v) => n + (v ?? 0), 0);
     if (!all) return null;
-    const first = Math.max(0, app.days.length - 35), shown = app.days.slice(first);
+    // Before the first counted day nothing was counted, which is not a gap.
+    const first = Math.max(app.hours.findIndex((h) => h !== null), app.days.length - 35), shown = app.days.slice(first);
     return [heading('pracenje', t.h(f, 1 - lost / all)), paragraph(t.p(f, Math.round(asked / 100) * 100)),
       figure(t.figure, grid({ label: `${t.figure}. ${t.h(f, 1 - lost / all)}`, rowHeight: 13, gutter: 44, nameEvery: 7, ticks: new Map([0, 6, 12, 18].map((hour) => [hour, f.hour(hour)])),
         rows: shown.map((day, i) => ({ name: f.shortDay(day), cells: Array.from({ length: 24 }, (_, hour) => { const n = app.hours[first + i]?.[hour]; return n ? { tone: 'early' as const, weight: 0.15 + (0.85 * n) / FULL_HOUR, readout: [t.frames(f, n), `${f.day(day)}, ${f.hour(hour)}`] as [string, string] } : null; }) })) }),
-        numbers(t.daily, t.daily, [w.lines.day, t.asked, t.newer, t.failed], [...app.days.keys()].reverse().map((i) => [f.day(app.days[i]), ...[app.zet.asked[i], app.zet.frames[i], app.zet.failed[i]].map((v) => (v === null ? '–' : f.n(v)))])))];
+        numbers(t.daily, t.daily, [w.lines.day, t.asked, t.newer, t.failed], [...app.days.keys()].slice(first).reverse().map((i) => [f.day(app.days[i]), ...[app.zet.asked[i], app.zet.frames[i], app.zet.failed[i]].map((v) => (v === null ? '–' : f.n(v)))])))];
   },
 };
 
@@ -142,7 +143,7 @@ export const limits: Part = {
     return [heading('granice', t.h(f.percent(Math.max(0.01, high)))), paragraph(t.p), facts([['0 €', t.cost], ...(stored ? [[`${f.n(Math.round(stored / GB * 10) / 10)} GB`, t.stored] as [string, string]] : [])]),
       h('div', { class: 'gs-pair' },
         h('ul', { class: 'gs-rows' }, ...rows.map((r) => h('li', null, h('span', { class: 'gs-row-name' }, t.names[r.id]), h('span', { class: 'gs-row-value' }, t.of(f.n(r.amount), f.n(Math.round(DAILY[r.id])))), range({ low: 0, high: Math.max(0.004, r.usual), dot: r.most }, 0, 1, true)))),
-        figure(t.trend, columns({ label: t.trend, height: 190, min: 0, max: FREE_LIMITS.rowsRead, lines: [[FREE_LIMITS.rowsRead, f.n(FREE_LIMITS.rowsRead)]], ticks: dayTicks(shown, f), columns: shown.map((day, i) => ({ label: day, value: read[i], tone: (read[i] ?? 0) >= FREE_LIMITS.rowsRead * 0.8 ? 'late' : 'early', readout: [f.n(read[i] ?? 0), f.day(day)] })) }),
+        figure(t.trend, columns({ label: t.trend, height: 190, min: 0, max: Math.max(FREE_LIMITS.rowsRead, ...read.map((v) => v ?? 0)), lines: [[FREE_LIMITS.rowsRead, f.n(FREE_LIMITS.rowsRead)]], ticks: dayTicks(shown, f), columns: shown.map((day, i) => ({ label: day, value: read[i], tone: (read[i] ?? 0) >= FREE_LIMITS.rowsRead * 0.8 ? 'late' : 'early', readout: [f.n(read[i] ?? 0), f.day(day)] })) }),
           numbers(w.numbers, t.trend, [t.day, t.names.rowsRead], shown.map((day, i) => [f.day(day), read[i] === null ? '–' : f.n(read[i]!)]))))];
   },
 };

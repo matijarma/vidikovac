@@ -134,3 +134,12 @@ it('reads a plan between its points and holds at its ends', () => {
   const plan: [number, number][] = [[0, 100], [10, 200], [20, 200]];
   expect([-5, 0, 5, 15, 60].map((t) => alongPlan(plan, t))).toEqual([100, 100, 150, 200, 200]);
 });
+
+it('starts the watching at the first counted day, and keeps a day past the limit inside its chart', async () => {
+  const app = appFixture() as { hours: unknown[]; zet: Record<string, unknown[]>; days: string[] };
+  for (const i of [0, 1, 2]) { app.hours[i] = null; for (const list of Object.values(app.zet)) list[i] = null; }
+  serve(pageFixture(), { app });
+  await open();
+  const rows = [...document.querySelectorAll('#pracenje tbody tr')];
+  expect(rows).toHaveLength(app.days.length - 3);
+});

@@ -11,7 +11,7 @@ export interface More {
   crossHours: { figure: string; note(hour: string): string };
   crossing: { nav: string; h(name: string, side: string): string; one(name: string): string; side(street: string | null, compass: string): string; pick: string; figure: string; low: string; high: string; sides: string; lines: string; hours: string; few: string; passes(f: Format, n: number): string; note(f: Format, days: number): string };
   centre: { nav: string; h(f: Format, n: number, min: number): string; p(a: string, b: string, day: string, time: string): string; figure: string; read: string; hint: string; pick(line: string): string; pickLabel: string; towards(stop: string): string; line(f: Format, line: string, n: number): string; tram(f: Format, line: string, from: string, to: string, at: string, sec: number, metres: number): string };
-  speed: { nav: string; h(f: Format, kmh: number): string; p(f: Format, stretches: number, passages: string): string; figure: string; map: string; slow: string; fast: string; near(a: string, b: string): string; at(name: string): string; passages(f: Format, n: number): string; stretch: string; key(from: number | null, to: number | null): string };
+  speed: { nav: string; h(f: Format, kmh: number): string; p(f: Format, stretches: number, passages: number): string; figure: string; map: string; slow: string; fast: string; near(a: string, b: string): string; at(name: string): string; passages(f: Format, n: number): string; stretch: string; key(from: number | null, to: number | null): string };
   ranks: { figure: string; busy: string; early: string; late: string; stand: string; perDay(f: Format, n: number): string };
   days: { nav: string; h(f: Format, best: string, n: number): string; p: string; seen: string; middle: string; wait: string; covered: string; day: string; broken: string };
   vitals: { age: string; planned: string; answer: string; size: string; note: string };
@@ -49,7 +49,7 @@ const hr: More = {
   },
   speed: {
     nav: 'Brzina', h: (f, kmh) => `Između stajanja tramvaj vozi ${f.n(kmh)} km/h`,
-    p: (f, n, passages) => `Aplikacija mjeri koliko tramvaju treba za svaki dio pruge kad ne stoji. Naučila je ${f.n(n)} dionica iz ${passages} prolazaka. Što je crta jača, vožnja je sporija.`,
+    p: (f, n, passages) => `Aplikacija mjeri koliko tramvaju treba za svaki dio pruge kad ne stoji. Dosad je naučila ${f.n(n)} ${many(n, 'dionicu', 'dionice', 'dionica')} iz ${f.n(passages)} ${many(passages, 'prolaska', 'prolaska', 'prolazaka')}. Što je crta jača, vožnja je sporija.`,
     figure: 'Brzina po dionicama', map: 'Karta tramvajskih pruga obojenih po brzini vožnje', slow: 'Najsporije dionice', fast: 'Najbrže dionice',
     near: (a, b) => `${a} – ${b}`, at: (name) => `kod stajališta ${name}`, passages: (f, n) => `${f.n(n)} ${many(n, 'prolazak', 'prolaska', 'prolazaka')}`, stretch: 'Dionica',
     key: (from, to) => (from === null ? `do ${to} km/h` : to === null ? `iznad ${from}` : `${from}–${to}`),
@@ -151,7 +151,7 @@ const en: More = {
   },
   speed: {
     nav: 'Speed', h: (f, kmh) => `Between halts a tram runs at ${f.n(kmh)} km/h`,
-    p: (f, n, passages) => `The app measures how long a tram needs for every part of the track when it isn’t standing. It has learned ${f.n(n)} stretches from ${passages} passages. The stronger the line, the slower the ride.`,
+    p: (f, n, passages) => `The app measures how long a tram needs for every part of the track when it isn’t standing. It has learned ${f.n(n)} stretches from ${f.n(passages)} passages. The stronger the line, the slower the ride.`,
     figure: 'Speed by stretch', map: 'Map of tram tracks coloured by speed', slow: 'Slowest stretches', fast: 'Fastest stretches',
     near: (a, b) => `${a} – ${b}`, at: (name) => `near ${name}`, passages: (f, n) => `${f.n(n)} passages`, stretch: 'Stretch',
     key: (from, to) => (from === null ? `up to ${to} km/h` : to === null ? `over ${from}` : `${from}–${to}`),

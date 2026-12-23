@@ -21,7 +21,7 @@ export const speed: Part = {
     void stretches(model).then((all) => {
       if (!all.length) { lead.closest('section')?.setAttribute('hidden', ''); return; }
       const metres = all.reduce((n, s) => n + s.len * s.passages, 0), hours = all.reduce((n, s) => n + (s.len * s.passages) / s.kmh, 0);
-      lead.replaceChildren(heading('brzina', w1.h(f, metres / hours)), paragraph(w1.p(f, model.learned.stretches, f.round(model.learned.passages))));
+      lead.replaceChildren(heading('brzina', w1.h(f, metres / hours)), paragraph(w1.p(f, model.learned.stretches, model.learned.passages)));
       const place = (s: (typeof all)[number]): string => (s.names.length === 2 ? w1.near(s.names[0], s.names[1]) : w1.at(s.names[0] ?? '?'));
       const ranked: typeof all = [];
       for (const s of [...all].filter((one) => one.len >= MIN_RANKED_M && one.names.length).sort((a, b) => a.kmh - b.kmh)) if (!ranked.some((r) => place(r) === place(s))) ranked.push(s);
